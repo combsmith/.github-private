@@ -233,7 +233,8 @@ jobs:
       AI_MODELS_COPILOT: ${{ vars.AI_MODELS_COPILOT || '' }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       # Claude calls run on the API key first and fall back to the OAuth token
-      # when its credit is spent (scripts/engine.sh, _claude_credentials).
+      # when its credit is spent or the key is refused (scripts/engine.sh,
+      # _claude_credentials).
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       # Copilot engine authenticates with don-petry's PAT (the account holds the
       # Copilot subscription entitlement, not a token scope). Prefer the collapsed

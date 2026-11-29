@@ -1242,16 +1242,15 @@ _claude_hop_failure_class() {
 # that one is used, as before; with neither, the environment passes through.
 
 # _claude_api_key_marker — the job-wide file that records the key as spent, so
-# the deep and duck tiers (separate processes) skip it too. Outside Actions it
-# falls back to $DEV_LEAD_SIDECAR_DIR (default /tmp) unless
-# CLAUDE_API_KEY_EXHAUSTED_FILE names one.
+# the deep and duck tiers (separate processes) skip it too. Outside Actions
+# there is no marker unless CLAUDE_API_KEY_EXHAUSTED_FILE names one: a file in a
+# shared dir like /tmp would outlive the run and pin every later run to OAuth, so
+# only the exported _CLAUDE_API_KEY_EXHAUSTED flag carries the state there.
 _claude_api_key_marker() {
   if [[ -n "${CLAUDE_API_KEY_EXHAUSTED_FILE:-}" ]]; then
     printf '%s' "$CLAUDE_API_KEY_EXHAUSTED_FILE"
   elif [[ -n "${RUNNER_TEMP:-}" ]]; then
     printf '%s' "$RUNNER_TEMP/cascade/claude-api-key-exhausted"
-  else
-    printf '%s' "${DEV_LEAD_SIDECAR_DIR:-/tmp}/cascade/claude-api-key-exhausted"
   fi
 }
 
