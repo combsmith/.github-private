@@ -63,7 +63,7 @@ run_validate() {
   local combined_path="${mock_dir:+$mock_dir:}/usr/local/bin:/usr/bin:/bin"
   (
     # Isolate from the caller's secrets and env vars that affect engine checks
-    unset GOOGLE_API_KEY CLAUDE_CODE_OAUTH_TOKEN COPILOT_GITHUB_TOKEN GH_TOKEN \
+    unset GOOGLE_API_KEY CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY COPILOT_GITHUB_TOKEN GH_TOKEN \
           GITHUB_STEP_SUMMARY GEMINI_CLI_TRUST_WORKSPACE 2>/dev/null || true
     export PATH="$combined_path"
     # Apply caller-supplied overrides
@@ -139,6 +139,28 @@ chmod +x "$MOCK_BILLING_DEPLETED_DIR/curl"
 # ── Tests ─────────────────────────────────────────────────────────────────────
 echo "Running validate_engines() unit tests..."
 echo ""
+
+# 0a. CLAUDE_AVAILABLE=true with only ANTHROPIC_API_KEY (no OAuth token)
+out=$(run_validate "$MOCK_DIR" \
+  "GOOGLE_API_KEY=" \
+  "CLAUDE_CODE_OAUTH_TOKEN=" \
+  "ANTHROPIC_API_KEY=fake-api-key" \
+  "COPILOT_GITHUB_TOKEN=" \
+  "GH_TOKEN=" \
+  "GEMINI_CLI_TRUST_WORKSPACE=true")
+assert_eq "CLAUDE_AVAILABLE=true with only ANTHROPIC_API_KEY" \
+  "CLAUDE_AVAILABLE=true" "$(printf '%s\n' "$out" | grep '^CLAUDE_AVAILABLE=')"
+
+# 0b. CLAUDE_AVAILABLE=false with neither Claude credential
+out=$(run_validate "$MOCK_DIR" \
+  "GOOGLE_API_KEY=" \
+  "CLAUDE_CODE_OAUTH_TOKEN=" \
+  "ANTHROPIC_API_KEY=" \
+  "COPILOT_GITHUB_TOKEN=" \
+  "GH_TOKEN=" \
+  "GEMINI_CLI_TRUST_WORKSPACE=true")
+assert_eq "CLAUDE_AVAILABLE=false with no Claude credential" \
+  "CLAUDE_AVAILABLE=false" "$(printf '%s\n' "$out" | grep '^CLAUDE_AVAILABLE=')"
 
 # 1. GEMINI_AVAILABLE=false when GOOGLE_API_KEY is unset (CLI is present)
 out=$(run_validate "$MOCK_DIR" \

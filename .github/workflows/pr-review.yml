@@ -35,6 +35,12 @@ on:
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: false
+      ANTHROPIC_API_KEY:
+        # Anthropic API key, billed to its Console credit. When set, each Claude
+        # call runs on it first and falls back to CLAUDE_CODE_OAUTH_TOKEN once the
+        # credit is spent or the key is refused (scripts/engine.sh,
+        # _claude_credentials). Supplied by `secrets: inherit` callers.
+        required: false
       GOOGLE_API_KEY:
         required: false
       GOOGLE_API_KEY_2:
@@ -226,6 +232,9 @@ jobs:
       AI_MODELS_GEMINI: ${{ vars.AI_MODELS_GEMINI || '' }}
       AI_MODELS_COPILOT: ${{ vars.AI_MODELS_COPILOT || '' }}
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      # Claude calls run on the API key first and fall back to the OAuth token
+      # when its credit is spent (scripts/engine.sh, _claude_credentials).
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
       # Copilot engine authenticates with don-petry's PAT (the account holds the
       # Copilot subscription entitlement, not a token scope). Prefer the collapsed
       # GH_PAT_DON_PETRY (inherit callers); fall back to the by-name secrets for
@@ -342,6 +351,7 @@ jobs:
         env:
           REVIEW_ENGINE: ${{ vars.REVIEW_ENGINE || (startsWith(vars.AI_ENGINES, 'gemini') && 'gemini') || (startsWith(vars.AI_ENGINES, 'copilot') && 'copilot') || 'claude' }}
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           effective_primary() {
             local pref spec e chain="" valid=true first
@@ -361,13 +371,16 @@ jobs:
             first="${chain# }"
             printf '%s' "${first%% *}"
           }
-          if [ "$(effective_primary "$REVIEW_ENGINE")" = "claude" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
-            msg="CLAUDE_CODE_OAUTH_TOKEN is not provided to pr-review."
+          if [ "$(effective_primary "$REVIEW_ENGINE")" = "claude" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ] && [ -z "$ANTHROPIC_API_KEY" ]; then
+            msg="CLAUDE_CODE_OAUTH_TOKEN is not provided to pr-review, and neither is ANTHROPIC_API_KEY."
             msg="$msg To pause deliberately, set AGENTS_PAUSED=true Actions variable"
             msg="$msg instead of withholding the secret (see #1525)."
             msg="$msg Otherwise restore the secret (claude setup-token) in the calling repo/org."
             echo "::error::$msg"
             exit 1
+          fi
+          if [ -n "$ANTHROPIC_API_KEY" ] && [ -z "$CLAUDE_CODE_OAUTH_TOKEN" ]; then
+            echo "::warning::ANTHROPIC_API_KEY is set without CLAUDE_CODE_OAUTH_TOKEN: Claude has no fallback when the key's credit is spent."
           fi
           echo "engine token present (or non-claude engine) — proceeding"
 

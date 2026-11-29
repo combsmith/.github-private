@@ -834,6 +834,12 @@ is_transient_failure() {
 # CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD makes the Claude CLI read CLAUDE.md
 # from --add-dir, see _claude_chain_invoke; the other CLIs ignore it.
 _engine_child() {
+  # One Claude credential per call (_claude_credentials): the other is dropped
+  # here, before either the sandbox or the plain path sees the environment.
+  case "${_ENGINE_CLAUDE_CREDENTIAL:-}" in
+    api_key) ( unset CLAUDE_CODE_OAUTH_TOKEN _ENGINE_CLAUDE_CREDENTIAL; _engine_child "$@" ); return ;;
+    oauth) ( unset ANTHROPIC_API_KEY _ENGINE_CLAUDE_CREDENTIAL; _engine_child "$@" ); return ;;
+  esac
   if model_sandbox_enabled; then
     model_sandbox_exec "$@"
     return
@@ -1225,6 +1231,78 @@ _claude_hop_failure_class() {
   printf '%s' "$cls"
 }
 
+# ── Claude credentials: the API key first, the OAuth token when it is spent ──
+# A job may hold both ANTHROPIC_API_KEY (an Anthropic API key, billed to its
+# Console credit) and CLAUDE_CODE_OAUTH_TOKEN (the subscription). Each claude hop
+# is given exactly ONE of them, never both, so which credential a call used never
+# depends on the CLI's own precedence. The API key goes first; when a hop on it
+# fails because the key cannot pay or is refused, the same model is retried at
+# once on the OAuth token and the key is marked spent for the rest of the job, so
+# later hops and tiers go straight to the token. With only one credential set,
+# that one is used, as before; with neither, the environment passes through.
+
+# _claude_api_key_marker — the job-wide file that records the key as spent, so
+# the deep and duck tiers (separate processes) skip it too. Empty outside Actions
+# unless CLAUDE_API_KEY_EXHAUSTED_FILE names one.
+_claude_api_key_marker() {
+  if [[ -n "${CLAUDE_API_KEY_EXHAUSTED_FILE:-}" ]]; then
+    printf '%s' "$CLAUDE_API_KEY_EXHAUSTED_FILE"
+  elif [[ -n "${RUNNER_TEMP:-}" ]]; then
+    printf '%s' "$RUNNER_TEMP/cascade/claude-api-key-exhausted"
+  fi
+}
+
+_claude_api_key_exhausted() {
+  local marker
+  [[ "${_CLAUDE_API_KEY_EXHAUSTED:-}" = "1" ]] && return 0
+  marker="$(_claude_api_key_marker)"
+  [[ -n "$marker" ]] && [[ -f "$marker" ]]
+}
+
+_claude_mark_api_key_exhausted() {
+  local marker
+  _CLAUDE_API_KEY_EXHAUSTED=1
+  export _CLAUDE_API_KEY_EXHAUSTED
+  marker="$(_claude_api_key_marker)"
+  [[ -n "$marker" ]] || return 0
+  mkdir -p "$(dirname "$marker")" 2>/dev/null && : > "$marker" 2>/dev/null || true
+}
+
+# _claude_credentials — the credentials to try, in order: "api_key oauth",
+# "api_key", "oauth", or "inherit" (neither set: the environment passes through).
+_claude_credentials() {
+  if [[ -n "${ANTHROPIC_API_KEY:-}" ]] && [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+    if _claude_api_key_exhausted; then printf 'oauth'; else printf 'api_key oauth'; fi
+  elif [[ -n "${ANTHROPIC_API_KEY:-}" ]]; then
+    printf 'api_key'
+  elif [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+    printf 'oauth'
+  else
+    printf 'inherit'
+  fi
+}
+
+# _claude_hop_credential_unusable <stdout_file> <stderr_file>
+# True when a failed hop on the API key failed because of the key: its credit is
+# spent ("Credit balance is too low"), or the API refused it (HTTP 401, an
+# invalid key). Only asked of a hop that ran on the API key, so a false match
+# costs one retry on the OAuth token, never a lost review.
+_claude_hop_credential_unusable() {
+  local out="$1" err="$2" status="" pat
+  pat='credit balance (is )?too low|insufficient (credit|funds)|invalid (x-)?api[ -]?key|incorrect api key|authentication_error'
+  if [[ -n "$out" ]] && [[ -s "$out" ]] && command -v jq >/dev/null 2>&1 \
+     && jq -es 'any(.[]; type == "object" and has("type"))' "$out" >/dev/null 2>&1; then
+    status="$(jq -rs '[.[] | select(type == "object" and .is_error == true)] | last
+                      | (.api_error_status // empty) | tostring' "$out" 2>/dev/null || true)"
+    [[ "$status" = "401" ]] && return 0
+    jq -rs '[.[] | select(type == "object")] | last | (.result // empty) | tostring' "$out" 2>/dev/null \
+      | grep -qiE "$pat" && return 0
+  elif [[ -n "$out" ]] && [[ -f "$out" ]]; then
+    grep -qiE "$pat" "$out" && return 0
+  fi
+  [[ -n "$err" ]] && [[ -f "$err" ]] && grep -qiE "$pat" "$err"
+}
+
 # _claude_log_hop <model> <rc> <class> <stdout_file> <stderr_file>
 # Appends a failed hop's error to the hop log so an earlier hop's real error
 # survives — only the final hop's output reaches the caller (#1957). The log is
@@ -1281,7 +1359,10 @@ _claude_log_hop() {
 # legacy path; this is only used when CLAUDE_*_MODEL_CHAIN is set).
 #
 # Sets _CLAUDE_CHAIN_MODEL_USED to the model that produced the final output
-# (success or last attempt) so callers can log which model actually ran.
+# (success or last attempt) so callers can log which model actually ran, and
+# _CLAUDE_CHAIN_CREDENTIAL_USED to the credential it ran on (api_key, oauth or
+# inherit). Each hop holds one credential; a hop the API key could not pay for is
+# retried on the OAuth token before the chain moves on (_claude_credentials).
 # Every hop runs with --setting-sources user: the working directory is often a PR
 # checkout, and settings stored in a repository (.claude/settings*.json, .mcp.json)
 # do not configure the engine. That source also carries CLAUDE.md, so --add-dir plus
@@ -1325,26 +1406,51 @@ _claude_chain_invoke() {
     [[ -z "$model" ]] && continue
 
     attempted=$((attempted + 1))
-    stdout_tmp="$(mktemp 2>/dev/null)" || stdout_tmp=""
-    stderr_tmp="$(mktemp 2>/dev/null)" || stderr_tmp=""
-    rc=0
+    # One model, tried on each credential in turn: the API key, then — only when
+    # the key itself is the failure — the OAuth token (see _claude_credentials).
+    local creds cred
+    creds="$(_claude_credentials)"
+    for cred in $creds; do
+      stdout_tmp="$(mktemp 2>/dev/null)" || stdout_tmp=""
+      stderr_tmp="$(mktemp 2>/dev/null)" || stderr_tmp=""
+      rc=0
 
-    if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
-      _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user --add-dir "$PWD" --model "$model" "${fmt_args[@]}" "${extra_args[@]}" \
-        < "$prompt_file" > "$stdout_tmp" 2> "$stderr_tmp" || rc=$?
-    else
-      # mktemp failure (one or both) — clean up the partial tmp before degrading
-      # to direct stdout/stderr passthrough so we don't leak a half-allocated fd.
-      [[ -n "$stdout_tmp" ]] && rm -f "$stdout_tmp"
-      [[ -n "$stderr_tmp" ]] && rm -f "$stderr_tmp"
-      [[ -n "$final_stdout" ]] && rm -f "$final_stdout"
-      [[ -n "$final_stderr" ]] && rm -f "$final_stderr"
-      _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
-        < "$prompt_file" || rc=$?
-      _CLAUDE_CHAIN_MODEL_USED="$model"
-      export _CLAUDE_CHAIN_MODEL_USED
-      return "$rc"
-    fi
+      if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
+        _ENGINE_CLAUDE_CREDENTIAL="$cred"
+        _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user --add-dir "$PWD" --model "$model" "${fmt_args[@]}" "${extra_args[@]}" \
+          < "$prompt_file" > "$stdout_tmp" 2> "$stderr_tmp" || rc=$?
+        _ENGINE_CLAUDE_CREDENTIAL=""
+      else
+        # mktemp failure (one or both) — clean up the partial tmp before degrading
+        # to direct stdout/stderr passthrough so we don't leak a half-allocated fd.
+        # Uncaptured output cannot be classified, so this path takes the first
+        # credential only and does not fall back.
+        [[ -n "$stdout_tmp" ]] && rm -f "$stdout_tmp"
+        [[ -n "$stderr_tmp" ]] && rm -f "$stderr_tmp"
+        [[ -n "$final_stdout" ]] && rm -f "$final_stdout"
+        [[ -n "$final_stderr" ]] && rm -f "$final_stderr"
+        _ENGINE_CLAUDE_CREDENTIAL="$cred"
+        _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
+          < "$prompt_file" || rc=$?
+        _ENGINE_CLAUDE_CREDENTIAL=""
+        _CLAUDE_CHAIN_MODEL_USED="$model"
+        _CLAUDE_CHAIN_CREDENTIAL_USED="$cred"
+        export _CLAUDE_CHAIN_MODEL_USED _CLAUDE_CHAIN_CREDENTIAL_USED
+        return "$rc"
+      fi
+
+      if [[ "$rc" -ne 0 ]] && [[ "$cred" = "api_key" ]] && [[ "$creds" = "api_key oauth" ]] \
+         && _claude_hop_credential_unusable "$stdout_tmp" "$stderr_tmp"; then
+        _claude_log_hop "$model" "$rc" "api_key_unusable" "$stdout_tmp" "$stderr_tmp"
+        _claude_mark_api_key_exhausted
+        echo "::warning::[claude] the API key cannot be used (credit balance too low or key refused) — retrying $model on the OAuth token for the rest of this job" >&2
+        rm -f "$stdout_tmp" "$stderr_tmp"
+        continue
+      fi
+      break
+    done
+    _CLAUDE_CHAIN_CREDENTIAL_USED="$cred"
+    export _CLAUDE_CHAIN_CREDENTIAL_USED
 
     # Drop any previous final-attempt buffers (we keep only the latest)
     [[ -n "$final_stdout" ]] && rm -f "$final_stdout"

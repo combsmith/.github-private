@@ -20,6 +20,21 @@
 #                        api_error_status:<status>, zero usage) with the resolved
 #                        response as its .result text — the shape the real CLI
 #                        prints for a 404 unknown model or a 400 bad request.
+#   STUB_CLAUDE_RECORD_CREDS  — if set to a writable path, the credentials each
+#                        invocation held are appended as one line: "api_key",
+#                        "oauth", "both" or "none".
+#   STUB_CLAUDE_API_KEY_EXIT / STUB_CLAUDE_API_KEY_RESPONSE /
+#   STUB_CLAUDE_API_KEY_STATUS  — when ANTHROPIC_API_KEY is set, these replace
+#                        the exit code, the response and the API error status
+#                        (e.g. a spent key: exit 1, "Credit balance is too low",
+#                        status 400).
+if [ -n "${STUB_CLAUDE_RECORD_CREDS:-}" ]; then
+  _creds="none"
+  if [ -n "${ANTHROPIC_API_KEY:-}" ] && [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then _creds="both"
+  elif [ -n "${ANTHROPIC_API_KEY:-}" ]; then _creds="api_key"
+  elif [ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]; then _creds="oauth"; fi
+  printf '%s\n' "$_creds" >> "$STUB_CLAUDE_RECORD_CREDS" 2>/dev/null || true
+fi
 if [ -n "${STUB_ENGINE_RECORD_ARGS:-}" ]; then
   printf '%s\n' "$*" >> "$STUB_ENGINE_RECORD_ARGS" 2>/dev/null || true
 fi
@@ -67,6 +82,11 @@ if [ -n "${STUB_CLAUDE_ERROR_STATUS_BY_MODEL:-}" ] && [ -n "$model" ]; then
   done
 fi
 
+if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  [ -n "${STUB_CLAUDE_API_KEY_RESPONSE:-}" ] && response="$STUB_CLAUDE_API_KEY_RESPONSE"
+  [ -n "${STUB_CLAUDE_API_KEY_STATUS:-}" ] && api_status="$STUB_CLAUDE_API_KEY_STATUS"
+fi
+
 if [ "$output_format" = "json" ] && [ -n "$api_status" ]; then
   # Mirror a failed `claude --print --output-format json` call: the envelope
   # still names the model and carries a usage object.
@@ -107,5 +127,8 @@ if [ -n "${STUB_ENGINE_EXIT_BY_MODEL:-}" ] && [ -n "$model" ]; then
       "$model="*) exit_code="${_ep#"$model="}"; break ;;
     esac
   done
+fi
+if [ -n "${ANTHROPIC_API_KEY:-}" ] && [ -n "${STUB_CLAUDE_API_KEY_EXIT:-}" ]; then
+  exit_code="$STUB_CLAUDE_API_KEY_EXIT"
 fi
 exit "$exit_code"
