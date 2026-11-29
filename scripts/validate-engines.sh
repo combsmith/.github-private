@@ -183,6 +183,9 @@ validate_engines() {
   elif command -v claude >/dev/null 2>&1 \
        && [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ]]; then
     claude_ok=true
+    if [[ -n "${ANTHROPIC_API_KEY:-}" ]] && [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+      echo "::warning::[claude] ANTHROPIC_API_KEY is set, but CLAUDE_CODE_OAUTH_TOKEN is missing — there will be no subscription fallback if the key's credit is spent"
+    fi
   fi
 
   # ── Gemini ──────────────────────────────────────────────────────────────────
