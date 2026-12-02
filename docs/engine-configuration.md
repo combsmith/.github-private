@@ -304,6 +304,17 @@ table are allow-listed.
   - The log names each engine tried. The duck's verdict line and the synthesis
     name the engine that answered. If no engine answers, the review continues
     without the duck and logs one notice.
+- **Claude credentials.** Claude takes either of two secrets:
+  `CLAUDE_CODE_OAUTH_TOKEN` (the subscription) and `ANTHROPIC_API_KEY` (an
+  Anthropic API key, billed to its Console credit). With both set, every Claude
+  call runs on the API key first. When a call fails because the key's credit is
+  spent ("Credit balance is too low") or the API refuses the key (HTTP 401), the
+  same model is retried at once on the OAuth token. The key is then marked spent
+  for the rest of the job, so later calls and tiers go straight to the token, and
+  the run logs one `::warning::`. Each call holds exactly one of the two, never
+  both. With only one set, that one is used and there is no fallback; the
+  preflight warns when the key is set without the token. The next job tries the
+  key again, so a topped-up credit is picked up without a change.
 - **Gemini key rotation.** Every Gemini call, the duck included, tries each
   configured key in turn for a model before moving to the next model. The log
   names each throttled key by its position ("API key 1 of 3"), never by its
