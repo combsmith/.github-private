@@ -173,7 +173,7 @@ sc_large_pr() {
   local churn=$((add + del))
 
   local is_large=0
-  if [ "$files" -ge "$max_files" ] || [ "$churn" -ge "$max_lines" ]; then
+  if [[ "$max_files" =~ ^-?[0-9]+$ && "$files" -ge "$max_files" ]] || [[ "$max_lines" =~ ^-?[0-9]+$ && "$churn" -ge "$max_lines" ]]; then
     is_large=1
   fi
 
@@ -182,10 +182,10 @@ sc_large_pr() {
     has_plan=1
   fi
 
-  if [ "$is_large" -eq 1 ] && [ "$has_plan" -eq 0 ]; then
+  if [[ "$is_large" -eq 1 ]] && [[ "$has_plan" -eq 0 ]]; then
     printf 'true|%s changed files, %s changed lines, no implementation-plan section in description\n' "$files" "$churn"
   else
-    printf 'false|%s changed files, %s changed lines, plan_section=%s\n' "$files" "$churn" "$([ "$has_plan" -eq 1 ] && echo present || echo absent)"
+    printf 'false|%s changed files, %s changed lines, plan_section=%s\n' "$files" "$churn" "$([[ "$has_plan" -eq 1 ]] && echo present || echo absent)"
   fi
 }
 
@@ -240,7 +240,7 @@ _sc_desc_filled_text() {
       | if test("^(?!#)(?:(?!\n#)[\\s\\S])*?(?:^|\n)[ \t]*-->[ \t]*(?:\n|$)")
         then sub("^(?!#)(?:(?!\n#)[\\s\\S])*?(?:^|\n)[ \t]*-->[ \t]*(?:\n|$)"; "\n")
         else . end')" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     echo "::warning::safety-checks: the description filter (jq) failed with exit ${rc}; the description reads as empty, so it scores as missing" >&2
     filtered=""
   fi
@@ -659,7 +659,7 @@ compute_safety_checks() {
   if [[ "$large_bool" = "true" ]]; then
     findings+="  - [$proc_sev] large-pr: $large_reason"$'\n'
   fi
-  if [ "$desc_count" -ge 3 ]; then
+  if [[ "$desc_count" -ge 3 ]]; then
     findings+="  - [$proc_sev] description-quality: $desc_count of 5 required sections missing ($desc_csv)"$'\n'
   fi
   if [[ "$trusted_stub" = "true" ]]; then

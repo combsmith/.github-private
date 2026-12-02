@@ -554,10 +554,10 @@ if [[ "$CI_STATUS" = "pending" ]]; then
     case "$_FORCE_POLL_SEC" in
       ''|*[!0-9]*) _FORCE_POLL_SEC=30 ;;
     esac
-    [ "$_FORCE_POLL_MAX" -gt 0 ] || _FORCE_POLL_MAX=10
-    [ "$_FORCE_POLL_SEC" -gt 0 ] || _FORCE_POLL_SEC=30
+    [[ "$_FORCE_POLL_MAX" -gt 0 ]] || _FORCE_POLL_MAX=10
+    [[ "$_FORCE_POLL_SEC" -gt 0 ]] || _FORCE_POLL_SEC=30
     _poll=1
-    while [ "$_poll" -le "$_FORCE_POLL_MAX" ] && [[ "$CI_STATUS" = "pending" ]]; do
+    while [[ "$_poll" -le "$_FORCE_POLL_MAX" ]] && [[ "$CI_STATUS" = "pending" ]]; do
       echo "    force-review: CI pending, waiting ${_FORCE_POLL_SEC}s for checks to settle (attempt ${_poll}/${_FORCE_POLL_MAX})"
       sleep "$_FORCE_POLL_SEC"
       _gh_poll_err=$(mktemp 2>/dev/null || echo "/tmp/cascade/gh-poll-$$.err")
@@ -683,7 +683,7 @@ PARTIAL_EVIDENCE_STATE_FILE=$(mktemp) || { echo "::error::failed to create tempo
   check_advisory_reviews "$PR_URL"
 ) || {
   gate_rc=$?
-  if [ $gate_rc -eq 1 ]; then
+  if [[ $gate_rc -eq 1 ]]; then
     if [[ "${FORCE_REVIEW:-false}" = "true" ]]; then
       # FORCE_REVIEW overrides the gate — mention/dispatch-triggered runs must proceed
       # even when advisory bots haven't submitted yet, so the force-review path works.
@@ -710,7 +710,7 @@ PARTIAL_EVIDENCE_STATE_FILE=$(mktemp) || { echo "::error::failed to create tempo
       emit_verdict skip waiting-for-advisory-bots "the advisory bots (Gemini/Copilot/SonarCloud/Codex) submit their reviews, whose pull_request_review event re-triggers this review"
       exit 100
     fi
-  elif [ $gate_rc -eq 2 ]; then
+  elif [[ $gate_rc -eq 2 ]]; then
     # API/parse error in the gate — fail this PR rather than approving without advisory check.
     # No bot event will re-trigger this run, so exit 1 (per-PR failure) allows the
     # scheduler to retry on a subsequent scheduled run instead of silently skipping.
@@ -747,7 +747,7 @@ if [[ "${FORCE_REVIEW:-false}" != "true" ]]; then
     check_maintainer_comments "$_mc_snapshot" "${BOT_USER:-donpetry-bot}"
   ) || {
     mc_gate_rc=$?
-    if [ "$mc_gate_rc" -eq 1 ]; then
+    if [[ "$mc_gate_rc" -eq 1 ]]; then
       echo "    skip: a PR issue comment lacks a verified disposition — withholding approval (#1813)"
       # Dismiss any existing pr-review-agent APPROVED review so the PR remains blocked
       # until the maintainer comment is addressed (best-effort).
@@ -786,7 +786,7 @@ if [[ "${FORCE_REVIEW:-false}" != "true" ]]; then
       fi
       emit_verdict skip undispositioned-pr-comment "dev-lead posts a verified disposition reply and the harness minimizes the comment RESOLVED, or an @mention (FORCE_REVIEW) overrides the gate"
       exit 100
-    elif [ "$mc_gate_rc" -eq 2 ]; then
+    elif [[ "$mc_gate_rc" -eq 2 ]]; then
       echo "    error: maintainer-comment gate could not evaluate the PR snapshot — failing closed to avoid uninformed approval"
       emit_verdict error maintainer-comment-gate-error "the gate can parse the PR snapshot and each comment's disposition state; the next scheduled pr-review sweep retries this PR"
       exit 1
@@ -823,7 +823,7 @@ if [[ "${FORCE_REVIEW:-false}" != "true" ]]; then
     check_maintainer_review_threads "$_mrt_threads" "$_mrt_head_date" "${BOT_USER:-donpetry-bot}"
   ) || {
     mrt_gate_rc=$?
-    if [ "$mrt_gate_rc" -eq 1 ]; then
+    if [[ "$mrt_gate_rc" -eq 1 ]]; then
       echo "    skip: unaddressed maintainer review thread postdates last push — withholding approval (#1415)"
       # Dismiss any existing pr-review-agent APPROVED review at head so the PR
       # remains blocked until the maintainer thread is addressed (best-effort).
@@ -837,7 +837,7 @@ if [[ "${FORCE_REVIEW:-false}" != "true" ]]; then
       fi
       emit_verdict skip unaddressed-maintainer-review-thread "the maintainer review thread is resolved and a new commit is pushed, or an @mention (FORCE_REVIEW) overrides the gate"
       exit 100
-    elif [ "$mrt_gate_rc" -eq 2 ]; then
+    elif [[ "$mrt_gate_rc" -eq 2 ]]; then
       echo "    error: maintainer-review-thread gate could not evaluate the review threads — failing closed to avoid uninformed approval"
       emit_verdict error maintainer-review-thread-gate-error "the gate can determine review-thread authorship and head push-time; the next scheduled pr-review sweep retries this PR"
       exit 1
@@ -1218,7 +1218,7 @@ elif [[ "${PR_REVIEW_DIAGNOSE:-false}" = "true" ]]; then
   _diag_events=$(gather_pr_automation_events \
       "$(echo "$PR_URL" | sed -E 's|.*/pull/([0-9]+).*|\1|')" \
       "$(echo "$PR_URL" | sed -E 's|https://github.com/([^/]+/[^/]+)/pull/.*|\1|')") || _diag_rc=$?
-  if [ "$_diag_rc" -ne 0 ]; then
+  if [[ "$_diag_rc" -ne 0 ]]; then
     emit_verdict error automation-budget-unreadable "the PR's commits, comments and reviews become readable (a GitHub API error); re-run the diagnostic"
     exit 100
   fi
@@ -1594,7 +1594,7 @@ if is_rate_limited "$TRIAGE_STDERR"; then
 fi
 
 # If triage failed at the process level, check stdout for rate limits (common for claude --print).
-if [ "$TRIAGE_RC" -ne 0 ]; then
+if [[ "$TRIAGE_RC" -ne 0 ]]; then
   if is_rate_limited "$TRIAGE_RESULT"; then
     echo "    [tier1] usage/rate limit detected on stdout — exiting with code 2 for engine fallback"
     echo "    limit message: $TRIAGE_RESULT"
@@ -1680,7 +1680,7 @@ if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
 
   single_attempt=1
   single_ok=false
-  while [ "$single_attempt" -le "$SINGLE_REVIEW_MAX_RETRIES" ]; do
+  while [[ "$SINGLE_REVIEW_MAX_RETRIES" =~ ^-?[0-9]+$ && "$single_attempt" -le "$SINGLE_REVIEW_MAX_RETRIES" ]]; do
     rm -f "$VERDICT_JSON" "$VERDICT_JSON.raw"
     OUTPUT_FILE="$VERDICT_JSON"
     export OUTPUT_FILE
@@ -1694,7 +1694,7 @@ if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
     # reviewed PR content that happens to mention rate-limit keywords.
     SINGLE_STDOUT=$(cat "$VERDICT_JSON.raw" 2>/dev/null || true)
     SINGLE_STDERR=$(cat "$SINGLE_LOG" 2>/dev/null || true)
-    if [ "$single_rc" -ne 0 ]; then
+    if [[ "$single_rc" -ne 0 ]]; then
       # CLI invocation errors are per-PR failures (exit 1), not engine fallbacks (exit 2).
       if is_cli_error "$SINGLE_STDOUT" || is_cli_error "$SINGLE_STDERR"; then
         echo "    [error] CLI format error — treating as per-PR failure (not a rate limit)"
@@ -1709,7 +1709,7 @@ if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
       fi
     fi
 
-    if [ "$single_rc" -eq 0 ] && extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
+    if [[ "$single_rc" -eq 0 ]] && extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
       EXTRACTED_DECISION=$(jq -r '.decision // ""' "$VERDICT_JSON" 2>/dev/null || true)
       case "$EXTRACTED_DECISION" in
         approve|escalate|skip)
@@ -1725,7 +1725,7 @@ if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
     fi
     head -20 "$VERDICT_JSON.raw" 2>/dev/null || true
     [[ -n "$SINGLE_STDERR" ]] && echo "    stderr: $SINGLE_STDERR"
-    if [ "$single_attempt" -lt "$SINGLE_REVIEW_MAX_RETRIES" ]; then
+    if [[ "$SINGLE_REVIEW_MAX_RETRIES" =~ ^-?[0-9]+$ && "$single_attempt" -lt "$SINGLE_REVIEW_MAX_RETRIES" ]]; then
       echo "    [approve] retrying in ${SINGLE_REVIEW_RETRY_DELAY_SEC}s"
       sleep "$SINGLE_REVIEW_RETRY_DELAY_SEC"
     fi
@@ -1903,7 +1903,7 @@ if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then
     echo "${DEEP_STDOUT_CONTENT:-}${DEEP_STDERR_CONTENT:+ (stderr: $DEEP_STDERR_CONTENT)}"
     exit 2
   fi
-  [ "$DEEP_RC" -ne 0 ] && echo "::warning::deep review process exited $DEEP_RC"
+  [[ "$DEEP_RC" -ne 0 ]] && echo "::warning::deep review process exited $DEEP_RC"
   echo "::warning::deep review did not produce valid JSON at $OUTPUT_FILE"
   cat /tmp/cascade/deep-stdout.txt 2>/dev/null || true
   cat /tmp/cascade/deep.log 2>/dev/null || true
@@ -1912,7 +1912,7 @@ if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then
 fi
 # JSON is valid — if the process still exited non-zero log it but proceed:
 # the agent may have written the verdict before a non-fatal wrapper error.
-[ "$DEEP_RC" -ne 0 ] && echo "::warning::deep review process exited $DEEP_RC but produced valid JSON — proceeding"
+[[ "$DEEP_RC" -ne 0 ]] && echo "::warning::deep review process exited $DEEP_RC but produced valid JSON — proceeding"
 
 # --- Agentic iterative validation (issue #1092) ---
 # The deep tier attempted to reproduce its logic/correctness findings with the

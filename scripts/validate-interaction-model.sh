@@ -455,9 +455,9 @@ imv_v_completeness() {
       # For regular workflows: count rows with this path and no role qualifier
       matching_rows="$(printf '%s\n' "$rows" | awk -F'\t' -v p="$rel" '$1==p && $4~/^[[:space:]]*$/ {print}')"
       count=$(printf '%s' "$matching_rows" | grep -c . || true)
-      if [ "$count" -eq 0 ]; then
+      if [[ "$count" -eq 0 ]]; then
         printf 'FAIL[a]: %s is an in-scope workflow with no §4 classification row (declare it in docs/agentic-interaction-model.md §4, or add it to the exclusion list).\n' "$rel"
-      elif [ "$count" -gt 1 ]; then
+      elif [[ "$count" -gt 1 ]]; then
         printf 'FAIL[a]: %s is a regular workflow with multiple §4 classification rows — each workflow must have exactly one row (§10).\n' "$rel"
       fi
     fi
@@ -475,17 +475,17 @@ imv_v_completeness_ingress() {
   # filtering blanks — a blank/whitespace-only qualifier is malformed and must
   # FAIL[a], else a complete set of qualified rows plus one blank row would pass.
   blank_count="$(printf '%s\n' "$rows" | awk -F'\t' -v p="$rel" '$1==p && $4~/^[[:space:]]*$/ {c++} END{print c+0}')"
-  if [ "$blank_count" -gt 0 ]; then
+  if [[ "$blank_count" -gt 0 ]]; then
     printf 'FAIL[a]: %s has %s §4 row(s) with a blank role qualifier — every collapsed ingress row must name its role-job (see the §4 ingress convention).\n' "$rel" "$blank_count"
   fi
   roles_raw="$(printf '%s\n' "$rows" | awk -F'\t' -v p="$rel" '$1==p && $4!~/^[[:space:]]*$/ {print $4}')"
   roles_dedup="$(printf '%s' "$roles_raw" | sort -u)"
   # Check for duplicate role qualifiers (same role appearing more than once)
-  if [[ -n "$roles_raw" ]] && [ "$(printf '%s' "$roles_raw" | grep -c . || true)" -gt "$(printf '%s' "$roles_dedup" | grep -c . || true)" ]; then
+  if [[ -n "$roles_raw" ]] && [[ "$(printf '%s' "$roles_raw" | grep -c . || true)" -gt "$(printf '%s' "$roles_dedup" | grep -c . || true)" ]]; then
     while IFS= read -r role; do
       [[ -n "$role" ]] || continue
       count=$(printf '%s' "$roles_raw" | grep -c "^${role}$" || true)
-      if [ "$count" -gt 1 ]; then
+      if [[ "$count" -gt 1 ]]; then
         printf 'FAIL[a]: %s has multiple §4 rows for role %s — each role-job must have exactly one row (§10).\n' "$rel" "$role"
       fi
     done <<< "$roles_dedup"
@@ -581,7 +581,7 @@ imv_v_contracts() {
       # contract is not charged with it.
       local role status=0
       role="$(imv_c_role "$c")" || status=$?
-      if [ "$status" -eq 0 ] && [[ "$wf" = ".github/workflows/persona-mention.yml" ]] \
+      if [[ "$status" -eq 0 ]] && [[ "$wf" = ".github/workflows/persona-mention.yml" ]] \
          && ! imv_persona_serves_pr_surface "$root" "$role"; then
         actual_events+="$(imv_on_event_set "$root/$wf" | grep -vx 'pull_request' || true)"$'\n'
       else

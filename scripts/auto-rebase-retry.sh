@@ -96,7 +96,7 @@ if ! [[ "$RUN_ATTEMPT" =~ ^[0-9]+$ ]]; then
   echo "::notice::RUN_ATTEMPT '${RUN_ATTEMPT}' is not an integer — defaulting to 1"
   RUN_ATTEMPT=1
 fi
-if ! [[ "$MAX_ATTEMPTS" =~ ^[0-9]+$ ]] || [ "$MAX_ATTEMPTS" -lt 1 ]; then
+if ! [[ "$MAX_ATTEMPTS" =~ ^[0-9]+$ ]] || [[ "$MAX_ATTEMPTS" -lt 1 ]]; then
   MAX_ATTEMPTS=3
 fi
 
@@ -113,7 +113,7 @@ if [[ -z "$RUN_ID" ]]; then
 fi
 
 # ── give up once the attempt cap is reached ───────────────────────────────────
-if [ "$RUN_ATTEMPT" -ge "$MAX_ATTEMPTS" ]; then
+if [[ "$RUN_ATTEMPT" -ge "$MAX_ATTEMPTS" ]]; then
   echo "::warning::${WORKFLOW_NAME} run ${RUN_ID} failed after ${RUN_ATTEMPT} attempt(s) (cap ${MAX_ATTEMPTS}) — giving up, manual intervention required"
   summary "### Auto-rebase retry exhausted"
   summary ""

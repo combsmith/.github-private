@@ -226,7 +226,7 @@ if [[ "$pinned" = "main" ]]; then
   if $have_origin && ! git -C "$ROOT" fetch --quiet --force ${depth[@]+"${depth[@]}"} origin "refs/heads/main:${main_ref}" 2>/dev/null; then
     rc=0
     git -C "$ROOT" ls-remote --exit-code --heads origin "refs/heads/main" >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -eq 2 ]; then
+    if [[ "$rc" -eq 2 ]]; then
       gone_upstream=true
     else
       in_ci && die "could not fetch main from origin"
@@ -242,12 +242,12 @@ if [[ "$pinned" = "main" ]]; then
   else
     die "the pinned ref main does not resolve"
   fi
-elif [ -z "$major" ]; then
+elif [[ -z "$major" ]]; then
   gone_upstream=false
   if $have_origin && ! git -C "$ROOT" fetch --quiet --force ${depth[@]+"${depth[@]}"} origin "refs/tags/${pinned}:refs/tags/${pinned}" 2>/dev/null; then
     rc=0
     git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/${pinned}" >/dev/null 2>&1 || rc=$?
-    if [ "$rc" -eq 2 ]; then
+    if [[ "$rc" -eq 2 ]]; then
       gone_upstream=true
     else
       in_ci && die "could not fetch ${pinned} from origin"
@@ -272,7 +272,7 @@ else
       # not be reached / the fetch broke" — only the latter risks a stale tag.
       rc=0
       git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/${tag}" >/dev/null 2>&1 || rc=$?
-      if [ "$rc" -eq 2 ]; then
+      if [[ "$rc" -eq 2 ]]; then
         gone_upstream=true   # origin has no such tag: never trust a local copy
       else
         in_ci && die "could not fetch ${tag} from origin"
@@ -281,7 +281,7 @@ else
     fi
     if ! $gone_upstream && git -C "$ROOT" rev-parse --verify --quiet "refs/tags/${tag}^{commit}" >/dev/null; then
       tags+=("$tag")
-    elif [ "$tag" = "$pinned" ]; then
+    elif [[ "$tag" = "$pinned" ]]; then
       die "the pinned channel ${tag} does not resolve"
     else
       warn "${tag} does not exist; skipping it"
@@ -289,7 +289,7 @@ else
   done
 fi
 
-[ ${#tags[@]} -gt 0 ] || die "no resolvable tags for pinned ref ${pinned}; the check cannot verify parser coverage"
+[[ ${#tags[@]} -gt 0 ]] || die "no resolvable tags for pinned ref ${pinned}; the check cannot verify parser coverage"
 
 # ── compare ──────────────────────────────────────────────────────────────────
 sent=$(sent_fields)
@@ -315,7 +315,7 @@ for tag in "${tags[@]}"; do
   done <<<"$sent"
 done
 
-if [ "$missing" -ne 0 ]; then
+if [[ "$missing" -ne 0 ]]; then
   echo "Land the parser change and promote it to every channel above before the sweep sends these fields (AGENTS.md \"Caller-stub input forwarding across channel pins\")."
   exit 1
 fi

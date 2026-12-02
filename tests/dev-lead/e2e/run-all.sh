@@ -161,7 +161,7 @@ for scenario_script in "${ALL_SCENARIOS[@]}"; do
   scenario_exit=$?
   set -e
 
-  if [ "${scenario_exit}" -eq 0 ]; then
+  if [[ "${scenario_exit}" -eq 0 ]]; then
     log "[PASS] ${scenario_name}"
     PASS_COUNT=$(( PASS_COUNT + 1 ))
   else
@@ -194,7 +194,7 @@ log "============================================================"
 
 log "Summary written to: ${SUMMARY_FILE}"
 
-if [ "${FAIL_COUNT}" -gt 0 ]; then
+if [[ "${FAIL_COUNT}" -gt 0 ]]; then
   log "RESULT: FAIL (${FAIL_COUNT} scenario(s) failed)"
   exit 1
 fi

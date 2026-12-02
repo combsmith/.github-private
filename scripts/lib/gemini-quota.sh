@@ -118,7 +118,7 @@ gq_cap_key_indexes() {
 # when the setting is missing/invalid is one requests-per-minute window.
 gq_default_cooldown_sec() {
   local v; v="$(gq_setting default_cooldown_sec)"
-  if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -gt 0 ]; then
+  if [[ "$v" =~ ^[0-9]+$ ]] && [[ "$v" -gt 0 ]]; then
     printf '%s' "$v"
   else
     printf '%s' "$_GQ_MINUTE"
@@ -139,7 +139,7 @@ gq_day_window() {
   if [[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] && [[ -n "$tz" ]] && [[ "$tz" != "unknown" ]]; then
     if d="$(TZ="$tz" date -d "@$now" +%Y-%m-%d 2>/dev/null)" \
        && r="$(TZ="$tz" date -d "$d $t" +%s 2>/dev/null)" && [[ "$r" =~ ^[0-9]+$ ]]; then
-      if [ "$r" -gt "$now" ]; then
+      if [[ "$r" -gt "$now" ]]; then
         # Previous local calendar day (not now-86400: DST days are 23/25h).
         n="$r"
         d="$(TZ="$tz" date -d "$d -1 day" +%Y-%m-%d 2>/dev/null)" \
@@ -276,7 +276,7 @@ gq_key_pct() {
   now="$(gq_now)"
   day="$(gq_day_start)"
   since=$(( now - _GQ_MINUTE ))
-  [ "$day" -lt "$since" ] && since="$day"
+  [[ "$day" -lt "$since" ]] && since="$day"
   if ! rows="$(gq_ledger_rows "$idx" "$since")"; then
     printf 'unknown\tledger: %s' "$rows"
     return 0
@@ -350,9 +350,9 @@ gq_engine_headroom() {
       esac
       continue
     fi
-    if [[ -z "$best" ]] || [ "$pct" -lt "$best" ]; then best="$pct"; fi
+    if [[ -z "$best" ]] || [[ "$pct" -lt "$best" ]]; then best="$pct"; fi
   done
-  if [[ -n "$best" ]] && [ "$best" -lt "$threshold" ]; then
+  if [[ -n "$best" ]] && [[ "$best" -lt "$threshold" ]]; then
     printf 'ok|%s\n' "$best"
   elif [[ -z "$unknown_keys" ]] && [[ -z "$ledger_why" ]] && [[ -n "$best" ]]; then
     printf 'over|%s\n' "$best"
@@ -427,7 +427,7 @@ gq_rotation_plan() {
   for name in "$@"; do
     idx="$(gq_key_index "$name")" || continue
     until="$(gq_cooldown_until "$idx" "$model")"
-    if [[ -n "$until" ]] && [ "$until" -gt "$now" ]; then
+    if [[ -n "$until" ]] && [[ "$until" =~ ^-?[0-9]+$ && "$until" -gt "$now" ]]; then
       printf 'cool\t%s\t%s\t%s\n' "$name" "$idx" "$until"
       continue
     fi
@@ -458,7 +458,7 @@ gq_rotation_plan() {
     if [[ "$_dep" == *", ${name}, "* ]]; then
       # Billing-depleted keys stay last resort whatever their measured headroom (#1777).
       last="${last}use"$'\t'"${name}"$'\t'"${idx}"$'\n'
-    elif [[ "$pct" =~ ^[0-9]+$ ]] && [ "$pct" -lt "$threshold" ]; then
+    elif [[ "$pct" =~ ^[0-9]+$ ]] && [[ "$pct" -lt "$threshold" ]]; then
       first="${first}use"$'\t'"${name}"$'\t'"${idx}"$'\n'
     else
       mid="${mid}use"$'\t'"${name}"$'\t'"${idx}"$'\n'
@@ -498,7 +498,7 @@ gq_remaining() {
   IFS=$'\t' read -r ds de rolling <<< "$(gq_day_window)"
   row="$(gq_caps_row_for "$idx" "$model")"
   [[ -z "$row" ]] || IFS=$'\t' read -r glob tier rpm tpm rpd <<< "$row"
-  since=$(( now - _GQ_MINUTE )); [ "$ds" -lt "$since" ] && since="$ds"
+  since=$(( now - _GQ_MINUTE )); [[ "$ds" -lt "$since" ]] && since="$ds"
   if rows="$(gq_ledger_rows "$idx" "$since")"; then
     read -r r1 t1 rd oldest <<< "$(printf '#ledger\n%s\n' "$rows" | awk -F'\t' \
         -v glob="${glob:-$model}" -v minute_start=$(( now - _GQ_MINUTE )) -v day="$ds" '
@@ -536,15 +536,15 @@ gq_remaining() {
     fi
   fi
   if [[ -z "$state" ]]; then
-    if [[ "$rpd" =~ ^[0-9]+$ ]] && [ "$rd" -ge $(( 10#$rpd )) ]; then
+    if [[ "$rpd" =~ ^[0-9]+$ ]] && [[ "$rd" -ge $(( 10#$rpd )) ]]; then
       state="exhausted"; reason="daily cap reached"
       [[ "$rolling" = "0" ]] && until="$de"
     else
       cd="$(gq_cooldown_until "$idx" "$model")"
       if [[ -n "$cd" ]]; then
         state="cooling"; reason="cooldown after a rejection"; until="$cd"
-      elif { [[ "$rpm" =~ ^[0-9]+$ ]] && [ "$r1" -ge $(( 10#$rpm )) ]; } \
-           || { [[ "$tpm" =~ ^[0-9]+$ ]] && [ "$t1" -ge $(( 10#$tpm )) ]; }; then
+      elif { [[ "$rpm" =~ ^[0-9]+$ ]] && [[ "$r1" -ge $(( 10#$rpm )) ]]; } \
+           || { [[ "$tpm" =~ ^[0-9]+$ ]] && [[ "$t1" -ge $(( 10#$tpm )) ]]; }; then
         state="cooling"; reason="per-minute cap reached"
         [[ "$oldest" != "-" ]] && until=$(( oldest + _GQ_MINUTE ))
       else
@@ -678,15 +678,15 @@ gq_escalated_cooldown() {
   local now next cap ds de rolling streak=0 secs i f rem used crpd
   now="$(gq_now)"
   next="$(gq_next_reset)"
-  cap=$(( next - now )); [ "$cap" -ge 1 ] || cap=1
-  [[ "$base" =~ ^[0-9]+$ ]] && [ "$base" -gt 0 ] || base="$(gq_default_cooldown_sec)"
+  cap=$(( next - now )); [[ "$cap" -ge 1 ]] || cap=1
+  [[ "$base" =~ ^[0-9]+$ ]] && [[ "$base" -gt 0 ]] || base="$(gq_default_cooldown_sec)"
   if [[ "$scope" = "daily" ]]; then
     printf '%s\t%s\n' "$cap" "daily quota wording → next reset"
     return 0
   fi
   rem="$(gq_remaining "$idx" "$model")"
   IFS=$'\t' read -r used crpd <<< "$(jq -r '[.used.rpd, .caps.rpd] | @tsv' <<< "$rem" 2>/dev/null)"
-  if [[ "$crpd" =~ ^[0-9]+$ ]] && [[ "$used" =~ ^[0-9]+$ ]] && [ "$used" -ge $(( 10#$crpd )) ]; then
+  if [[ "$crpd" =~ ^[0-9]+$ ]] && [[ "$used" =~ ^[0-9]+$ ]] && [[ "$used" -ge $(( 10#$crpd )) ]]; then
     printf '%s\t%s\n' "$cap" "daily cap reached in the ledger → next reset"
     return 0
   fi
@@ -706,8 +706,8 @@ gq_escalated_cooldown() {
   fi
   secs="$base"
   for (( i = 0; i < streak && secs < cap; i++ )); do secs=$(( secs * 2 )); done
-  [ "$secs" -le "$cap" ] || secs="$cap"
-  if [ "$streak" -gt 0 ]; then
+  [[ "$secs" -le "$cap" ]] || secs="$cap"
+  if [[ "$streak" -gt 0 ]]; then
     printf '%s\t%s\n' "$secs" "$src, doubled ×$streak (consecutive rejections)"
   else
     printf '%s\t%s\n' "$secs" "$src"
@@ -1019,16 +1019,16 @@ gq_day_history() {
     IFS=$'\t' read -r crpm crtpm crpd <<< "${capcache[$k]}"
     hit=0
     if [[ "$crpd" =~ ^[0-9]+$ ]]; then
-      { [[ $(( 10#$crpd )) -eq 0 ]] && [ "$req" -gt 0 ]; } && hit=1
-      { [[ $(( 10#$crpd )) -gt 0 ]] && [ "$req" -ge $(( 10#$crpd )) ]; } && hit=1
+      { [[ $(( 10#$crpd )) -eq 0 ]] && [[ "$req" -gt 0 ]]; } && hit=1
+      { [[ $(( 10#$crpd )) -gt 0 ]] && [[ "$req" -ge $(( 10#$crpd )) ]]; } && hit=1
     fi
     if [[ "$crpm" =~ ^[0-9]+$ ]]; then
-      { [[ $(( 10#$crpm )) -eq 0 ]] && [ "$req" -gt 0 ]; } && hit=1
-      { [[ $(( 10#$crpm )) -gt 0 ]] && [ "$peak" -ge $(( 10#$crpm )) ]; } && hit=1
+      { [[ $(( 10#$crpm )) -eq 0 ]] && [[ "$req" -gt 0 ]]; } && hit=1
+      { [[ $(( 10#$crpm )) -gt 0 ]] && [[ "$peak" -ge $(( 10#$crpm )) ]]; } && hit=1
     fi
     if [[ "$crtpm" =~ ^[0-9]+$ ]]; then
-      { [[ $(( 10#$crtpm )) -eq 0 ]] && [ "$tpeak" -gt 0 ]; } && hit=1
-      { [[ $(( 10#$crtpm )) -gt 0 ]] && [ "$tpeak" -ge $(( 10#$crtpm )) ]; } && hit=1
+      { [[ $(( 10#$crtpm )) -eq 0 ]] && [[ "$tpeak" -gt 0 ]]; } && hit=1
+      { [[ $(( 10#$crtpm )) -gt 0 ]] && [[ "$tpeak" -ge $(( 10#$crtpm )) ]]; } && hit=1
     fi
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$idx" "$model" "$calls" "$rej" "$peak" "$ev" "$hit" >> "$rf"
   done < "$af"

@@ -144,7 +144,7 @@ while IFS= read -r value; do
   fi
 done < <(jq -r '.surface_sources | to_entries[] | .value[]' "$MANIFEST")
 
-if [ "$errors" -ne 0 ]; then
+if [[ "$errors" -ne 0 ]]; then
   echo "validate-consumer-manifest: FAILED with $errors error(s)" >&2
   exit 1
 fi

@@ -101,7 +101,7 @@ has_rate_limited_marker() {
   count=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null \
     | jq "[.[] | select(.body | test(\"${pattern}\"))] | length" 2>/dev/null \
     || echo "0")
-  [ "${count:-0}" -gt 0 ]
+  [[ "${count:-0}" -gt 0 ]]
 }
 
 collect_logs() {
@@ -243,7 +243,7 @@ $(ssg_declined_body "fix-ci" "$rows")${HOLD_LABEL_NOTE}" \
 fix_ci_channel_pin_guard() {
   local pre="$1" base="${2:-}" out rc=0
   out=$(cpg_scan_pass "$pre" HEAD "$base") || rc=$?
-  [ "$rc" -eq 0 ] && return 0
+  [[ "$rc" -eq 0 ]] && return 0
   echo "::error::Channel-pin guard: the fix-ci pass changed a caller stub's channel pin ($(printf '%s\n' "$out" | head -1)) — refusing to push (#2220)"
   cpg_flag_refused "fix-ci" "$(printf '%s\n' "$out" | sed '1d')"
   post_summary "refused" "The pass changed a caller stub's channel pin, so nothing was pushed. See the escalation comment (#2220)."
@@ -261,8 +261,8 @@ main() {
   # re-dispatches alike. An empty or unparseable CHECKS_JSON is left as it was.
   local trigger_checks
   if trigger_checks=$(fix_ci_trigger_checks 2>/dev/null) \
-     && [ "$(jq 'length' <<<"$CHECKS_JSON" 2>/dev/null || echo 0)" -gt 0 ]; then
-    if [ "$(jq 'length' <<<"$trigger_checks")" -eq 0 ]; then
+     && [[ "$(jq 'length' <<<"$CHECKS_JSON" 2>/dev/null || echo 0)" -gt 0 ]]; then
+    if [[ "$(jq 'length' <<<"$trigger_checks")" -eq 0 ]]; then
       echo "::notice::fix-ci: $(jq -r '[.[]?.name // empty] | join(", ")' <<<"$CHECKS_JSON" 2>/dev/null) is not a fix-ci trigger — skipping (#2220)"
       exit 0
     fi
@@ -325,14 +325,14 @@ main() {
   dlpb_backfill_pr_body "$PR_NUMBER" "$REPO" || true
 
   local cycle=1
-  while [ "$cycle" -le "$MAX_CI_CYCLES" ]; do
+  while [[ "$MAX_CI_CYCLES" =~ ^-?[0-9]+$ && "$cycle" -le "$MAX_CI_CYCLES" ]]; do
     echo "  [fix-ci] cycle $cycle/$MAX_CI_CYCLES"
 
     local engine_rc=0
     run_writer_with_fallback "$prompt_file" "fix-ci" || engine_rc=$?
 
-    if [ "$engine_rc" -ne 0 ]; then
-      if [ "$engine_rc" -eq 2 ]; then
+    if [[ "$engine_rc" -ne 0 ]]; then
+      if [[ "$engine_rc" -eq 2 ]]; then
         # Rate-limited (all engines exhausted) — not a real failure; do not
         # count toward exhaustion threshold. Post rate-limited marker for retry cron.
         echo "::warning::All engines rate-limited — posting rate-limited marker for retry cron"
@@ -342,14 +342,14 @@ main() {
 
       # Real engine failure (exit 1 or 124) — counts toward exhaustion threshold
       local reason="Engine invocation failed (exit ${engine_rc})"
-      [ "$engine_rc" -eq 124 ] && reason="Engine timed out — PR may be too large for automated fixing"
+      [[ "$engine_rc" -eq 124 ]] && reason="Engine timed out — PR may be too large for automated fixing"
       post_summary "failed" "$reason"
 
       # Check if we've hit the consecutive-failure threshold for this PR
       local fail_count
       fail_count=$(count_recent_failures)
       echo "  [fix-ci] consecutive failures on this PR: $fail_count (threshold: $MAX_FAIL_ATTEMPTS)"
-      if [ "$fail_count" -ge "$MAX_FAIL_ATTEMPTS" ]; then
+      if [[ "$fail_count" =~ ^-?[0-9]+$ && "$MAX_FAIL_ATTEMPTS" =~ ^-?[0-9]+$ && "$fail_count" -ge "$MAX_FAIL_ATTEMPTS" ]]; then
         echo "::warning::Exhaustion threshold reached — posting PR-level block to prevent further token spend"
         post_exhaustion "$reason"
       fi
@@ -403,7 +403,7 @@ main() {
       ssg_head_ref=$(jq -r '.head?.ref // empty' <<<"$ssg_pr" 2>/dev/null) || ssg_head_ref=""
     fi
     ssg_out=$(ssg_evaluate "$pre_pass_sha" HEAD "$ssg_pr" "$ssg_head_ref") || ssg_rc=$?
-    if [ "$ssg_rc" -ne 0 ]; then
+    if [[ "$ssg_rc" -ne 0 ]]; then
       echo "::error::Sync-stub guard: the fix-ci pass changed a synced org-standard stub on a standards-sync PR ($(printf '%s\n' "$ssg_out" | head -1)) — refusing to push (#2212)"
       flag_sync_stub_drift "$(printf '%s\n' "$ssg_out" | sed '1d')"
       post_summary "declined" "The fix changed a synced org-standard stub on this standards-sync PR, so it was not pushed. See the declined comment (#2212)."

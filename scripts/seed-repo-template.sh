@@ -1063,7 +1063,7 @@ _existing_file_content() {
   local repo="$1" path="$2" ref="$3" out rc=0
   _require gh jq base64 || return 1
   out="$(gh api "repos/${repo}/contents/${path}?ref=${ref}" 2>/dev/null)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     # A 404 is the ONE benign failure: the file is genuinely absent → empty content.
     # Any other failure (auth, rate-limit, 5xx, network) must abort loudly rather
     # than masquerade as "absent", which would let _seed_file CREATE over a file it
@@ -1087,7 +1087,7 @@ _seed_report_dry() {
   case "$action" in
     create) echo "  [dry-run] would CREATE ${path} (${new_lines} lines) — ${reason}" ;;
     write)
-      if [ "$new_lines" -lt "$old_lines" ]; then
+      if [[ "$new_lines" -lt "$old_lines" ]]; then
         echo "  [dry-run] would REPLACE ${path}: ${old_lines}-line file → ${new_lines}-line content (DESTRUCTIVE — ${reason})"
       else
         echo "  [dry-run] would UPDATE ${path}: ${old_lines} → ${new_lines} lines (${reason})"
@@ -1395,7 +1395,7 @@ _seed_repo() {
   # a repo whose default is not main, or let a dry-run falsely succeed (#1868 review).
   local drc=0
   default_branch="$(gh api "repos/${repo}" --jq '.default_branch' 2>/dev/null)" || drc=$?
-  if [ "$drc" -ne 0 ] || [[ -z "$default_branch" ]]; then
+  if [[ "$drc" -ne 0 ]] || [[ -z "$default_branch" ]]; then
     echo "::error::cannot resolve default branch on ${repo} (gh api exit ${drc})" >&2
     return 1
   fi
@@ -1454,7 +1454,7 @@ _seed_repo() {
   # Nothing was written to a fresh branch: there is nothing to open a PR for. This
   # is the outcome when the template already matches the ref, or when every
   # differing file is ahead of it — a refused downgrade must not become a PR.
-  if [[ "$branch_created" = 1 ]] && [ "$_SEED_WRITES" -eq 0 ]; then
+  if [[ "$branch_created" = 1 ]] && [[ "$_SEED_WRITES" -eq 0 ]]; then
     gh api "repos/${repo}/git/refs/heads/${branch}" --method DELETE --silent 2>/dev/null \
       || echo "::warning::could not delete the empty branch ${branch} on ${repo}" >&2
     if [[ "${#_SEED_AHEAD[@]}" -gt 0 ]]; then
@@ -1476,7 +1476,7 @@ _seed_repo() {
   # A dated branch left by an earlier run, with no open PR, and nothing written by
   # this run: open a PR only if the branch still has something the base lacks. If
   # that cannot be read, go on to `gh pr create`, which fails loudly on an empty PR.
-  if [[ -z "$existing_pr" ]] && [[ "$branch_created" != 1 ]] && [ "$_SEED_WRITES" -eq 0 ]; then
+  if [[ -z "$existing_pr" ]] && [[ "$branch_created" != 1 ]] && [[ "$_SEED_WRITES" -eq 0 ]]; then
     local ahead_by
     ahead_by="$(gh api "repos/${repo}/compare/${default_branch}...${branch}" --jq '.ahead_by' 2>/dev/null || true)"
     if [[ "$ahead_by" = "0" ]]; then

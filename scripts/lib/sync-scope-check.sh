@@ -53,7 +53,7 @@ _sync_trim() {
 sync_extract_declared_paths() {
   local line trimmed in_block=0
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [ "$in_block" -eq 0 ]; then
+    if [[ "$in_block" -eq 0 ]]; then
       case "$line" in
         *"$SYNC_SCOPE_MARKER_BEGIN"*) in_block=1 ;;
       esac
@@ -120,7 +120,7 @@ sync_scope_violations() {
         break
       fi
     done
-    [ "$matched" -eq 0 ] && printf '%s\n' "$trimmed"
+    [[ "$matched" -eq 0 ]] && printf '%s\n' "$trimmed"
   done <<< "$changed"
   return 0
 }

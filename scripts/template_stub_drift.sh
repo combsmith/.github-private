@@ -346,7 +346,7 @@ template_drift_annotate() {
         ;;
     esac
   done < "$f"
-  [ "$drifted" -eq 0 ]
+  [[ "$drifted" -eq 0 ]]
 }
 
 # ── CLI driver (network) ──────────────────────────────────────────────────────
@@ -550,7 +550,7 @@ main() {
   cat "$tsv"
   local rc=0
   template_drift_annotate "$tsv" "${n_ref:-}" "$head_sha" || rc=$?
-  [ "$guard_rc" -eq 0 ] || { echo "::error::a resolved standards baseline (N, N-1 or HEAD) carries a legacy non-major-scoped reusable pin — see annotations above (#1448 AC #9)."; rc=1; }
+  [[ "$guard_rc" -eq 0 ]] || { echo "::error::a resolved standards baseline (N, N-1 or HEAD) carries a legacy non-major-scoped reusable pin — see annotations above (#1448 AC #9)."; rc=1; }
   return "$rc"
 }
 

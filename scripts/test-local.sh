@@ -35,7 +35,7 @@ cd "$repo_root"
 jobs=1
 bats_args=()
 paths=()
-while [ "$#" -gt 0 ]; do
+while [[ "$#" -gt 0 ]]; do
   case "$1" in
     --jobs|-j) jobs="${2:?--jobs needs a number}"; shift 2 ;;
     --jobs=*) jobs="${1#--jobs=}"; shift ;;
@@ -45,14 +45,14 @@ while [ "$#" -gt 0 ]; do
     *) paths+=("$1"); shift ;;
   esac
 done
-if [ "${#paths[@]}" -eq 0 ]; then
+if [[ "${#paths[@]}" -eq 0 ]]; then
   paths=(tests tests/dev-lead/unit tests/dev-lead/integration)
 fi
 
 die() { echo "test-local: $*" >&2; exit 1; }
 
-if [ "$(uname -s)" = Darwin ]; then
-  if [ -n "${HOMEBREW_PREFIX:-}" ]; then
+if [[ "$(uname -s)" = Darwin ]]; then
+  if [[ -n "${HOMEBREW_PREFIX:-}" ]]; then
     brew_prefix="$HOMEBREW_PREFIX"
   elif command -v brew >/dev/null 2>&1; then
     brew_prefix="$(brew --prefix)"
@@ -64,25 +64,25 @@ if [ "$(uname -s)" = Darwin ]; then
   gnu_path=""
   for formula in coreutils gnu-sed grep findutils gawk; do
     dir="$brew_prefix/opt/$formula/libexec/gnubin"
-    if [ -d "$dir" ]; then
+    if [[ -d "$dir" ]]; then
       gnu_path="${gnu_path}${dir}:"
     else
       missing="$missing $formula"
     fi
   done
   bash5="$brew_prefix/bin/bash"
-  if [ ! -x "$bash5" ] || ! "$bash5" -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]'; then
+  if [[ ! -x "$bash5" ]] || ! "$bash5" -c '[ "${BASH_VERSINFO[0]}" -ge 4 ]'; then
     missing="$missing bash"
   fi
-  [ -x "$brew_prefix/bin/bats" ] || missing="$missing bats-core"
-  [ -x "$brew_prefix/bin/flock" ] || missing="$missing flock"
+  [[ -x "$brew_prefix/bin/bats" ]] || missing="$missing bats-core"
+  [[ -x "$brew_prefix/bin/flock" ]] || missing="$missing flock"
   # macOS may ship its own jq in /usr/bin; any jq and yq on PATH will do.
-  command -v jq >/dev/null 2>&1 || [ -x "$brew_prefix/bin/jq" ] || missing="$missing jq"
-  command -v yq >/dev/null 2>&1 || [ -x "$brew_prefix/bin/yq" ] || missing="$missing yq"
-  if [ "$jobs" != 1 ] && [ ! -x "$brew_prefix/bin/parallel" ]; then
+  command -v jq >/dev/null 2>&1 || [[ -x "$brew_prefix/bin/jq" ]] || missing="$missing jq"
+  command -v yq >/dev/null 2>&1 || [[ -x "$brew_prefix/bin/yq" ]] || missing="$missing yq"
+  if [[ "$jobs" != 1 ]] && [[ ! -x "$brew_prefix/bin/parallel" ]]; then
     missing="$missing parallel"
   fi
-  if [ -n "$missing" ]; then
+  if [[ -n "$missing" ]]; then
     die "missing Homebrew formulae:${missing}. Run: brew bundle --file=Brewfile"
   fi
 
@@ -105,7 +105,7 @@ if ! python3 -c 'import sys, jsonschema, yaml; sys.exit(sys.version_info < (3, 1
       break
     fi
   done
-  [ -n "$py" ] || die "no python3 >= 3.10 found for the validator suites. Run: brew bundle --file=Brewfile"
+  [[ -n "$py" ]] || die "no python3 >= 3.10 found for the validator suites. Run: brew bundle --file=Brewfile"
 
   reqs=(requirements/ci/jsonschema.txt requirements/ci/pyyaml.txt requirements/ci/yamllint.txt)
   venv_root="${COMBSMITH_TEST_VENV:-${XDG_CACHE_HOME:-$HOME/.cache}/combsmith-github-private/test-venv}"
@@ -117,12 +117,12 @@ if ! python3 -c 'import sys, jsonschema, yaml; sys.exit(sys.version_info < (3, 1
   # for that (checked on macOS above, util-linux on Linux).
   venv="$venv_root/$stamp"
   mkdir -p "$venv_root"
-  if [ ! -f "$venv/.complete" ]; then
+  if [[ ! -f "$venv/.complete" ]]; then
     command -v flock >/dev/null 2>&1 \
       || die "flock is needed to build the python venv safely (macOS: brew bundle --file=Brewfile; Linux: util-linux)"
     exec 9>"$venv.lock"
     flock 9
-    if [ ! -f "$venv/.complete" ]; then
+    if [[ ! -f "$venv/.complete" ]]; then
       echo "test-local: building the python venv at $venv" >&2
       rm -rf "$venv"
       "$py" -m venv "$venv"
@@ -137,7 +137,7 @@ if ! python3 -c 'import sys, jsonschema, yaml; sys.exit(sys.version_info < (3, 1
   export PATH
 fi
 
-if [ "$jobs" != 1 ]; then
+if [[ "$jobs" != 1 ]]; then
   bats_args+=(--jobs "$jobs" --no-parallelize-within-files)
 fi
 

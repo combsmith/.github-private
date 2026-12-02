@@ -137,8 +137,8 @@ pr_stall_reasons() {
   # Only the actionable-but-unresolved state can stall.
   [[ "$ci" = "passing" ]] || return 0
   [[ "$decision" = "REVIEW_REQUIRED" ]] || return 0
-  [ "$reviewed" -eq 0 ] || return 0
-  [ "$mins" -gt "$min_age" ] || return 0
+  [[ "$reviewed" -eq 0 ]] || return 0
+  [[ "$mins" -gt "$min_age" ]] || return 0
 
   printf 'stalled %sm: CI-green + REVIEW_REQUIRED, no agent activity or pending event (>%sm)\n' \
     "$mins" "$min_age"
@@ -159,7 +159,7 @@ is_pr_stall() {
 pr_minutes_since() {
   local ts="${1:-}" now
   now=$(_stall_int "${2:-}")
-  [ "$now" -gt 0 ] || now=$(date -u +%s)
+  [[ "$now" -gt 0 ]] || now=$(date -u +%s)
   local ts_epoch
   ts_epoch=$(date -u -d "$ts" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$ts" +%s 2>/dev/null || true)
   if [[ -z "$ts_epoch" ]]; then
@@ -167,7 +167,7 @@ pr_minutes_since() {
     return 0
   fi
   local diff=$(( now - ts_epoch ))
-  if [ "$diff" -lt 0 ]; then
+  if [[ "$diff" -lt 0 ]]; then
     diff=0
   fi
   echo $(( diff / 60 ))
@@ -240,8 +240,8 @@ pr_stranded_approval_reasons() {
     true|TRUE|1) ;;
     *) return 0 ;;
   esac
-  [ "$standing" -eq 0 ] || return 0
-  [ "$hours" -gt "$min_hours" ] || return 0
+  [[ "$standing" -eq 0 ]] || return 0
+  [[ "$hours" -gt "$min_hours" ]] || return 0
 
   printf 'stranded %sh: CI-green + auto-merge armed, no standing approval (>%sh)\n' \
     "$hours" "$min_hours"

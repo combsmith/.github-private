@@ -80,8 +80,8 @@ mad_clamp_runs() {
     return 0
   fi
   local n=$((10#$stripped))
-  if [ "$n" -lt "$MAD_RUNS_MIN" ]; then n="$MAD_RUNS_MIN"; fi
-  if [ "$n" -gt "$MAD_RUNS_MAX" ]; then n="$MAD_RUNS_MAX"; fi
+  if [[ "$n" -lt "$MAD_RUNS_MIN" ]]; then n="$MAD_RUNS_MIN"; fi
+  if [[ "$n" -gt "$MAD_RUNS_MAX" ]]; then n="$MAD_RUNS_MAX"; fi
   printf '%s\n' "$n"
 }
 
@@ -281,7 +281,7 @@ main() {
   done
 
   # Bound the set matrix even for distinct names (#1952).
-  if [ "${#sets[@]}" -gt "$MAD_MAX_SETS" ]; then
+  if [[ "${#sets[@]}" -gt "$MAD_MAX_SETS" ]]; then
     die "too many sets (${#sets[@]} > $MAD_MAX_SETS) — narrow the --sets list"
   fi
 
@@ -347,7 +347,7 @@ main() {
   # Retry loop: re-run ONLY on infra (exit 2), up to `runs` attempts; a scored
   # verdict (0 accept / 1 regression) is final and is never re-run.
   local attempt=0 rc=0 out=""
-  while [ "$attempt" -lt "$runs" ]; do
+  while [[ "$attempt" -lt "$runs" ]]; do
     attempt=$((attempt + 1))
     rc=0
     set +e
@@ -365,7 +365,7 @@ main() {
     fi
     rc=$?
     set -e
-    if [ "$rc" -ne 2 ]; then
+    if [[ "$rc" -ne 2 ]]; then
       break            # scored verdict (accept/regression) — final, do not retry
     fi
     # Exit 2 is overloaded in model-ab.sh: a genuine INFRA verdict emits its
@@ -391,10 +391,10 @@ main() {
     # treated as all-infra — still retryable.
     local scored_sets
     scored_sets="$(jq '[.sets[]? | select(.outcome != "infra" or .candidate_scored == true or .incumbent_scored == true)] | length' <<<"$out" 2>/dev/null || echo 0)"
-    if [ "${scored_sets:-0}" -gt 0 ]; then
+    if [[ "${scored_sets:-0}" -gt 0 ]]; then
       break
     fi
-    if [ "$attempt" -lt "$runs" ]; then
+    if [[ "$attempt" -lt "$runs" ]]; then
       echo "::warning::model-ab-dispatch: attempt $attempt classed all-infra (exit 2) — retrying (up to $runs)" >&2
     fi
   done

@@ -133,7 +133,7 @@ push_with_merge_guard() {
   # mid-run merge) returns 0, leaving the merge-race handling below to run.
   local reconcile_rc=0
   incorporate_remote_head "$@" || reconcile_rc=$?
-  if [ "$reconcile_rc" -ne 0 ]; then
+  if [[ "$reconcile_rc" -ne 0 ]]; then
     # A PR merged/closed mid-run can make the reconcile fail (e.g. a rebase
     # conflict against a head that is about to vanish). That is the benign merge
     # race this guard exists for, not a genuine escalation — check the PR's state

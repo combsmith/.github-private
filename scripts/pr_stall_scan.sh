@@ -221,7 +221,7 @@ if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "STRANDED_APPROVAL_COUNT=${stranded_count}" >> "$GITHUB_ENV"
   # Fold both nets into the single HAS_STALL flag the daily health-check workflow
   # already gates the report post on — no new workflow wiring (#1665 AC8).
-  if [ "$stall_count" -gt 0 ] || [ "$stranded_count" -gt 0 ]; then
+  if [[ "$stall_count" -gt 0 ]] || [[ "$stranded_count" -gt 0 ]]; then
     echo "HAS_STALL=true" >> "$GITHUB_ENV"
   elif [[ "$scan_incomplete" = "true" ]]; then
     echo "::warning::Stall scan incomplete (PRs skipped due to API errors) — not emitting HAS_STALL=false to avoid a false all-clear"

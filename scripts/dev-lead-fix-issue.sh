@@ -60,7 +60,7 @@ check_existing_pr() {
   local existing
   existing=$(gh api "repos/${REPO}/pulls?state=open" \
     --jq "[.[] | select(.head.ref | startswith(\"dev-lead/issue-${ISSUE_NUMBER}\"))] | length" 2>/dev/null || echo "0")
-  [ "$existing" -gt 0 ]
+  [[ "$existing" =~ ^-?[0-9]+$ && "$existing" -gt 0 ]]
 }
 
 # count_prior_attempts: highest attempt= recorded in any prior dev-lead-issue
@@ -258,7 +258,7 @@ handle_engine_failure() {
     reason=$(tr -d '[:space:]' < "$DEV_LEAD_SIDECAR_DIR/dev-lead-failure-reason")
   fi
   [[ -n "$reason" ]] || reason="engine-error"
-  [ "$engine_rc" -eq 2 ] && reason="rate-limited"
+  [[ "$engine_rc" -eq 2 ]] && reason="rate-limited"
 
   local reset=""
   [[ -f "$DEV_LEAD_SIDECAR_DIR/dev-lead-rate-limit-reset" ]] && reset=$(cat "$DEV_LEAD_SIDECAR_DIR/dev-lead-rate-limit-reset")
@@ -349,9 +349,9 @@ This hit the max ${tier} budget. **Split this issue** into smaller, independentl
 
   # Retries exhausted: escalate to a human, no further retry marker. Preserve the
   # exit-2-on-rate-limit contract (engine_rc==2) via the helper's exit_code arg.
-  if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+  if [[ "$MAX_ATTEMPTS" =~ ^-?[0-9]+$ && "$attempt" -ge "$MAX_ATTEMPTS" ]]; then
     local exhausted_exit=1
-    [ "$engine_rc" -eq 2 ] && exhausted_exit=2
+    [[ "$engine_rc" -eq 2 ]] && exhausted_exit=2
     escalate_needs_human "$reason" "$attempt" "$snippet" \
       "Engine failed to implement issue #${ISSUE_NUMBER} (reason=${reason}); retries exhausted (attempt ${attempt}/${MAX_ATTEMPTS}) — escalating to human" \
       "Automatic retries are exhausted (**attempt ${attempt} of ${MAX_ATTEMPTS}**). The most recent failure was \`${reason}\`.
@@ -391,7 +391,7 @@ ${cause_line} This was **attempt ${attempt} of ${MAX_ATTEMPTS}**; dev-lead will 
 
 ${snippet}" 2>/dev/null || true
 
-  [ "$engine_rc" -eq 2 ] && exit 2
+  [[ "$engine_rc" -eq 2 ]] && exit 2
   exit 1
 }
 
@@ -471,7 +471,7 @@ deferral_comment_exists() {
     --jq "[.[] | select((.body // \"\") | startswith(\"${PLG_DEFER_MARKER}\"))] | length" 2>/dev/null \
     | jq -s 'add // 0' 2>/dev/null || echo 0)
   [[ "$count" =~ ^[0-9]+$ ]] || count=0
-  [ "$count" -gt 0 ]
+  [[ "$count" -gt 0 ]]
 }
 
 # post_deferral_comment: idempotently post a single deferral comment. No-op if a
@@ -628,7 +628,7 @@ main() {
 
   local engine_rc=0
   run_writer_with_fallback "$prompt_file" "fix-issue" || engine_rc=$?
-  if [ "$engine_rc" -ne 0 ]; then
+  if [[ "$engine_rc" -ne 0 ]]; then
     # Unified failure handler: classifies the cause, surfaces it on the issue
     # (marker + comment + run link + redacted snippet), and decides retry vs.
     # human escalation. Never returns — exits 2 (rate-limit) or 1 (otherwise).
@@ -655,7 +655,7 @@ main() {
     lint_output=$(bash "$LINT_SCRIPT" 2>&1) || lint_rc=$?
   fi
 
-  if [ "$lint_rc" -ne 0 ]; then
+  if [[ "$lint_rc" -ne 0 ]]; then
     echo "::error::Lint check failed — aborting commit to prevent CI failure. Re-apply the dev-lead label after fixing lint errors."
     echo "$lint_output"
     local _lint_body

@@ -48,7 +48,7 @@ for d in "${SCAN_DIRS[@]}"; do
   # `|| true` — that would report a false clean and let hard pins pass; fail loud.
   hits=""
   hits="$(grep -rnIE "$PATTERN" "$ROOT/$d" 2>/dev/null)" && rc=0 || rc=$?
-  if [ "$rc" -gt 1 ]; then
+  if [[ "$rc" -gt 1 ]]; then
     echo "::error::check-model-pins: scan of '$d' failed (grep exit $rc) — cannot certify clean." >&2
     exit 2
   fi
@@ -65,7 +65,7 @@ for d in "${SCAN_DIRS[@]}"; do
   done <<< "$hits"
 done
 
-if [ "$found" -ne 0 ]; then
+if [[ "$found" -ne 0 ]]; then
   echo "::error::check-model-pins: hard-pinned Claude model id(s) found above — name a family (opus|sonnet|haiku|fable) via ai_model_for_family, or mark the line 'model-pin-ok: <reason>' if a concrete id is required."
   exit 1
 fi

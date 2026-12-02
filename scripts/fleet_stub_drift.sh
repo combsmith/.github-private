@@ -228,7 +228,7 @@ generate_stub_drift_report() {
   printf '✅ ALIGNED: %s  🔴 DRIFTED: %s  ⬜ MISSING (not enrolled): %s\n\n' \
     "$aligned" "$drifted" "$missing"
 
-  if [ "$drifted" -eq 0 ]; then
+  if [[ "$drifted" -eq 0 ]]; then
     printf '_No stub drift detected — every enrolled repo matches the canonical template._\n'
     return 0
   fi

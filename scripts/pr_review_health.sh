@@ -120,7 +120,7 @@ sweep_fetched=0
 total_sweep_ticks=$(jq 'length' <<< "$sweep_runs_meta" 2>/dev/null || echo 0)
 while IFS= read -r sweep_id; do
   [[ -n "$sweep_id" ]] || continue
-  if [ "$sweep_fetched" -ge "$SWEEP_MAX_LOG_FETCH" ]; then
+  if [[ "$SWEEP_MAX_LOG_FETCH" =~ ^-?[0-9]+$ && "$sweep_fetched" -ge "$SWEEP_MAX_LOG_FETCH" ]]; then
     echo "::warning::sweep-hit-rate: reached SWEEP_MAX_LOG_FETCH=${SWEEP_MAX_LOG_FETCH}; omitting remaining ticks from the metric"
     break
   fi
@@ -208,7 +208,7 @@ echo "  Success:    $success_runs"
 echo "  Failed:     $failed_runs"
 echo "  Cancelled:  $cancelled_runs"
 
-if [ "$total_runs" -gt 0 ]; then
+if [[ "$total_runs" -gt 0 ]]; then
   failure_rate=$(echo "scale=1; $failed_runs * 100 / $total_runs" | bc)
 else
   failure_rate="0.0"
@@ -229,7 +229,7 @@ read -r dur_n dur_min dur_p50 dur_p95 dur_max < <(echo "$runs_json" | jq -r '
 # Format seconds as a human-readable duration (e.g., "5m30s" or "45s").
 fmt_dur() {
   local s=$1
-  if [ "$s" -ge 60 ]; then
+  if [[ "$s" -ge 60 ]]; then
     printf '%dm%ds' $((s / 60)) $((s % 60))
   else
     printf '%ds' "$s"
@@ -265,11 +265,11 @@ conclusion_icon() {
 }
 
 # overall is the pre-computed status fed as a hint to the LLM prompt below.
-if [ "$failed_runs" -eq 0 ]; then
+if [[ "$failed_runs" -eq 0 ]]; then
   overall="HEALTHY"
-elif [ "$(echo "$failure_rate > 50" | bc)" -eq 1 ]; then
+elif [[ "$(echo "$failure_rate > 50" | bc)" -eq 1 ]]; then
   overall="CRITICAL"
-elif [ "$(echo "$failure_rate > 20" | bc)" -eq 1 ]; then
+elif [[ "$(echo "$failure_rate > 20" | bc)" -eq 1 ]]; then
   overall="DEGRADED"
 else
   overall="WARNING"
@@ -279,7 +279,7 @@ fi
 # 4. Build report
 # ---------------------------------------------------------------------------
 [[ -n "${GITHUB_ENV:-}" ]] && {
-  if [ "$failed_runs" -gt 0 ]; then
+  if [[ "$failed_runs" -gt 0 ]]; then
     echo "HAS_FAILURES=true" >> "$GITHUB_ENV"
   else
     echo "HAS_FAILURES=false" >> "$GITHUB_ENV"
@@ -365,7 +365,7 @@ echo "Outcome mix (by event):"
 pr_review_outcomes_by_event "$runs_json" | sed 's/^/  /'
 IFS=$'\t' read -r sweep_ticks sweep_hits sweep_rate < <(pr_review_sweep_hit_rate "$sweep_telemetry")
 echo "Sweep hit-rate: ${sweep_hits}/${sweep_ticks} scheduled tick(s) re-dispatched — ${sweep_rate}"
-if [ "${total_sweep_ticks:-0}" -gt 0 ] && [ "$sweep_ticks" -lt "$total_sweep_ticks" ]; then
+if [[ "${total_sweep_ticks:-0}" -gt 0 ]] && [[ "$sweep_ticks" -lt "$total_sweep_ticks" ]]; then
   echo "  (partial: ${sweep_ticks} of ${total_sweep_ticks} ticks measured — cap or fetch errors omitted the rest)"
 fi
 

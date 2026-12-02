@@ -215,7 +215,7 @@ arl_admission_decision() {
 
   # 1. Concurrency — hard cap on simultaneous runs of this type (counted, never
   #    cancelled; ADR §5).
-  if [[ -n "$max" ]] && [ "$max" -gt 0 ] && [ "$concurrent" -ge "$max" ]; then
+  if [[ -n "$max" ]] && [[ "$max" -gt 0 ]] && [[ "$concurrent" -ge "$max" ]]; then
     decision="defer"
     reason="concurrency ${concurrent}/${max} at or over max_concurrent_runs"
   fi
@@ -223,19 +223,19 @@ arl_admission_decision() {
   # 2. Cooldown — minimum quiet interval since the last run (kills dispatch
   #    races; ADR §5). Skipped when disabled (0) or when there is no last run.
   #    A future last_run (elapsed < 0) is malformed state — fail open (allow).
-  if [[ "$decision" = "allow" ]] && [[ -n "$cooldown" ]] && [ "$cooldown" -gt 0 ] && [ "$last_run" -gt 0 ]; then
+  if [[ "$decision" = "allow" ]] && [[ -n "$cooldown" ]] && [[ "$cooldown" -gt 0 ]] && [[ "$last_run" -gt 0 ]]; then
     local elapsed=$(( now - last_run ))
     local window=$(( cooldown * 60 ))
-    if [ "$elapsed" -lt 0 ]; then
+    if [[ "$elapsed" -lt 0 ]]; then
       arl_log "warning: last_run_epoch is in the future — skipping cooldown check (degraded allow)"
-    elif [ "$elapsed" -lt "$window" ]; then
+    elif [[ "$elapsed" -lt "$window" ]]; then
       decision="defer"
       reason="cooldown ${elapsed}s/${window}s since last run has not elapsed"
     fi
   fi
 
   # 3. Daily budget — runs (dispatches for initiative-driver) per rolling 24h.
-  if [[ "$decision" = "allow" ]] && [[ -n "$daily" ]] && [ "$daily" -gt 0 ] && [ "$daily_count" -ge "$daily" ]; then
+  if [[ "$decision" = "allow" ]] && [[ -n "$daily" ]] && [[ "$daily" -gt 0 ]] && [[ "$daily_count" -ge "$daily" ]]; then
     decision="defer"
     reason="daily budget ${daily_count}/${daily} at or over daily_run_budget"
   fi
@@ -285,13 +285,13 @@ arl_breaker_decision() {
   backoff="$(arl_breaker_threshold "$agent_type" backoff_minutes)"
 
   # Malformed / missing breaker config -> cannot evaluate -> allow (never block).
-  if [[ -z "$threshold" ]] || [ "$threshold" -le 0 ]; then
+  if [[ -z "$threshold" ]] || [[ "$threshold" -le 0 ]]; then
     arl_log "breaker for '${agent_type}': state=closed (no usable consecutive_failure_threshold — allowing)"
     printf 'decision=allow\n'
     return 0
   fi
 
-  if [ "$failures" -lt "$threshold" ]; then
+  if [[ "$failures" -lt "$threshold" ]]; then
     arl_log "breaker for '${agent_type}': state=closed (${failures}/${threshold} consecutive failures)"
     printf 'decision=allow\n'
     return 0
@@ -299,14 +299,14 @@ arl_breaker_decision() {
 
   # Breaker has tripped. Without a usable backoff we cannot time a half-open
   # probe; degrade to allow rather than block indefinitely on bad config.
-  if [[ -z "$backoff" ]] || [ "$backoff" -le 0 ]; then
+  if [[ -z "$backoff" ]] || [[ "$backoff" -le 0 ]]; then
     arl_log "breaker for '${agent_type}': state=open but no usable backoff_minutes — allowing (degraded)"
     printf 'decision=allow\n'
     return 0
   fi
 
   # Just tripped (no opened timestamp recorded yet) -> open, defer.
-  if [ "$opened" -le 0 ]; then
+  if [[ "$opened" -le 0 ]]; then
     arl_log "breaker for '${agent_type}': state=open (${failures}/${threshold} failures, just tripped)"
     printf 'decision=defer\n'
     return 1
@@ -314,12 +314,12 @@ arl_breaker_decision() {
 
   local elapsed=$(( now - opened ))
   local window=$(( backoff * 60 ))
-  if [ "$elapsed" -lt 0 ]; then
+  if [[ "$elapsed" -lt 0 ]]; then
     arl_log "breaker for '${agent_type}': warning: breaker_opened_epoch is in the future — failing open (degraded allow)"
     printf 'decision=allow\n'
     return 0
   fi
-  if [ "$elapsed" -lt "$window" ]; then
+  if [[ "$elapsed" -lt "$window" ]]; then
     arl_log "breaker for '${agent_type}': state=open (backoff ${elapsed}s/${window}s not elapsed)"
     printf 'decision=defer\n'
     return 1
@@ -328,7 +328,7 @@ arl_breaker_decision() {
   # Half-open: allow one probe, but defer if a probe was already dispatched within
   # the backoff window (reduces the race window for simultaneous callers; callers
   # must record probe_dispatched_epoch in state after a probe is granted).
-  if [ "$probe_dispatched" -gt 0 ] && [ $(( now - probe_dispatched )) -lt "$window" ]; then
+  if [[ "$probe_dispatched" -gt 0 ]] && [[ $(( now - probe_dispatched )) -lt "$window" ]]; then
     arl_log "breaker for '${agent_type}': state=half-open but probe already dispatched — deferring"
     printf 'decision=defer\n'
     return 1
@@ -664,14 +664,14 @@ arl_token_budget_decision() {
     printf 'decision=allow\n'
     return 0
   fi
-  if ! [[ "$threshold" =~ ^[0-9]+$ ]] || [ "$threshold" -le 0 ]; then
+  if ! [[ "$threshold" =~ ^[0-9]+$ ]] || [[ "$threshold" -le 0 ]]; then
     arl_log "token-budget: no usable pause_threshold_pct — allowing (degraded)"
     printf 'decision=allow\n'
     return 0
   fi
 
   local decision="allow" reason="budget ${percent}% under ${threshold}% threshold"
-  if [ "$percent" -ge "$threshold" ]; then
+  if [[ "$percent" -ge "$threshold" ]]; then
     decision="defer"
     reason="budget ${percent}% at or over ${threshold}% threshold"
   fi
@@ -703,23 +703,23 @@ arl_token_transport_decision() {
   # blocks (ADR §7). An observation timestamp (observed_at) or absolute deadline
   # (retry_until) in the envelope guards against a stale file deferring forever:
   # if the deadline has already passed, treat it as expired degraded telemetry.
-  if [ "$status" -eq 429 ]; then
+  if [[ "$status" -eq 429 ]]; then
     retry_after="$(arl_sanitize_int "$(jq -r '.retry_after? // 0' <<<"$envelope" 2>/dev/null || printf '0')")"
-    if [ "$retry_after" -gt 0 ]; then
+    if [[ "$retry_after" -gt 0 ]]; then
       local retry_deadline observed_at
       retry_deadline="$(arl_sanitize_int "$(jq -r '.retry_until? // 0' <<<"$envelope" 2>/dev/null || printf '0')")"
-      if [ "$retry_deadline" -eq 0 ]; then
+      if [[ "$retry_deadline" -eq 0 ]]; then
         observed_at="$(arl_sanitize_int "$(jq -r '.observed_at? // 0' <<<"$envelope" 2>/dev/null || printf '0')")"
-        if [ "$observed_at" -gt 0 ]; then
+        if [[ "$observed_at" -gt 0 ]]; then
           retry_deadline=$(( observed_at + retry_after ))
         fi
       fi
-      if [ "$retry_deadline" -eq 0 ]; then
+      if [[ "$retry_deadline" -eq 0 ]]; then
         arl_log "warning: token-budget 429 has no deadline anchor (no retry_until/observed_at) — treating as stale, allowing dispatch (degraded)"
         printf 'allow'
         return 0
       fi
-      if [ "$now" -ge "$retry_deadline" ]; then
+      if [[ "$now" -ge "$retry_deadline" ]]; then
         arl_log "warning: token-budget 429 retry window expired (deadline=${retry_deadline}, now=${now}) — allowing dispatch (degraded)"
         printf 'allow'
         return 0
@@ -731,7 +731,7 @@ arl_token_transport_decision() {
   fi
 
   # Any other non-200 fails safe: allow-with-warning.
-  if [ "$status" -ne 200 ]; then
+  if [[ "$status" -ne 200 ]]; then
     arl_log "warning: token-budget telemetry unavailable (status=${status}) — allowing dispatch (degraded)"
     printf 'allow'
     return 0
@@ -906,7 +906,7 @@ arl_token_days_until_reset() {
   reset="$(arl_sanitize_int "${1:-}")"
   now="$(arl_sanitize_int "${2:-}")"
   diff=$(( reset - now ))
-  if [ "$diff" -le 0 ]; then
+  if [[ "$diff" -le 0 ]]; then
     printf '0'
     return 0
   fi
@@ -928,8 +928,8 @@ arl_token_glide_threshold() {
   floor="$(arl_sanitize_int "${3:-}")"
   ceiling="$(arl_sanitize_int "${4:-}")"
   raw=$(( ceiling - reserve * days ))
-  if [ "$raw" -gt "$ceiling" ]; then raw="$ceiling"; fi
-  if [ "$raw" -lt "$floor" ]; then raw="$floor"; fi
+  if [[ "$raw" -gt "$ceiling" ]]; then raw="$ceiling"; fi
+  if [[ "$raw" -lt "$floor" ]]; then raw="$floor"; fi
   printf '%s' "$raw"
 }
 
@@ -1242,7 +1242,7 @@ arl_admission_gate() {
   # Reset daily_count when the recorded window is more than 24 h old so
   # yesterday's usage cannot block runs indefinitely. Callers are expected to
   # persist daily_window_start alongside daily_count when recording a dispatch.
-  if [ "$daily_window_start" -gt 0 ] && [[ $(( now - daily_window_start )) -ge 86400 ]]; then
+  if [[ "$daily_window_start" -gt 0 ]] && [[ $(( now - daily_window_start )) -ge 86400 ]]; then
     arl_log "daily window for '${agent_type}' expired ($(( now - daily_window_start ))s) — resetting daily_count"
     daily_count=0
   fi

@@ -99,7 +99,7 @@ DEP_ADVISORY_MAX_ATTEMPTS="${DEP_ADVISORY_MAX_ATTEMPTS:-3}"
 DEP_ADVISORY_RETRY_BASE_SEC="${DEP_ADVISORY_RETRY_BASE_SEC:-5}"
 
 # Validate retry configuration before arithmetic expansion.
-if ! [[ "$DEP_ADVISORY_MAX_ATTEMPTS" =~ ^[0-9]+$ ]] || [ "$DEP_ADVISORY_MAX_ATTEMPTS" -lt 1 ]; then
+if ! [[ "$DEP_ADVISORY_MAX_ATTEMPTS" =~ ^[0-9]+$ ]] || [[ "$DEP_ADVISORY_MAX_ATTEMPTS" -lt 1 ]]; then
   echo "::error::DEP_ADVISORY_MAX_ATTEMPTS must be a positive integer (>= 1), got: ${DEP_ADVISORY_MAX_ATTEMPTS}" >&2
   exit 1
 fi
@@ -166,11 +166,11 @@ while :; do
   claude_rc=0
   claude --print --model "$(ai_model_for_family sonnet)" --no-session-persistence \
     > "$ADVISORY_FILE" < "$PROMPT_FILE" 2> "$CLAUDE_ERR" || claude_rc=$?
-  [ "$claude_rc" -eq 0 ] && break
+  [[ "$claude_rc" -eq 0 ]] && break
   cat "$CLAUDE_ERR" >> "$ADVISORY_FILE"
 
   if _advisory_error_is_transient "$ADVISORY_FILE"; then
-    if [ "$attempt" -lt "$DEP_ADVISORY_MAX_ATTEMPTS" ]; then
+    if [[ "$attempt" -lt "$DEP_ADVISORY_MAX_ATTEMPTS" ]]; then
       delay=$(( DEP_ADVISORY_RETRY_BASE_SEC * (2 ** (attempt - 1)) ))
       echo "::notice::Claude hit a transient error (attempt ${attempt}/${DEP_ADVISORY_MAX_ATTEMPTS}); retrying in ${delay}s."
       sleep "$delay"

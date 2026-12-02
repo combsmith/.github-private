@@ -1199,7 +1199,7 @@ MAX_PR_PAGES="${MAX_PR_PAGES:-50}"
 # cannot stall the run. gh is invoked via `bash -c` so an exported shell-function
 # stub (unit tests) still resolves under `timeout` (which only execs binaries).
 _gh_timeout() {
-  if [ "${GH_OP_TIMEOUT:-0}" -gt 0 ] && command -v timeout >/dev/null 2>&1; then
+  if [[ "${GH_OP_TIMEOUT:-0}" =~ ^-?[0-9]+$ && "${GH_OP_TIMEOUT:-0}" -gt 0 ]] && command -v timeout >/dev/null 2>&1; then
     timeout "${GH_OP_TIMEOUT}" bash -c 'gh "$@"' _ "$@"
   else
     gh "$@"
@@ -1313,7 +1313,7 @@ _collect_one_repo() {
 
   while :; do
     page=$((page + 1))
-    if [ "$page" -gt "${MAX_PR_PAGES}" ]; then
+    if [[ "${MAX_PR_PAGES}" =~ ^-?[0-9]+$ && "$page" -gt "${MAX_PR_PAGES}" ]]; then
       # The MAX_PR_PAGES cap stopped this repo before its in-window PRs were exhausted
       # (the bottom-of-loop stop did not fire), so later PRs are dropped. Emit a
       # truncation record so Collection health marks the scorecard a floor, never silent (#1908).
@@ -1341,13 +1341,13 @@ _collect_one_repo() {
            && jq -e '((.errors // []) | length) == 0 and (.data?.repository?.pullRequests != null)' <<<"$resp" >/dev/null 2>&1; then
         fetched=1; break
       fi
-      if [ "$attempt" -ge "${PR_FETCH_MAX_ATTEMPTS}" ] || [ "$this_first" -le 1 ]; then
+      if [[ "${PR_FETCH_MAX_ATTEMPTS}" =~ ^-?[0-9]+$ && "$attempt" -ge "${PR_FETCH_MAX_ATTEMPTS}" ]] || [[ "$this_first" =~ ^-?[0-9]+$ && "$this_first" -le 1 ]]; then
         break
       fi
-      this_first=$((this_first / 2)); [ "$this_first" -lt 1 ] && this_first=1
+      this_first=$((this_first / 2)); [[ "$this_first" -lt 1 ]] && this_first=1
       sleep "$(( attempt < 5 ? attempt : 5 ))"
     done
-    if [ "$fetched" -ne 1 ]; then
+    if [[ "$fetched" -ne 1 ]]; then
       echo "WARN: GraphQL query for ${repo} (page ${page}) failed after ${attempt} attempts — repo NOT collected (#1908)" >&2
       jq -cn --arg repo "$repo" \
         --arg reason "page-${page} GraphQL failure after ${attempt} attempts (resource-limit/timeout) — halved to first:${this_first}" \
@@ -1432,7 +1432,7 @@ _collect_one_repo() {
     local has_next end_cursor
     has_next="$(jq -r '.data?.repository?.pullRequests?.pageInfo?.hasNextPage // false' <<<"$resp" 2>/dev/null || echo false)"
     end_cursor="$(jq -r '.data?.repository?.pullRequests?.pageInfo?.endCursor // empty' <<<"$resp" 2>/dev/null || echo '')"
-    { [ "$in_window" -eq 0 ] || [[ "$has_next" != "true" ]] || [[ -z "$end_cursor" ]]; } && break
+    { [[ "$in_window" -eq 0 ]] || [[ "$has_next" != "true" ]] || [[ -z "$end_cursor" ]]; } && break
     cursor="$end_cursor"
   done
 }
@@ -1460,7 +1460,7 @@ collect_org_reviews() {
   local repo_count
   repo_count="$(printf '%s\n' "$repos_raw" | awk 'NF{c++} END{print c+0}')"
 
-  [ -n "${CUTOFF:-}" ] || CUTOFF="$(_window_cutoff)"
+  [[ -n "${CUTOFF:-}" ]] || CUTOFF="$(_window_cutoff)"
   export CUTOFF COLLECT_JSONL_DIR="$jsonl_dir" GH_OP_TIMEOUT MAX_PR_PAGES PR_PAGE_SIZE PR_FETCH_MAX_ATTEMPTS
   # shellcheck disable=SC2090  # jq/GraphQL program strings: literal content is intended
   export _PR_QUERY _NORMALIZE_JQ RATE_LIMIT_RE

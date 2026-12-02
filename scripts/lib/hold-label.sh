@@ -149,6 +149,6 @@ hold_label_exit_guard() {
   fi
   [[ "${HOLD_LABEL_FAILED:-0}" = "1" ]] || return 0
   echo "::error::a dev-lead escalation could not be held (needs-human-review not applied) — failing the run (#2142)"
-  [ "$rc" -ne 0 ] || rc=1
+  [[ "$rc" -ne 0 ]] || rc=1
   exit "$rc"
 }

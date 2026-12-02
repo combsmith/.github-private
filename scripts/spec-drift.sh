@@ -238,7 +238,7 @@ main() {
   [[ -s "$triage_stderr" ]] && cat "$triage_stderr" >&2
   rm -f "$prompt_file" "$triage_stderr"
 
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     echo "::warning::[spec-drift] cheap-tier analysis failed (exit ${rc}) — verdict will be INDETERMINATE, not faked" >&2
   fi
 

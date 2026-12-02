@@ -47,7 +47,7 @@ detect_stale_base_siblings() {
     fi
   done
 
-  [ "$found" -eq 0 ] && return 0
+  [[ "$found" -eq 0 ]] && return 0
   return 1
 }
 

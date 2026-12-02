@@ -49,7 +49,7 @@ else
 fi
 
 echo ""
-if [ "$FAIL" -eq 0 ]; then
+if [[ "$FAIL" -eq 0 ]]; then
   echo "All stub-structure checks passed."
 else
   echo "$FAIL check(s) failed."

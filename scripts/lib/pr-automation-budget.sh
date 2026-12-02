@@ -294,13 +294,13 @@ pr_resume_suppressed() {
   if [[ -z "$labels_json" ]]; then
     local labels_call=("repos/${repo}/pulls/${pr}" --jq '[.labels[]?.name]') labels_rc=0
     labels_json=$(gh_api_read "${labels_call[@]}" 2>/dev/null) || labels_rc=$?
-    if [ "$labels_rc" -eq "$GH_QUOTA_EXHAUSTED_RC" ]; then
+    if [[ "$labels_rc" -eq "$GH_QUOTA_EXHAUSTED_RC" ]]; then
       # Quota refused: the labels are unknown, so suppress (fail closed) and say
       # why. 2>/dev/null dropped the wrapper's copy of the line; print it here.
       gh_quota_error "${labels_call[@]}"
       return 0
     fi
-    [ "$labels_rc" -eq 0 ] || labels_json=''
+    [[ "$labels_rc" -eq 0 ]] || labels_json=''
   fi
   # An unreadable label set may be hiding a hold, so it suppresses (fail closed,
   # #2089 review); `[]` is reserved for a label set that was read and is empty.
@@ -318,7 +318,7 @@ pr_resume_suppressed() {
   # skipped at intent time — clutter plus spent retry attempts.
   local hold hold_rc=0
   hold=$(pr_hold_gate_label "$labels_json") || hold_rc=$?
-  if [ "$hold_rc" -eq 0 ]; then
+  if [[ "$hold_rc" -eq 0 ]]; then
     echo "  [suppress] PR #${pr} in ${repo} carries ${hold} — human hold; not resuming (#2089)" >&2
     return 0
   fi
@@ -343,7 +343,7 @@ pr_budget_exhausted() {
   local events_json="${1:-[]}"
   local n
   n=$(compute_pr_automation_cycles "$events_json")
-  if [ "${n:-0}" -ge "${MAX_PR_AUTOMATION_CYCLES:-50}" ]; then
+  if [[ "${MAX_PR_AUTOMATION_CYCLES:-50}" =~ ^-?[0-9]+$ && "${n:-0}" -ge "${MAX_PR_AUTOMATION_CYCLES:-50}" ]]; then
     return 0
   fi
   return 1
@@ -385,7 +385,7 @@ gather_pr_automation_events() {
   else
     api_error=1; reviews='[]'
   fi
-  if [ "$api_error" -ne 0 ]; then
+  if [[ "$api_error" -ne 0 ]]; then
     echo "  [warn] budget event collection incomplete for PR ${pr} in ${repo} — API unavailable" >&2
     return 1
   fi
@@ -411,10 +411,10 @@ _pr_budget_log_flags() {
     [ ([.[] | select(.mechanical == true)] | length),
       ([.[] | select(.agent_marked == true and ((.login | is_bot($bots)) | not))] | length) ]
     | @tsv' <<<"$events_json" 2>/dev/null) || true
-  if [ "${n_mech:-0}" -gt 0 ] 2>/dev/null; then
+  if [[ "${n_mech:-0}" -gt 0 ]] 2>/dev/null; then
     echo "  [budget] PR #${pr} in ${repo}: ${n_mech} Dependabot-pipeline event(s) left out of the automation budget (#2224)" >&2
   fi
-  if [ "${n_marked:-0}" -gt 0 ] 2>/dev/null; then
+  if [[ "${n_marked:-0}" -gt 0 ]] 2>/dev/null; then
     echo "  [budget] PR #${pr} in ${repo}: ${n_marked} marker-carrying agent event(s) under a human login counted as automated (#2224)" >&2
   fi
   return 0

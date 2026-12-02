@@ -43,7 +43,7 @@ if ! grep -Fq 'sonar.scanner.javaExePath=${{ steps.setup_java.outputs.path }}/bi
   fail=1
 fi
 
-if [ "$fail" -eq 0 ]; then
+if [[ "$fail" -eq 0 ]]; then
   echo "PASS: $WORKFLOW pins the scanner JRE to the setup-java JDK"
 fi
 exit "$fail"

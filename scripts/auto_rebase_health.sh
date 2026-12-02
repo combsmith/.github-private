@@ -214,7 +214,7 @@ estimate_fanout() {
 # sentinels never divides by zero.
 fmt_rate() {
   local num="${1:-0}" denom="${2:-0}"
-  if [ "$denom" -le 0 ]; then
+  if [[ "$denom" -le 0 ]]; then
     echo "n/a"
     return 0
   fi
@@ -375,7 +375,7 @@ main() {
     | jq -s 'map({number, isDraft, mergeStateStatus, baseRefName, author, labels: (.labels.nodes // []), mergeQueueEntry})' 2>/dev/null || echo '[]')"
   [[ -n "$prs_json" ]] || prs_json='[]'
   pr_count="$(printf '%s' "$prs_json" | jq 'length' 2>/dev/null || echo 0)"
-  if [ "$pr_count" -ge "$PR_LIST_LIMIT" ]; then
+  if [[ "$pr_count" =~ ^-?[0-9]+$ && "$PR_LIST_LIMIT" =~ ^-?[0-9]+$ && "$pr_count" -ge "$PR_LIST_LIMIT" ]]; then
     pr_list_truncated=true
     prs_json="$(jq -c --argjson lim "$PR_LIST_LIMIT" '.[:$lim]' <<< "$prs_json" 2>/dev/null || printf '%s' "$prs_json")"
   else
@@ -408,7 +408,7 @@ main() {
   # running it directly inside `if`) so a failure is not swallowed under `set -e`.
   local rules_json strict_enabled api_status=0
   rules_json="$(gh api "repos/${WORKFLOW_REPO}/rules/branches/${default_branch}" 2>/dev/null)" || api_status=$?
-  if [ "$api_status" -eq 0 ]; then
+  if [[ "$api_status" -eq 0 ]]; then
     [[ -n "$rules_json" ]] || rules_json='[]'
   else
     rules_json='[]'
@@ -438,7 +438,7 @@ main() {
     [[ "$base" = "$default_branch" ]] && continue
     local b_rules b_status=0 b_strict
     b_rules="$(gh api "repos/${WORKFLOW_REPO}/rules/branches/${base}" 2>/dev/null)" || b_status=$?
-    if [ "$b_status" -eq 0 ]; then
+    if [[ "$b_status" -eq 0 ]]; then
       [[ -n "$b_rules" ]] || b_rules='[]'
     else
       b_rules='[]'

@@ -559,7 +559,7 @@ _bbw_pause_guard() {
   local org="${1:-}" before="${2:-}" expected="" now_key paused_now rc=0
   BBW_GUARD="" BBW_GUARD_HTTP="" BBW_GUARD_ERR="" BBW_GUARD_STATE=""
   bbw_read_org_vars "$org" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     BBW_GUARD="unreadable"
     BBW_GUARD_HTTP="$BBW_HTTP"
     BBW_GUARD_ERR="$BBW_ERR"
@@ -885,7 +885,7 @@ bbw_pause_notice_posted() {
     BBW_HTTP="" BBW_ERR="the tracking issue's comments could not be parsed"
     return 2
   fi
-  [ "$count" -gt 0 ]
+  [[ "$count" -gt 0 ]]
 }
 
 # ---------------------------------------------------------------------------

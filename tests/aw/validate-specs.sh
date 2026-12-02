@@ -139,7 +139,7 @@ done
 # ---------------------------------------------------------------------------
 echo ""
 echo "Results: ${PASS} passed, ${FAIL} failed"
-if [ "$FAIL" -gt 0 ]; then
+if [[ "$FAIL" -gt 0 ]]; then
   printf '%b' "$ERRORS"
   exit 1
 fi

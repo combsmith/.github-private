@@ -51,7 +51,7 @@ gh_api_read() {
   out_file=$(mktemp) || { gh api "$@"; return $?; }
   err_file=$(mktemp) || { rm -f "$out_file"; gh api "$@"; return $?; }
   gh api "$@" >"$out_file" 2>"$err_file" || rc=$?
-  if [ "$rc" -ne 0 ] && gh_quota_refused "$(cat "$out_file" "$err_file")"; then
+  if [[ "$rc" -ne 0 ]] && gh_quota_refused "$(cat "$out_file" "$err_file")"; then
     rm -f "$out_file" "$err_file"
     gh_quota_error "$@"
     return "$GH_QUOTA_EXHAUSTED_RC"

@@ -133,7 +133,7 @@ manifest_json=$(jq -n --sort-keys \
   --argjson surface_sources "$surface_json" \
   '{ providers: $providers, consumers: $consumers, surface_sources: $surface_sources }')
 
-if [ "$DRY_RUN" -eq 1 ]; then
+if [[ "$DRY_RUN" -eq 1 ]]; then
   printf '%s\n' "$manifest_json"
 else
   printf '%s\n' "$manifest_json" > "$MANIFEST"

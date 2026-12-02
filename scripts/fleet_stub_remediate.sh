@@ -196,7 +196,7 @@ build_remediation_plan() {
   local out status
   out="$(jq -s '.' "$tmp")"; status=$?
   rm -f "$tmp"
-  [ "$status" -eq 0 ] || return "$status"
+  [[ "$status" -eq 0 ]] || return "$status"
   printf '%s\n' "$out"
 }
 
@@ -259,7 +259,7 @@ _in_scope() {
     any=1
     [[ "$r" = "$repo" ]] && return 0
   done
-  [ "$any" -eq 0 ] && return 0   # empty scope = every repo in scope
+  [[ "$any" -eq 0 ]] && return 0   # empty scope = every repo in scope
   return 1
 }
 
@@ -419,11 +419,11 @@ _remediate_role_block() {
   patched_tmp="$(mktemp)"
   if printf '%s' "$repo_bytes" | patch_job_block "$role" "$block_tmp" > "$patched_tmp"; then rc=0; else rc=$?; fi
   rm -f "$block_tmp"
-  if [ "$rc" -eq 3 ]; then
+  if [[ "$rc" -eq 3 ]]; then
     rm -f "$patched_tmp"
     echo "::warning::${repo}:${sf} has no '${role}' job block — refusing to recreate a removed stub (never resurrect); skipping" >&2
     return 0
-  elif [ "$rc" -ne 0 ]; then
+  elif [[ "$rc" -ne 0 ]]; then
     rm -f "$patched_tmp"
     echo "::error::failed to patch '${role}' block in ${repo}:${sf}; failing repo" >&2
     return 1
@@ -558,7 +558,7 @@ run_remediation() {
   fi
 
   plan="$(build_remediation_plan "$json")" || return 1
-  if [ "$(printf '%s' "$plan" | jq 'length')" -eq 0 ]; then
+  if [[ "$(printf '%s' "$plan" | jq 'length')" -eq 0 ]]; then
     echo "[remediate] no remediable drift — nothing to do."
     return 0
   fi
@@ -592,7 +592,7 @@ run_remediation() {
       fi
       # Per-run cap (AC #2): defer (and log) repos beyond the ceiling — no silent
       # truncation; deferred repos are picked up on a later run.
-      if [ "$remediated" -ge "$max" ]; then
+      if [[ "$remediated" -ge "$max" ]]; then
         echo "[remediate] ${repo} deferred — per-run cap reached (REMEDIATE_MAX_REPOS=${max}); will be picked up on a later run"
         continue
       fi
@@ -610,7 +610,7 @@ run_remediation() {
         3) printf '%s\t%s\n' "$repo" "skipped"  >> "$summary_tmp" ;;
         *) printf '%s\t%s\n' "$repo" "failed"   >> "$summary_tmp"; failed=1 ;;
       esac
-    elif [ "$rc" -ne 0 ] && [ "$rc" -ne 3 ]; then
+    elif [[ "$rc" -ne 0 ]] && [[ "$rc" -ne 3 ]]; then
       failed=1
     fi
   done < <(printf '%s' "$plan" | jq -r '[.[].repo] | unique | .[]')

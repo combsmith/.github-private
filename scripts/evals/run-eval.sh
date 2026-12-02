@@ -316,7 +316,7 @@ score_llm_judge() {
       end
     ' <<<"$cleaned_raw" 2>/dev/null || true)"
 
-  if [ "$judge_rc" -ne 0 ]; then
+  if [[ "$judge_rc" -ne 0 ]]; then
     # Judge INVOCATION failed — INFRA, not a quality miss. Fold the judge's nonzero
     # status into this case's engine_rc (when the skill engine itself answered) so
     # the aggregate classifies the set infra (exit 2), never a false regression or
@@ -325,7 +325,7 @@ score_llm_judge() {
     judge_obj=null
     score=0
     pass=false
-    [ "$eng_rc" -eq 0 ] && eng_rc="$judge_rc"
+    [[ "$eng_rc" -eq 0 ]] && eng_rc="$judge_rc"
   elif [[ -z "$judge_obj" ]]; then
     judge_obj=null
     score=0
@@ -391,9 +391,9 @@ done <"$cases_file"
 ENGINE_MODEL_OBSERVED=""
 _obs_unique="$(sort -u "$observed_models" | sed '/^[[:space:]]*$/d')"
 _obs_count="$(printf '%s' "$_obs_unique" | grep -c . || true)"
-if [ "$_obs_count" -eq 1 ]; then
+if [[ "$_obs_count" -eq 1 ]]; then
   ENGINE_MODEL_OBSERVED="$_obs_unique"
-elif [ "$_obs_count" -gt 1 ]; then
+elif [[ "$_obs_count" -gt 1 ]]; then
   ENGINE_MODEL_OBSERVED="mixed:$(printf '%s' "$_obs_unique" | paste -sd, -)"
 fi
 
@@ -424,11 +424,11 @@ jq -s --arg skill "$skill" \
 # fires (#1952, codex/cubic P2). Only an ALL-infra failure set (no quality miss
 # anywhere) is un-scored -> 2; this matches the exit-code contract in the header.
 failed="$(jq -s 'map(select(.pass | not)) | length' "$results")"
-if [ "$failed" -eq 0 ]; then
+if [[ "$failed" -eq 0 ]]; then
   exit 0
 fi
 quality_failed="$(jq -s 'map(select((.pass | not) and ((.engine_rc // 0) == 0))) | length' "$results")"
-if [ "$quality_failed" -gt 0 ]; then
+if [[ "$quality_failed" -gt 0 ]]; then
   exit 1
 fi
 exit 2

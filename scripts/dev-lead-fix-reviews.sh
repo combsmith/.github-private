@@ -131,7 +131,7 @@ REVIEWS_MARKER_PREFIX="<!-- dev-lead-fix-reviews pr="
 # When this pass started, i.e. a lower bound on when it read the PR's comments.
 # Stamped on terminal markers as read_at= so the #2008 stale-edit dedup can tell a
 # pass that read an edited body from one that merely FINISHED after the edit.
-if [ -z "${PASS_STARTED_AT:-}" ]; then
+if [[ -z "${PASS_STARTED_AT:-}" ]]; then
   PASS_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)"
   # BSD/macOS date does not support %N and prints a literal ".3NZ"; fall back to whole seconds.
   [[ "$PASS_STARTED_AT" =~ \.[0-9]{3}Z$ ]] || PASS_STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
@@ -235,10 +235,10 @@ sweep_fixed_dispositions() {
       if [[ "$window" = "earlier" ]]; then
         known_rc=0
         github_knows_commit "$sha" || known_rc=$?
-        if [ "$known_rc" -eq 0 ]; then
+        if [[ "$known_rc" -eq 0 ]]; then
           echo "::notice::sweep_fixed_dispositions: commit ${sha} of reply ${id} is known to GitHub but not on the remote head (pushed, then rewritten) — left as is (#2156)"
           continue
-        elif [ "$known_rc" -ne 1 ]; then
+        elif [[ "$known_rc" -ne 1 ]]; then
           echo "::notice::sweep_fixed_dispositions: could not ask GitHub about commit ${sha} of reply ${id} — left as is (#2156)"
           continue
         fi
@@ -275,7 +275,7 @@ sweep_fixed_dispositions() {
     fi
   done <<< "$rows"
   echo "::notice::sweep_fixed_dispositions: retracted ${retracted} ${window} \`fixed\` disposition reply(ies) on PR #${PR_NUMBER} (${remapped} re-pointed at rebased commits) (#2156)"
-  [ "$failed" -eq 0 ]
+  [[ "$failed" -eq 0 ]]
 }
 
 # sweep_earlier_claims — the start-of-pass sweep over EARLIER passes' claim replies
@@ -305,7 +305,7 @@ sweep_earlier_claims() {
   # checked-out head IS the PR head. A failed fetch (rc 2) is indeterminate.
   local ref="" ref_rc=0
   ref=$(cl_remote_head) || ref_rc=$?
-  if [[ -z "$ref" ]] && [ "$ref_rc" -eq 1 ]; then
+  if [[ -z "$ref" ]] && [[ "$ref_rc" -eq 1 ]]; then
     ref="${RESOLUTION_BASE_SHA:-}"
   fi
   if [[ -z "$ref" ]]; then
@@ -366,10 +366,10 @@ sweep_earlier_claims() {
       if [[ "$state" = "claimed" ]] && [[ "$verdict" = "not-on-ref" ]]; then
         known_rc=0
         github_knows_commit "$sha" || known_rc=$?
-        if [ "$known_rc" -eq 0 ]; then
+        if [[ "$known_rc" -eq 0 ]]; then
           echo "::notice::sweep_earlier_claims: commit ${sha} of reply ${id} is known to GitHub but not on the remote head (pushed, then rewritten) — left as is (#2032)"
           continue
-        elif [ "$known_rc" -ne 1 ]; then
+        elif [[ "$known_rc" -ne 1 ]]; then
           echo "::notice::sweep_earlier_claims: could not ask GitHub about commit ${sha} of reply ${id} — left as is (#2032)"
           continue
         fi
@@ -398,7 +398,7 @@ sweep_earlier_claims() {
     fi
   done <<< "$rows"
   echo "::notice::sweep_earlier_claims: retracted ${retracted}, restored ${restored} earlier claim reply(ies) on PR #${PR_NUMBER} (#2032)"
-  [ "$failed" -eq 0 ]
+  [[ "$failed" -eq 0 ]]
 }
 
 # Checkout the PR branch for modification (Requirement 1).
@@ -437,7 +437,7 @@ if [[ "${DEV_LEAD_DRY_RUN:-false}" = "false" ]] && [[ -n "${PR_NUMBER:-}" ]]; th
   # dispatch job's (#2502). With its own later start, the sweep below took the
   # dispatch job's replies for an earlier pass's and, their commits not pushed yet,
   # retracted them as not-on-ref before the push. Empty skips the sweep.
-  if [ "${DEV_LEAD_PHASE:-}" = "push" ]; then
+  if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
     PASS_START_ISO="${DEV_LEAD_PASS_START_ISO:-}"
   fi
   # Reply-id record for stamp_pass_replies (#2079 AC4): created empty here so a pass
@@ -542,7 +542,7 @@ post_reviews_terminal() {
   # Downgrade to partial, which neither counts as done. The cron does not
   # re-dispatch a partial marker itself (that would loop on a persistent unminimize
   # failure); the next pass for this PR re-attempts the comment.
-  if [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]; then
+  if [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]]; then
     case "$status" in
       applied|no-changes)
         status="partial"
@@ -1099,7 +1099,7 @@ ${json}${note}"
 # read_at is older than the edit and the sweep does not count it.
 # The push phase (#2143) never posts one: the model already ran in the work phase.
 post_stale_pass_start() {
-  [ "${DEV_LEAD_PHASE:-}" != "push" ] || return 0
+  [[ "${DEV_LEAD_PHASE:-}" != "push" ]] || return 0
   [[ "${STALE_LATEST_EDIT:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || return 0
   local sha_part="" read_part=""
   [[ "${HEAD_SHA:-}" =~ ^[0-9a-f]+$ ]] && sha_part=" sha=${HEAD_SHA}"
@@ -1107,7 +1107,7 @@ post_stale_pass_start() {
     read_part=" read_at=${PASS_STARTED_AT}"
   fi
   local marker="<!-- dev-lead-fix-reviews-start pr=${PR_NUMBER}${sha_part} intent=fix-reviews edit=${STALE_LATEST_EDIT}${read_part} -->"
-  if [ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]; then
+  if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "[dry-run] would post stale-disposition pass start marker: ${marker}"
     return 0
   fi
@@ -1397,12 +1397,12 @@ resolve_addressed_bot_threads() {
     local nochange_disposition nochange_rc
     # A truncated comment page may hide a later neutral maintainer comment that
     # supersedes the affirmation -> fail closed (skip this path) unless fully read.
-    if [ "$stamp_ok" -eq 1 ] && [[ "$(printf '%s' "$node_json" | jq -r 'if .data.node.comments.pageInfo.hasNextPage == false then "false" else "true" end' 2>/dev/null || echo true)" = "false" ]]; then
+    if [[ "$stamp_ok" -eq 1 ]] && [[ "$(printf '%s' "$node_json" | jq -r 'if .data.node.comments.pageInfo.hasNextPage == false then "false" else "true" end' 2>/dev/null || echo true)" = "false" ]]; then
       nochange_disposition=$(acv_latest_nochange_disposition "$comments_json" "$nochange_epoch") && nochange_rc=0 || nochange_rc=$?
     else
       nochange_disposition="" nochange_rc=1
     fi
-    if [ "${nochange_rc:-0}" -eq 0 ] && [[ -n "$nochange_disposition" ]]; then
+    if [[ "${nochange_rc:-0}" -eq 0 ]] && [[ -n "$nochange_disposition" ]]; then
       # A no-change disposition was found. Re-read the thread immediately before
       # resolution to ensure it hasn't changed (no new required disposition or bot finding).
       local fresh_json fresh_resolved
@@ -1427,7 +1427,7 @@ resolve_addressed_bot_threads() {
       # no-change comments ("no change required") are excluded from the scan.
       local req_rc req_ts
       req_ts=$(acv_latest_maintainer_disposition "$fresh_comments" "__no-such-account__" "skip-nochange") && req_rc=0 || req_rc=$?
-      if [ "${req_rc:-0}" -eq 2 ] || { [ "${req_rc:-0}" -eq 0 ] && [[ ! "$req_ts" < "$nochange_disposition" ]]; }; then
+      if [[ "${req_rc:-0}" -eq 2 ]] || { [[ "${req_rc:-0}" -eq 0 ]] && [[ ! "$req_ts" < "$nochange_disposition" ]]; }; then
         echo "::notice::skipping thread ${id} — a required maintainer disposition blocks the no-change verdict; leaving unresolved (#2079)"
         continue
       fi
@@ -1452,7 +1452,7 @@ resolve_addressed_bot_threads() {
         failed_count=$((failed_count + 1))
       fi
       continue
-    elif [ "${nochange_rc:-0}" -eq 2 ]; then
+    elif [[ "${nochange_rc:-0}" -eq 2 ]]; then
       echo "::notice::skipping thread ${id} — a no-change disposition could not be parsed; leaving unresolved (fail closed) (#2079)"
       continue
     fi
@@ -1469,7 +1469,7 @@ resolve_addressed_bot_threads() {
     # fails closed. This composes with the #1692 claim gate below (AC5) — both must pass.
     local post_reason post_rc
     post_reason=$(acv_post_marker_clear "$comments_json" "$marker_idx" "$bot_user") && post_rc=0 || post_rc=$?
-    if [ "${post_rc:-0}" -ne 0 ]; then
+    if [[ "${post_rc:-0}" -ne 0 ]]; then
       echo "::notice::skipping thread ${id} — an unaddressed comment landed after our marker (${post_reason}); leaving unresolved (#1735)"
       continue
     fi
@@ -1540,11 +1540,11 @@ resolve_addressed_bot_threads() {
     # Unparseable disposition -> fail closed.
     local disposition disp_rc
     disposition=$(acv_latest_maintainer_disposition "$comments_json" "$bot_user") && disp_rc=0 || disp_rc=$?
-    if [ "${disp_rc:-0}" -eq 2 ]; then
+    if [[ "${disp_rc:-0}" -eq 2 ]]; then
       echo "::notice::skipping thread ${id} — a maintainer disposition could not be parsed; leaving unresolved (fail closed) (#1692 AC4)"
       continue
     fi
-    if [ "${disp_rc:-0}" -eq 0 ] && [[ -n "$disposition" ]]; then
+    if [[ "${disp_rc:-0}" -eq 0 ]] && [[ -n "$disposition" ]]; then
       # Require the verified-commit date strictly after the disposition. Both are
       # Z-terminated UTC ISO-8601 instants of identical width (commit_date from
       # acv_gather_commit_facts, disposition from GitHub's createdAt), so a pure
@@ -1570,7 +1570,7 @@ resolve_addressed_bot_threads() {
   done <<< "$ids"
   echo "::notice::resolve_addressed_bot_threads: resolved ${resolved_count} addressed bot thread(s) on PR #${PR_NUMBER}"
   # A no-change verdict whose resolve mutation failed must not read as success.
-  [ "$failed_count" -eq 0 ]
+  [[ "$failed_count" -eq 0 ]]
 }
 
 # ── `fixed` disposition verification by diff content (#2004) ─────────────────
@@ -1589,12 +1589,12 @@ resolve_addressed_bot_threads() {
 rdc_fixed_refs() {
   local ref_rc=0 baseref="origin/${BASE_REF:-main}"
   RDC_FIXED_REF=$(cl_remote_head) || ref_rc=$?
-  if [[ -z "$RDC_FIXED_REF" ]] && [ "$ref_rc" -eq 1 ]; then
+  if [[ -z "$RDC_FIXED_REF" ]] && [[ "$ref_rc" -eq 1 ]]; then
     RDC_FIXED_REF="$(git rev-parse HEAD 2>/dev/null || true)"
   fi
   local base_rc=0
   RDC_FIXED_BASE=$(git rev-parse --verify --quiet "${baseref}^{commit}" 2>/dev/null) || base_rc=$?
-  if [ "$base_rc" -ne 0 ]; then
+  if [[ "$base_rc" -ne 0 ]]; then
     git fetch --quiet origin "${BASE_REF:-main}" 2>/dev/null || true
     RDC_FIXED_BASE=$(git rev-parse --verify --quiet "${baseref}^{commit}" 2>/dev/null || true)
   fi
@@ -1828,12 +1828,12 @@ resolve_deferred_bot_threads() {
     # a thread with none never reached this branch. This resolver runs on every pass,
     # including a no-commit one, where resolve_addressed_bot_threads does not.
     local nochange_disposition nochange_rc
-    if [ "$stamp_ok" -eq 1 ]; then
+    if [[ "$stamp_ok" -eq 1 ]]; then
       nochange_disposition=$(acv_latest_nochange_disposition "$comments_json" "$nochange_epoch") && nochange_rc=0 || nochange_rc=$?
     else
       nochange_disposition="" nochange_rc=1
     fi
-    if [ "${nochange_rc:-0}" -eq 0 ] && [[ -n "$nochange_disposition" ]]; then
+    if [[ "${nochange_rc:-0}" -eq 0 ]] && [[ -n "$nochange_disposition" ]]; then
       # A no-change disposition was found. Re-read the thread immediately before resolution.
       local fresh_json fresh_resolved fresh_comments
       fresh_json=$(gh api graphql -f query="$node_query" -f id="$id" 2>/dev/null) || fresh_json=""
@@ -1859,7 +1859,7 @@ resolve_deferred_bot_threads() {
       # Reject if a newer required disposition exists (a REQUIRED overrides NO-CHANGE).
       local req_rc req_ts
       req_ts=$(acv_latest_maintainer_disposition "$fresh_comments" "__no-such-account__" "skip-nochange") && req_rc=0 || req_rc=$?
-      if [ "${req_rc:-0}" -eq 2 ] || { [ "${req_rc:-0}" -eq 0 ] && [[ ! "$req_ts" < "$nochange_disposition" ]]; }; then
+      if [[ "${req_rc:-0}" -eq 2 ]] || { [[ "${req_rc:-0}" -eq 0 ]] && [[ ! "$req_ts" < "$nochange_disposition" ]]; }; then
         echo "::notice::skipping thread ${id} — a required maintainer disposition blocks the no-change verdict; leaving unresolved (#2079)"
         continue
       fi
@@ -1879,7 +1879,7 @@ resolve_deferred_bot_threads() {
         failed_count=$((failed_count + 1))
       fi
       continue
-    elif [ "${nochange_rc:-0}" -eq 2 ]; then
+    elif [[ "${nochange_rc:-0}" -eq 2 ]]; then
       echo "::notice::skipping thread ${id} — a no-change disposition could not be parsed; leaving unresolved (fail closed) (#2079)"
       continue
     fi
@@ -1890,7 +1890,7 @@ resolve_deferred_bot_threads() {
     reply_body=$(printf '%s' "$comments_json" | jq -r --argjson i "$reply_idx" '.[$i].body // ""' 2>/dev/null || echo "")
     parse_rc=0
     ref=$(dtv_parse_deferral "$reply_body") || parse_rc=$?
-    if [ "$parse_rc" -ne 0 ]; then
+    if [[ "$parse_rc" -ne 0 ]]; then
       # Most threads simply carry no deferral. A malformed deferral attempt is a
       # failure, not a skip: the thread stays merge-blocking, so no terminal may be
       # posted over it and the pass must stay retryable.
@@ -1923,7 +1923,7 @@ resolve_deferred_bot_threads() {
 
     post_rc=0
     post_reason=$(acv_post_marker_clear "$comments_json" "$reply_idx" "$bot_user") || post_rc=$?
-    if [ "$post_rc" -ne 0 ]; then
+    if [[ "$post_rc" -ne 0 ]]; then
       echo "::notice::skipping thread ${id} — an unaddressed comment landed after our deferral (${post_reason}); leaving unresolved (#2045)"
       continue
     fi
@@ -1933,7 +1933,7 @@ resolve_deferred_bot_threads() {
     # maintainer's own "required" disposition. The marker (our deferral reply carries
     # `<!-- dev-lead:deferred`) is what tells our comments apart.
     acv_latest_maintainer_disposition "$comments_json" "__no-such-account__" >/dev/null && disp_rc=0 || disp_rc=$?
-    if [ "$disp_rc" -ne 1 ]; then
+    if [[ "$disp_rc" -ne 1 ]]; then
       echo "::notice::skipping thread ${id} — a maintainer disposition is present (or unparseable); a deferral cannot overrule it; leaving unresolved (#2045)"
       continue
     fi
@@ -1949,7 +1949,7 @@ resolve_deferred_bot_threads() {
     fi
     local verdict_rc=0
     verdict=$(_dtv_fetch_and_verify_tracker "$ref" "$id" "$origin_db_id") || verdict_rc=$?
-    if [ "$verdict_rc" -ne 0 ]; then
+    if [[ "$verdict_rc" -ne 0 ]]; then
       { [[ "$verdict" = "comments-unreadable" ]] || [[ "$verdict" = "issue-unreadable" ]]; } && failed_count=$((failed_count + 1))
       echo "::notice::skipping thread ${id} — tracking issue #${ref} cannot back the deferral (${verdict}); leaving unresolved (#2045)"
       continue
@@ -1959,7 +1959,7 @@ resolve_deferred_bot_threads() {
     # may have been closed, converted, or edited to drop the thread link meanwhile.
     verdict_rc=0
     verdict=$(_dtv_fetch_and_verify_tracker "$ref" "$id" "$origin_db_id") || verdict_rc=$?
-    if [ "$verdict_rc" -ne 0 ]; then
+    if [[ "$verdict_rc" -ne 0 ]]; then
       { [[ "$verdict" = "comments-unreadable" ]] || [[ "$verdict" = "issue-unreadable" ]]; } && failed_count=$((failed_count + 1))
       echo "::notice::skipping thread ${id} — tracking issue #${ref} no longer backs the deferral (${verdict}); leaving unresolved (#2045)"
       continue
@@ -1996,7 +1996,7 @@ resolve_deferred_bot_threads() {
   done <<< "$ids"
   echo "::notice::resolve_deferred_bot_threads: resolved ${resolved_count} deferred bot thread(s) on PR #${PR_NUMBER}"
   # A verified deferral whose resolve mutation failed must not read as success.
-  [ "$failed_count" -eq 0 ]
+  [[ "$failed_count" -eq 0 ]]
 }
 
 # resolve_dispositioned_comments: the issue-comment sibling of
@@ -2241,7 +2241,7 @@ resolve_dispositioned_comments() {
       chosen_created=$(printf '%s' "${selection:-}" | jq -r '.chosen.createdAt // ""' 2>/dev/null || echo "")
       stale_rc=0
       cdv_disposition_is_stale "$edited_at" "$chosen_created" || stale_rc=$?
-      if [ "$stale_rc" -eq 2 ]; then
+      if [[ "$stale_rc" -eq 2 ]]; then
         # Unreadable edit/disposition timestamp: fail closed — re-open the comment.
         if gh api graphql -f query='mutation($id:ID!){unminimizeComment(input:{subjectId:$id}){unminimizedComment{isMinimized}}}' \
             -f id="$cid" >/dev/null 2>&1; then
@@ -2252,8 +2252,8 @@ resolve_dispositioned_comments() {
         fi
         continue
       fi
-      if [ "${auth_count:-0}" -gt 1 ] && [[ -n "$chosen_created" ]] \
-         && [ "$stale_rc" -ne 0 ]; then
+      if [[ "${auth_count:-0}" -gt 1 ]] && [[ -n "$chosen_created" ]] \
+         && [[ "$stale_rc" -ne 0 ]]; then
         for sid in "${superseded_ids[@]:-}"; do
           [[ -z "$sid" ]] && continue
           sid_created=$(printf '%s' "$all_comments" | jq -r --arg id "$sid" \
@@ -2269,11 +2269,11 @@ resolve_dispositioned_comments() {
       echo "::notice::re-verifying comment ${cid} — edited at ${edited_at} after an earlier disposition; a fresh disposition ${chosen_reply_id} covers the current body (#2008)"
     fi
 
-    if [ "${auth_count:-0}" -lt 1 ] || [[ -z "$chosen_reply_id" ]]; then
+    if [[ "${auth_count:-0}" -lt 1 ]] || [[ -z "$chosen_reply_id" ]]; then
       echo "::notice::skipping comment ${cid} — no authorized dev-lead disposition reply from ${bot_user} found; leaving open (#1813)"
       continue
     fi
-    if [ "$auth_count" -gt 1 ]; then
+    if [[ "$auth_count" -gt 1 ]]; then
       echo "::notice::comment ${cid} has ${auth_count} authorized disposition replies from ${bot_user}; selecting latest ${chosen_reply_id} and marking ${#superseded_ids[@]} superseded reply(ies) OUTDATED (#1992)"
     fi
 
@@ -2335,7 +2335,7 @@ resolve_dispositioned_comments() {
           # The body can be edited after enumeration. The correction judges only the
           # captured body, so re-read the live one first; a changed or unreadable
           # body leaves the comment open for a disposition of the current body.
-          if [ "$corrected_rc" -eq 0 ] \
+          if [[ "$corrected_rc" -eq 0 ]] \
              && { ! live_body=$(rdc_live_comment_body "$cid") || [[ "$live_body" != "$orig_body" ]]; }; then
             echo "::warning::comment ${cid}: its body changed or could not be re-read since it was captured; no correction posted, it stays open for a disposition of the current body (#2004)"
             if [[ "$reverify" = "true" ]]; then
@@ -2348,7 +2348,7 @@ resolve_dispositioned_comments() {
             fi
             continue
           fi
-          if [ "$corrected_rc" -eq 0 ]; then
+          if [[ "$corrected_rc" -eq 0 ]]; then
             removed_tok=$(cdv_removed_token "$(rdc_commit_diff "$corrected")" "$(cdv_finding_tokens "$orig_body")" || true)
             # Quote the token only when it is plain, so it can never form a marker.
             [[ "$removed_tok" =~ ^[A-Za-z0-9_./:=-]+$ ]] || removed_tok=""
@@ -2543,7 +2543,7 @@ resolve_dispositioned_comments() {
     [[ -n "$corrected_at" ]] && chosen_created="$corrected_at"
     stale_rc=0
     cdv_disposition_is_stale "$edited_at" "$chosen_created" || stale_rc=$?
-    if [ "$stale_rc" -ne 1 ]; then
+    if [[ "$stale_rc" -ne 1 ]]; then
       echo "::notice::not minimizing comment ${cid} — its disposition predates the last edit (${edited_at}) or a timestamp is unreadable; needs a fresh disposition (#2008)"
       # Converge duplicates to one (#1992): minimize every superseded disposition
       # reply OUTDATED before skipping, so a later pass sees exactly one authorized
@@ -2591,7 +2591,7 @@ resolve_dispositioned_comments() {
 # return status (#2037): non-zero when any comment that needed re-opening could
 # not be unminimized, so the caller ends the pass partial instead of applied.
 _rdc_unminimize_status() {
-  if [ "${1:-0}" -ne 0 ]; then
+  if [[ "${1:-0}" -ne 0 ]]; then
     echo "::error::resolve_dispositioned_comments: failed to unminimize at least one comment on PR #${PR_NUMBER} — it stays RESOLVED without a verified disposition, so this pass must not end as a success (#2037)" >&2
     return 1
   fi
@@ -2729,7 +2729,7 @@ blocking_reason_phrase() {
   [[ -n "$ci_reason" ]] && reasons+=("$ci_reason")
   changes_requested=$(printf '%s' "${ALL_REVIEWS_JSON:-[]}" | \
     jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' 2>/dev/null || echo "0")
-  [ "${changes_requested:-0}" -gt 0 ] && reasons+=("a reviewer requested changes")
+  [[ "${changes_requested:-0}" -gt 0 ]] && reasons+=("a reviewer requested changes")
   if [[ "${#reasons[@]}" -eq 0 ]]; then
     printf 'a required check is failing or pending, or a reviewer requested changes'
   else
@@ -2753,7 +2753,7 @@ has_hard_blockers() {
     jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' \
     2>/dev/null || echo "0")
 
-  ci_is_blocking || [ "${changes_requested:-0}" -gt 0 ]
+  ci_is_blocking || [[ "${changes_requested:-0}" -gt 0 ]]
 }
 
 # has_tier1_blockers: returns 0 (true) if CI is blocking (per ci-status.sh),
@@ -2813,7 +2813,7 @@ has_tier1_blockers() {
     done
   fi
 
-  ci_is_blocking || [ "${changes_requested:-0}" -gt 0 ] || [ "${unresolved_bot_threads:-0}" -gt 0 ]
+  ci_is_blocking || [[ "${changes_requested:-0}" -gt 0 ]] || [[ "${unresolved_bot_threads:-0}" -gt 0 ]]
 }
 
 # try_enable_auto_merge: enables auto-merge (squash) on the PR when the engine run
@@ -3018,7 +3018,7 @@ pr_mergeable_conflict_state() {
     state="$(printf '%s' "$json" | jq -r '.mergeStateStatus // ""' 2>/dev/null || true)"
     verdict="$(rebase_conflict_state "$mergeable" "$state")"
     [[ "$verdict" != "indeterminate" ]] && break
-    if [ $(( i + 1 )) -lt "$polls" ]; then
+    if [[ "$polls" =~ ^-?[0-9]+$ && $(( i + 1 )) -lt "$polls" ]]; then
       sleep "$REBASE_MERGE_STATE_POLL_SLEEP"
     fi
   done
@@ -3144,7 +3144,7 @@ has_reviews_rate_limited_marker() {
   count=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null \
     | jq -c --arg pat "$pattern" '[.[] | select(.body | test($pat))] | length' 2>/dev/null \
     || echo "0")
-  [ "${count:-0}" -gt 0 ]
+  [[ "${count:-0}" -gt 0 ]]
 }
 
 # post_reviews_rate_limited: posts a rate-limited marker for fix-reviews intents.
@@ -3516,11 +3516,11 @@ commit_and_push() {
             ssg_pr=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null) || ssg_pr=""
             jq -e 'type == "object"' <<<"$ssg_pr" >/dev/null 2>&1 && break
             ssg_pr=""
-            [ "$ssg_try" -lt 3 ] && sleep "${SSG_RETRY_SLEEP:-2}"
+            [[ "$ssg_try" -lt 3 ]] && sleep "${SSG_RETRY_SLEEP:-2}"
           done
         fi
         ssg_out=$(ssg_evaluate "${RESOLUTION_BASE_SHA:-}" HEAD "$ssg_pr" "${HEAD_REF:-}") || ssg_rc=$?
-        if [ "$ssg_rc" -ne 0 ]; then
+        if [[ "$ssg_rc" -ne 0 ]]; then
           echo "::error::Sync-stub guard: the ${intent} pass changed a synced org-standard stub on a standards-sync PR ($(printf '%s\n' "$ssg_out" | head -1)) — refusing to push (#2185)"
           flag_sync_stub_drift "$intent" "$(printf '%s\n' "$ssg_out" | sed '1d')"
           return 4
@@ -3538,7 +3538,7 @@ commit_and_push() {
       *)
         local cpg_out cpg_rc=0
         cpg_out=$(cpg_scan_pass "${RESOLUTION_BASE_SHA:-${HEAD_SHA:-}}" HEAD "origin/${BASE_REF:-main}") || cpg_rc=$?
-        if [ "$cpg_rc" -ne 0 ]; then
+        if [[ "$cpg_rc" -ne 0 ]]; then
           echo "::error::Channel-pin guard: the ${intent} pass changed a caller stub's channel pin ($(printf '%s\n' "$cpg_out" | head -1)) — refusing to push (#2220)"
           cpg_flag_refused "$intent" "$(printf '%s\n' "$cpg_out" | sed '1d')"
           return 4
@@ -3572,11 +3572,11 @@ commit_and_push() {
         fi
         ttg_out=$(ttg_scan_pass "${RESOLUTION_BASE_SHA:-}" HEAD "$ttg_mb" "$ttg_umb") || ttg_rc=$?
         ttg_files=$(printf '%s\n' "$ttg_out" | sed '1d' | paste -sd ',' - | sed 's/,/, /g')
-        if [ "$ttg_rc" -eq 1 ]; then
+        if [[ "$ttg_rc" -eq 1 ]]; then
           echo "::error::Test-tamper guard: the ${intent} pass changed or skipped existing test(s) [${ttg_files:-skip added}] with no Test-Change-Justification trailer — refusing to push (#2013)"
           flag_test_tamper "$intent" "${ttg_files:-a skip was added to a test file}"
           return 4
-        elif [ "$ttg_rc" -ne 0 ]; then
+        elif [[ "$ttg_rc" -ne 0 ]]; then
           # Fail closed: an unverifiable scan is not a clean scan.
           echo "::error::Test-tamper guard: pre-pass head or merge base with ${BASE_REF:-main} unknown — could not verify ${intent} for rewritten tests, refusing to push (#2013/#2141)"
           flag_test_tamper "$intent" "(the tamper scan could not resolve the pre-pass head or the PR's merge base with \`${BASE_REF:-main}\`, so the pass could not be verified)"
@@ -3609,14 +3609,14 @@ commit_and_push() {
         esac
         IFS=$'\t' read -r trg_verdict trg_cmd <<<"$(printf '%s\n' "$trg_out" | head -1)"
         trg_tests=$(printf '%s\n' "$trg_out" | sed '1d' | paste -sd ',' - | sed 's/,/, /g')
-        if [ "$trg_rc" -eq 2 ]; then
+        if [[ "$trg_rc" -eq 2 ]]; then
           record_suite_summary "Test suite: NO VERDICT — ${trg_cmd}. NOT verified green. Push refused."
           echo "::error::Test-regression guard: no verdict for the ${intent} pass (${trg_cmd}) — refusing to push (#2143)"
           flag_test_unverified "$intent" "$trg_cmd"
           return 4
         fi
         record_suite_summary "$(trg_summary_line "$trg_verdict" "$trg_cmd")"
-        if [ "$trg_rc" -ne 0 ]; then
+        if [[ "$trg_rc" -ne 0 ]]; then
           echo "::error::Test-regression guard: the ${intent} pass broke test(s) that passed on the pre-pass head [${trg_tests}] — refusing to push (#2013)"
           flag_test_regression "$intent" "${trg_tests:-(unnamed)}"
           return 4
@@ -3636,7 +3636,7 @@ commit_and_push() {
     if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
       local pnc_remote="" pnc_rc=0
       pnc_remote=$(cl_remote_head) || pnc_rc=$?
-      if [ "$pnc_rc" -ne 1 ] && { [ "$pnc_rc" -ne 0 ] || [[ "$pnc_remote" != "${RESOLUTION_BASE_SHA:-}" ]]; }; then
+      if [[ "$pnc_rc" -ne 1 ]] && { [[ "$pnc_rc" -ne 0 ]] || [[ "$pnc_remote" != "${RESOLUTION_BASE_SHA:-}" ]]; }; then
         echo "::error::push phase: the remote head (${pnc_remote:-unreadable}) is not the pre-pass head ${RESOLUTION_BASE_SHA:-<unknown>} — the tested tree would be rebased, so nothing is pushed (#2143)" >&2
         retract_unlanded_claims "$intent" failed || true
         exit 1
@@ -3669,11 +3669,11 @@ verify_push_landed() {
   fi
   pushed="$(git rev-parse HEAD 2>/dev/null || true)"
   remote=$(cl_remote_head) || remote_rc=$?
-  if [ "$remote_rc" -eq 1 ]; then
+  if [[ "$remote_rc" -eq 1 ]]; then
     echo "::warning::push-landed check skipped — the branch has no upstream to read back (#2013)"
     return 0
   fi
-  if [ "$remote_rc" -ne 0 ]; then
+  if [[ "$remote_rc" -ne 0 ]]; then
     # Fail closed: an unreadable remote head is indeterminate, not "landed". Abort
     # so the caller retracts this pass's claim replies (#2013).
     echo "::error::push not verified (unknown): could not read the remote head back after the push (pre-pass head ${start}) — treating the push as failed (#2013)" >&2
@@ -3788,7 +3788,7 @@ stamp_pass_replies() {
     echo "::warning::stamp_pass_replies: could not save the pending-replies marker on PR #${PR_NUMBER:-} (#2161)"
     failed=1
   fi
-  [ "$failed" -eq 0 ]
+  [[ "$failed" -eq 0 ]]
 }
 
 # pending_reply_marker_comments — our pending-replies marker comments on the PR
@@ -3817,7 +3817,7 @@ save_pending_replies() {
   local ids="$1" read_ok="$2" marker_ids="$3" markers="$4" body cid first="" first_body=""
   if [[ -n "$ids" ]]; then
     body=$(cl_pending_marker_body "$ids")
-    if [ "$read_ok" -eq 1 ] && [[ -n "$(printf '%s' "$marker_ids" | tr -d '[:space:]')" ]]; then
+    if [[ "$read_ok" -eq 1 ]] && [[ -n "$(printf '%s' "$marker_ids" | tr -d '[:space:]')" ]]; then
       first=$(printf '%s\n' "$marker_ids" | awk 'NF {print; exit}')
       first_body=$(printf '%s\n' "$markers" | awk 'NF {print; exit}' | jq -r '.body // ""' 2>/dev/null || true)
       if [[ "$first_body" != "$body" ]]; then
@@ -3827,7 +3827,7 @@ save_pending_replies() {
       gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" -f body="$body" >/dev/null 2>&1 || return 1
     fi
   fi
-  [ "$read_ok" -eq 1 ] || return 0
+  [[ "$read_ok" -eq 1 ]] || return 0
   for cid in $marker_ids; do
     [[ "$cid" = "$first" ]] && continue
     gh api -X DELETE "repos/${REPO}/issues/comments/${cid}" >/dev/null 2>&1 \
@@ -3872,7 +3872,7 @@ retract_unlanded_claims() {
   local ref="" ref_rc=0
   ref=$(cl_remote_head) || ref_rc=$?
   if [[ -z "$ref" ]]; then
-    if [ "$ref_rc" -eq 1 ] && [[ "$outcome" = "ok" ]]; then
+    if [[ "$ref_rc" -eq 1 ]] && [[ "$outcome" = "ok" ]]; then
       ref="$(git rev-parse HEAD 2>/dev/null || true)"
     else
       ref="$base"
@@ -3981,7 +3981,7 @@ retract_unlanded_claims() {
   echo "::notice::retract_unlanded_claims: retracted ${retracted} claim reply(ies) from this ${intent} pass on PR #${PR_NUMBER} (outcome=${outcome}; ${remapped} re-pointed at rebased commits)"
   # A listing or PATCH failure leaves a possibly-false claim standing: report it so
   # callers do not treat the pass as clean (resolution gate closes).
-  [ "$failed" -eq 0 ]
+  [[ "$failed" -eq 0 ]]
 }
 
 # record_suite_summary <line> — put the test-suite verdict in the run summary and the
@@ -4159,7 +4159,7 @@ If the test really is wrong, a human should make that call, or the fix should ca
 # replaces that comment (the rebase pass, whose branch was already pushed: #2232).
 flag_sync_stub_drift() {
   local intent="$1" rows="$2" body="${3:-}"
-  [ -n "$body" ] || body="$(ssg_declined_body "$intent" "$rows")"
+  [[ -n "$body" ]] || body="$(ssg_declined_body "$intent" "$rows")"
   _AM_NEEDS_RESTORE=0
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "[dry-run] sync-stub guard: would decline on PR #${PR_NUMBER} (${intent}), add ${NEEDS_HUMAN_REVIEW_LABEL:-needs-human-review}, disable auto-merge"
@@ -4192,14 +4192,14 @@ rebase_record_synced_stubs() {
   SSG_REBASE_ACTIVE=0 SSG_REBASE_UNKNOWN=0 SSG_REBASE_RECORD="" SSG_REBASE_PRE="" SSG_REBASE_BASE=""
   local pr labels mb=""
   pr=$(ssg_read_pr "${REPO:-}" "${PR_NUMBER:-}")
-  [ -n "$pr" ] || return 0
+  [[ -n "$pr" ]] || return 0
   labels=$(jq -r '[.labels[]?.name // empty] | join("\n")' <<<"$pr" 2>/dev/null) || labels=""
   ssg_has_sync_label "$labels" || return 0
   SSG_REBASE_ACTIVE=1
   SSG_REBASE_BASE=$(jq -r '.base.ref // empty' <<<"$pr" 2>/dev/null) || SSG_REBASE_BASE=""
-  [ -n "$SSG_REBASE_BASE" ] || SSG_REBASE_BASE="$BASE_REF"
+  [[ -n "$SSG_REBASE_BASE" ]] || SSG_REBASE_BASE="$BASE_REF"
   SSG_REBASE_PRE="$(git rev-parse HEAD 2>/dev/null || true)"
-  if [ -n "$SSG_REBASE_PRE" ]; then
+  if [[ -n "$SSG_REBASE_PRE" ]]; then
     mb=$(ttg_resolve_merge_base "$SSG_REBASE_BASE" "$SSG_REBASE_PRE" "${HEAD_REF:-}" 2>/dev/null) || mb=""
   fi
   SSG_REBASE_RECORD=$(ssg_rebase_record "$SSG_REBASE_PRE" "$mb" "origin/${SSG_REBASE_BASE}") || SSG_REBASE_UNKNOWN=1
@@ -4214,25 +4214,25 @@ rebase_record_synced_stubs() {
 # the PR (flag_sync_stub_drift) with a comment that says the branch was pushed,
 # and returns 1 so the caller stops instead of reporting the pass applied.
 rebase_restore_synced_stubs() {
-  [ "${SSG_REBASE_ACTIVE:-0}" = "1" ] || return 0
+  [[ "${SSG_REBASE_ACTIVE:-0}" = "1" ]] || return 0
   local out="" rc=0 restored failed before mismatched
   # A failed base fetch leaves origin/<base> possibly stale: treat as unverified.
   if ! git fetch -q origin "+refs/heads/${SSG_REBASE_BASE}:refs/remotes/origin/${SSG_REBASE_BASE}" >/dev/null 2>&1; then
     SSG_REBASE_UNKNOWN=1
   fi
-  if [ "${SSG_REBASE_UNKNOWN:-0}" = "1" ]; then
+  if [[ "${SSG_REBASE_UNKNOWN:-0}" = "1" ]]; then
     rc=2
   else
     out=$(ssg_rebase_restore "$SSG_REBASE_RECORD" "$SSG_REBASE_PRE" "origin/${SSG_REBASE_BASE}" HEAD) || rc=$?
   fi
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     echo "::error::Sync-stub guard: could not check the synced paths on standards-sync PR #${PR_NUMBER} after the rebase — flagging (#2232)"
     flag_sync_stub_drift "rebase" "" "$(ssg_rebase_unrestored_body "")"
     return 1
   fi
   restored=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "restored"')
   failed=$(printf '%s\n' "$out" | awk -F'\t' '$1 == "failed" { print $2 "\t" $4 }')
-  if [ -n "$restored" ]; then
+  if [[ -n "$restored" ]]; then
     setup_git_identity
     before="$(git rev-parse HEAD)"
     if git commit -q -m "chore: restore synced stubs after rebase [skip ci-relay]" -m "$(dev_lead_stamp_trailer)" \
@@ -4240,7 +4240,7 @@ rebase_restore_synced_stubs() {
       # verify_push_landed checks ancestry only, and push_no_clobber may have
       # rebased the restore commit onto a foreign commit: re-check the content.
       mismatched=$(ssg_rebase_verify_restored "$restored" "$SSG_REBASE_RECORD" "$SSG_REBASE_PRE" "origin/${SSG_REBASE_BASE}" HEAD)
-      if [ -n "$mismatched" ]; then
+      if [[ -n "$mismatched" ]]; then
         echo "::error::Sync-stub guard: restored path(s) on PR #${PR_NUMBER} differ from their intended content after the push (#2232)"
         failed+="${failed:+$'\n'}${mismatched}"
       else
@@ -4263,7 +4263,7 @@ $(ssg_rebase_restored_body "$restored")" \
       failed+="${failed:+$'\n'}$(printf '%s\n' "$restored" | awk -F'\t' '{ print $2 "\t" $4 }')"
     fi
   fi
-  if [ -n "$failed" ]; then
+  if [[ -n "$failed" ]]; then
     echo "::error::Sync-stub guard: the rebase left synced path(s) on PR #${PR_NUMBER} that could not be restored — flagging (#2232)"
     flag_sync_stub_drift "rebase" "$failed" "$(ssg_rebase_unrestored_body "$failed")"
     return 1
@@ -4372,7 +4372,7 @@ finalize_review_application() {
     # (fail-open, as above).
     local ws_diff ws_rc=0
     ws_diff="$(git diff -w --numstat "$pre_sha" "$cur_sha" 2>/dev/null)" || ws_rc=$?
-    if [ "$ws_rc" -eq 0 ] && [[ -z "$ws_diff" ]]; then
+    if [[ "$ws_rc" -eq 0 ]] && [[ -z "$ws_diff" ]]; then
       substantive="false"
     fi
     changed_regions="$(git diff --unified=0 "$pre_sha" "$cur_sha" 2>/dev/null | rce_parse_hunks)"
@@ -4423,7 +4423,7 @@ ${enumerated}"
       # marker for this pass is already posted, so it is included in the count.
       local nonconverged
       nonconverged="$(count_not_applied_markers "$intent")"
-      if [ "${nonconverged:-0}" -ge "${REVIEW_NONCONVERGENCE_LIMIT:-3}" ]; then
+      if [[ "${REVIEW_NONCONVERGENCE_LIMIT:-3}" =~ ^-?[0-9]+$ && "${nonconverged:-0}" -ge "${REVIEW_NONCONVERGENCE_LIMIT:-3}" ]]; then
         echo "::warning::review-changes non-convergence: ${nonconverged} consecutive not-applied passes for intent=${intent} on PR #${PR_NUMBER} — escalating to a human"
         escalate_review_nonconvergence "$intent" "$nonconverged"
       fi
@@ -4457,7 +4457,7 @@ ${enumerated}"
 post_resolve_failed_marker() {
   local intent="$1" cp_rc="${2:-1}"
   local HEAD_SHA="${HEAD_SHA:-}" pushed_head
-  if [ "$cp_rc" -eq 0 ]; then
+  if [[ "$cp_rc" -eq 0 ]]; then
     pushed_head=$(git rev-parse HEAD 2>/dev/null || true)
     [[ -n "$pushed_head" ]] && HEAD_SHA="$pushed_head"
   fi
@@ -4529,13 +4529,13 @@ case "$INTENT_TYPE" in
     post_stale_pass_start
     rc=0
     build_and_run "fix-reviews" || rc=$?
-    [ "$rc" -eq 2 ] && handle_rate_limit "fix-reviews"
-    if [ "$rc" -eq 0 ]; then
+    [[ "$rc" -eq 2 ]] && handle_rate_limit "fix-reviews"
+    if [[ "$rc" -eq 0 ]]; then
       cp_rc=0
       commit_and_push "fix-reviews" || cp_rc=$?
       # Retract every claim reply this pass posted whose commit did not land on the
       # remote head — no commit, a guard abort, or a stale pre-pass SHA (#2013).
-      retract_unlanded_claims "fix-reviews" "$([ "$cp_rc" -eq 0 ] && echo ok || echo failed)" || { [ "$cp_rc" -ne 0 ] || cp_rc=1; }
+      retract_unlanded_claims "fix-reviews" "$([[ "$cp_rc" -eq 0 ]] && echo ok || echo failed)" || { [[ "$cp_rc" -ne 0 ]] || cp_rc=1; }
       # Minimize PR issue comments dev-lead has dispositioned + verified (#1813).
       # Deliberately OUTSIDE the review-thread resolution gate: each disposition is
       # verified on its own terms (a `fixed` sha must be on head; out-of-scope needs
@@ -4544,7 +4544,7 @@ case "$INTENT_TYPE" in
       # every successful pass, including a net-zero one where the model only replied.
       # Runs BEFORE the terminal marker (#2037): if a comment could not be
       # unminimized, post_reviews_terminal downgrades applied/no-changes to partial.
-      if [ "$cp_rc" -eq 4 ]; then
+      if [[ "$cp_rc" -eq 4 ]]; then
         resolve_dispositioned_comments "fix-reviews" failed || _DISPOSITIONS_UNRESOLVED=1
       else
         resolve_dispositioned_comments "fix-reviews" || _DISPOSITIONS_UNRESOLVED=1
@@ -4556,7 +4556,7 @@ case "$INTENT_TYPE" in
       # the diff, so they run outside the head-advance gate and on guard aborts too.
       deferred_rc=0
       resolve_deferred_bot_threads "fix-reviews" || deferred_rc=1
-      if [ "$deferred_rc" -ne 0 ]; then
+      if [[ "$deferred_rc" -ne 0 ]]; then
         rc=1
         echo "::warning::fix-reviews: a verified deferral could not be resolved — withholding the terminal marker so the pass is retried"
         # Not fully applied: never let this pass become auto-mergeable (#1567), and
@@ -4565,25 +4565,25 @@ case "$INTENT_TYPE" in
         _AM_NEEDS_RESTORE=0
         # dev-lead-retry.sh re-dispatches only on a retry marker; a merely absent
         # terminal is never retried. Guard aborts (3/4) are flagged for a human.
-        if [ "$cp_rc" -ne 3 ] && [ "$cp_rc" -ne 4 ]; then
+        if [[ "$cp_rc" -ne 3 ]] && [[ "$cp_rc" -ne 4 ]]; then
           post_resolve_failed_marker "fix-reviews" "$cp_rc"
         fi
       fi
-      if [ "$cp_rc" -eq 0 ]; then
+      if [[ "$cp_rc" -eq 0 ]]; then
         notify_coderabbit_resolve
-        if [ "$deferred_rc" -eq 0 ]; then
+        if [[ "$deferred_rc" -eq 0 ]]; then
           finalize_review_application "fix-reviews" || {
             echo "::warning::fix-reviews: finalize_review_application failed — posting retry marker"
             post_resolve_failed_marker "fix-reviews" "$cp_rc"
             rc=1
           }
         fi
-      elif [ "$cp_rc" -eq 3 ]; then
+      elif [[ "$cp_rc" -eq 3 ]]; then
         # No-op guard (#1340): the fix nets base…head to zero — already flagged
         # for a human, auto-merge disabled. Post no applied/no-changes/retry
         # marker and do not re-enable auto-merge or resolve threads.
         echo "::warning::fix-reviews produced a net-zero diff — flagged for human, not pushed (#1340)"
-      elif [ "$cp_rc" -eq 4 ]; then
+      elif [[ "$cp_rc" -eq 4 ]]; then
         echo "::warning::fix-reviews was refused by a push guard (test tamper/regression, sync-stub or channel-pin) — flagged for human, not pushed (#2013/#2185/#2220)"
       else
         notify_coderabbit_resolve
@@ -4592,11 +4592,11 @@ case "$INTENT_TYPE" in
           post_reviews_rate_limited "fix-reviews" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"
-        elif [ "$deferred_rc" -eq 0 ]; then
+        elif [[ "$deferred_rc" -eq 0 ]]; then
           post_no_changes "fix-reviews"
         fi
       fi
-      if [ "$cp_rc" -ne 3 ] && [ "$cp_rc" -ne 4 ]; then
+      if [[ "$cp_rc" -ne 3 ]] && [[ "$cp_rc" -ne 4 ]]; then
         # Resolution gate (#1617): auto-resolve threads only when this pass advanced
         # the PR head. A no-commit pass resolves zero threads (#1609/#1024).
         if resolution_gate_open "$cp_rc"; then
@@ -4610,14 +4610,14 @@ case "$INTENT_TYPE" in
         fi
         # Never auto-merge an escalated or not-fully-applied review pass (#1567),
         # nor one that left a comment RESOLVED it failed to re-open (#2037).
-        if [ "${_REVIEW_ESCALATED:-0}" -ne 1 ] && [ "${_REVIEW_INCOMPLETE:-0}" -ne 1 ] \
-           && [ "${_DISPOSITIONS_UNRESOLVED:-0}" -ne 1 ]; then
+        if [[ "${_REVIEW_ESCALATED:-0}" -ne 1 ]] && [[ "${_REVIEW_INCOMPLETE:-0}" -ne 1 ]] \
+           && [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -ne 1 ]]; then
           try_enable_auto_merge
         fi
       fi
       # #2037: the pass ends failed so it is visibly not done. Also drop the EXIT-trap
       # auto-merge restore, or it would re-enable merge over a RESOLVED comment.
-      if [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]; then
+      if [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]]; then
         _AM_NEEDS_RESTORE=0
         rc=1
       fi
@@ -4653,8 +4653,8 @@ case "$INTENT_TYPE" in
     export_rejected_dispositions
     rc=0
     build_and_run "fix-bot-comment" || rc=$?
-    [ "$rc" -eq 2 ] && handle_rate_limit "fix-bot-comment"
-    if [ "$rc" -eq 0 ]; then
+    [[ "$rc" -eq 2 ]] && handle_rate_limit "fix-bot-comment"
+    if [[ "$rc" -eq 0 ]]; then
       cp_rc=0
       # The terminal marker reads as "this pass ENDED on the comment" to the
       # bot-comment retry (#2017), so it is posted only AFTER the disposition
@@ -4664,26 +4664,26 @@ case "$INTENT_TYPE" in
       commit_and_push "fix-bot-comment" || cp_rc=$?
       # Retract every claim reply this pass posted whose commit did not land on the
       # remote head — no commit, a guard abort, or a stale pre-pass SHA (#2013).
-      retract_unlanded_claims "fix-bot-comment" "$([ "$cp_rc" -eq 0 ] && echo ok || echo failed)" || { [ "$cp_rc" -ne 0 ] || cp_rc=1; }
+      retract_unlanded_claims "fix-bot-comment" "$([[ "$cp_rc" -eq 0 ]] && echo ok || echo failed)" || { [[ "$cp_rc" -ne 0 ]] || cp_rc=1; }
       # Minimize PR issue comments dev-lead has dispositioned + verified (#1813).
       # Outside the review-thread resolution gate for the same reason as fix-reviews:
       # each disposition is independently verified, so a non-`fixed` disposition
       # needs no head advance. Runs on every successful pass, net-zero included.
       # Runs BEFORE the terminal marker (#2037) — see fix-reviews above.
-      if [ "$cp_rc" -eq 4 ]; then
+      if [[ "$cp_rc" -eq 4 ]]; then
         resolve_dispositioned_comments "fix-bot-comment" failed || _DISPOSITIONS_UNRESOLVED=1
       else
         resolve_dispositioned_comments "fix-bot-comment" || _DISPOSITIONS_UNRESOLVED=1
       fi
-      if [ "$cp_rc" -eq 0 ]; then
+      if [[ "$cp_rc" -eq 0 ]]; then
         notify_coderabbit_resolve
         _fbc_terminal="applied"
-      elif [ "$cp_rc" -eq 3 ]; then
+      elif [[ "$cp_rc" -eq 3 ]]; then
         # No-op guard (#1340): the fix nets base…head to zero — already flagged
         # for a human, auto-merge disabled. Post no terminal marker and do not
         # re-enable auto-merge or resolve threads.
         echo "::warning::fix-bot-comment produced a net-zero diff — flagged for human, not pushed (#1340)"
-      elif [ "$cp_rc" -eq 4 ]; then
+      elif [[ "$cp_rc" -eq 4 ]]; then
         echo "::warning::fix-bot-comment was refused by a push guard (test tamper/regression, sync-stub or channel-pin) — flagged for human, not pushed (#2013/#2185/#2220)"
       else
         notify_coderabbit_resolve
@@ -4717,7 +4717,7 @@ case "$INTENT_TYPE" in
         # The bot-comment retry selects only undispositioned comments and the
         # bot-thread retry only unreplied threads, so neither re-runs this resolver.
         # Hand it to a PR-wide fix-reviews retry. Guard aborts (3/4) are flagged for a human.
-        if [ "$cp_rc" -ne 3 ] && [ "$cp_rc" -ne 4 ]; then
+        if [[ "$cp_rc" -ne 3 ]] && [[ "$cp_rc" -ne 4 ]]; then
           post_resolve_failed_marker "fix-reviews" "$cp_rc"
         fi
       fi
@@ -4725,7 +4725,7 @@ case "$INTENT_TYPE" in
         applied)    post_reviews_terminal "fix-bot-comment" "applied" "Changes committed and pushed." ;;
         no-changes) post_no_changes "fix-bot-comment" ;;
       esac
-      if [ "$cp_rc" -ne 3 ] && [ "$cp_rc" -ne 4 ]; then
+      if [[ "$cp_rc" -ne 3 ]] && [[ "$cp_rc" -ne 4 ]]; then
         # Resolution gate (#1617): auto-resolve threads only when this pass advanced
         # the PR head. A no-commit pass resolves zero threads (#1609/#1024).
         if resolution_gate_open "$cp_rc"; then
@@ -4737,10 +4737,10 @@ case "$INTENT_TYPE" in
         else
           echo "::notice::resolution gate closed (#1609): the fix-bot-comment pass did not advance PR #${PR_NUMBER}'s head — zero review threads resolved"
         fi
-        { [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ] || [ "${_REVIEW_INCOMPLETE:-0}" -eq 1 ]; } || try_enable_auto_merge
+        { [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]] || [[ "${_REVIEW_INCOMPLETE:-0}" -eq 1 ]]; } || try_enable_auto_merge
       fi
       # #2037: the pass ends failed so it is visibly not done; no auto-merge restore.
-      if [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]; then
+      if [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]]; then
         _AM_NEEDS_RESTORE=0
         rc=1
       fi
@@ -4761,23 +4761,23 @@ case "$INTENT_TYPE" in
     export REPO ACTOR="${ACTOR:-}" USER_INSTRUCTION="${USER_INSTRUCTION:-}" PR_DESCRIPTION="${PR_DESCRIPTION:-}"
     rc=0
     build_and_run "on-mention" || rc=$?
-    [ "$rc" -eq 2 ] && handle_rate_limit "on-mention"
-    if [ "$rc" -eq 0 ]; then
+    [[ "$rc" -eq 2 ]] && handle_rate_limit "on-mention"
+    if [[ "$rc" -eq 0 ]]; then
       cp_rc=0
       commit_and_push "on-mention" || cp_rc=$?
-      if [ "$cp_rc" -eq 3 ]; then
+      if [[ "$cp_rc" -eq 3 ]]; then
         # Net-zero abort: flag_noop_pr already flagged for human and disabled
         # auto-merge. Do not re-enable it or claim changes were applied (#1786).
         echo "::notice::on-mention: no-op guard aborted the push for PR #${PR_NUMBER} — flagged for human, not merged (#1786)"
         exit "$rc"
       fi
-      if [ "$cp_rc" -eq 4 ]; then
+      if [[ "$cp_rc" -eq 4 ]]; then
         # A push guard refused the pass and flagged the PR; never report it or
         # re-enable auto-merge (#2220).
         echo "::warning::on-mention was refused by a push guard — flagged for human, not pushed (#2220)"
         exit "$rc"
       fi
-      if [ "$cp_rc" -eq 0 ]; then
+      if [[ "$cp_rc" -eq 0 ]]; then
         post_reviews_terminal "on-mention" "applied" "Changes committed and pushed."
       else
         post_reviews_terminal "on-mention" "no-changes" "Engine ran but made no changes."
@@ -4808,18 +4808,18 @@ case "$INTENT_TYPE" in
     fetch_pr_context
     rc=0
     build_and_run "review-changes" || rc=$?
-    [ "$rc" -eq 2 ] && handle_rate_limit "review-changes"
-    if [ "$rc" -eq 0 ]; then
+    [[ "$rc" -eq 2 ]] && handle_rate_limit "review-changes"
+    if [[ "$rc" -eq 0 ]]; then
       cp_rc=0
       commit_and_push "review-changes" || cp_rc=$?
       # Retract every claim reply this pass posted whose commit did not land on the
       # remote head — no commit, a guard abort, or a stale pre-pass SHA (#2013).
-      retract_unlanded_claims "review-changes" "$([ "$cp_rc" -eq 0 ] && echo ok || echo failed)" || { [ "$cp_rc" -ne 0 ] || cp_rc=1; }
+      retract_unlanded_claims "review-changes" "$([[ "$cp_rc" -eq 0 ]] && echo ok || echo failed)" || { [[ "$cp_rc" -ne 0 ]] || cp_rc=1; }
       # No-op guard (#1786): a review-changes pass whose net diff to base is empty
       # was already flagged by flag_noop_pr (needs-human label + auto-merge
       # disabled + suppressed EXIT-trap restore). Stop here — never resolve threads
       # or re-enable auto-merge on a self-cancelling PR.
-      if [ "$cp_rc" -eq 3 ]; then
+      if [[ "$cp_rc" -eq 3 ]]; then
         echo "::notice::review-changes: no-op guard aborted the push for PR #${PR_NUMBER} — flagged for human, not merged (#1786)"
         # A deferral is verified against its tracking issue, not the diff (#2045).
         resolve_deferred_bot_threads "review-changes" || rc=1
@@ -4828,11 +4828,11 @@ case "$INTENT_TYPE" in
       # Test guards (#2013): the push was refused and the PR flagged for a human.
       # Nothing landed, so a `fixed` disposition would cite a local-only commit; no
       # thread resolves and auto-merge stays off.
-      if [ "$cp_rc" -eq 4 ]; then
+      if [[ "$cp_rc" -eq 4 ]]; then
         echo "::warning::review-changes was refused by a push guard (test tamper/regression, sync-stub or channel-pin) — flagged for human, not pushed (#2013/#2185/#2220)"
         resolve_dispositioned_comments "review-changes" failed || _DISPOSITIONS_UNRESOLVED=1
         resolve_deferred_bot_threads "review-changes" || rc=1
-        [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ] && rc=1
+        [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]] && rc=1
         exit "$rc"
       fi
       # Minimize PR issue comments dev-lead has dispositioned + verified (#1813) —
@@ -4844,7 +4844,7 @@ case "$INTENT_TYPE" in
       # leaves none (dev-lead-retry.sh skips an intent+SHA that has one).
       deferred_rc=0
       resolve_deferred_bot_threads "review-changes" || deferred_rc=1
-      if [ "$deferred_rc" -ne 0 ]; then
+      if [[ "$deferred_rc" -ne 0 ]]; then
         rc=1
         echo "::warning::review-changes: a verified deferral could not be resolved — withholding the terminal marker so the pass is retried"
         # Not fully applied: never let this pass become auto-mergeable (#1567), and
@@ -4855,9 +4855,9 @@ case "$INTENT_TYPE" in
         # terminal is never retried.
         post_resolve_failed_marker "review-changes" "$cp_rc"
       fi
-      if [ "$cp_rc" -eq 0 ]; then
+      if [[ "$cp_rc" -eq 0 ]]; then
         notify_coderabbit_resolve
-        if [ "$deferred_rc" -eq 0 ]; then
+        if [[ "$deferred_rc" -eq 0 ]]; then
           finalize_review_application "review-changes" || {
             echo "::warning::review-changes: finalize_review_application failed — posting retry marker"
             post_resolve_failed_marker "review-changes" "$cp_rc"
@@ -4871,7 +4871,7 @@ case "$INTENT_TYPE" in
           post_reviews_rate_limited "review-changes" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"
-        elif [ "$deferred_rc" -eq 0 ]; then
+        elif [[ "$deferred_rc" -eq 0 ]]; then
           post_reviews_terminal "review-changes" "no-changes" "No changes were needed for this PR."
         fi
       fi
@@ -4888,12 +4888,12 @@ case "$INTENT_TYPE" in
       fi
       # Never auto-merge an escalated or not-fully-applied review pass (#1567),
       # nor one that left a comment RESOLVED it failed to re-open (#2037).
-      if [ "${_REVIEW_ESCALATED:-0}" -ne 1 ] && [ "${_REVIEW_INCOMPLETE:-0}" -ne 1 ] \
-         && [ "${_DISPOSITIONS_UNRESOLVED:-0}" -ne 1 ]; then
+      if [[ "${_REVIEW_ESCALATED:-0}" -ne 1 ]] && [[ "${_REVIEW_INCOMPLETE:-0}" -ne 1 ]] \
+         && [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -ne 1 ]]; then
         try_enable_auto_merge
       fi
       # #2037: the pass ends failed so it is visibly not done; no auto-merge restore.
-      if [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]; then
+      if [[ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 1 ]]; then
         _AM_NEEDS_RESTORE=0
         rc=1
       fi
@@ -4926,10 +4926,10 @@ case "$INTENT_TYPE" in
     # rebase is already exhausted, skip cleanly before invoking the engine.
     rebase_exhausted_rc=0
     rebase_pr_is_exhausted || rebase_exhausted_rc=$?
-    if [ "$rebase_exhausted_rc" -eq 0 ]; then
+    if [[ "$rebase_exhausted_rc" -eq 0 ]]; then
       echo "::notice::PR #${PR_NUMBER} rebase is exhausted — skipping (sentinel re-fire guard, #865)"
       exit 0
-    elif [ "$rebase_exhausted_rc" -eq 2 ]; then
+    elif [[ "$rebase_exhausted_rc" -eq 2 ]]; then
       # Retrieval fault: we cannot confirm the exhaustion marker is absent, so fail
       # closed — do not invoke the engine on unknown state. Exit nonzero so the
       # retry cron re-dispatches once the transient gh-api/jq fault clears.
@@ -4944,13 +4944,13 @@ case "$INTENT_TYPE" in
     # status that is NOT `failed`, so it never counts toward the #865 limit.
     history_rc=0
     history_msg=$(git_ensure_merge_base "$BASE_REF" "$HEAD_REF") || history_rc=$?
-    if [ "$history_rc" -eq 2 ]; then
+    if [[ "$history_rc" -eq 2 ]]; then
       echo "::error::rebase: ${history_msg} — infrastructure failure, not a conflict; not counted toward the rebase exhaustion limit (#2053)"
       git merge --abort >/dev/null 2>&1 || true
       git rebase --abort >/dev/null 2>&1 || true
       post_reviews_terminal "rebase" "history-unavailable" "Automated rebase did not run: ${history_msg}. This is an infrastructure failure, not a merge conflict, and it does not count toward the rebase exhaustion limit. The next rebase trigger will retry."
       exit 1
-    elif [ "$history_rc" -eq 1 ]; then
+    elif [[ "$history_rc" -eq 1 ]]; then
       # Genuinely unrelated histories are not a resolvable conflict: abort before
       # conflict detection or the engine, with a terminal marker that is not
       # `failed` so it does not count toward the #865 exhaustion limit.
@@ -4981,16 +4981,16 @@ case "$INTENT_TYPE" in
     rebase_record_synced_stubs
     rc=0
     build_and_run "rebase" || rc=$?
-    [ "$rc" -eq 2 ] && handle_rate_limit "rebase"
+    [[ "$rc" -eq 2 ]] && handle_rate_limit "rebase"
     # A per-tier timeout (exit 124) or a hard engine failure means the conflict
     # was not resolved. Convert it into a clean terminal abort with a comment —
     # never a bare process-killed exit 124 (#865) — and count it toward the
     # per-PR exhaustion threshold. (rc==2 already exited via handle_rate_limit.)
-    if [ "$rc" -ne 0 ]; then
+    if [[ "$rc" -ne 0 ]]; then
       handle_rebase_failure "$(rebase_failure_reason "$rc")"
       exit 1
     fi
-    if [ "$rc" -eq 0 ]; then
+    if [[ "$rc" -eq 0 ]]; then
       # Advisory post-resolution integrity check (#1482): flag, do not block.
       # `|| true` guarantees a detector fault can never fail a real resolution.
       run_post_resolution_integrity_check "$BASE_REF" "${PRE_RESOLVE_SHA:-}" || true
@@ -5008,13 +5008,13 @@ case "$INTENT_TYPE" in
       fi
       cp_rc=0
       commit_and_push "rebase" || cp_rc=$?
-      if [ "$cp_rc" -eq 3 ]; then
+      if [[ "$cp_rc" -eq 3 ]]; then
         # commit_and_push committed a script-side change that nets to zero and
         # already flagged it. Stop — never report a self-cancelling rebase applied.
         echo "::notice::rebase: no-op guard aborted the push for PR #${PR_NUMBER} — flagged for human, not merged (#1786)"
         exit "$rc"
       fi
-      if [ "$cp_rc" -eq 4 ]; then
+      if [[ "$cp_rc" -eq 4 ]]; then
         echo "::warning::rebase was refused by a push guard — flagged for human, not pushed (#2220)"
         exit "$rc"
       fi

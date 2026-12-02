@@ -47,6 +47,6 @@ approval_review_present() {
   # Under `set -e`, return the status explicitly rather than letting a standalone
   # `[ ... ]` be the function's last command (a false test would abort the caller).
   local status=1
-  [ "${n:-0}" -gt 0 ] && status=0
+  [[ "${n:-0}" -gt 0 ]] && status=0
   return "$status"
 }

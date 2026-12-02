@@ -155,8 +155,8 @@ _norm_iso() {
 # a controlled-comparison operational error — is never masked by a real-PR PASS
 # (#1953).
 _combine_verdict() {
-  if [ "$1" -gt 2 ]; then printf '%s' "$1"; return; fi
-  if [ "$2" -gt 2 ]; then printf '%s' "$2"; return; fi
+  if [[ "$1" -gt 2 ]]; then printf '%s' "$1"; return; fi
+  if [[ "$2" -gt 2 ]]; then printf '%s' "$2"; return; fi
   if [[ "$1" = 1 ]] || [[ "$2" = 1 ]]; then printf 1
   elif [[ "$1" = 2 ]] || [[ "$2" = 2 ]]; then printf 2
   else printf 0; fi
@@ -487,7 +487,7 @@ render_canary_report() {
 
   # Candidate cap: keep only the first max_prs distinct PR contexts in time order
   # (earliest ts per context). Real mode only; a non-positive cap disables it.
-  if [[ "$mode" = "real" ]] && [ "$max_prs" -gt 0 ]; then
+  if [[ "$mode" = "real" ]] && [[ "$max_prs" -gt 0 ]]; then
     local allowed capped
     allowed="$(awk -F'\t' '$9 ~ /^https:\/\/github[.]com\/[^\/]+\/[^\/]+\/pull\/[0-9]+$/ { if (!($9 in first) || $1 < first[$9]) first[$9] = $1 }
                  END { for (k in first) printf "%s\t%s\n", first[k], k }' "$cand_file" \
@@ -527,11 +527,11 @@ render_canary_report() {
   # is per-arm INVOCATIONS (min_inv), or every controlled run would be INSUFFICIENT.
   local base_insuff=0
   if [[ "$mode" = "controlled" ]]; then
-    [ "$c_inv" -lt "$min_inv" ] && base_insuff=1
-    [ "$i_inv" -lt "$min_inv" ] && base_insuff=1
+    [[ "$c_inv" -lt "$min_inv" ]] && base_insuff=1
+    [[ "$i_inv" -lt "$min_inv" ]] && base_insuff=1
   else
-    [ "$c_prs" -lt "$min_prs" ] && base_insuff=1
-    [ "$i_inv" -lt "$min_inv" ] && base_insuff=1
+    [[ "$c_prs" -lt "$min_prs" ]] && base_insuff=1
+    [[ "$i_inv" -lt "$min_inv" ]] && base_insuff=1
   fi
 
   # Any unpriced record has an UNKNOWN cost, so it is excluded from its arm's
@@ -544,7 +544,7 @@ render_canary_report() {
   # arm carries unpriced records we cannot certify a genuine cost/cache win, so both
   # bars are INSUFFICIENT (never PASS on partial pricing) (#1953).
   local cost_status cache_status latency_status
-  if [ "$base_insuff" -eq 1 ] || [ "$c_priced" -eq 0 ] || [ "$i_priced" -eq 0 ] || [ "$c_unpr" -gt 0 ] || [ "$i_unpr" -gt 0 ]; then
+  if [[ "$base_insuff" -eq 1 ]] || [[ "$c_priced" -eq 0 ]] || [[ "$i_priced" -eq 0 ]] || [[ "$c_unpr" -gt 0 ]] || [[ "$i_unpr" -gt 0 ]]; then
     cost_status="INSUFFICIENT"; cache_status="INSUFFICIENT"
   else
     cost_status="$(_bar_status "$c_mcost" "$i_mcost" "$cost_bar")"
@@ -560,8 +560,8 @@ render_canary_report() {
   if [[ "$mode" = "real" ]]; then
     c_dur_prs="$(awk -F'\t' '$10 != "" && $9 ~ /^https:\/\/github[.]com\/[^\/]+\/[^\/]+\/pull\/[0-9]+$/ && !($9 in s) { s[$9] = 1; n++ } END { print n + 0 }' "$cand_file")"
   fi
-  if [ "$base_insuff" -eq 1 ] || [ "$c_durc" -lt "$min_inv" ] || [ "$i_durc" -lt "$min_inv" ] \
-     || { [[ "$mode" = "real" ]] && [ "$c_dur_prs" -lt "$min_prs" ]; }; then
+  if [[ "$base_insuff" -eq 1 ]] || [[ "$c_durc" -lt "$min_inv" ]] || [[ "$i_durc" -lt "$min_inv" ]] \
+     || { [[ "$mode" = "real" ]] && [[ "$c_dur_prs" -lt "$min_prs" ]]; }; then
     latency_status="INSUFFICIENT"
   else
     latency_status="$(_bar_status "$c_mdur" "$i_mdur" "$latency_bar")"
@@ -618,8 +618,8 @@ render_canary_report() {
 
   if [[ "$latency_status" = "INSUFFICIENT" ]]; then
     local lat_note=""
-    [ "$c_durc" -lt "$min_inv" ] && lat_note="candidate (${c_durc} of ${min_inv} required duration_ms values)"
-    if [ "$i_durc" -lt "$min_inv" ]; then
+    [[ "$c_durc" -lt "$min_inv" ]] && lat_note="candidate (${c_durc} of ${min_inv} required duration_ms values)"
+    if [[ "$i_durc" -lt "$min_inv" ]]; then
       [[ -n "$lat_note" ]] && lat_note="${lat_note} and "
       lat_note="${lat_note}incumbent (${i_durc} of ${min_inv} required duration_ms values)"
     fi
@@ -724,7 +724,7 @@ collect_repo_jsonl() {
 
   local collected
   collected="$(find "$COLLECT_MARKER_DIR" -type f | wc -l | tr -d ' ')"
-  if [ "$collected" -lt "$requested" ]; then
+  if [[ "$collected" -lt "$requested" ]]; then
     echo "ERROR: only ${collected}/${requested} selected token-usage artifacts for ${repo} yielded records — download/extract failures make the sample partial; refusing to score incomplete evidence." >&2
     return 1
   fi
@@ -794,7 +794,7 @@ main() {
   case "$b_days" in
     ''|*[!0-9]*) echo "ERROR: --baseline-days must be a positive integer (got '${b_days}')." >&2; return 64 ;;
   esac
-  [ "$b_days" -gt 0 ] || { echo "ERROR: --baseline-days must be a positive integer." >&2; return 64; }
+  [[ "$b_days" -gt 0 ]] || { echo "ERROR: --baseline-days must be a positive integer." >&2; return 64; }
 
   # Canonicalize every ISO bound to UTC seconds precision up front so the collector
   # (jq) and the renderer (awk) compare bounds and record timestamps consistently. A

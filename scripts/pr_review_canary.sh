@@ -168,7 +168,7 @@ main() {
   # Poll for the workflow_dispatch run created after our dispatch timestamp.
   local deadline run_id="" conclusion="" run_status=""
   deadline=$(( $(date +%s) + timeout ))
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     local row
     row="$(gh run list --repo "$REPO" --workflow "$WORKFLOW_FILE" \
       --event workflow_dispatch --created ">=${dispatch_ts}" --limit 20 \

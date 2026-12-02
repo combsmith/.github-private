@@ -460,7 +460,7 @@ render_token_report() {
       "$ORG" "$repo_count" "$artifact_count" "$(_fmt_int "$total_calls")"
   fi
 
-  if [ "$total_calls" -eq 0 ]; then
+  if [[ "$total_calls" -eq 0 ]]; then
     rm -f "$enriched"
     printf 'No token-usage records found in the last %s days.\n\n' "$lookback"
     render_gemini_quota "$dir"
@@ -486,7 +486,7 @@ render_token_report() {
     "$(_fmt_int "$total_calls")" "$(_fmt_int "$total_in")" "$(_fmt_int "$total_out")"
   printf -- '- **Cache tokens:** %s read · %s write\n' \
     "$(_fmt_int "$total_cr")" "$(_fmt_int "$total_cw")"
-  if [ "${unpriced:-0}" -gt 0 ]; then
+  if [[ "${unpriced:-0}" -gt 0 ]]; then
     printf -- '- ⚠️ **%s call(s) had no price** in the table and are excluded from cost (marked `*`).\n' \
       "$(_fmt_int "$unpriced")"
   fi
@@ -517,7 +517,7 @@ render_token_report() {
         cost[k], et[k], calls[k], inp[k], ca[k], out[k], unk[k], mean, p50, k } }' "$enriched" \
   | sort -t$'\t' -k1,1rn \
   | while IFS=$'\t' read -r cost et calls input cache output unk mean_ms p50_ms wf tier model; do
-      local pct mark=""; [ "$unk" -gt 0 ] && mark="*"
+      local pct mark=""; [[ "$unk" -gt 0 ]] && mark="*"
       local mean_disp p50_disp
       [[ "$mean_ms" = "-" ]] && mean_disp="-" || mean_disp="$(_fmt_int "$mean_ms")"
       [[ "$p50_ms" = "-" ]] && p50_disp="-" || p50_disp="$(_fmt_int "$p50_ms")"
@@ -541,7 +541,7 @@ render_token_report() {
       printf "%.6f\t%.4f\t%d\t%d\t%s\n", cost[k], et[k], calls[k], unk[k], k }' "$enriched" \
   | sort -t$'\t' -k1,1rn \
   | while IFS=$'\t' read -r cost et calls unk repo; do
-      local pct mark=""; [ "$unk" -gt 0 ] && mark="*"
+      local pct mark=""; [[ "$unk" -gt 0 ]] && mark="*"
       pct="$(awk -v c="$cost" -v t="$total_cost" 'BEGIN { printf "%d%%", (t > 0 ? c / t * 100 : 0) }')"
       printf '| `%s` | %s | %s%s | %s | %s |\n' \
         "$repo" "$(_fmt_int "$calls")" "$(_fmt_usd "$cost")" "$mark" "$pct" "$(_fmt_int "$et")"
@@ -598,7 +598,7 @@ COLLECT_CONCURRENCY="${COLLECT_CONCURRENCY:-8}"
 # unwrapped. gh is invoked via `bash -c` so an exported shell-function stub (used
 # by the unit tests) is still resolved under `timeout`, which only execs binaries.
 _gh_timeout() {
-  if [ "${ARTIFACT_OP_TIMEOUT:-0}" -gt 0 ] && command -v timeout >/dev/null 2>&1; then
+  if [[ "${ARTIFACT_OP_TIMEOUT:-0}" =~ ^-?[0-9]+$ && "${ARTIFACT_OP_TIMEOUT:-0}" -gt 0 ]] && command -v timeout >/dev/null 2>&1; then
     timeout "${ARTIFACT_OP_TIMEOUT}" bash -c 'gh "$@"' _ "$@"
   else
     gh "$@"

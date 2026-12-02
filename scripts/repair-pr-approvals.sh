@@ -42,7 +42,7 @@ while IFS= read -r repo; do
 
     # Check if PR already has an actual approval review
     approval_count=$(gh pr view "$pr_url" --json reviews --jq '[.reviews[] | select(.state == "APPROVED")] | length' 2>/dev/null || echo 0)
-    if [ "$approval_count" -gt 0 ]; then
+    if [[ "$approval_count" -gt 0 ]]; then
       echo "  ✓ PR #$pr_num - already has approval review"
       skipped=$((skipped + 1))
       continue

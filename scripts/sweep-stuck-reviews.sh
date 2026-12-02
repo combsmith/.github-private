@@ -100,7 +100,7 @@ SKIP_GATE_HELD="${SKIP_GATE_HELD:-true}"
 case "$MAX_DISPATCH" in
   ''|*[!0-9]*) MAX_DISPATCH=20 ;;
 esac
-[ "$MAX_DISPATCH" -gt 0 ] || MAX_DISPATCH=20
+[[ "$MAX_DISPATCH" -gt 0 ]] || MAX_DISPATCH=20
 
 if [[ "${DRY_RUN:-}" == "1" || "${DRY_RUN:-}" == "true" ]]; then
   DRY_RUN_BOOL=true
@@ -479,7 +479,7 @@ arm_delayed_retry() {
     echo "    arm skipped $_url — held at the maintainer-comment gate (undispositioned PR comment) (#2530)"
     return 0
   fi
-  if [ "$(( dispatched + armed ))" -ge "$MAX_DISPATCH" ]; then
+  if [[ "$(( dispatched + armed ))" -ge "$MAX_DISPATCH" ]]; then
     echo "    arm skipped $_url — reached MAX_DISPATCH=$MAX_DISPATCH (dispatches + armed retries) this sweep"
     return 0
   fi
@@ -594,7 +594,7 @@ advisory_wait_deadline() {
 
 while IFS= read -r pr_url; do
   [[ -z "$pr_url" ]] && continue
-  if [ "$(( dispatched + armed ))" -ge "$MAX_DISPATCH" ]; then
+  if [[ "$(( dispatched + armed ))" -ge "$MAX_DISPATCH" ]]; then
     echo "::notice::sweep: reached MAX_DISPATCH=$MAX_DISPATCH (dispatches + armed retries) — deferring remaining PRs to the next sweep"
     break
   fi
@@ -706,7 +706,7 @@ while IFS= read -r pr_url; do
       | capture("reset=(?<r>[^ ]+)") | .r ]
     | last // ""' <<< "$snapshot" 2>/dev/null || echo "")
   if [[ -n "$rl_reset" ]]; then
-    if [ "${standing_verdict_at_head:-0}" -gt 0 ]; then
+    if [[ "${standing_verdict_at_head:-0}" -gt 0 ]]; then
       # A verdict that STANDS at head resolves the rate-limit state — a standing
       # approval (non-dismissed APPROVED review) or a terminal escalated/fix-
       # requested verdict. A bare orphan marker, a DISMISSED approval, or an
@@ -721,7 +721,7 @@ while IFS= read -r pr_url; do
     now_epoch=$(date -u +%s)
     # Dispatch once the reset has elapsed; an unparseable reset fails open to a
     # retry so a malformed marker can never strand the PR indefinitely.
-    if [[ -z "$reset_epoch" ]] || [ "$now_epoch" -ge "$reset_epoch" ]; then
+    if [[ -z "$reset_epoch" ]] || [[ "$now_epoch" -ge "$reset_epoch" ]]; then
       if [[ "$SCHEDULED_SWEEP" = "true" ]]; then
         eventability=$(classify_rollup_eventability "$(jq '.statusCheckRollup' <<< "$snapshot")")
         if [[ "$eventability" = "eventable-only" ]]; then
@@ -755,7 +755,7 @@ while IFS= read -r pr_url; do
     continue
   fi
 
-  if [ "${standing_verdict_at_head:-0}" -gt 0 ]; then
+  if [[ "${standing_verdict_at_head:-0}" -gt 0 ]]; then
     echo "  skip $pr_url — already reviewed at head ${head_sha:0:8} (standing approval or terminal verdict)"
     continue
   fi
@@ -771,7 +771,7 @@ while IFS= read -r pr_url; do
   # this sweep's snapshot re-blocks at execution time), as do the per-PR automation
   # budget (#926) and the needs-human-review escalation gate (handled above) — so
   # the rescue can neither bypass a quality gate nor re-ignite a runaway.
-  if [ "${marker_at_head:-0}" -gt 0 ]; then
+  if [[ "${marker_at_head:-0}" -gt 0 ]]; then
     dispatch_review "$pr_url" "$snapshot" "orphaned-marker (head ${head_sha:0:8}, no verdict)" force
     continue
   fi

@@ -76,7 +76,7 @@ sc_classify() {
   sc_conclusion_ok "$stable_concl" && stable_ok=0
   sc_conclusion_ok "$shadow_concl" && shadow_ok=0
 
-  if [ "$stable_ok" -eq 0 ] && [ "$shadow_ok" -eq 0 ]; then
+  if [[ "$stable_ok" -eq 0 ]] && [[ "$shadow_ok" -eq 0 ]]; then
     # Both concluded success — compare the actual outputs.
     local sn hn
     sn="$(sc_normalize "$stable_out")"
@@ -93,12 +93,12 @@ sc_classify() {
     return 0
   fi
 
-  if [ "$stable_ok" -eq 0 ] && [ "$shadow_ok" -ne 0 ]; then
+  if [[ "$stable_ok" -eq 0 ]] && [[ "$shadow_ok" -ne 0 ]]; then
     printf '%s' "REGRESSION"
     return 0
   fi
 
-  if [ "$stable_ok" -ne 0 ] && [ "$shadow_ok" -eq 0 ]; then
+  if [[ "$stable_ok" -ne 0 ]] && [[ "$shadow_ok" -eq 0 ]]; then
     printf '%s' "SHADOW_ONLY_OK"
     return 0
   fi

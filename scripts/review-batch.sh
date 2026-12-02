@@ -47,7 +47,7 @@ post_engine_unavailable_notice() {
   existing=$(jq -r --arg m "$ENGINE_UNAVAILABLE_MARKER" \
         '[(.comments // [])[] | select(.body != null) | select(.body | contains($m))] | length' \
         <<< "$snapshot" 2>/dev/null) || existing=0
-  if [ "${existing:-0}" -gt 0 ] 2>/dev/null; then
+  if [[ "${existing:-0}" -gt 0 ]] 2>/dev/null; then
     echo "::notice::Engine-unavailable notice already present on $pr_url — not re-posting"
     return 0
   fi
@@ -219,7 +219,7 @@ sys.stdout.write(json.dumps({
     ) || rc=$?
     rm -f "$payload"
 
-    if [ "$rc" -ne 0 ]; then
+    if [[ "$rc" -ne 0 ]]; then
       echo "::$level::Copilot pre-flight failed: curl exited $rc — check COPILOT_GITHUB_TOKEN and network connectivity"
       return 1
     fi
@@ -227,7 +227,7 @@ sys.stdout.write(json.dumps({
     http=$(printf '%s' "$raw" | tail -n 1)
     body=$(printf '%s' "$raw" | head -n -1)
 
-    if [ "$http" -ge 400 ]; then
+    if [[ "$http" -ge 400 ]]; then
       echo "::$level::Copilot pre-flight failed: GitHub Models API returned HTTP $http for model '${model}'"
       echo "  Response: $body"
       echo "  Check COPILOT_GITHUB_TOKEN permissions and that model '${model}' is available."
@@ -286,7 +286,7 @@ total_candidates=$(grep -c . "$PRS_FILE" || true)
 _chain_has_later_engine() {
   local e seen=0
   for e in $(ai_engine_chain); do
-    if [ "$seen" -eq 1 ]; then
+    if [[ "$seen" -eq 1 ]]; then
       return 0
     fi
     [[ "$e" = "${1:-}" ]] && seen=1
@@ -320,9 +320,9 @@ _BATCH_LICENSE_DENIED_RE="(access denied by policy settings|not supported by cop
 # 127 on a fallback (binary missing), or a Copilot policy denial in the output.
 _runtime_unavailable() {
   local rc="$1"
-  [ "$rc" -eq 55 ] && return 0
-  [[ "${2:-}" = fallback ]] && [ "$rc" -eq 127 ] && return 0
-  [[ "$REVIEW_ENGINE" = copilot ]] && [ "$rc" -ne 0 ] && [ "$rc" -ne 2 ] && [ "$rc" -ne 100 ] \
+  [[ "$rc" -eq 55 ]] && return 0
+  [[ "${2:-}" = fallback ]] && [[ "$rc" -eq 127 ]] && return 0
+  [[ "$REVIEW_ENGINE" = copilot ]] && [[ "$rc" -ne 0 ]] && [[ "$rc" -ne 2 ]] && [[ "$rc" -ne 100 ]] \
     && grep -qiE "$_BATCH_LICENSE_DENIED_RE" "$REVIEW_OUT" 2>/dev/null
 }
 
@@ -333,11 +333,11 @@ while IFS= read -r pr_url; do
   [[ -z "$pr_url" ]] && continue
   processed=$((processed + 1))
 
-  if [ "$processed" -gt "$CANDIDATE_LIMIT" ]; then
+  if [[ "$CANDIDATE_LIMIT" =~ ^-?[0-9]+$ && "$processed" -gt "$CANDIDATE_LIMIT" ]]; then
     echo "::notice::Hit CANDIDATE_LIMIT=$CANDIDATE_LIMIT, stopping batch"
     break
   fi
-  if [ "$actual" -ge "$MAX_PRS" ]; then
+  if [[ "$MAX_PRS" =~ ^-?[0-9]+$ && "$actual" -ge "$MAX_PRS" ]]; then
     echo "::notice::Reached MAX_PRS=$MAX_PRS actual reviews, stopping batch"
     break
   fi
@@ -369,9 +369,9 @@ while IFS= read -r pr_url; do
   # Treat known engine-unavailable setup/runtime errors as fallback-eligible
   if _runtime_unavailable "$rc"; then
     echo "::warning::Engine ${REVIEW_ENGINE:-claude} unavailable at runtime (exit $rc) — treating as fallback-eligible"
-    [ "$rc" -ne 55 ] && _mark_unavailable "$REVIEW_ENGINE"
+    [[ "$rc" -ne 55 ]] && _mark_unavailable "$REVIEW_ENGINE"
     rc=2
-  elif [ "$rc" -eq 2 ]; then
+  elif [[ "$rc" -eq 2 ]]; then
     _mark_rate_limited "$REVIEW_ENGINE"
   fi
 
@@ -380,7 +380,7 @@ while IFS= read -r pr_url; do
   # from the current engine, skipping engines that are disabled or that the
   # pre-flight probe marked unavailable. The switch sticks for the remaining PRs.
   _fallback_unavailable=0
-  while [ "$rc" -eq 2 ]; do
+  while [[ "$rc" -eq 2 ]]; do
     _next_engine="$(ai_engine_next_available "$REVIEW_ENGINE")"
     [[ -z "$_next_engine" ]] && break
     echo "::warning::$(ai_engine_label "$REVIEW_ENGINE") rate limit hit — switching to $(ai_engine_label "$_next_engine") engine for remaining PRs"
@@ -399,7 +399,7 @@ while IFS= read -r pr_url; do
       echo "::warning::$(ai_engine_label "$REVIEW_ENGINE") engine unavailable at runtime (exit $rc) — trying the next engine in AI_ENGINES"
       _mark_unavailable "$REVIEW_ENGINE"
       rc=2
-    elif [ "$rc" -eq 2 ]; then
+    elif [[ "$rc" -eq 2 ]]; then
       _mark_rate_limited "$REVIEW_ENGINE"
     fi
   done
@@ -410,7 +410,7 @@ while IFS= read -r pr_url; do
   # was unavailable at runtime rather than rate-limited: skip this PR with one
   # notice and keep the batch going. Only a genuinely rate-limited, exhausted
   # chain falls through to the session-abort branch below.
-  if [ "$rc" -eq 2 ] && { _chain_has_later_engine "$REVIEW_ENGINE" || [ "$_fallback_unavailable" -eq 1 ]; }; then
+  if [[ "$rc" -eq 2 ]] && { _chain_has_later_engine "$REVIEW_ENGINE" || [[ "$_fallback_unavailable" -eq 1 ]]; }; then
     echo "::warning::No later engine in AI_ENGINES ($(ai_engine_chain)) is available after $(ai_engine_label "$REVIEW_ENGINE") — skipping $pr_url and continuing batch"
     post_engine_unavailable_notice "$pr_url" "$REVIEW_ENGINE"
     failed=$((failed + 1))
@@ -489,7 +489,7 @@ while IFS= read -r pr_url; do
   esac
 
   echo "::endgroup::"
-  [ "$session_aborted" -eq 1 ] && break
+  [[ "$session_aborted" -eq 1 ]] && break
 done < "$PRS_FILE"
 
 remaining=$((total_candidates - processed))
@@ -498,17 +498,17 @@ summary="Summary: $actual reviews posted, $escalated escalated to human, $skippe
 # counters, even when zero, so a run's full-vs-carried split is machine-parseable.
 # reviews_full is the count of full (model-tier) reviews posted (= $actual).
 summary="$summary [reviews_full=$actual reviews_carried_forward=$carried_forward]"
-[ "$carried_forward" -gt 0 ] && summary="$summary, $carried_forward carried forward (conflict-free base merges, no tier run)"
-[ "$engine_fallbacks" -gt 0 ] && summary="$summary, $engine_fallbacks engine fallback(s) to $fallback_engines"
-[ "$deferred" -gt 0 ] && summary="$summary ($deferred deferred pending CI/checks — owed a review once green)"
+[[ "$carried_forward" -gt 0 ]] && summary="$summary, $carried_forward carried forward (conflict-free base merges, no tier run)"
+[[ "$engine_fallbacks" -gt 0 ]] && summary="$summary, $engine_fallbacks engine fallback(s) to $fallback_engines"
+[[ "$deferred" -gt 0 ]] && summary="$summary ($deferred deferred pending CI/checks — owed a review once green)"
 summary="$summary (processed $processed/$total_candidates candidates)"
 
-if [ "$session_aborted" -eq 1 ]; then
+if [[ "$session_aborted" -eq 1 ]]; then
   echo "::error::Session aborted early after failure on $abort_pr ($abort_reason). Skipped $remaining remaining candidate(s); will retry on next scheduled run."
   echo "$summary [SESSION ABORTED EARLY]"
   exit 1
 fi
 
 echo "$summary"
-[ "$failed" -gt 0 ] && exit 1
+[[ "$failed" -gt 0 ]] && exit 1
 exit 0

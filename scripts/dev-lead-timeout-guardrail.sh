@@ -86,7 +86,7 @@ echo "  overhead margin    = ${OVERHEAD_MARGIN_SEC}s"
 echo "  Σ + overhead       = ${required}s"
 echo "  job timeout        = ${job_min}m = ${job_sec}s"
 
-if [ "$required" -le "$job_sec" ]; then
+if [[ "$required" -le "$job_sec" ]]; then
   echo "  RESULT: PASS (Σ+overhead ${required}s ≤ job ${job_sec}s)"
   exit 0
 fi

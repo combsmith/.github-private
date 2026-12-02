@@ -187,7 +187,7 @@ evaluate_carry_forward() {
   # fail toward reviewing rather than carry an approval over an unverified commit.
   total_commits=$(jq -s '.[0].total_commits // 0' <<<"$compare_json" 2>/dev/null) || total_commits=0
   collected=$(jq 'length' <<<"$commits_json" 2>/dev/null) || collected=0
-  if [ "${total_commits:-0}" -gt "${collected:-0}" ]; then
+  if [[ "${total_commits:-0}" =~ ^-?[0-9]+$ && "${total_commits:-0}" -gt "${collected:-0}" ]]; then
     rm -rf "$tmp"
     echo "full:compare-truncated"
     return 0
@@ -220,7 +220,7 @@ evaluate_carry_forward() {
   local count i m_sha parents p1 p2 merge_files base_delta cmp_status
   count=$(jq 'length' <<<"$commits_json" 2>/dev/null) || count=0
   i=0
-  while [ "$i" -lt "$count" ]; do
+  while [[ "$i" -lt "$count" ]]; do
     # Guard every jq substitution with `|| var=""`: under `set -e` an unguarded jq
     # failure (unparseable/unexpected JSON) would abort mid-loop and leak $tmp. An
     # empty result is caught by the emptiness check below and fails toward reviewing.

@@ -93,7 +93,7 @@ vci_with_keys_for_job() {
   mapfile -t lines < "$file"
   local n=${#lines[@]}
   local idx=$((uses_lineno - 1))
-  [ "$idx" -ge 0 ] && [ "$idx" -lt "$n" ] || return 0
+  [[ "$idx" -ge 0 ]] && [[ "$idx" -lt "$n" ]] || return 0
 
   local uses_line="${lines[idx]}" ws job_indent
   ws="${uses_line%%[![:space:]]*}"
@@ -108,12 +108,12 @@ vci_with_keys_for_job() {
     body="${line#"$lws"}"
     case "$body" in '#'*) continue ;; esac         # skip full-line comment
 
-    if [ "$with_indent" -lt 0 ]; then
+    if [[ "$with_indent" -lt 0 ]]; then
       # Still looking for `with:` within this job's body.
-      if [ "$ind" -lt "$job_indent" ]; then
+      if [[ "$ind" -lt "$job_indent" ]]; then
         return 0                                    # left the job without a with:
       fi
-      if [ "$ind" -eq "$job_indent" ]; then
+      if [[ "$ind" -eq "$job_indent" ]]; then
         case "$body" in
           with:*) with_indent=$ind ;;
         esac
@@ -122,13 +122,13 @@ vci_with_keys_for_job() {
     fi
 
     # Collecting children of `with:`.
-    if [ "$ind" -le "$with_indent" ]; then
+    if [[ "$ind" -le "$with_indent" ]]; then
       return 0                                      # end of the with: block
     fi
-    if [ "$child_indent" -lt 0 ]; then
+    if [[ "$child_indent" -lt 0 ]]; then
       child_indent=$ind
     fi
-    if [ "$ind" -eq "$child_indent" ]; then
+    if [[ "$ind" -eq "$child_indent" ]]; then
       printf '%s\n' "${body%%:*}"                   # a direct key: `name: value`
     fi
   done
@@ -154,7 +154,7 @@ vci_declared_inputs() {
       workflow_call:*) wc_idx=$i; wc_indent=$ind; break ;;
     esac
   done
-  [ "$wc_idx" -ge 0 ] || return 0
+  [[ "$wc_idx" -ge 0 ]] || return 0
 
   # Locate `inputs:` nested under workflow_call.
   local in_indent=-1 in_idx=-1
@@ -165,12 +165,12 @@ vci_declared_inputs() {
     ind=${#lws}
     body="${line#"$lws"}"
     case "$body" in '#'*) continue ;; esac
-    [ "$ind" -gt "$wc_indent" ] || break            # left workflow_call
+    [[ "$ind" -gt "$wc_indent" ]] || break            # left workflow_call
     case "$body" in
       inputs:*) in_idx=$i; in_indent=$ind; break ;;
     esac
   done
-  [ "$in_idx" -ge 0 ] || return 0
+  [[ "$in_idx" -ge 0 ]] || return 0
 
   # Iterate input-name entries and read each one's `required:` flag.
   local name_indent=-1 cur_name="" cur_required="false" rv
@@ -181,11 +181,11 @@ vci_declared_inputs() {
     ind=${#lws}
     body="${line#"$lws"}"
     case "$body" in '#'*) continue ;; esac
-    [ "$ind" -gt "$in_indent" ] || break            # end of inputs block
-    if [ "$name_indent" -lt 0 ]; then
+    [[ "$ind" -gt "$in_indent" ]] || break            # end of inputs block
+    if [[ "$name_indent" -lt 0 ]]; then
       name_indent=$ind
     fi
-    if [ "$ind" -eq "$name_indent" ]; then
+    if [[ "$ind" -eq "$name_indent" ]]; then
       [[ -n "$cur_name" ]] && printf '%s\t%s\n' "$cur_name" "$cur_required"
       cur_name="${body%%:*}"
       cur_required="false"
@@ -268,7 +268,7 @@ vci_job_for_uses() {
     lws="${line%%[![:space:]]*}"
     body="${line#"$lws"}"
     case "$body" in '#'*) continue ;; esac
-    if [ "${#lws}" -lt "$uses_indent" ]; then
+    if [[ "${#lws}" -lt "$uses_indent" ]]; then
       # Strip trailing comment, then try to extract job key (with or without quotes)
       body="${body%%#*}"
       body="${body%"${body##*[![:space:]]}"}"
@@ -308,7 +308,7 @@ vci_check_concurrency_collision() {
       rc=1
     fi
   done <<< "$group_stems"
-  [ "$rc" -eq 0 ] && echo "OK: $label — ingress job '$job' concurrency group does not collide with the reusable's"
+  [[ "$rc" -eq 0 ]] && echo "OK: $label — ingress job '$job' concurrency group does not collide with the reusable's"
   return "$rc"
 }
 

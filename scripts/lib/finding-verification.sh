@@ -89,7 +89,7 @@ apply_finding_verification() {
   case "$count" in
     '' | *[!0-9]*) return 0 ;;
   esac
-  [ "$count" -gt 0 ] || return 0
+  [[ "$count" -gt 0 ]] || return 0
 
   local tmp; tmp="$(mktemp)"
   if jq '

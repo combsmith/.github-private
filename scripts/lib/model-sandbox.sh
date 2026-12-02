@@ -143,7 +143,7 @@ model_sandbox_call() {
   [[ -n "${OUTPUT_FILE:-}" ]] && rm -f "$OUTPUT_FILE"
   "$run_fn" "$rendered" "$@" > "$out" || rc=$?
   cat "$out"
-  if [ "$rc" -eq 0 ] && [[ -n "${OUTPUT_FILE:-}" ]]; then
+  if [[ "$rc" -eq 0 ]] && [[ -n "${OUTPUT_FILE:-}" ]]; then
     extract_verdict_json "$out" "$OUTPUT_FILE" || true
     [[ -s "$OUTPUT_FILE" ]] || rm -f "$OUTPUT_FILE"
   fi
@@ -229,7 +229,7 @@ model_sandbox_validate_verdict() {
     echo "::error::verdict is not a regular file"
     return 1
   fi
-  if [ "$(wc -c < "$file")" -gt 262144 ]; then
+  if [[ "$(wc -c < "$file")" -gt 262144 ]]; then
     echo "::error::verdict is larger than the 256 KiB limit"
     return 1
   fi

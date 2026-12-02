@@ -121,7 +121,7 @@ if [[ -n "$PROMPTS_DIR" ]] && [[ -d "$PROMPTS_DIR" ]]; then
       for entry in "${MD_HEADING_ALLOWLIST[@]}"; do
         if [[ "$entry" = "${rel}::${heading}" ]]; then allowed=1; break; fi
       done
-      [ "$allowed" -eq 1 ] && continue
+      [[ "$allowed" -eq 1 ]] && continue
       fail=1
       report="${report}- \`${rel}\` — duplicate markdown heading: \`${heading}\`
 "
@@ -152,7 +152,7 @@ if [[ -n "$PERSONAS_DIR" ]] && [[ -d "$PERSONAS_DIR" ]]; then
   done <<< "$yml_files"
 fi
 
-if [ "$fail" -ne 0 ]; then
+if [[ "$fail" -ne 0 ]]; then
   echo "::error::Duplicate declarations found — the #1485 corruption class. This merge is blocked."
   printf '%s\n' "$report"
   echo "This is the signature of a botched automated conflict resolution (see #1485"

@@ -255,7 +255,7 @@ while IFS=$'\t' read -r number created_at closed_at html_url title; do
   closed_epoch=$(date -u -d "$closed_at" +%s 2>/dev/null \
     || date -u -jf "%Y-%m-%dT%H:%M:%SZ" "$closed_at" +%s 2>/dev/null \
     || echo 0)
-  [ "$closed_epoch" -ge "$cutoff_epoch" ] || continue
+  [[ "$closed_epoch" -ge "$cutoff_epoch" ]] || continue
   scanned=$(( scanned + 1 ))
 
   minutes_open=$(minutes_between "$created_at" "$closed_at")
@@ -360,13 +360,13 @@ fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "PREMATURE_CLOSURE_COUNT=${flagged_count}" >> "$GITHUB_ENV"
-  if [ "$flagged_count" -gt 0 ]; then
+  if [[ "$flagged_count" -gt 0 ]]; then
     echo "HAS_PREMATURE_CLOSURE=true" >> "$GITHUB_ENV"
   else
     echo "HAS_PREMATURE_CLOSURE=false" >> "$GITHUB_ENV"
   fi
   echo "UNBACKED_CLAIM_COUNT=${open_flagged_count}" >> "$GITHUB_ENV"
-  if [ "$open_flagged_count" -gt 0 ]; then
+  if [[ "$open_flagged_count" -gt 0 ]]; then
     echo "HAS_UNBACKED_CLAIM=true" >> "$GITHUB_ENV"
   else
     echo "HAS_UNBACKED_CLAIM=false" >> "$GITHUB_ENV"

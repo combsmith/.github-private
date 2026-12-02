@@ -241,10 +241,10 @@ process_item() {
       stale_label_ts=$(iso_to_ts "$stale_ts")
       days_stale=$(( ( $(now_ts) - stale_label_ts ) / 86400 ))
 
-      if [ "$last_updated_ts" -gt "$stale_label_ts" ]; then
+      if [[ "$last_updated_ts" -gt "$stale_label_ts" ]]; then
         # Activity detected after stale label was applied — remove stale
         apply_action "unstale" "$repo" "$item_type" "$number" "$title" "$last_updated" "$labels_json"
-      elif [ "$days_stale" -ge "$GRACE_DAYS" ]; then
+      elif [[ "$GRACE_DAYS" =~ ^-?[0-9]+$ && "$days_stale" -ge "$GRACE_DAYS" ]]; then
         # Grace period elapsed since stale label was applied — close
         apply_action "close" "$repo" "$item_type" "$number" "$title" "$last_updated" "$labels_json"
       else
@@ -259,7 +259,7 @@ process_item() {
       SUMMARY_ROWS+=("| $repo | $item_type #$number | $days_inactive days | stale (ts unavailable) |")
     fi
   else
-    if [ "$days_inactive" -ge "$stale_threshold" ]; then
+    if [[ "$stale_threshold" =~ ^-?[0-9]+$ && "$days_inactive" -ge "$stale_threshold" ]]; then
       # Past threshold — warn
       apply_action "warn" "$repo" "$item_type" "$number" "$title" "$last_updated" "$labels_json"
     else

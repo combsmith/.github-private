@@ -76,7 +76,7 @@ run_scorer() {
     rc=$?
   fi
   printf '%s' "$out"
-  [ "$rc" -le 1 ]
+  [[ "$rc" -le 1 ]]
 }
 
 incumbent_report="$(run_scorer "$incumbent")" || die "scorer hard-failed scoring incumbent $incumbent"

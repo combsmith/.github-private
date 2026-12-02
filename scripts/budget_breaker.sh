@@ -208,7 +208,7 @@ report_secret_age() {
   days=$(jq -nr --arg at "$at" --argjson now "$NOW" \
     '(($now - ($at | fromdateiso8601)) / 86400) | floor' 2>/dev/null) || return 0
   [[ "$days" =~ ^-?[0-9]+$ ]] || return 0
-  if [ "$days" -gt "$((10#$rotate))" ]; then
+  if [[ "$days" -gt "$((10#$rotate))" ]]; then
     bbw_warn "${SECRET_LABEL} was last updated ${days} day(s) ago (${at}); the rotation policy is every ${rotate} days. Rotate it (AGENTS.md, \"Budget breaker\")."
   else
     bbw_log "age of ${SECRET_LABEL}: last updated ${days} day(s) ago (${at}); rotation policy: every ${rotate} days"
@@ -248,11 +248,11 @@ exit_early_if_covered() {
     interval=10
   fi
   interval="$((10#$interval))"
-  [ "$interval" -gt 0 ] || return 0
+  [[ "$interval" -gt 0 ]] || return 0
   [[ "$PREV_OK" = "true" ]] || return 0
   slot="$(bbw_slot_start "$NOW" "$interval")" || return 0
   earlier="$(bbw_runs_since "$BBW_PREV_RUNS" "$slot")"
-  [[ "$earlier" =~ ^[0-9]+$ ]] && [ "$earlier" -gt 0 ] || return 0
+  [[ "$earlier" =~ ^[0-9]+$ ]] && [[ "$earlier" -gt 0 ]] || return 0
   if ! recent="$(bbw_collect_recent "$NOTIFY_REPO" "$interval" 2>/dev/null)" \
       || ! fresh="$(bbw_markers_since "$recent" "$slot")"; then
     bbw_log "no early exit: the quota markers of ${NOTIFY_REPO} since ${slot} could not be read, so this run decides"
@@ -287,7 +287,7 @@ collect() {
     printf '%s\n' "$(bbw_redact "$line")"
   done < "$errf"
   UNTRUSTED=$(bbw_untrusted_count "$errf")
-  if [ "$rc" -ne 0 ] || ! jq -e 'type == "array"' <<< "$out" >/dev/null 2>&1; then
+  if [[ "$rc" -ne 0 ]] || ! jq -e 'type == "array"' <<< "$out" >/dev/null 2>&1; then
     bbw_warn "the collector could not read the fleet's quota markers; failing open: no evidence, no write"
     COLLECT_OK="false"
     return 0
@@ -470,7 +470,7 @@ if [[ "$MODE" = "armed" ]]; then
   STATE_ORIGIN="organisation API"
   rc=0
   bbw_read_org_vars "$ORG" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     state_read_failed "$rc"
   fi
 else
@@ -543,7 +543,7 @@ else
   if [[ "$COLLECT_OK" = "true" ]]; then
     MARKERS_TEXT="${TRUSTED} trusted, ${UNTRUSTED} dropped as untrusted"
     bbw_log "quota markers read: ${TRUSTED} trusted, ${UNTRUSTED} dropped as untrusted (author not an owner, member or collaborator as the read credential sees it)"
-    if [ "$UNTRUSTED" -gt 0 ] && [ "$TRUSTED" -eq 0 ]; then
+    if [[ "$UNTRUSTED" -gt 0 ]] && [[ "$TRUSTED" -eq 0 ]]; then
       bbw_warn "every quota marker seen (${UNTRUSTED}) was dropped as untrusted: the read credential does not see the agents' accounts as owner, member or collaborator, so with this credential the breaker can never trip. Check which secret the workflow reads with."
     fi
   else
@@ -603,7 +603,7 @@ if [[ "$ACTION" = "resume" ]]; then
     fi
   fi
   REMAINING="$(bbw_hold_remaining "$HOLD_FROM" "$NOW" "$MIN_HOLD")"
-  if [[ "$REMAINING" =~ ^[0-9]+$ ]] && [ "$REMAINING" -gt 0 ]; then
+  if [[ "$REMAINING" =~ ^[0-9]+$ ]] && [[ "$REMAINING" -gt 0 ]]; then
     bbw_log "resume deferred by the minimum hold: ${HOLD_FROM_TEXT}, ${REMAINING}s of the ${MIN_HOLD} min hold remain"
     DECISION_TEXT="${DECISION_TEXT} [deferred: ${REMAINING}s of the ${MIN_HOLD} min minimum hold remain]"
     HOLD_DEFERRED="true"
@@ -641,7 +641,7 @@ fi
 BEFORE="$(bbw_state_key "$BBW_VARS")"
 rc=0
 bbw_read_org_vars "$ORG" || rc=$?
-if [ "$rc" -ne 0 ]; then
+if [[ "$rc" -ne 0 ]]; then
   state_read_failed "$rc"
 fi
 AFTER="$(bbw_state_key "$BBW_VARS")"

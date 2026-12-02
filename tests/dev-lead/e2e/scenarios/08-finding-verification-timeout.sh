@@ -90,7 +90,7 @@ main() {
   local all_pass=true
 
   # It must NOT succeed — a hung engine cannot silently return a verdict.
-  if [ "${rc}" -ne 0 ]; then
+  if [[ "${rc}" -ne 0 ]]; then
     echo "[PASS] ${SCENARIO_NAME}: run_agentic returned non-zero on hang (rc=${rc})"
   else
     echo "[FAIL] ${SCENARIO_NAME}: run_agentic returned 0 despite the hung engine"
@@ -98,7 +98,7 @@ main() {
   fi
 
   # It must return well before the stub's full sleep — proof the timeout fired.
-  if [ "${elapsed}" -lt "${margin}" ]; then
+  if [[ "${elapsed}" -lt "${margin}" ]]; then
     echo "[PASS] ${SCENARIO_NAME}: bounded — returned in ${elapsed}s (< ${margin}s), not ${stub_delay}s"
   else
     echo "[FAIL] ${SCENARIO_NAME}: took ${elapsed}s — the per-tier timeout did not bound it"

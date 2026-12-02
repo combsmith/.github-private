@@ -77,7 +77,7 @@ gtr_merge_store() {
         | select($e != null and $e >= $cutoff)' 2>/dev/null \
     | sort -u > "$tmp"
   local rc=("${PIPESTATUS[@]}")
-  if [ "${rc[1]}" -ne 0 ] || [ "${rc[2]}" -ne 0 ]; then
+  if [[ "${rc[1]}" -ne 0 ]] || [[ "${rc[2]}" -ne 0 ]]; then
     rm -f "$tmp"
     return 1
   fi

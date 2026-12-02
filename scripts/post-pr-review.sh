@@ -78,16 +78,16 @@ verify_approval_landed() {
       gh api --paginate --slurp "repos/$owner_repo/pulls/$pr_num/reviews" 2>/dev/null |
         jq 'add'
     ) || rc=$?
-    if [ "$rc" -eq 0 ] && [[ -n "$reviews" ]]; then
+    if [[ "$rc" -eq 0 ]] && [[ -n "$reviews" ]]; then
       if approval_review_present "$reviews" "$BOT_USER" "$PR_HEAD_SHA"; then
         echo "PRESENT"; return 0
       fi
       # Read succeeded but the review is not there yet — retry briefly for
       # eventual consistency, then conclude ABSENT.
-      [ "$attempt" -lt 3 ] && sleep 2 && continue
+      [[ "$attempt" -lt 3 ]] && sleep 2 && continue
       echo "ABSENT"; return 0
     fi
-    [ "$attempt" -lt 3 ] && sleep 2
+    [[ "$attempt" -lt 3 ]] && sleep 2
   done
   echo "INDETERMINATE"
 }
@@ -104,7 +104,7 @@ read_live_head_sha() {
     if [[ "$sha" =~ ^[a-f0-9]{40}$ ]]; then
       echo "$sha"; return 0
     fi
-    [ "$attempt" -lt 3 ] && sleep 2
+    [[ "$attempt" -lt 3 ]] && sleep 2
   done
   return 1
 }
@@ -441,13 +441,13 @@ ensure_hold_label_present() {
   for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
     present=$(read_hold_label "$pr_url") || present="unknown"
     if [[ "$present" = "true" ]]; then
-      [ "$attempt" -eq 1 ] && echo "  needs-human-review already present — leaving label unchanged (idempotent, #1754 AC3)"
+      [[ "$attempt" -eq 1 ]] && echo "  needs-human-review already present — leaving label unchanged (idempotent, #1754 AC3)"
       return 0
     fi
     gh pr edit "$pr_url" --add-label needs-human-review >/dev/null 2>&1 || true
     present=$(read_hold_label "$pr_url") || present="unknown"
     [[ "$present" = "true" ]] && return 0
-    [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
+    [[ "$LABEL_MAX_ATTEMPTS" =~ ^-?[0-9]+$ && "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ]] && sleep "$LABEL_RETRY_DELAY"
   done
   return 1
 }
@@ -466,7 +466,7 @@ ensure_hold_label_absent() {
     gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
     present=$(read_hold_label "$pr_url") || present="unknown"
     [[ "$present" = "false" ]] && return 0
-    [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
+    [[ "$LABEL_MAX_ATTEMPTS" =~ ^-?[0-9]+$ && "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ]] && sleep "$LABEL_RETRY_DELAY"
   done
   return 1
 }
@@ -521,13 +521,13 @@ clear_automated_hold_label() {
 # so before the APPROVE review is submitted); there is no second recheck, since
 # one placed right after it would narrow no race.
 GATE4_DOWNGRADED="false"
-if [ "$DECISION" = "approve" ]; then
+if [[ "$DECISION" = "approve" ]]; then
   # shellcheck source=lib/unresolved-review-thread-gate.sh
   source "$POST_PR_SCRIPT_DIR/lib/unresolved-review-thread-gate.sh"
   URT_SNAPSHOT=$(urtg_fetch_review_threads "$PR_URL")
   URT_RC=0
   check_unresolved_review_threads "$URT_SNAPSHOT" || URT_RC=$?
-  if [ "$URT_RC" -eq 1 ]; then
+  if [[ "$URT_RC" -eq 1 ]]; then
     URT_COUNT=$(printf '%s' "$URT_SNAPSHOT" | jq -r '[ (.reviewThreads // [])[] | select(.isResolved != true) ] | length' 2>/dev/null || echo "One or more")
     echo "    gate4: $URT_COUNT unresolved review thread(s) — downgrading approve → escalate (#1766)"
     DECISION="escalate"
@@ -535,7 +535,7 @@ if [ "$DECISION" = "approve" ]; then
     # Prepend the gate blocker to the original review body so the escalation
     # carries the full review summary and findings, not just the gate note.
     BODY=$(printf -- '- **blocker (decision gate 4)**: %s unresolved review thread(s) request changes and must be resolved before this PR can be approved. Resolve each open thread (or push a commit that addresses it and mark the thread resolved). Resolving threads does not by itself trigger a re-review at the same commit: push a new commit, or mention the review bot by its login (donpetry-bot) to force a re-review. (External contributors: ask a maintainer to mention the bot for you.)\n\n---\n\n%s' "$URT_COUNT" "$BODY")
-  elif [ "$URT_RC" -ne 0 ]; then
+  elif [[ "$URT_RC" -ne 0 ]]; then
     echo "    gate4: review threads could not be enumerated (rc=$URT_RC) — failing closed, downgrading approve → escalate (#1766)"
     DECISION="escalate"
     GATE4_DOWNGRADED="true"
@@ -744,7 +744,7 @@ if [[ "$DECISION" = "approve" ]]; then
         echo "::warning::rebase request rejected (client error) — $rebase_output"
         break
       fi
-      if [ "$attempt" -lt 3 ]; then
+      if [[ "$attempt" -lt 3 ]]; then
         delay=$(( 5 * attempt ))
         echo "  rebase attempt $attempt failed (exit $rebase_rc), retrying in ${delay}s..."
         sleep "$delay"

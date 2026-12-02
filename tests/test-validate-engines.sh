@@ -273,4 +273,4 @@ rm -f "$SUMMARY_FILE"
 # ── Results ───────────────────────────────────────────────────────────────────
 echo ""
 printf '%d passed, %d failed\n' "$PASS" "$FAIL"
-[ "$FAIL" -eq 0 ] || exit 1
+[[ "$FAIL" -eq 0 ]] || exit 1

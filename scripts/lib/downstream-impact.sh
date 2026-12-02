@@ -140,7 +140,7 @@ _downstream_referencing_files() {
   local listing rc=0
   listing=$(_downstream_gh api "repos/$repo/contents/.github/workflows" \
     --jq '.[].path' 2>/dev/null) || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     return 2
   fi
 
@@ -238,7 +238,7 @@ assemble_downstream_impact() {
 
     rc=0
     files=$(_downstream_referencing_files "$repo" "$via_surfaces") || rc=$?
-    if [ "$rc" -ne 0 ]; then
+    if [[ "$rc" -ne 0 ]]; then
       block+="      unreadable"$'\n'
       echo "::warning::downstream-impact: $repo unreadable (private repo or missing token scope) — degrading to 'unreadable'" >&2
     elif [[ -z "$files" ]]; then
@@ -252,7 +252,7 @@ assemble_downstream_impact() {
     fi
   done <<< "$consumers"
 
-  if [ "$total" -gt "$max_repos" ]; then
+  if [[ "$max_repos" =~ ^-?[0-9]+$ && "$total" -gt "$max_repos" ]]; then
     block+=$'\n'"($((total - max_repos)) more consumer(s) not fetched; repo cap=$max_repos)"$'\n'
   fi
 

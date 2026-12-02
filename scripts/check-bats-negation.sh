@@ -215,7 +215,7 @@ findings=$(awk '
   }
 ' "${files[@]}") || rc=$?
 
-if [ "$rc" -ne 0 ]; then
+if [[ "$rc" -ne 0 ]]; then
   [[ -z "$findings" ]] || printf '%s\n' "$findings"
   echo "check-bats-negation: the scan did not complete (awk exit $rc), so the tree cannot be certified clean" >&2
   exit 2

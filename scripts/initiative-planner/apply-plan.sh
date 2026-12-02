@@ -137,7 +137,7 @@ fi
 # is excluded here. An un-accepted proposed_story finding still gates like any
 # other blocking open_question until the human accepts it.
 blocking_count="$(jq '[(.open_questions // [])[] | select(type=="object" and .blocking==true and .accepted != true)] | length' "$PLAN_PATH")"
-if [ "$blocking_count" -gt 0 ]; then
+if [[ "$blocking_count" -gt 0 ]]; then
   src_g="$(jq -r '.source_discussion // empty' "$PLAN_PATH")"
   [[ -n "$src_g" ]] || src_g="$DISCUSSION_NUMBER"
   if [[ -n "$DISCUSSION_NODE_ID" ]]; then
@@ -240,7 +240,7 @@ if [[ -n "$src" ]]; then
     echo "reconcile: binding to existing epic #${existing_epic} for idea discussion #${src}"
     materialize_accepted_findings "$existing_epic" 1
 
-    if [ "$MATERIALIZED_COUNT" -gt 0 ] && [[ -n "$DISCUSSION_NODE_ID" ]]; then
+    if [[ "$MATERIALIZED_COUNT" -gt 0 ]] && [[ -n "$DISCUSSION_NODE_ID" ]]; then
       printf -v reconcile_comment '<!-- initiative-planner -->\n**🔁 Reconciled epic %s#%s in place.**\n\n%s newly-surfaced item(s) were added as sub-issues of the existing epic (harvested from sub-issue/review comments, vetted through the plan-critic + acceptance gate). No existing story was rewritten; the epic stays inert (labelled `initiative`, NOT `initiative:auto`).' \
         "$issue_prefix" "$existing_epic" "$MATERIALIZED_COUNT"
       comment_on_discussion "$DISCUSSION_NODE_ID" "$DISCUSSION_REPO" "$reconcile_comment"

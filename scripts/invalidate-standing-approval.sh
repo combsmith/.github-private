@@ -142,7 +142,7 @@ invalidate_standing_approval() {
   # GitHub checks reviews only when a PR joins the merge queue. If a dismissal
   # above withdrew the last approval of a queued PR, remove it from the queue
   # (#2174). Never fails the run.
-  if [ "$dismissed" -gt 0 ]; then
+  if [[ "$dismissed" -gt 0 ]]; then
     mq_dequeue_if_unapproved "$pr_url" || true
   fi
 }

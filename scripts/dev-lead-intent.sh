@@ -158,7 +158,7 @@ pr_head_location() {
       false) echo "same"; return 0 ;;
       true)  echo "cross"; return 0 ;;
     esac
-    if [ "$attempt" -lt 3 ]; then sleep "$(( attempt * ${DEV_LEAD_LOOKUP_RETRY_SEC:-2} ))"; fi
+    if [[ "$attempt" -lt 3 ]]; then sleep "$(( attempt * ${DEV_LEAD_LOOKUP_RETRY_SEC:-2} ))"; fi
   done
   echo "unknown"
 }

@@ -52,7 +52,7 @@ rebase_count_failures() {
 #   the guard (never true).
 rebase_conflict_too_large() {
   local count="${1:-0}" max="${2:-0}"
-  if [ "$max" -gt 0 ] && [ "$count" -gt "$max" ]; then
+  if [[ "$max" =~ ^-?[0-9]+$ && "$max" -gt 0 ]] && [[ "$count" =~ ^-?[0-9]+$ && "$count" -gt "$max" ]]; then
     return 0
   fi
   return 1
@@ -63,7 +63,7 @@ rebase_conflict_too_large() {
 #   exhaustion threshold. A threshold of 0 disables exhaustion (never true).
 rebase_should_exhaust() {
   local fails="${1:-0}" threshold="${2:-0}"
-  if [ "$threshold" -gt 0 ] && [ "$fails" -ge "$threshold" ]; then
+  if [[ "$threshold" =~ ^-?[0-9]+$ && "$threshold" -gt 0 ]] && [[ "$fails" =~ ^-?[0-9]+$ && "$fails" -ge "$threshold" ]]; then
     return 0
   fi
   return 1

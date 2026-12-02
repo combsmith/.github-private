@@ -94,7 +94,7 @@ fi
 
 # ── exit ──────────────────────────────────────────────────────────────────────
 
-if [ "$FAILED" -ne 0 ]; then
+if [[ "$FAILED" -ne 0 ]]; then
   echo "Pre-flight FAILED — required secrets are missing"
   exit 1
 fi

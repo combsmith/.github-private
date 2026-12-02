@@ -81,7 +81,7 @@ qa_lead_test_surface() {
     esac
   done <<< "$changed_paths"
 
-  if [ "$has_test" -eq 1 ] || [ "$has_source" -eq 1 ]; then
+  if [[ "$has_test" -eq 1 ]] || [[ "$has_source" -eq 1 ]]; then
     return 0
   fi
   return 1
@@ -116,7 +116,7 @@ qa_lead_paths_have_control_char() {
 #   partial data (#1697 review). Boundary: 3000/3000 is complete, 3000/3001 is not.
 qa_lead_file_list_complete() {
   local received="${1:-0}" declared="${2:-0}"
-  if [ "$received" -ge "$declared" ]; then
+  if [[ "$received" =~ ^-?[0-9]+$ && "$declared" =~ ^-?[0-9]+$ && "$received" -ge "$declared" ]]; then
     return 0
   fi
   return 1

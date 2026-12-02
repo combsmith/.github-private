@@ -138,7 +138,7 @@ ai_engine_next_available() {
   chain="$(ai_engine_chain)"
   [[ " $chain " == *" $current "* ]] || seen=1
   for e in $chain; do
-    if [ "$seen" -eq 0 ]; then
+    if [[ "$seen" -eq 0 ]]; then
       [[ "$e" = "$current" ]] && seen=1
       continue
     fi

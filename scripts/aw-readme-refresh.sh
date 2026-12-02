@@ -256,7 +256,7 @@ push_branch_with_retry() {
     fi
     warn "$label: push to $branch failed (attempt $attempt/$PUSH_RETRY_ATTEMPTS) — re-syncing remote ref and retrying"
     git -C "$dir" fetch --prune --quiet origin 2>/dev/null || true
-    if [ "$attempt" -lt "$PUSH_RETRY_ATTEMPTS" ]; then sleep "$PUSH_RETRY_SLEEP_SEC"; fi
+    if [[ "$PUSH_RETRY_ATTEMPTS" =~ ^-?[0-9]+$ && "$attempt" -lt "$PUSH_RETRY_ATTEMPTS" ]]; then sleep "$PUSH_RETRY_SLEEP_SEC"; fi
   done
   return 1
 }
@@ -314,7 +314,7 @@ process_repo() {
     local raw content violations="" attempt=1
     while :; do
       raw="$(generate_content "$prompt_file")"
-      if [ "$attempt" -eq 1 ] && [[ "$(printf '%s' "$raw" | tr -d '[:space:]')" = "SKIP" ]]; then
+      if [[ "$attempt" -eq 1 ]] && [[ "$(printf '%s' "$raw" | tr -d '[:space:]')" = "SKIP" ]]; then
         if [[ -s "$current_file" ]]; then
           content="__SKIP__"; break
         else
@@ -326,7 +326,7 @@ process_repo() {
       content="$(trim_blank_edges "$(extract_readme "$raw")")"
       if ! valid_content "$content" "$target_type"; then content="__INVALID__"; break; fi
       violations="$(overlong_lines "$content" "$maxlen")"
-      if [[ -z "$violations" ]] || [ "$attempt" -ge 2 ]; then break; fi
+      if [[ -z "$violations" ]] || [[ "$attempt" -ge 2 ]]; then break; fi
       log "  → retry: body line(s) over $maxlen chars at $violations"
       {
         printf '\n## Correction (attempt %d)\n' "$((attempt + 1))"
@@ -378,12 +378,12 @@ process_repo() {
     rm -f "$current_file"
   done < <(targets_for_repo "$repo")
 
-  if [ "$fail_count" -gt 0 ]; then
+  if [[ "$fail_count" -gt 0 ]]; then
     echo "::error::readme-refresh: $full_repo: $fail_count README target(s) failed generation (treating as failure)" >&2
     return 1
   fi
 
-  if [ "$changed" -eq 0 ]; then
+  if [[ "$changed" -eq 0 ]]; then
     notice "$full_repo: all READMEs already accurate — nothing to do"
     return 0
   fi
@@ -502,7 +502,7 @@ fi
 # Surface any per-repo failure as a non-zero exit so the Actions run goes red.
 # Previously a failed push / PR-create / generation was only warned about, and the
 # script still exited 0 — masking the failure as a green run.
-if [ "$REFRESH_FAILED" -ne 0 ]; then
+if [[ "$REFRESH_FAILED" -ne 0 ]]; then
   echo "::error::readme-refresh: one or more repos failed to refresh — see errors above" >&2
   exit 1
 fi

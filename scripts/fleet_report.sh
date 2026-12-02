@@ -344,7 +344,7 @@ label_to_icon() {
 # Formats an integer number of seconds as "XmYs" or "Zs".
 fmt_dur() {
   local s="${1:-0}"
-  if [ "$s" -ge 60 ]; then
+  if [[ "$s" =~ ^-?[0-9]+$ && "$s" -ge 60 ]]; then
     printf '%dm%ds' $(( s / 60 )) $(( s % 60 ))
   else
     printf '%ds' "$s"
@@ -486,14 +486,14 @@ generate_dev_lead_timeout_report() {
       ''|*[!0-9]*) runs=0 ;;
     esac
     runs_disp="n/a"
-    [ "$runs" -gt 0 ] && runs_disp="$runs"
+    [[ "$runs" -gt 0 ]] && runs_disp="$runs"
     printf '| `%s` | %s | %s | %s | %s |\n' "$repo" "$t" "$e" "$tot" "$runs_disp"
     sum_t=$(( sum_t + ${t:-0} ))
     sum_e=$(( sum_e + ${e:-0} ))
     sum_tot=$(( sum_tot + ${tot:-0} ))
   done < "$f"
   local runs_total_disp="n/a"
-  [ "$fleet_runs" -gt 0 ] && runs_total_disp="$fleet_runs"
+  [[ "$fleet_runs" -gt 0 ]] && runs_total_disp="$fleet_runs"
   printf '| **Fleet total** | **%s** | **%s** | **%s** | **%s** |\n\n' \
     "$sum_t" "$sum_e" "$sum_tot" "$runs_total_disp"
   printf '_Per-repo rows list only repos with >=1 dev-lead marker in the window; the **Total runs** fleet total (and the rate denominator) include **all** dev-lead runs fleet-wide, incl. all-success repos with no markers._\n\n'
@@ -521,7 +521,7 @@ detect_systemic_failures() {
 # Prints ⚠️ when p95 > 5 × p50 and p50 >= 30s; otherwise prints nothing.
 flag_duration_variance() {
   local p50="${1:-0}" p95="${2:-0}"
-  if [ "$p50" -ge 30 ] && [ "$p95" -gt $(( p50 * 5 )) ]; then
+  if [[ "$p50" =~ ^-?[0-9]+$ && "$p50" -ge 30 ]] && [[ "$p95" =~ ^-?[0-9]+$ && "$p95" -gt $(( p50 * 5 )) ]]; then
     printf '⚠️'
   fi
 }
@@ -590,10 +590,10 @@ generate_mermaid_pie() {
   healthy=$(awk -F'\t'  '$11 == "HEALTHY"'  "$f" | wc -l | tr -d ' ')
   printf '```mermaid\n'
   printf 'pie title Workflow Status Distribution\n'
-  [ "$critical" -gt 0 ] && printf '  "CRITICAL" : %s\n' "$critical"
-  [ "$degraded" -gt 0 ] && printf '  "DEGRADED" : %s\n' "$degraded"
-  [ "$warning"  -gt 0 ] && printf '  "WARNING" : %s\n'  "$warning"
-  [ "$healthy"  -gt 0 ] && printf '  "HEALTHY" : %s\n'  "$healthy"
+  [[ "$critical" -gt 0 ]] && printf '  "CRITICAL" : %s\n' "$critical"
+  [[ "$degraded" -gt 0 ]] && printf '  "DEGRADED" : %s\n' "$degraded"
+  [[ "$warning"  -gt 0 ]] && printf '  "WARNING" : %s\n'  "$warning"
+  [[ "$healthy"  -gt 0 ]] && printf '  "HEALTHY" : %s\n'  "$healthy"
   printf '```\n'
 }
 
@@ -778,7 +778,7 @@ persona_optout_row() {
   missing=$(persona_optout_missing "$expected" "$actual")
   missing_ct=$(printf '%s' "$missing" | grep -c . || true)
   present=$(( total - missing_ct ))
-  if [ "$missing_ct" -eq 0 ]; then
+  if [[ "$missing_ct" -eq 0 ]]; then
     status="COMPLETE"
   else
     status="INCOMPLETE"
@@ -805,7 +805,7 @@ generate_persona_optout_report() {
   [[ -n "$total" ]] && printf '  ·  derived family size: %s' "$total"
   printf '\n\n'
 
-  if [ "$incomplete" -eq 0 ]; then
+  if [[ "$incomplete" -eq 0 ]]; then
     printf '_No persona opt-out drift — every enrolled repo carries the full derived family._\n'
     return 0
   fi

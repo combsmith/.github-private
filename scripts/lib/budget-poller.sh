@@ -84,7 +84,7 @@ bp_now() {
 # ---------------------------------------------------------------------------
 bp_stale_hours() {
   local v="${BUDGET_POLLER_STALE_HOURS:-}"
-  if [[ "$v" =~ ^[0-9]+$ ]] && [ "$v" -gt 0 ]; then
+  if [[ "$v" =~ ^[0-9]+$ ]] && [[ "$((10#$v))" -gt 0 ]]; then
     printf '%s' "$((10#$v))"
   else
     printf '%s' "$BUDGET_POLLER_STALE_HOURS_DEFAULT"
@@ -299,7 +299,7 @@ bp_decision_text() {
 # ---------------------------------------------------------------------------
 bp_append_record() {
   local log="$1" record="$2" max="${3:-720}" tmp
-  [[ "$max" =~ ^[0-9]+$ ]] && [ "$max" -gt 0 ] || max=720
+  [[ "$max" =~ ^[0-9]+$ ]] && [[ "$max" -gt 0 ]] || max=720
   # Fail-open: a write failure warns and returns 0 rather than aborting a `set -e` caller.
   printf '%s\n' "$record" >> "$log" || { bp_log "warning: failed to append the poll record to ${log}"; return 0; }
   tmp="$(mktemp "${log}.XXXXXX")" || { bp_log "warning: failed to create temp file for log pruning"; return 0; }
@@ -332,8 +332,8 @@ bp_staleness() {
     return 0
   fi
   age=$((now - epoch))
-  [ "$age" -lt 0 ] && age=0
-  if [ "$age" -gt "$(( $(bp_stale_hours) * 3600 ))" ]; then
+  [[ "$age" -lt 0 ]] && age=0
+  if [[ "$age" -gt "$(( $(bp_stale_hours) * 3600 ))" ]]; then
     printf 'stale %s' "$age"
   else
     printf 'fresh %s' "$age"

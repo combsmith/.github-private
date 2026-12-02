@@ -112,7 +112,7 @@ dcg_target_pin() {
   fi
   out="$(gh api "repos/${repo}/contents/.github/workflows/dev-lead.yml" \
       -H "Accept: application/vnd.github.raw" 2>&1)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     rc=1
     # GitHub also answers 404 for a repo the token cannot read; only a readable
     # repo's 404 means the stub is absent.
@@ -123,7 +123,7 @@ dcg_target_pin() {
   elif ! out="$(dcg_parse_agent_ref <<<"$out")"; then
     rc=1
   fi
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     _dcg_cache_put pin "$repo" "!${rc}"
     return "$rc"
   fi

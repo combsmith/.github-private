@@ -70,7 +70,7 @@ _pr_review_cancel_rate() {
       return 0
       ;;
   esac
-  if [ "$total" -le 0 ]; then
+  if [[ "$total" -le 0 ]]; then
     printf 'n/a'
     return 0
   fi

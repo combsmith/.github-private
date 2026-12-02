@@ -86,9 +86,9 @@ repo_liveness_state() {
   newest="${2:-yes}"
   if [[ "$newest" != "yes" ]]; then
     echo "STALE"
-  elif [ "$n" -ge "$ENGINE_SUSTAINED_RUNS" ]; then
+  elif [[ "$n" -ge "$ENGINE_SUSTAINED_RUNS" ]]; then
     echo "OUTAGE"
-  elif [ "$n" -ge 1 ]; then
+  elif [[ "$n" -ge 1 ]]; then
     echo "FAIL"
   else
     echo "OK"
@@ -106,11 +106,11 @@ within_lookback() {
   run=$(_el_int "${1:-}")
   now=$(_el_int "${2:-}")
   days=$(_el_int "${3:-$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS}")
-  [ "$days" -ge 1 ] || days=$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS
-  [ "$run" -gt 0 ] || return 1
-  [ "$now" -gt 0 ] || return 1
+  [[ "$days" -ge 1 ]] || days=$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS
+  [[ "$run" -gt 0 ]] || return 1
+  [[ "$now" -gt 0 ]] || return 1
   cutoff=$(( now - days * 86400 ))
-  [ "$run" -ge "$cutoff" ]
+  [[ "$run" -ge "$cutoff" ]]
 }
 
 # newest_run_recent <runs_tsv_file> <now_epoch> <lookback_days>
@@ -164,7 +164,7 @@ repo_liveness_from_runs() {
   local f="${1:-}" now days streak recent
   now=$(_el_int "${2:-}")
   days=$(_el_int "${3:-$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS}")
-  [ "$days" -ge 1 ] || days=$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS
+  [[ "$days" -ge 1 ]] || days=$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS
   recent=$(newest_run_recent "$f" "$now" "$days")
   streak=$(within_window_streak "$f" "$now" "$days")
   repo_liveness_state "$streak" "$recent"
@@ -178,7 +178,7 @@ repo_liveness_from_runs() {
 #   "a real outage goes red" behaviour without letting resolved history stay red.
 run_should_fail() {
   local sustained; sustained=$(_el_int "${1:-0}")
-  [ "$sustained" -ge 1 ]
+  [[ "$sustained" -ge 1 ]]
 }
 
 # fleet_escalation <sustained_repo_count> <any_failure_repo_count>
@@ -192,9 +192,9 @@ fleet_escalation() {
   local sustained any
   sustained=$(_el_int "${1:-0}")
   any=$(_el_int "${2:-0}")
-  if [ "$sustained" -ge 2 ]; then
+  if [[ "$sustained" -ge 2 ]]; then
     echo "FLEET"
-  elif [ "$any" -ge 1 ]; then
+  elif [[ "$any" -ge 1 ]]; then
     echo "ISOLATED"
   else
     echo "NONE"
@@ -215,7 +215,7 @@ monitoring_status() {
   local inspected api_errors
   inspected=$(_el_int "${1:-0}")
   api_errors=$(_el_int "${2:-0}")
-  if [ "$inspected" -eq 0 ] && [ "$api_errors" -ge 1 ]; then
+  if [[ "$inspected" -eq 0 ]] && [[ "$api_errors" -ge 1 ]]; then
     echo "DEGRADED"
   else
     echo "OK"
@@ -283,7 +283,7 @@ pat_expiry_state() {
   local value warn_days now exp
   value="${1:-}"
   warn_days=$(_el_int "${2:-14}")
-  [ "$warn_days" -eq 0 ] && warn_days=14
+  [[ "$warn_days" -eq 0 ]] && warn_days=14
   now="${3:-$(date -u +%s)}"
 
   if [[ -z "$value" ]]; then
@@ -295,9 +295,9 @@ pat_expiry_state() {
     echo "UNKNOWN"
     return 0
   fi
-  if [ "$exp" -le "$now" ]; then
+  if [[ "$exp" -le "$now" ]]; then
     echo "EXPIRED"
-  elif [ "$exp" -le $(( now + warn_days * 86400 )) ]; then
+  elif [[ "$exp" -le $(( now + warn_days * 86400 )) ]]; then
     echo "EXPIRING"
   else
     echo "OK"

@@ -56,7 +56,7 @@ for d in "${SCAN_DIRS[@]}"; do
   # mask >1: that would report a false clean.
   rc=0
   (cd "$ROOT" && grep -rnIF --exclude='*.md' -e '/tmp/' -e 'BATS_TMPDIR' "$d") >> "$hits_file" 2>/dev/null || rc=$?
-  if [ "$rc" -gt 1 ]; then
+  if [[ "$rc" -gt 1 ]]; then
     echo "::error::check-fixed-tmp-paths: scan of '$d' failed (grep exit $rc) — cannot certify clean." >&2
     exit 2
   fi

@@ -20,7 +20,7 @@ REPO_FULL_NAME="${REPO_FULL_NAME:-}"
 
 pr_count=$(echo "$CHECK_RUN_PRS" | jq 'length')
 
-if [ "$pr_count" -eq 0 ]; then
+if [[ "$pr_count" -eq 0 ]]; then
   # GitHub App check_runs (SonarCloud, external CodeQL gates, etc.) do not
   # populate check_run.pull_requests. Fall back to the commits-to-pulls API.
   echo "::notice::check_run.pull_requests is empty — trying commits-to-pulls API fallback for SHA ${CHECK_RUN_HEAD_SHA}"
@@ -30,7 +30,7 @@ if [ "$pr_count" -eq 0 ]; then
   # Filter to open PRs only — merged PRs can share the same commit SHA.
   open_pulls=$(echo "$pulls_json" | jq '[.[] | select(.state=="open")]')
   pr_count=$(echo "$open_pulls" | jq 'length')
-  if [ "$pr_count" -eq 0 ]; then
+  if [[ "$pr_count" -eq 0 ]]; then
     echo "::notice::No open PRs found for commit ${CHECK_RUN_HEAD_SHA} — skipping relay"
     echo "should_relay=false" >> "$GITHUB_OUTPUT"
     exit 0

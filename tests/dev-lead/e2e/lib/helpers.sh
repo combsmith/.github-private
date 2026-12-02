@@ -94,7 +94,7 @@ wait_for_workflow() {
 
   info "Waiting for workflow '${workflow_name}' on SHA ${head_sha:0:8}... (timeout: ${timeout_sec}s)"
 
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     local run_data
     run_data=$(gh api \
       "repos/${repo}/actions/runs?head_sha=${head_sha}&per_page=20" \
@@ -139,7 +139,7 @@ wait_for_workflow_by_event() {
 
   info "Waiting for workflow '${workflow_name}' triggered by '${event}'... (timeout: ${timeout_sec}s)"
 
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     local runs_json
     runs_json=$(gh api \
       "repos/${repo}/actions/runs?event=${event}&per_page=10" \
@@ -197,7 +197,7 @@ wait_for_comment() {
 
   info "Waiting for comment matching '${pattern}' on PR #${pr_number}... (timeout: ${timeout_sec}s)"
 
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     local match
     match=$(gh api "repos/${repo}/issues/${pr_number}/comments" \
       --jq '.[].body' 2>/dev/null \

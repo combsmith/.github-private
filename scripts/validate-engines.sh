@@ -144,8 +144,8 @@ _gemini_billing_probe() {
       GEMINI_DEPLETED_KEYS="${GEMINI_DEPLETED_KEYS:+$GEMINI_DEPLETED_KEYS, }$_name"
     fi
   done
-  [ "$_any" -eq 0 ] && return 0
-  [ "$_ok" -eq 1 ]
+  [[ "$_any" -eq 0 ]] && return 0
+  [[ "$_ok" -eq 1 ]]
 }
 
 # Probe and export CLAUDE_AVAILABLE, GEMINI_AVAILABLE, and COPILOT_AVAILABLE.
@@ -260,7 +260,7 @@ validate_engines() {
       | tr '[:upper:]' '[:lower:]' || true)"
     if [[ -n "$_denied" ]]; then
       echo "::warning::Copilot unavailable — ${_denied} (the token's account or org has no usable Copilot entitlement). Fix the Copilot policy/subscription or remove copilot from AI_ENGINES."
-    elif [ "$_copilot_rc" -ne 0 ]; then
+    elif [[ "$_copilot_rc" -ne 0 ]]; then
       echo "::warning::Copilot unavailable — \`gh copilot --version\` failed (exit ${_copilot_rc}). Check the gh CLI and COPILOT_GITHUB_TOKEN, or remove copilot from AI_ENGINES."
     else
       copilot_ok=true

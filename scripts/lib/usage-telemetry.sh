@@ -110,7 +110,7 @@ usage_telemetry_retry_after() {
     || date -u -j -f '%a, %d %b %Y %H:%M:%S GMT' "$value" +%s 2>/dev/null || printf '')"
   [[ "$target" =~ ^[0-9]+$ ]] || return 0
   [[ -n "$now_epoch" ]] || now_epoch="$(usage_telemetry_now)"
-  if [ "$target" -gt "$now_epoch" ]; then
+  if [[ "$now_epoch" =~ ^-?[0-9]+$ && "$target" -gt "$now_epoch" ]]; then
     printf '%s' "$((target - now_epoch))"
   fi
 }

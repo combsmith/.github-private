@@ -43,7 +43,7 @@ if [[ "${#agent_files[@]}" -gt 0 ]]; then
     pyyaml_ok=0
   fi
 
-  if [ "$pyyaml_ok" -eq 1 ]; then
+  if [[ "$pyyaml_ok" -eq 1 ]]; then
     profile_fail=0
     for f in "${agent_files[@]}"; do
       name_from_file=$(basename "$f" .md)
@@ -85,9 +85,9 @@ if [[ "${#agent_files[@]}" -gt 0 ]]; then
         fi
       done
 
-      [ "$profile_fail" -eq 0 ] && echo "OK: $f"
+      [[ "$profile_fail" -eq 0 ]] && echo "OK: $f"
     done
-    [ "$profile_fail" -eq 0 ] || fail=1
+    [[ "$profile_fail" -eq 0 ]] || fail=1
   fi
 fi
 
@@ -117,11 +117,11 @@ if [[ -n "$codeowners_file" ]]; then
       codeowners_fail=1
     fi
   done < "$codeowners_file"
-  [ "$codeowners_fail" -eq 0 ] || fail=1
-  [ "$codeowners_fail" -eq 0 ] && echo "OK: $codeowners_file"
+  [[ "$codeowners_fail" -eq 0 ]] || fail=1
+  [[ "$codeowners_fail" -eq 0 ]] && echo "OK: $codeowners_file"
 fi
 
-if [ "$fail" -eq 0 ]; then
+if [[ "$fail" -eq 0 ]]; then
   echo "  [lint] all checks passed"
 fi
 exit "$fail"

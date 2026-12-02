@@ -394,7 +394,7 @@ parse_engine_usage() {
 
   _usage_all_numeric "$i" "$cr" "$cw" "$o" || return 1
   # All-zero usually means the block was missing rather than a real empty call.
-  [ "$i" -eq 0 ] && [ "$cr" -eq 0 ] && [ "$cw" -eq 0 ] && [ "$o" -eq 0 ] && return 1
+  [[ "$i" -eq 0 ]] && [[ "$cr" -eq 0 ]] && [[ "$cw" -eq 0 ]] && [[ "$o" -eq 0 ]] && return 1
 
   # These globals are consumed by engine.sh (which sources this lib); shellcheck
   # can't see the cross-file read.

@@ -198,7 +198,7 @@ dlpb_needs_backfill() {
   local n
   n=$(dlpb_missing_count "$body")
   [[ "$n" =~ ^[0-9]+$ ]] || n=0
-  [ "$n" -ge 3 ]
+  [[ "$n" -ge 3 ]]
 }
 
 # dlpb_backfill_body <existing_body> <sections_block>

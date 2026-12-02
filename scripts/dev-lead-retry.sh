@@ -199,7 +199,7 @@ is_reset_in_future() {
   [[ -z "$reset_iso" ]] && return 1  # unknown reset = don't skip
   local reset_epoch
   reset_epoch=$(date -u -d "$reset_iso" +%s 2>/dev/null || echo 0)
-  [ "$(get_now_epoch)" -lt "$reset_epoch" ]
+  [[ "$(get_now_epoch)" -lt "$reset_epoch" ]]
 }
 
 # ── Budget hold (#2139) ─────────────────────────────────────────────────────
@@ -237,15 +237,15 @@ budget_hold_from_record() {
       missing="${missing:-$w}"
       continue
     fi
-    [ "$pct" -ge 100 ] 2>/dev/null || continue
+    [[ "$pct" =~ ^-?[0-9]+$ && "$pct" -ge 100 ]] 2>/dev/null || continue
     epoch=$(budget_hold_reset_epoch "$reset")
     if ! [[ "$epoch" =~ ^[0-9]+$ ]]; then
       missing="${missing:-$w}"
       continue
     fi
-    [ "$epoch" -gt "$now" ] || continue
+    [[ "$epoch" -gt "$now" ]] || continue
     label="${label:+${label}+}${w%_all}"
-    [ "$epoch" -gt "$until" ] && until="$epoch"
+    [[ "$epoch" -gt "$until" ]] && until="$epoch"
   done
   if [[ -n "$label" ]]; then
     printf 'hold %s %s\n' "$label" "$(date -u -d "@$until" +%Y-%m-%dT%H:%M:%SZ)"
@@ -265,14 +265,14 @@ budget_hold_init() {
   local log rc=0 record state now verdict age_text reason=""
   now=$(get_now_epoch)
   log=$(mktemp) || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     echo "retry-cron: budget hold fail-open (temp file unavailable), retrying as usual"
     return 0
   fi
   bp_download_latest_log "${BUDGET_POLLER_REPO:-combsmith/.github-private}" "$log" || rc=$?
-  if [ "$rc" -eq 1 ]; then
+  if [[ "$rc" -eq 1 ]]; then
     reason="no readable ${BUDGET_POLLER_ARTIFACT} artifact"
-  elif [ "$rc" -ne 0 ]; then
+  elif [[ "$rc" -ne 0 ]]; then
     reason="artifact download error"
   else
     record=$(bp_last_ok "$log")
@@ -531,7 +531,7 @@ fetch_pr_comment_nodes() {
   local q='query($owner:String!,$repo:String!,$pr:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$pr){comments(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id author{login __typename} authorAssociation body createdAt isMinimized minimizedReason lastEditedAt}}}}}'
   while [[ "$has_next" = "true" ]]; do
     pages=$((pages + 1))
-    [ "$pages" -le 50 ] || return 0
+    [[ "$pages" -le 50 ]] || return 0
     page=$(gh api graphql -f query="$q" -F owner="${repo%%/*}" -F repo="${repo##*/}" \
       -F pr="$pr_number" "${cursor_args[@]}" 2>/dev/null) || return 0
     nodes=$(jq -c '.data.repository.pullRequest.comments.nodes // empty' <<< "$page" 2>/dev/null) || return 0
@@ -588,7 +588,7 @@ stale_disposition_needs_dispatch() {
         | ([(.body // "") | capture("read_at=(?<r>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z)") | .r] | first // $posted) as $seen
         | select(def n: sub("Z$"; "") | split(".") as $p | $p[0] + "." + (($p[1] // "") + "000000000")[0:9]; ($seen | n) >= ($e | n)) | $seen ] | unique | length' <<< "$nodes" 2>/dev/null) || return 1
   [[ "$later_runs" =~ ^[0-9]+$ ]] || return 1
-  [ "$later_runs" -lt "$max_passes" ] || return 3
+  [[ "$later_runs" -lt "$max_passes" ]] || return 3
   return 0
 }
 
@@ -688,7 +688,7 @@ scan_pr_for_rate_limits() {
           --arg pat "$ci_pattern" \
           '[.[] | select(. | test($pat))] | .[0] | capture("check=(?<c>[^\\s\"<>]+)") | .c // "CI failure"' \
           2>/dev/null || echo "CI failure")
-        if [ "$guard_posted" -eq 0 ]; then
+        if [[ "$guard_posted" -eq 0 ]]; then
           post_dispatch_guard "$repo" "$pr_number" "$head_sha"
           guard_posted=1
         fi
@@ -744,7 +744,7 @@ scan_pr_for_rate_limits() {
       local history_count
       history_count=$(echo "$comments_json" | jq -r --arg hpat "${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${intent_type} status=history-unavailable" \
         '[.[] | select(test($hpat))] | length' 2>/dev/null || echo 0)
-      if [[ "$history_count" =~ ^[0-9]+$ ]] && [ "$history_count" -ge "$HISTORY_UNAVAILABLE_MAX_RETRIES" ]; then
+      if [[ "$history_count" =~ ^[0-9]+$ ]] && [[ "$history_count" -ge "$HISTORY_UNAVAILABLE_MAX_RETRIES" ]]; then
         echo "  [skip] ${intent_type} history-unavailable ${history_count}x for PR ${pr_number} SHA ${head_sha:0:8} — holding (infrastructure failure, retry limit ${HISTORY_UNAVAILABLE_MAX_RETRIES})" >&2
         continue
       fi
@@ -790,7 +790,7 @@ scan_pr_for_rate_limits() {
         'to_entries as $e
          | ([$e[] | select(.value | test($tpat)) | .key] | max // -1) as $t
          | [$e[] | select(.key > $t and (.value | test($ppat)))] | length' 2>/dev/null || echo 0)
-      if [[ "$partial_count" =~ ^[0-9]+$ ]] && [ "$partial_count" -ge "$PARTIAL_MAX_RETRIES" ]; then
+      if [[ "$partial_count" =~ ^[0-9]+$ ]] && [[ "$partial_count" -ge "$PARTIAL_MAX_RETRIES" ]]; then
         echo "::warning::${intent_type} partial ${partial_count}x for PR ${pr_number} SHA ${head_sha:0:8} — holding for a human (persistent failure, retry limit ${PARTIAL_MAX_RETRIES})" >&2
         # Hold the PR for the rest of the scan so the #2008 stale-disposition
         # dispatch below cannot re-run the engine, and escalate to a human.
@@ -799,7 +799,7 @@ scan_pr_for_rate_limits() {
         continue
       fi
 
-      if [ "$guard_posted" -eq 0 ]; then
+      if [[ "$guard_posted" -eq 0 ]]; then
         post_dispatch_guard "$repo" "$pr_number" "$head_sha"
         guard_posted=1
       fi
@@ -815,7 +815,7 @@ scan_pr_for_rate_limits() {
   # dispatched (that pass would see the edit too) and no rate-limit hold is still
   # active, and is deduplicated against fix-reviews runs that already ran after
   # the edit.
-  if [ "$dispatched" -eq 0 ] && [ "$held" -eq 0 ]; then
+  if [[ "$dispatched" -eq 0 ]] && [[ "$held" -eq 0 ]]; then
     local comment_nodes
     comment_nodes=$(fetch_pr_comment_nodes "$repo" "$pr_number")
     local stale_rc=1
@@ -826,16 +826,16 @@ scan_pr_for_rate_limits() {
         stale_rc=$?
       fi
     fi
-    if [ "$stale_rc" -eq 0 ]; then
+    if [[ "$stale_rc" -eq 0 ]]; then
       echo "  [stale-disposition] PR ${pr_number}: a bot comment was edited after its dev-lead disposition — re-dispatching fix-reviews (#2008)" >&2
-      if [ "$guard_posted" -eq 0 ]; then
+      if [[ "$guard_posted" -eq 0 ]]; then
         post_dispatch_guard "$repo" "$pr_number" "$head_sha"
         guard_posted=1
       fi
       if dispatch_reviews_retry "$repo" "$pr_number" "$head_sha" "fix-reviews"; then
         dispatched=$(( dispatched + 1 ))
       fi
-    elif [ "$stale_rc" -eq 3 ]; then
+    elif [[ "$stale_rc" -eq 3 ]]; then
       echo "::warning::PR ${pr_number} in ${repo}: a bot comment edited after its dev-lead disposition still has no fresh disposition after ${STALE_DISPOSITION_MAX_PASSES:-2} fix-reviews pass(es) since the edit — not re-dispatching; needs a human (#2166)" >&2
       local max_passes="${STALE_DISPOSITION_MAX_PASSES:-2}"
       local hold_marker="<!-- dev-lead-stale-disposition-hold pr=${pr_number} sha=${head_sha} max_passes=${max_passes} -->"
@@ -942,12 +942,12 @@ record_bot_comment_retry_run() {
   local marker_at="$7" since="$8"
   local try listing pick count run_id="" candidate="" seen=""
   [[ "$marker_id" =~ ^[0-9]+$ ]] || return 0
-  if [ "$SECONDS" -ge "$BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC" ]; then
+  if [[ "$SECONDS" -ge "$BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC" ]]; then
     echo "  [warn] bot-comment retry: this scan has run ${SECONDS}s, past the ${BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC}s limit for run lookups — not waiting for PR ${pr_number}'s retry run in ${repo}, so the retry marker records none" >&2
     return 0
   fi
   for (( try = 1; try <= BOT_COMMENT_RETRY_RUN_LOOKUP_TRIES; try++ )); do
-    if [ "$BOT_COMMENT_RETRY_RUN_LOOKUP_WAIT_SEC" -gt 0 ]; then
+    if [[ "$BOT_COMMENT_RETRY_RUN_LOOKUP_WAIT_SEC" -gt 0 ]]; then
       sleep "$BOT_COMMENT_RETRY_RUN_LOOKUP_WAIT_SEC"
     fi
     # An unreadable listing is not "no run": stop, and say which read failed.
@@ -958,12 +958,12 @@ record_bot_comment_retry_run() {
       echo "  ::warning::bot-comment retry: could not read the Actions runs of ${repo} to find the run dispatched for PR ${pr_number} — the retry marker records no run and keeps the time-based pending window" >&2
       return 0
     fi
-    if [ "$count" -gt 1 ]; then
+    if [[ "$count" -gt 1 ]]; then
       echo "  [warn] bot-comment retry: ${count} ${BCR_RETRY_EVENT_TYPE} runs started in ${repo} since ${since} — cannot tell which is PR ${pr_number}'s, so the retry marker records none" >&2
       return 0
     fi
     candidate=""
-    if [ "$count" -eq 1 ]; then
+    if [[ "$count" -eq 1 ]]; then
       candidate=$(jq -r '.id // empty' <<< "$pick" 2>/dev/null || true)
     fi
     # The same single candidate on two looks in a row is the run to record.
@@ -1229,7 +1229,7 @@ scan_pr_for_undispositioned_bot_comments() {
     # Compared without a `[bot]` suffix, as bcr_retry_decisions does (REST keeps
     # the suffix on an App login; GraphQL omits it).
     logins_jq=$(jq -cn --arg a "$automation" '$a | split(",") | map(sub("\\[bot\\]$"; ""))')
-    if [ "$BOT_COMMENT_RETRY_CLAIM_SETTLE_SEC" -gt 0 ]; then
+    if [[ "$BOT_COMMENT_RETRY_CLAIM_SETTLE_SEC" -gt 0 ]]; then
       sleep "$BOT_COMMENT_RETRY_CLAIM_SETTLE_SEC"
     fi
     if ! marker_ids=$(gh api --paginate "repos/${repo}/issues/${pr_number}/comments?per_page=100" \
@@ -1269,7 +1269,7 @@ scan_pr_for_undispositioned_bot_comments() {
       withdraw_bot_comment_retry_marker "$repo" "$marker_id"
       echo "0"; return 0
     fi
-    if [[ "$sib_first" =~ ^[0-9]+$ ]] && [ "$sib_first" -lt "$marker_id" ]; then
+    if [[ "$sib_first" =~ ^[0-9]+$ ]] && [[ "$sib_first" -lt "$marker_id" ]]; then
       echo "  [skip] bot-comment ${cid} on PR ${pr_number}: a concurrent thread retry already recorded a retry" >&2
       withdraw_bot_comment_retry_marker "$repo" "$marker_id"
       echo "0"; return 0
@@ -1468,7 +1468,7 @@ scan_pr_for_unreplied_bot_threads() {
     pending="${BOT_THREAD_RETRY_PENDING_SEC:-9000}"
     [[ "$pending" =~ ^[0-9]+$ ]] || pending=9000
     logins_jq=$(jq -cn --arg a "$automation" '$a | split(",") | map(sub("\\[bot\\]$"; ""))')
-    if [ "$BOT_COMMENT_RETRY_CLAIM_SETTLE_SEC" -gt 0 ]; then
+    if [[ "$BOT_COMMENT_RETRY_CLAIM_SETTLE_SEC" -gt 0 ]]; then
       sleep "$BOT_COMMENT_RETRY_CLAIM_SETTLE_SEC"
     fi
     if ! listing=$(gh api --paginate "repos/${repo}/issues/${pr_number}/comments?per_page=100" \
@@ -1517,7 +1517,7 @@ scan_repo() {
 
   local pr_count
   pr_count=$(jq 'length' <<< "$prs_json")
-  if [ "$pr_count" -eq 0 ]; then
+  if [[ "$pr_count" -eq 0 ]]; then
     echo "  no open PRs in ${repo}"
   else
     echo "  found ${pr_count} open PR(s)"
@@ -1530,12 +1530,12 @@ scan_repo() {
       total_dispatched=$(( total_dispatched + dispatched ))
       # One dispatch per PR per scan (#2017): a second dispatch into the same
       # per-PR lane would supersede the first while it is still pending.
-      if [ "${dispatched:-0}" -eq 0 ]; then
+      if [[ "${dispatched:-0}" -eq 0 ]]; then
         dispatched=$(scan_pr_for_undispositioned_bot_comments "$repo" "$pr_number")
         total_dispatched=$(( total_dispatched + dispatched ))
       fi
       # Unreplied bot review threads (#2046), under the same one-per-PR rule.
-      if [ "${dispatched:-0}" -eq 0 ]; then
+      if [[ "${dispatched:-0}" -eq 0 ]]; then
         dispatched=$(scan_pr_for_unreplied_bot_threads "$repo" "$pr_number")
         total_dispatched=$(( total_dispatched + dispatched ))
       fi
@@ -1613,7 +1613,7 @@ scan_issue_for_retry() {
 
   # Enforce the attempt ceiling. attempt>=MAX means fix-issue.sh already escalated
   # to a human on its last failure; do not re-dispatch.
-  if [[ -z "$attempt" ]] || [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+  if [[ -z "$attempt" ]] || [[ "$MAX_ATTEMPTS" =~ ^-?[0-9]+$ && "$attempt" -ge "$MAX_ATTEMPTS" ]]; then
     echo "  [skip] issue #${issue_number}: attempts exhausted (attempt=${attempt:-?}/${MAX_ATTEMPTS})" >&2
     echo "0"; return 0
   fi
@@ -1653,7 +1653,7 @@ scan_repo_issues() {
 
   local issue_count
   issue_count=$(jq 'length' <<< "$issues_json")
-  if [ "${issue_count:-0}" -eq 0 ]; then
+  if [[ "${issue_count:-0}" -eq 0 ]]; then
     echo "  no open dev-lead issues in ${repo}"
     return 0
   fi
@@ -1740,7 +1740,7 @@ main() {
 
   local repo_index=0
   for repo in "${all_repos[@]}"; do
-    if [ "$repo_index" -gt 0 ] && [ "$DISPATCH_DELAY_SEC" -gt 0 ]; then
+    if [[ "$repo_index" -gt 0 ]] && [[ "$DISPATCH_DELAY_SEC" =~ ^-?[0-9]+$ && "$DISPATCH_DELAY_SEC" -gt 0 ]]; then
       # Stagger dispatches to avoid hammering the rate-limited API simultaneously
       echo "[retry] waiting ${DISPATCH_DELAY_SEC}s before next repo (stagger)..."
       sleep "$DISPATCH_DELAY_SEC"

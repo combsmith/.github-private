@@ -85,14 +85,14 @@ if [ "x" = "y" ]; then
   local check_status="pending"
   local deadline=$(( $(date +%s) + 300 ))
 
-  while [ "$(date +%s)" -lt "$deadline" ]; do
+  while [[ "$(date +%s)" -lt "$deadline" ]]; do
     local check_data
     check_data=$(gh api \
       "repos/${E2E_TARGET_REPO}/commits/${head_sha}/check-runs" \
       --jq '[.check_runs[] | select(.conclusion == "failure")] | length' \
       2>/dev/null || echo "0")
 
-    if [ "${check_data}" -gt 0 ]; then
+    if [[ "${check_data}" =~ ^-?[0-9]+$ && "${check_data}" -gt 0 ]]; then
       log "Found ${check_data} failing check(s) on ${head_sha:0:8}"
       check_status="failed"
       break

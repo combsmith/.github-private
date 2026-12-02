@@ -147,7 +147,7 @@ fetch_paused_run_nodes() {
         '{query: $q, variables: {ids: $ids}}' \
       | gh api graphql --input - 2>/dev/null); then
       resolved=$(printf '%s' "$resp" | fleet_pause_resolved_runs)
-      if [ "$resolved" -lt "$asked" ]; then
+      if [[ "$resolved" =~ ^-?[0-9]+$ && "$resolved" -lt "$asked" ]]; then
         echo "::warning::Jobs read answered for ${resolved} of ${asked} run(s) — a fleet-paused run among the rest stays counted as a success" >&2
       fi
     else
@@ -245,7 +245,7 @@ for repo in "${repos[@]}"; do
   workflows=$(echo "$workflows_raw" | jq -s 'add // []')
 
   wf_count=$(echo "$workflows" | jq 'length')
-  [ "$wf_count" -eq 0 ] && continue
+  [[ "$wf_count" -eq 0 ]] && continue
   total_workflows=$(( total_workflows + wf_count ))
 
   while IFS=$'\t' read -r wf_id wf_file; do
@@ -302,7 +302,7 @@ for repo in "${repos[@]}"; do
         unpaused_json=$(printf '%s' "$runs_json" | fleet_pause_drop_runs "$paused_nodes")
         paused=$(( $(jq 'length' <<< "$runs_json") - $(jq 'length' <<< "$unpaused_json") ))
         runs_json="$unpaused_json"
-        if [ "$paused" -gt 0 ]; then
+        if [[ "$paused" -gt 0 ]]; then
           printf '%s\t%s\t%s\n' "$repo" "$wf_file" "$paused" >> "$paused_metrics_file"
         fi
       fi
@@ -319,7 +319,7 @@ for repo in "${repos[@]}"; do
     success=$(echo "$runs_json" | jq '[.[] | select(.conclusion == "success")] | length')
     cancelled=$(echo "$runs_json" | jq '[.[] | select(.conclusion == "cancelled")] | length')
 
-    if [ "$total" -gt 0 ]; then
+    if [[ "$total" -gt 0 ]]; then
       rate_int=$(( failed * 100 / total ))
       rate_display=$(awk -v f="$failed" -v t="$total" \
         'BEGIN { pct = f * 100 / t; printf (pct == int(pct)) ? "%d%%" : "%.1f%%", pct }')
@@ -354,7 +354,7 @@ for repo in "${repos[@]}"; do
       "$rate_display" "$p50" "$p95" "$label" "$rate_int" \
       >> "$metrics_file"
 
-    if [ "$failed" -gt 0 ]; then
+    if [[ "$failed" -gt 0 ]]; then
       any_failures=1
       {
         printf '\n### `%s` / `%s`\n\n' "$repo" "$wf_file"
@@ -384,7 +384,7 @@ for repo in "${repos[@]}"; do
       echo "::warning::Cannot read workflow file ${repo}/${wf_file} for cron parse — schedule reliability skipped for this workflow"
     fi
     case "${expected_ticks:-0}" in ''|*[!0-9]*) expected_ticks=0 ;; esac
-    if [ "$expected_ticks" -gt 0 ]; then
+    if [[ "$expected_ticks" -gt 0 ]]; then
       # Count schedule-triggered runs from the raw set (incl. in-progress) so a
       # tick that fired but is still running is not miscounted as a miss.
       sched_actual=$(echo "$runs_raw" \
@@ -492,11 +492,11 @@ for entry in "${STUB_REGISTRY[@]}"; do
     repo_ingress="$(fetch_raw_content "$repo" "$stub_path")" && ingress_rc=0 || ingress_rc=$?
     # A hard failure (rc 1) must abort — treating it as "absent" would wrongly
     # trigger the legacy fallback for a repo that actually has an agent-ingress.yml.
-    if [ "$ingress_rc" -eq 1 ]; then
+    if [[ "$ingress_rc" -eq 1 ]]; then
       echo "::error::Aborting: cannot read ${repo}/${stub_path} — API failure must not be masked as a missing ingress (see error above)." >&2
       exit 1
     fi
-    if [ "$ingress_rc" -eq 0 ] && [[ -n "$repo_ingress" ]]; then
+    if [[ "$ingress_rc" -eq 0 ]] && [[ -n "$repo_ingress" ]]; then
       ingress_present="yes"
       repo_block_sha=$(printf '%s' "$repo_ingress" | job_block_sha "$role")
       legacy_repo_sha=""
@@ -570,7 +570,7 @@ for repo in "${repos[@]}"; do
   comments_json=$(printf '%s' "$comments_raw" | jq -s '.' 2>/dev/null || echo '[]')
   IFS=$'\t' read -r dl_timeout dl_engine_error dl_total \
     < <(summarize_dev_lead_timeouts "$comments_json")
-  if [ "${dl_total:-0}" -gt 0 ]; then
+  if [[ "${dl_total:-0}" -gt 0 ]]; then
     # Total dev-lead runs = the `dev-lead.yml` row's `total` (field 4) for this
     # repo in metrics_file, matched by workflow-file basename. Empty when the
     # repo has no dev-lead.yml row; '?' when that row is an ERROR sentinel.
@@ -613,7 +613,7 @@ fleet_dl_runs=$(awk -F'\t' '
 persona_optout_file=$(mktemp)
 persona_optout_family=$(derive_persona_optout_labels "${SCRIPT_DIR}/../personas")
 persona_optout_total=$(printf '%s\n' "$persona_optout_family" | sed '/^$/d' | grep -c . || true)
-if [ "${persona_optout_total:-0}" -gt 0 ]; then
+if [[ "${persona_optout_total:-0}" -gt 0 ]]; then
   for repo in "${repos[@]}"; do
     if ! repo_labels=$(gh api "repos/${repo}/labels?per_page=100" --paginate \
       --jq '.[].name' 2>/dev/null); then
@@ -844,7 +844,7 @@ stub_drift_count=$(jq 'length' "$STUB_DRIFT_JSON")
 echo "Drifted stubs (all kinds): ${stub_drift_count}"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "STUB_DRIFT_COUNT=${stub_drift_count}" >> "$GITHUB_ENV"
-  [ "$stub_drift_count" -gt 0 ] && echo "HAS_STUB_DRIFT=true" >> "$GITHUB_ENV"
+  [[ "$stub_drift_count" -gt 0 ]] && echo "HAS_STUB_DRIFT=true" >> "$GITHUB_ENV"
 fi
 
 # ---------------------------------------------------------------------------
@@ -865,7 +865,7 @@ echo "Persona opt-out INCOMPLETE repos: ${persona_optout_incomplete_count}"
 # written but never consumed, so the drift is neither tracked nor alerted.
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "PERSONA_OPTOUT_INCOMPLETE_COUNT=${persona_optout_incomplete_count}" >> "$GITHUB_ENV"
-  [ "$persona_optout_incomplete_count" -gt 0 ] && echo "HAS_PERSONA_OPTOUT_DRIFT=true" >> "$GITHUB_ENV"
+  [[ "$persona_optout_incomplete_count" -gt 0 ]] && echo "HAS_PERSONA_OPTOUT_DRIFT=true" >> "$GITHUB_ENV"
 fi
 
 rm -f "$metrics_file" "$failed_file" "$issues_lookup_file" "$dev_lead_reason_file" "$schedule_metrics_file" "$persona_optout_file" "$ingress_attr_file" "$legacy_attr_file" "$budget_poller_log_file" "$paused_metrics_file"
@@ -874,7 +874,7 @@ rm -f "$metrics_file" "$failed_file" "$issues_lookup_file" "$dev_lead_reason_fil
 # ---------------------------------------------------------------------------
 # 4. Export env flags
 # ---------------------------------------------------------------------------
-if [ "$any_failures" -eq 1 ]; then
+if [[ "$any_failures" -eq 1 ]]; then
   [[ -n "${GITHUB_ENV:-}" ]] && echo "HAS_FAILURES=true" >> "$GITHUB_ENV"
 fi
 

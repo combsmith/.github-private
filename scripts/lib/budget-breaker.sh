@@ -378,7 +378,7 @@ bb_collect_observations() {
     all=$(jq -cn --argjson a "$all" --argjson b "$obs" '$a + $b') || return 1
   done
 
-  if [ "$read_ok" -eq 0 ]; then
+  if [[ "$read_ok" -eq 0 ]]; then
     bb_warn "no repository could be read; there is no evidence to decide on"
     return 1
   fi

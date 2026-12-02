@@ -117,7 +117,7 @@ $(printf '%s\n' "$vendored" | sed 's|^|    |')
 "
 done
 
-if [ "$fail" -ne 0 ]; then
+if [[ "$fail" -ne 0 ]]; then
   echo "::error::Vendored copy of a CI-installed tool detected (#1541 / #1449)."
   printf '%s\n' "$report"
   echo "CI already installs this tool via a package manager, so the committed"

@@ -52,12 +52,12 @@ source "${SCRIPT_DIR}/lib/engine_liveness_detect.sh"
 
 MANIFEST_FILE="${MANIFEST_FILE:-${SCRIPT_DIR}/lib/consumer-manifest.json}"
 MAX_RUNS=$(_el_int "${ENGINE_LIVENESS_MAX_RUNS:-3}")
-[ "$MAX_RUNS" -ge 1 ] || MAX_RUNS=3
+[[ "$MAX_RUNS" -ge 1 ]] || MAX_RUNS=3
 LOOKBACK_DAYS=$(_el_int "${ENGINE_LIVENESS_LOOKBACK_DAYS:-$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS}")
-[ "$LOOKBACK_DAYS" -ge 1 ] || LOOKBACK_DAYS=$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS
+[[ "$LOOKBACK_DAYS" -ge 1 ]] || LOOKBACK_DAYS=$ENGINE_LIVENESS_DEFAULT_LOOKBACK_DAYS
 NOW_EPOCH=$(date -u +%s)
 PAT_WARN_DAYS=$(_el_int "${ENGINE_PAT_EXPIRY_WARN_DAYS:-14}")
-[ "$PAT_WARN_DAYS" -ge 1 ] || PAT_WARN_DAYS=14
+[[ "$PAT_WARN_DAYS" -ge 1 ]] || PAT_WARN_DAYS=14
 PAT_REQUIRED_SCOPES="${ENGINE_PAT_REQUIRED_SCOPES:-repo workflow}"
 REPORT_FILE="${REPORT_FILE:-engine_liveness_report.md}"
 ALERT_BODY_FILE="${ALERT_BODY_FILE:-engine_liveness_alert.md}"
@@ -221,7 +221,7 @@ echo ""
 # BELOW FAIL — it is unverified, not failing (#1600).
 _worse() { # <current> <candidate> -> the more-severe of the two
   local -A rank=( [OK]=0 [STALE]=1 [FAIL]=2 [OUTAGE]=3 )
-  if [ "${rank[$2]:-0}" -gt "${rank[$1]:-0}" ]; then echo "$2"; else echo "$1"; fi
+  if [[ "${rank[$2]:-0}" -gt "${rank[$1]:-0}" ]]; then echo "$2"; else echo "$1"; fi
 }
 
 for repo in "${REPOS[@]}"; do

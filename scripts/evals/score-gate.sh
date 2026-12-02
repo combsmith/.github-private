@@ -176,7 +176,7 @@ main() {
     local scorer="$script_dir/run-eval.sh"
     [[ -f "$scorer" ]] || die "scorer not found (expected $scorer)"
     report="$(EVALS_DIR="$evals_dir" bash "$scorer" "$role")" || rc=$?
-    [ "$rc" -le 1 ] || die "scorer hard-failed for role '$role' (rc=$rc) — held-out set was not scored"
+    [[ "$rc" -le 1 ]] || die "scorer hard-failed for role '$role' (rc=$rc) — held-out set was not scored"
   fi
 
   local score
@@ -202,7 +202,7 @@ main() {
     --argjson failed "$failed" \
     '{role:$role, score:$score, threshold:$threshold, verdict:$verdict, passed:$passed, failed:$failed, total:$total}'
 
-  if [ "$gate_rc" -eq 0 ]; then
+  if [[ "$gate_rc" -eq 0 ]]; then
     echo "::notice::score gate: PASS — role '$role' scored $score >= threshold $threshold" >&2
     return 0
   fi

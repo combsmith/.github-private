@@ -92,7 +92,7 @@ for manifest in "$ROOT"/*/persona.yml; do
   count=$((count + 1))
 done
 
-if [ "$count" -eq 0 ]; then
+if [[ "$count" -eq 0 ]]; then
   echo "no persona manifests under $ROOT — nothing to verify."
 else
   echo "verify-persona-identity: $count persona identity mapping(s) consistent."

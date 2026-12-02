@@ -72,9 +72,9 @@ _mq_read_state_retry() {
       printf '%s' "$st"
       return 0
     fi
-    if [ "$i" -lt "$attempts" ]; then
+    if [[ "$i" -lt "$attempts" ]]; then
       echo "  merge-queue: live-state read failed (attempt $i of $attempts) — retrying" >&2
-      [ "$delay" -gt 0 ] && sleep "$delay"
+      [[ "$delay" -gt 0 ]] && sleep "$delay"
     fi
   done
   return 1
@@ -90,8 +90,8 @@ _mq_post_notice() {
   local marker="${marker_prefix}${head} -->" found status_found=0
   found=$(gh api --paginate "repos/$owner/$name/issues/$number/comments" 2>/dev/null \
       | jq -s -r --arg m "$marker" 'flatten | map(select((.body // "") | contains($m))) | length' 2>/dev/null) || status_found=$?
-  if [ "$status_found" -eq 0 ] && [[ -n "$found" ]]; then
-    if [ "$found" -gt 0 ]; then
+  if [[ "$status_found" -eq 0 ]] && [[ -n "$found" ]]; then
+    if [[ "$found" -gt 0 ]]; then
       echo "  merge-queue: notice for ${head:0:8} already posted on $pr_url — not posting again"
       return 0
     fi
@@ -123,7 +123,7 @@ mq_dequeue_if_unapproved() {
 
   local st status_st=0
   st=$(_mq_read_state_retry "$owner" "$name" "$number") || status_st=$?
-  if [ "$status_st" -ne 0 ]; then
+  if [[ "$status_st" -ne 0 ]]; then
     echo "::warning::merge-queue: could not read the merge-queue and review state of $pr_url — cannot tell whether a queued PR lost its last approval; check the queue by hand (#2174)"
     # Surface it where a maintainer looks, not only in the run log (#2186). No PR
     # comment on this path: most PRs that reach it are not in the queue at all.
@@ -171,7 +171,7 @@ mq_dequeue_if_unapproved() {
   rm -f "$err_file"
 
   local body
-  if [ "$rc" -eq 0 ]; then
+  if [[ "$rc" -eq 0 ]]; then
     body=$(cat <<EOF
 ${MQ_DEQUEUE_MARKER_PREFIX}${head} -->
 ## Removed from the merge queue: approval withdrawn
@@ -189,7 +189,7 @@ EOF
   # dequeue is moot: a no-op, never an error.
   local st2 status2=0
   st2=$(_mq_read_state "$owner" "$name" "$number") || status2=$?
-  if [ "$status2" -eq 0 ]; then
+  if [[ "$status2" -eq 0 ]]; then
     local st2_state st2_queued
     st2_state=$(jq -r '.state' <<<"$st2")
     st2_queued=$(jq -r '.queued' <<<"$st2")

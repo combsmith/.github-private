@@ -1468,7 +1468,7 @@ _now_ms() {
 _elapsed_ms() {
   case "${1:-}" in ''|*[!0-9]*) return 0 ;; esac
   case "${2:-}" in ''|*[!0-9]*) return 0 ;; esac
-  [ "$2" -ge "$1" ] || return 0
+  [[ "$2" -ge "$1" ]] || return 0
   printf '%s' "$(( $2 - $1 ))"
 }
 
@@ -1600,7 +1600,7 @@ run_triage() {
     # concurrent run_agentic/run_duck (review-one-pr.sh) never collide.
     [[ -n "$_tok_tmp" ]] && local -x _ENGINE_USAGE_OUT="${_tok_tmp}.usage"
   fi
-  while [ "$attempt" -le "$RETRY_MAX_ATTEMPTS" ]; do
+  while [[ "$RETRY_MAX_ATTEMPTS" =~ ^-?[0-9]+$ && "$attempt" -le "$RETRY_MAX_ATTEMPTS" ]]; do
     rc=0
     # Whether the claude redirect path still owes its buffered stdout to the caller
     # (reset per attempt). The gemini/copilot branches tee during the call, so they
@@ -1668,7 +1668,7 @@ run_triage() {
     _dur="$(_elapsed_ms "$_t_start" "$_t_end")"
     if [[ "$rc" -eq 0 ]]; then
       # Success: hand the buffered output to the caller now (claude redirect path).
-      [ "$_tok_emit_pending" -eq 1 ] && cat "$_tok_tmp"
+      [[ "$_tok_emit_pending" -eq 1 ]] && cat "$_tok_tmp"
       local _triage_used
       if [[ "$REVIEW_ENGINE" = "claude" ]] && [[ -n "${_CLAUDE_CHAIN_MODEL_USED:-}" ]]; then
         _triage_used="$_CLAUDE_CHAIN_MODEL_USED"
@@ -1712,7 +1712,7 @@ run_triage() {
     fi
     # Final (un-retried) failure: emit the last attempt's bytes so the caller's
     # rate-limit detection still sees them (#1952, cubic P2).
-    [ "$_tok_emit_pending" -eq 1 ] && cat "$_tok_tmp"
+    [[ "$_tok_emit_pending" -eq 1 ]] && cat "$_tok_tmp"
     [[ -n "$_tok_tmp" ]] && rm -f "$_tok_tmp"
     return "$rc"
   done
@@ -2472,7 +2472,7 @@ run_duck_chain() {
       echo "::warning::[duck] $e ($m) wrote no verdict (exit $rc)" >&2
     fi
     rm -f "$out_tmp" "$err_tmp"
-    [ "$rc" -ne 0 ] || rc=1
+    [[ "$rc" -ne 0 ]] || rc=1
   done <<< "$candidates"
   if [[ -n "$tried" ]]; then
     echo "::notice::[duck] no duck engine produced a verdict (tried: $tried) — continuing with the deep review only" >&2

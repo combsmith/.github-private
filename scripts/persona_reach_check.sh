@@ -82,7 +82,7 @@ prc_surface_is_mention_only() {
       *) echo "new trigger surface not served by the shared mention router: $ev"; return 1 ;;
     esac
   done
-  [ "$seen" -eq 1 ] || { echo "empty trigger surface: nothing routes to this persona"; return 1; }
+  [[ "$seen" -eq 1 ]] || { echo "empty trigger surface: nothing routes to this persona"; return 1; }
   return 0
 }
 
@@ -97,8 +97,8 @@ prc_is_past_draft() {
     [[ "$r" = "$status" ]] && status_i=$i
     i=$((i + 1))
   done
-  [ "$status_i" -ge 0 ] || return 1
-  if [ "$status_i" -gt "$draft_i" ]; then
+  [[ "$status_i" -ge 0 ]] || return 1
+  if [[ "$status_i" -gt "$draft_i" ]]; then
     return 0
   fi
   return 1
@@ -274,7 +274,7 @@ main() {
     echo "::error::persona reach check: $role added a trigger surface beyond the shared mention router ($surface_msg)" >&2
     return 2
   fi
-  if [ "$prom_rc" -ne 0 ]; then
+  if [[ "$prom_rc" -ne 0 ]]; then
     echo "::error::persona reach check: $role has an agents.$role entry in canary-rings.json, but rides the SHARED persona runtime — no caller pins a per-persona channel tag, so the entry produces unconsumed tags and an unattributable gate. A registered shared-runtime persona is a defect, not a promotion (ADR-0006); remove the entry" >&2
     return 2
   fi

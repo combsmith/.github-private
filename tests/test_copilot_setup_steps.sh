@@ -70,7 +70,7 @@ fi
 # Test 2: Job named `copilot-setup-steps` is present
 # GitHub requires this exact name to activate the workflow for Copilot agent.
 # ---------------------------------------------------------------------------
-if [ "$YAML_VALID" -eq 1 ]; then
+if [[ "$YAML_VALID" -eq 1 ]]; then
   if python3 - "$WORKFLOW" << 'PY'
 import sys, yaml
 with open(sys.argv[1]) as f:
@@ -91,7 +91,7 @@ fi
 # ---------------------------------------------------------------------------
 # Test 3: No other job names (GitHub only uses the copilot-setup-steps job)
 # ---------------------------------------------------------------------------
-if [ "$YAML_VALID" -eq 1 ]; then
+if [[ "$YAML_VALID" -eq 1 ]]; then
   JOB_COUNT=$(python3 - "$WORKFLOW" << 'PY'
 import sys, yaml
 with open(sys.argv[1]) as f:
@@ -109,7 +109,7 @@ fi
 # ---------------------------------------------------------------------------
 # Test 4: timeout-minutes does not exceed 59 (GitHub hard limit)
 # ---------------------------------------------------------------------------
-if [ "$YAML_VALID" -eq 1 ]; then
+if [[ "$YAML_VALID" -eq 1 ]]; then
   TIMEOUT=$(python3 - "$WORKFLOW" << 'PY'
 import sys, yaml
 with open(sys.argv[1]) as f:
@@ -119,7 +119,7 @@ job = jobs.get("copilot-setup-steps") or {}
 print(job.get("timeout-minutes", 0))
 PY
 )
-  if [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [ "$TIMEOUT" -le 59 ] && [ "$TIMEOUT" -gt 0 ]; then
+  if [[ "$TIMEOUT" =~ ^[0-9]+$ ]] && [[ "$TIMEOUT" -le 59 ]] && [[ "$TIMEOUT" -gt 0 ]]; then
     ok "timeout-minutes ($TIMEOUT) is within GitHub's 59-minute limit"
   else
     fail "timeout-minutes within limit" \
@@ -130,7 +130,7 @@ fi
 # ---------------------------------------------------------------------------
 # Test 5: Top-level permissions are reset to {} (least-privilege policy)
 # ---------------------------------------------------------------------------
-if [ "$YAML_VALID" -eq 1 ]; then
+if [[ "$YAML_VALID" -eq 1 ]]; then
   PERMS=$(python3 - "$WORKFLOW" << 'PY'
 import sys, yaml
 with open(sys.argv[1]) as f:
@@ -156,7 +156,7 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
-if [ "$FAIL" -gt 0 ]; then
+if [[ "$FAIL" -gt 0 ]]; then
   printf '%b' "$ERRORS"
   exit 1
 fi

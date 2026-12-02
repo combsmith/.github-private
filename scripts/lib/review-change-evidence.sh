@@ -108,11 +108,11 @@ rce_classify() {
   done <<EOF
 $named
 EOF
-  if [ "$total" -eq 0 ]; then
+  if [[ "$total" -eq 0 ]]; then
     echo "applied"
-  elif [ "$hit" -eq 0 ]; then
+  elif [[ "$hit" -eq 0 ]]; then
     echo "not-applied"
-  elif [ "$hit" -lt "$total" ]; then
+  elif [[ "$hit" -lt "$total" ]]; then
     echo "partial"
   else
     echo "applied"
@@ -132,7 +132,7 @@ rce_enumerate() {
     else
       label="not applied"
     fi
-    if [ "${line:-0}" -gt 0 ] 2>/dev/null; then
+    if [[ "${line:-0}" =~ ^-?[0-9]+$ && "${line:-0}" -gt 0 ]] 2>/dev/null; then
       printf -- '- `%s:%s` — %s\n' "$path" "$line" "$label"
     else
       printf -- '- `%s` — %s\n' "$path" "$label"

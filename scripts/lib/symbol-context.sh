@@ -179,7 +179,7 @@ sc_search_symbol_contexts() {
 
   local raw rc=0
   raw=$(_symbol_context_gh "${args[@]}" 2>/dev/null) || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     return 2
   fi
   # An empty/invalid payload is treated as "no results", not a failure.
@@ -238,7 +238,7 @@ assemble_symbol_context() {
   local fn
   while IFS= read -r fn; do
     [[ -n "$fn" ]] || continue
-    if [ "$fn_count" -ge "$max_funcs" ]; then
+    if [[ "$max_funcs" =~ ^-?[0-9]+$ && "$fn_count" -ge "$max_funcs" ]]; then
       block+=$'\n'"(function cap reached: $max_funcs; remaining touched functions not searched)"$'\n'
       break
     fi
@@ -248,9 +248,9 @@ assemble_symbol_context() {
     ctx=$(sc_search_symbol_contexts "$fn" "$repo" "$min") || rc=$?
 
     block+=$'\n'"- $fn"$'\n'
-    if [ "$rc" -ne 0 ]; then
+    if [[ "$rc" -ne 0 ]]; then
       block+="    search unavailable"$'\n'
-      if [ "$warned" -eq 0 ]; then
+      if [[ "$warned" -eq 0 ]]; then
         echo "::warning::[symbol-context] symbol navigation unavailable (code search failed) — review continues on the model's base capabilities (no symbol context)" >&2
         warned=1
       fi
@@ -269,7 +269,7 @@ assemble_symbol_context() {
         n=$((n + 1))
       done <<< "$ctx"
     fi
-    [ "$n" -eq 0 ] && block+="    (no references found)"$'\n'
+    [[ "$n" -eq 0 ]] && block+="    (no references found)"$'\n'
 
     total=$((total + n))
     counts_csv="${counts_csv:+$counts_csv,}$fn=$n"

@@ -182,7 +182,7 @@ assemble_fewshot() {
   # pipe) so there is no SIGPIPE/pipefail interaction — assemble_fewshot's exit
   # status is holdout-fatal, and only the holdout guard may make it non-zero.
   printf '%s' "$block" > "$out_file"
-  if [ "$(wc -c < "$out_file")" -gt "$max_bytes" ]; then
+  if [[ "$max_bytes" =~ ^-?[0-9]+$ && "$(wc -c < "$out_file")" -gt "$max_bytes" ]]; then
     head -c "$max_bytes" "$out_file" > "$out_file.cap" && mv -f "$out_file.cap" "$out_file"
   fi
   export FEWSHOT_FILE="$out_file"

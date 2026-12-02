@@ -185,7 +185,7 @@ pr_mergeready_shape() {
   esac
 
   # Not a candidate unless idle past the threshold and fully review-/merge-ready.
-  [ "$hours" -gt "$min_age" ] || return 0
+  [[ "$hours" -gt "$min_age" ]] || return 0
   [[ "$decision" = "APPROVED" ]] || return 0
   [[ "$mergeable" = "MERGEABLE" ]] || return 0
 
@@ -238,7 +238,7 @@ is_pr_mergeready() {
 pr_mergeready_hours_since() {
   local ts="${1:-}" now
   now=$(_mergeready_int "${2:-}")
-  [ "$now" -gt 0 ] || now=$(date -u +%s)
+  [[ "$now" -gt 0 ]] || now=$(date -u +%s)
   local ts_epoch
   ts_epoch=$(date -u -d "$ts" +%s 2>/dev/null || date -u -j -f "%Y-%m-%dT%H:%M:%SZ" "$ts" +%s 2>/dev/null || true)
   if [[ -z "$ts_epoch" ]]; then
@@ -246,7 +246,7 @@ pr_mergeready_hours_since() {
     return 0
   fi
   local diff=$(( now - ts_epoch ))
-  if [ "$diff" -lt 0 ]; then
+  if [[ "$diff" -lt 0 ]]; then
     diff=0
   fi
   echo $(( diff / 3600 ))

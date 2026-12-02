@@ -196,7 +196,7 @@ caller_freeze_annotate() {
         ;;
     esac
   done < "$f"
-  [ "$drifted" -eq 0 ]
+  [[ "$drifted" -eq 0 ]]
 }
 
 # caller_freeze_build_tsv — classify every covered stub against its committed

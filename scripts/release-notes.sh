@@ -301,7 +301,7 @@ all_prs_json=$(find_merged_prs)
 filtered_prs_json=$(filter_prs "$all_prs_json")
 
 pr_count=$(echo "$filtered_prs_json" | jq 'length')
-if [ "$pr_count" -eq 0 ]; then
+if [[ "$pr_count" -eq 0 ]]; then
   notice "No feat/fix PRs found in push $SHORT_SHA — skipping changelog"
   exit 0
 fi

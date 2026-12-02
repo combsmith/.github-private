@@ -70,7 +70,7 @@ checkout_pr_in_worktree() {
       _pr_cross="$(echo "$_pr_json" | jq -r '.isCrossRepository' 2>/dev/null || true)"
     fi
     case "$_pr_cross" in true|false) break ;; esac
-    if [ "$_attempt" -lt 3 ]; then sleep "$(( _attempt * ${DEV_LEAD_LOOKUP_RETRY_SEC:-2} ))"; fi
+    if [[ "$_attempt" -lt 3 ]]; then sleep "$(( _attempt * ${DEV_LEAD_LOOKUP_RETRY_SEC:-2} ))"; fi
   done
   if [[ -n "$_pr_state" && "$_pr_state" != "OPEN" ]]; then
     echo "::notice::PR #${pr} is ${_pr_state} — skipping checkout (nothing to modify on a merged/closed PR)"

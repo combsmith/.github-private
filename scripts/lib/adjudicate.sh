@@ -57,7 +57,7 @@ adjudicate_escalates_to_human() {
   local decision="${1:-}" risk="${2:-}"
   [[ "$decision" == "escalate" ]] || return 1
   if [[ "${AI_DELEGATION_ENABLED:-false}" == "true" ]] \
-     && [ "${REVIEW_CYCLE:-0}" -lt "${MAX_REVIEW_CYCLES:-3}" ] \
+     && [[ "${REVIEW_CYCLE:-0}" =~ ^-?[0-9]+$ && "${MAX_REVIEW_CYCLES:-3}" =~ ^-?[0-9]+$ && "${REVIEW_CYCLE:-0}" -lt "${MAX_REVIEW_CYCLES:-3}" ]] \
      && [[ "$risk" != "HIGH" ]]; then
     return 1
   fi
@@ -155,7 +155,7 @@ adjudicate_validate() {
 adjudicate_guard() {
   local decision="${1:-}" r
   shift || true
-  if [ "$decision" = "approve" ]; then
+  if [[ "$decision" = "approve" ]]; then
     for r in "$@"; do
       case "$(printf '%s' "$r" | tr '[:lower:]' '[:upper:]')" in
         ''|LOW|MEDIUM) ;;
@@ -260,7 +260,7 @@ run_adjudication() {
     return 1
   fi
   if ! adjudicate_validate "$out"; then
-    if [ ! -s "$out" ] && { _adj_is_rate_limited "$so" || _adj_is_rate_limited "$se"; }; then
+    if [[ ! -s "$out" ]] && { _adj_is_rate_limited "$so" || _adj_is_rate_limited "$se"; }; then
       ADJ_OUTCOME="rate-limited"
     else
       ADJ_OUTCOME="invalid-json"
@@ -312,7 +312,7 @@ adjudicate_note() {
   case "$o" in
     ok)
       line="**Tier 4 (adjudicate):** ran on \`${m:-unknown}\` (trigger: ${t:-unknown}) — decision: **${dw}**; overrode the human escalation: **${yn}**. FINAL_TIER=adjudicate"
-      if [ "$g" = "audit-high" ]; then
+      if [[ "$g" = "audit-high" ]]; then
         line="$line"$'\n\n'"Fable returned **approve**, but the escalating verdict, the security audit or Fable itself rated the PR HIGH risk (or gave a risk the guard could not read), so it still escalates to a human (guardrail)."
       fi
       ;;

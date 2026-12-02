@@ -110,7 +110,7 @@ sd_run_split() {
   printf 'SUMMARY split=%s total=%d correct=%d false_positives=%d false_negatives=%d mismatches=%d\n' \
     "$label" "$total" "$correct" "$false_positives" "$false_negatives" "$mismatches"
 
-  [ "$false_positives" -eq 0 ]
+  [[ "$false_positives" -eq 0 ]]
 }
 
 # sd_resolve_cases <root> <arg>
@@ -179,14 +179,14 @@ main() {
 
     rc=0
     sd_run_split "$path" "$label" || rc=$?
-    if [ "$rc" -eq 2 ]; then
+    if [[ "$rc" -eq 2 ]]; then
       return 2
-    elif [ "$rc" -ne 0 ]; then
+    elif [[ "$rc" -ne 0 ]]; then
       overall_fp=1
     fi
   done
 
-  if [ "$overall_fp" -ne 0 ]; then
+  if [[ "$overall_fp" -ne 0 ]]; then
     echo "::error::[spec-drift-eval] one or more splits had a false positive — the detector alarmed a spec-compliant change" >&2
     return 1
   fi

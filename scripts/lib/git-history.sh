@@ -56,7 +56,7 @@ git_ensure_merge_base() {
   git_history_deepen "$base" "$head_ref"
   # The first fetch may have hit a transient failure; retry once after the
   # deepen so a recovered connection counts as a successful refresh.
-  if [ "$fetched" -eq 0 ]; then
+  if [[ "$fetched" -eq 0 ]]; then
     git fetch --quiet origin "+refs/heads/${base}:refs/remotes/origin/${base}" 2>/dev/null && fetched=1
   fi
 
@@ -66,16 +66,16 @@ git_ensure_merge_base() {
   fi
   local mb_rc=0
   git merge-base HEAD "$baseref" >/dev/null 2>&1 || mb_rc=$?
-  if [ "$mb_rc" -eq 0 ]; then
+  if [[ "$mb_rc" -eq 0 ]]; then
     # A merge base against a stale local copy of the base is not good enough:
     # rebasing onto it would leave the PR conflicting with the real base.
-    if [ "$fetched" -eq 0 ]; then
+    if [[ "$fetched" -eq 0 ]]; then
       echo "git history could not be refreshed: fetching ${baseref} from origin failed, so the local copy may be stale"
       return 2
     fi
     return 0
   fi
-  if [ "$mb_rc" -ne 1 ]; then
+  if [[ "$mb_rc" -ne 1 ]]; then
     echo "git history could not be checked: git merge-base failed with status ${mb_rc}"
     return 2
   fi
@@ -87,7 +87,7 @@ git_ensure_merge_base() {
   fi
   # Complete history, but the base refresh failed: the merge base was computed
   # against a possibly stale local origin/<base>, so "unrelated" is not proven.
-  if [ "$fetched" -eq 0 ]; then
+  if [[ "$fetched" -eq 0 ]]; then
     echo "git history could not be refreshed: fetching ${baseref} from origin failed, so the absence of a merge base with the local copy does not prove the histories are unrelated"
     return 2
   fi

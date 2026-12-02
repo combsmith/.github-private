@@ -89,7 +89,7 @@ premature_closure_reasons() {
     return 0
   fi
   # 3. Must be the fast task-attempt close (strict <, matching "within N minutes").
-  [ "$minutes" -lt "$max_minutes" ] || return 0
+  [[ "$minutes" -lt "$max_minutes" ]] || return 0
 
   printf 'closed as completed %sm after open with no merged closing PR (<%sm window)\n' \
     "$minutes" "$max_minutes"
@@ -116,7 +116,7 @@ minutes_between() {
     return 0
   fi
   local diff=$(( to_epoch - from_epoch ))
-  [ "$diff" -lt 0 ] && diff=0
+  [[ "$diff" -lt 0 ]] && diff=0
   echo $(( diff / 60 ))
 }
 
@@ -215,7 +215,7 @@ supersede_claim_body() {
   printf '%s\n' "$banner"
   local line prefix text struck=0
   while IFS= read -r line || [[ -n "$line" ]]; do
-    if [ "$struck" -eq 0 ]; then
+    if [[ "$struck" -eq 0 ]]; then
       case "$line" in
         '#'*)
           # Split the leading run of '#'/spaces from the heading text, then strike

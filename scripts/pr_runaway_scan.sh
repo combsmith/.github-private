@@ -134,7 +134,7 @@ echo "Scanned ${scanned} open PR(s); ${runaway_count} runaway candidate(s)."
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "RUNAWAY_COUNT=${runaway_count}" >> "$GITHUB_ENV"
-  if [ "$runaway_count" -gt 0 ]; then
+  if [[ "$runaway_count" -gt 0 ]]; then
     echo "HAS_RUNAWAY=true" >> "$GITHUB_ENV"
   else
     echo "HAS_RUNAWAY=false" >> "$GITHUB_ENV"

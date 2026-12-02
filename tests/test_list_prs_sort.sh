@@ -142,7 +142,7 @@ L4=$(printf '%s\n' "$RESULT" | sed -n '4p')
 INPUT="1|2026-01-01T00:00:00Z|https://github.com/org/app/pull/1
 1|2026-01-01T00:00:00Z|https://github.com/org/app/pull/1"
 COUNT=$(sort_entries "$INPUT" | grep -c .)
-if [ "$COUNT" -eq 1 ]; then
+if [[ "$COUNT" -eq 1 ]]; then
   ok "sort: duplicate URLs deduplicated"
 else
   fail "sort: duplicate URLs deduplicated" "got $COUNT lines"
@@ -154,7 +154,7 @@ fi
 INPUT="0|2026-01-01T00:00:00Z|https://github.com/org/app/pull/1
 1|2026-01-01T00:00:00Z|https://github.com/org/app/pull/1"
 COUNT=$(sort_entries "$INPUT" | grep -c .)
-if [ "$COUNT" -eq 1 ]; then
+if [[ "$COUNT" -eq 1 ]]; then
   ok "sort: same URL with conflicting priorities deduplicated to one entry"
 else
   fail "sort: same URL with conflicting priorities deduplicated to one entry" "got $COUNT lines"
@@ -245,7 +245,7 @@ fi
 # ---------------------------------------------------------------------------
 echo ""
 echo "Results: $PASS passed, $FAIL failed"
-if [ "$FAIL" -gt 0 ]; then
+if [[ "$FAIL" -gt 0 ]]; then
   printf '%b' "$ERRORS"
   exit 1
 fi

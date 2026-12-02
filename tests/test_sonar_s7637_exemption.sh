@@ -107,7 +107,7 @@ for rk in "${s7637_resourcekeys[@]}"; do
   for stub in "${CANONICAL_STUBS[@]}"; do
     [[ "$base" = "$stub" ]] && is_canonical=1 && break
   done
-  if [ "$is_canonical" -ne 1 ]; then
+  if [[ "$is_canonical" -ne 1 ]]; then
     echo "FAIL: $PROPS has an ${RULE} exemption for non-canonical resourceKey '${rk}'"
     fail=1
   elif [[ ! -f "${WORKFLOWS_DIR}/${base}" ]]; then
@@ -116,7 +116,7 @@ for rk in "${s7637_resourcekeys[@]}"; do
   fi
 done
 
-if [ "$fail" -eq 0 ]; then
+if [[ "$fail" -eq 0 ]]; then
   echo "PASS: $PROPS scopes ${RULE} exemption per present first-party caller stub (${#s7637_resourcekeys[@]} stubs)"
 fi
 exit "$fail"

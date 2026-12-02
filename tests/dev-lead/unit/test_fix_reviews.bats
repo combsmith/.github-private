@@ -8392,7 +8392,7 @@ DEOF
   run bash -c "
     export PATH='$STUB_BIN_DIR':\"\$PATH\"
     unset PASS_STARTED_AT
-    eval \"\$(sed -n '/^if \\[ -z \"\\\${PASS_STARTED_AT:-}\" \\]; then\$/,/^fi\$/p' '$FIX_REVIEWS_SCRIPT')\"
+    eval \"\$(sed -n '/^if \\[\\[ -z \"\\\${PASS_STARTED_AT:-}\" \\]\\]; then\$/,/^fi\$/p' '$FIX_REVIEWS_SCRIPT')\"
     echo \"\$PASS_STARTED_AT\"
   "
   [ "$status" -eq 0 ]

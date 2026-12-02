@@ -128,7 +128,7 @@ trap 'rm -f "$JUDGE_SHIM"' EXIT
 
 # _is_scored <rc> — run-eval.sh exited with a MEANINGFUL aggregate score (0 = all
 # pass, 1 = a quality miss). Exit 2 is infra/un-scored (throttle or hard error).
-_is_scored() { [ "$1" -eq 0 ] || [ "$1" -eq 1 ]; }
+_is_scored() { [[ "$1" -eq 0 ]] || [[ "$1" -eq 1 ]]; }
 
 # run_arm <skill> <model> — score one (skill, model) arm through run-eval.sh with
 # the GENERATOR pinned to <model> and the judge held on the fixed model. Sets the

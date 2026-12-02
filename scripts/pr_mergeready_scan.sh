@@ -219,7 +219,7 @@ while IFS= read -r pr; do
      && [[ "$review_decision" = "APPROVED" ]] \
      && [[ "$mergeable" = "MERGEABLE" ]] \
      && [[ "$ci_status" = "passing" ]] \
-     && [ "$hours_idle" -gt "$(_mergeready_threshold "${MERGEREADY_MIN_AGE_HOURS}" 12)" ]; then
+     && [[ "$hours_idle" -gt "$(_mergeready_threshold "${MERGEREADY_MIN_AGE_HOURS}" 12)" ]]; then
     if ! threads_json=$(mergeready_fetch_review_threads "$pr"); then
       echo "  skip PR #${pr} — review-thread query failed (API error or parse failure); skipping to avoid false merge-ready signal"
       scan_incomplete=true
@@ -277,7 +277,7 @@ fi
 
 if [[ -n "${GITHUB_ENV:-}" ]]; then
   echo "MERGEREADY_COUNT=${mergeready_count}" >> "$GITHUB_ENV"
-  if [ "$mergeready_count" -gt 0 ]; then
+  if [[ "$mergeready_count" -gt 0 ]]; then
     echo "HAS_MERGEREADY=true" >> "$GITHUB_ENV"
   elif [[ "$scan_incomplete" = "true" ]]; then
     echo "::warning::Merge-ready scan incomplete (PRs skipped due to API errors) — not emitting HAS_MERGEREADY=false to avoid a false all-clear"

@@ -169,7 +169,7 @@ pr_validate_handoff() {
     return 1
   fi
   count="$(find "$dir" -mindepth 1 | wc -l)"
-  if [ "$count" -ne 1 ]; then
+  if [[ "$count" -ne 1 ]]; then
     echo "::error::advisory handoff: expected one file, found ${count// /} entries — nothing posted" >&2
     return 1
   fi
@@ -178,7 +178,7 @@ pr_validate_handoff() {
     return 1
   fi
   size="$(wc -c < "$file")"
-  if [ "$size" -gt "$PR_HANDOFF_MAX_BYTES" ]; then
+  if [[ "$size" -gt "$PR_HANDOFF_MAX_BYTES" ]]; then
     echo "::error::advisory handoff: ${size// /} bytes is over the ${PR_HANDOFF_MAX_BYTES}-byte cap — nothing posted" >&2
     return 1
   fi
@@ -215,7 +215,7 @@ PR_SUMMARY_BUDGET_BYTES=8192
 pr_summary_mirror() {
   local body="$1" artifact="$2" budget="${3:-$PR_SUMMARY_BUDGET_BYTES}" size
   size="$(printf '%s' "$body" | wc -c)"
-  if [ "$size" -le "$budget" ]; then
+  if [[ "$size" -le "$budget" ]]; then
     printf '%s' "$body"
   else
     printf '%s' "${body:0:budget}"
@@ -261,7 +261,7 @@ pr_post_advisory_or_preserve() {
   # must be scrubbed there too (redact.sh is defense-in-depth before publishing).
   redacted="$(printf '%s' "$body" | redact_secrets)"
   err="$(gh api "repos/${source_repo}/issues/${item_number}/comments" -f body="$redacted" 2>&1 >/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ]; then
+  if [[ "$rc" -eq 0 ]]; then
     printf 'Posted %s advisory on %s#%s.\n' "$persona" "$source_repo" "$item_number"
     return 0
   fi
@@ -317,12 +317,12 @@ pr_read_posting_login() {
   out="$(gh api user -q .login 2>"$errfile")" || rc=$?
   err="$(cat "$errfile")"
   rm -f "$errfile"
-  if [ "$rc" -eq 0 ] && pr_valid_login "$out"; then
+  if [[ "$rc" -eq 0 ]] && pr_valid_login "$out"; then
     printf '%s' "$out"
     return 0
   fi
   local why
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     why="gh api user failed (rc=${rc}): ${err:-$out}"
   else
     why="gh api user returned a value that is not a GitHub login: ${out}"
@@ -361,7 +361,7 @@ pr_verify_posting_identity() {
         return 1
         ;;
     esac
-    if [ "$attempt" -ge "$attempts" ]; then
+    if [[ "$attempt" -ge "$attempts" ]]; then
       printf "::error::could not read the posting identity for '%s' (credential '%s') after %s attempts: %s — refusing to post under an unverified identity\n" \
         "$account" "$credential" "$attempts" "$login" >&2
       return 1

@@ -290,9 +290,9 @@ ai_models_fable_deprecation() {
       fable)  env="${CLAUDE_FABLE_MODEL_CHAIN:-}" ;;
       *)      env="" ;;
     esac
-    if [ -n "$env" ]; then
+    if [[ -n "$env" ]]; then
       all="$all,$env"
-    elif [ -n "${AI_MODELS_CLAUDE:-}" ]; then
+    elif [[ -n "${AI_MODELS_CLAUDE:-}" ]]; then
       all="$all,$(ai_models_configured claude "$key")"
     fi
   done

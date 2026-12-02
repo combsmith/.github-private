@@ -71,7 +71,7 @@ for prompt in "${EXPECTED_PROMPTS[@]}"; do
     fi
   done <<< "$used_vars"
 
-  if [ "$prompt_failed" -eq 0 ]; then
+  if [[ "$prompt_failed" -eq 0 ]]; then
     echo "  ok: $prompt (declared: $(echo "$declared_vars" | tr '\n' ',' | sed 's/,$//') )"
   fi
 done
@@ -124,10 +124,10 @@ DRIVER="$(dirname "$0")/../../../scripts/dev-lead-fix-reviews.sh"
 THREADS_LIB="$(dirname "$0")/../../../scripts/lib/open-review-threads.sh"
 author_sel_total=$(cat "$DRIVER" "$THREADS_LIB" 2>/dev/null | grep -c 'comments(first:5) { nodes { body author {' || true)
 author_sel_typename=$(cat "$DRIVER" "$THREADS_LIB" 2>/dev/null | grep -c 'comments(first:5) { nodes { body author { login __typename } }' || true)
-if [ "$author_sel_total" -eq 0 ]; then
+if [[ "$author_sel_total" -eq 0 ]]; then
   echo "  FAIL: no OPEN_THREADS_JSON author selection found in $(basename "$DRIVER") or $(basename "$THREADS_LIB")"
   FAILED=1
-elif [ "$author_sel_total" -ne "$author_sel_typename" ]; then
+elif [[ "$author_sel_total" -ne "$author_sel_typename" ]]; then
   echo "  FAIL: $((author_sel_total - author_sel_typename)) of $author_sel_total OPEN_THREADS_JSON build(s) omit author.__typename"
   FAILED=1
 else
@@ -195,7 +195,7 @@ done
 # ── result ────────────────────────────────────────────────────────────────────
 
 echo ""
-if [ "$FAILED" -ne 0 ]; then
+if [[ "$FAILED" -ne 0 ]]; then
   echo "FAIL: prompt coverage check failed"
   exit 1
 fi
