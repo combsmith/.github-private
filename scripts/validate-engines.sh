@@ -5,7 +5,8 @@
 #   validate_engines()   — checks Claude, Gemini, and Copilot availability
 #
 # After validate_engines() returns the following vars are exported:
-#   CLAUDE_AVAILABLE   — "true" if claude CLI + CLAUDE_CODE_OAUTH_TOKEN are present
+#   CLAUDE_AVAILABLE   — "true" if claude CLI + a Claude credential are present
+#                        (CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY)
 #   GEMINI_AVAILABLE   — "true" if gemini CLI + at least one Gemini key with
 #                        credits (GOOGLE_API_KEY, GOOGLE_API_KEY_2, _3, _4) are present
 #   COPILOT_AVAILABLE  — "true" if gh copilot is usable with COPILOT_GITHUB_TOKEN
@@ -179,8 +180,12 @@ validate_engines() {
   # ── Claude ──────────────────────────────────────────────────────────────────
   if ! _validate_engine_enabled claude; then
     _disabled="${_disabled:+$_disabled, }claude"
-  elif command -v claude >/dev/null 2>&1 && [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+  elif command -v claude >/dev/null 2>&1 \
+       && [[ -n "${CLAUDE_CODE_OAUTH_TOKEN:-}${ANTHROPIC_API_KEY:-}" ]]; then
     claude_ok=true
+    if [[ -n "${ANTHROPIC_API_KEY:-}" ]] && [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}" ]]; then
+      echo "::warning::[claude] ANTHROPIC_API_KEY is set, but CLAUDE_CODE_OAUTH_TOKEN is missing — there will be no subscription fallback if the key's credit is spent"
+    fi
   fi
 
   # ── Gemini ──────────────────────────────────────────────────────────────────
