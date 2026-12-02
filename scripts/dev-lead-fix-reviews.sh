@@ -5093,12 +5093,15 @@ case "$INTENT_TYPE" in
         echo "::error::No-op guard: PR #${PR_NUMBER} nets to zero changed files against ${BASE_REF} after rebase — flagging for human, not reporting applied (#1786)"
         # The engine pushes the rebase itself, but it can exit 0 without having
         # pushed and pr_nets_to_zero reads the local HEAD (#2211): say "pushed"
-        # only when the remote branch head is that HEAD, and neither when the
-        # remote head cannot be read.
+        # only when the remote branch head is that HEAD or a descendant of it (a
+        # concurrent commit landed on top of the pushed result), and neither when
+        # the remote head cannot be read.
         _noop_remote="$(cl_remote_head 2>/dev/null || true)"
+        _noop_head="$(git rev-parse HEAD 2>/dev/null || true)"
         if [[ -z "$_noop_remote" ]]; then
           flag_noop_pr "rebase" unknown
-        elif [[ "$_noop_remote" = "$(git rev-parse HEAD 2>/dev/null || true)" ]]; then
+        elif [[ -n "$_noop_head" ]] && { [[ "$_noop_remote" = "$_noop_head" ]] \
+               || git merge-base --is-ancestor "$_noop_head" "$_noop_remote" 2>/dev/null; }; then
           flag_noop_pr "rebase" pushed
         else
           flag_noop_pr "rebase" discarded

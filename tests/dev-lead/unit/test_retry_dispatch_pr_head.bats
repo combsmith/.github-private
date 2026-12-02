@@ -239,6 +239,21 @@ _revert_and_commit="git checkout -q origin/main -- . && git rm -q --cached pr.tx
   [ "$status" -eq 1 ]
 }
 
+@test "rebase no-op hold: a commit landed on top of the pushed net-zero HEAD — the hold still says it was already pushed (#2211)" {
+  _gh_stub real ok
+  # The engine pushes the net-zero result; a concurrent writer then pushes a
+  # descendant before the guard reads the remote head.
+  _engine_stub "${_revert_and_commit} && /usr/bin/git push -q -f origin HEAD:feat && _top=\$(/usr/bin/git -c user.email=t@t -c user.name=T commit-tree -p HEAD -m concurrent 'HEAD^{tree}') && /usr/bin/git push -q origin \"\$_top:refs/heads/feat\""
+
+  _run_pass rebase "$PR_HEAD"
+
+  [[ "$output" == *"No-op guard"* ]]
+  grep -q "No-op fix detected" "$COMMENT_FILE"
+  grep -q "already pushed" "$COMMENT_FILE"
+  run grep -q "discarded" "$COMMENT_FILE"
+  [ "$status" -eq 1 ]
+}
+
 @test "rebase no-op hold: the engine exited 0 without pushing — the hold says discarded and names the remote head (#2211)" {
   _gh_stub real ok
   _engine_stub "${_revert_and_commit}"
