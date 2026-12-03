@@ -28,9 +28,15 @@
 #   them (fix-reviews, fix-bot-comment, review-changes, human-pr) — elsewhere a
 #   legitimate restore is uncommitted too, so residue and fix cannot be told apart.
 #
-# FAIL-OPEN contract: when origin/<base> or the merge base cannot be resolved,
-#   brg_find_residue returns 2 and nothing is dropped. This is a cleanup, not a
-#   gate: the no-op guard (#1340) remains the backstop for a total revert.
+# WHEN THE SCAN CANNOT RUN (#2216 AC1, L27 Q2 ruling)
+#   Uncommitted changes that put a PR file back to its merge-base or
+#   origin/<base> content are dropped, with a warning, before staging. The
+#   agent's own commits may restore PR files. If the scan cannot run (no PR base
+#   from the API, origin/<base> or the merge base unresolvable) and the worktree
+#   has uncommitted changes, the pass is refused: claims are retracted and
+#   nothing is committed or pushed. A clean worktree or a dry run is never
+#   refused. brg_find_residue reports "cannot run" as return code 2; the caller
+#   (drop_base_residue in dev-lead-fix-reviews.sh) applies the refusal.
 #
 # Sourced under `set -euo pipefail`; helpers only `return`, never `exit`.
 
@@ -69,14 +75,17 @@ _brg_worktree_blob() {
 #   to its base content (see THE RULE). Returns 0 (possibly with no output), or 2
 #   with the reason on stderr when origin/<base_ref> or the merge base cannot be
 #   resolved. Uses the LOCAL origin/<base_ref> — the ref the agent session saw —
-#   and fetches only when it is missing.
+#   read before any deepening fetch, and fetches only when it is missing.
 brg_find_residue() {
   local base="${1:-}" tip mb path wt
   if [[ -z "$base" ]]; then
     echo "base-residue guard: no base ref given" >&2
     return 2
   fi
-  git_history_deepen "$base"
+  # Capture the tip BEFORE deepening: on a shallow checkout git_history_deepen
+  # fetches the base and can move origin/<base> past the commit the agent saw,
+  # so a base version restored from that commit would match neither the merge
+  # base nor the new tip.
   if ! tip=$(git rev-parse --verify --quiet "origin/${base}^{commit}" 2>/dev/null); then
     git fetch --quiet origin "+refs/heads/${base}:refs/remotes/origin/${base}" 2>/dev/null || true
     tip=$(git rev-parse --verify --quiet "origin/${base}^{commit}" 2>/dev/null) || tip=""
@@ -85,6 +94,7 @@ brg_find_residue() {
     echo "base-residue guard: origin/${base} does not resolve" >&2
     return 2
   fi
+  git_history_deepen "$base"
   mb=$(git merge-base "$tip" HEAD 2>/dev/null) || mb=""
   if [[ -z "$mb" ]]; then
     echo "base-residue guard: no merge base between origin/${base} and HEAD" >&2

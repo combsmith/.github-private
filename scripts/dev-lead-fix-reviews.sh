@@ -3523,23 +3523,41 @@ ${next}${HOLD_LABEL_NOTE}" \
 
 # drop_base_residue <intent> — restore to HEAD every uncommitted path that puts a
 # PR file back to its base content (lib/base-residue-guard.sh, #2216), with a
-# warning naming the paths. Fails open: an unresolvable base drops nothing.
+# warning naming the paths. When the scan cannot run (no PR base from the API,
+# origin/<base> or the merge base unresolvable) the pass is refused if the
+# worktree has uncommitted changes; a clean worktree or a dry run continues with
+# a warning (L27 Q2 ruling).
 drop_base_residue() {
-  local intent="$1" residue brg_rc=0 paths base_ref="${BASE_REF:-}"
-  # BASE_REF defaults to main before the PR context is read; resolve the PR's real
-  # base like the test-tamper guard does, failing open to the BASE_REF value.
-  if [ -n "${PR_NUMBER:-}" ] && [ -n "${REPO:-}" ]; then
+  local intent="$1" residue brg_rc=0 paths base_ref="${BASE_REF:-}" why=""
+  # BASE_REF defaults to main before the PR context is read, so with a PR in
+  # context the API's base is the only trusted one: no fallback to BASE_REF.
+  if [[ -n "${PR_NUMBER:-}" && -n "${REPO:-}" ]]; then
     base_ref=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null | jq -r '.base.ref // empty' 2>/dev/null) || base_ref=""
-    [ -n "$base_ref" ] || base_ref="${BASE_REF:-}"
+    [[ -n "$base_ref" ]] || why="no PR base from the API for ${REPO}#${PR_NUMBER}"
   fi
-  residue=$(brg_find_residue "$base_ref") || brg_rc=$?
-  if [ "$brg_rc" -ne 0 ]; then
-    echo "::warning::Base-residue guard: could not check the ${intent} pass for base-content residue — nothing dropped (#2216)"
-    return 0
+  if [[ -n "$why" ]]; then
+    brg_rc=2
+  else
+    residue=$(brg_find_residue "$base_ref") || brg_rc=$?
   fi
-  [ -n "$residue" ] || return 0
+  if [[ "$brg_rc" -ne 0 ]]; then
+    local status_out status_rc=0
+    status_out=$(git status --porcelain 2>/dev/null) || status_rc=$?
+    if [[ "$status_rc" -eq 0 && -z "$status_out" ]]; then
+      echo "::warning::Base-residue guard: could not check the ${intent} pass for base-content residue${why:+ (${why})} — worktree clean, nothing to drop (#2216)"
+      return 0
+    fi
+    if [[ "${DEV_LEAD_DRY_RUN:-false}" == "true" ]]; then
+      echo "::warning::[dry-run] Base-residue guard: could not check the ${intent} pass for base-content residue${why:+ (${why})} — a real run would refuse to commit the uncommitted changes (#2216)"
+      return 0
+    fi
+    echo "::error::Base-residue guard: could not check the ${intent} pass for base-content residue${why:+ (${why})} and the worktree has uncommitted changes — refusing to commit or push them (#2216)" >&2
+    retract_unlanded_claims "$intent" failed || true
+    exit 1
+  fi
+  [[ -n "$residue" ]] || return 0
   paths=$(printf '%s\n' "$residue" | paste -sd ',' - | sed 's/,/, /g')
-  if [ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]; then
+  if [[ "${DEV_LEAD_DRY_RUN:-false}" == "true" ]]; then
     echo "[dry-run] Base-residue guard: would drop uncommitted residue restoring PR file(s) to ${base_ref}: ${paths}"
     return 0
   fi

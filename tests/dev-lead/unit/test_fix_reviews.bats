@@ -5301,6 +5301,26 @@ GITEOF
   chmod +x "$STUB_BIN_DIR/git"
 }
 
+# _residue_gh_stub <comment_file> <merge_file> <head_sha> <calls_file> [base] —
+# the no-op gh stub, plus a log of every gh call in <calls_file>. With [base], the
+# PR object (`pulls/<n>`) carries `"base":{"ref":"<base>"}`, as the real API does;
+# without it the PR base cannot be read from the API (L27 Q2).
+_residue_gh_stub() {
+  local comment_file="$1" merge_file="$2" head_sha="$3" calls_file="$4" base="${5:-}"
+  _noop_gh_stub "$comment_file" "$merge_file" "$head_sha"
+  mv "$STUB_BIN_DIR/gh" "$STUB_BIN_DIR/gh-noop"
+  cat > "$STUB_BIN_DIR/gh" << GHEOF
+#!/usr/bin/env bash
+echo "\$*" >> "${calls_file}"
+if [ -n "${base}" ]; then
+  "${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/^{"head":{/{"base":{"ref":"${base}"},"head":{/'
+  exit "\${PIPESTATUS[0]}"
+fi
+exec "${STUB_BIN_DIR}/gh-noop" "\$@"
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+}
+
 _residue_run_fix_bot_comment() {
   run bash -c "
     export INTENT_TYPE=fix-bot-comment DEV_LEAD_DRY_RUN=false
@@ -5321,7 +5341,7 @@ _residue_run_fix_bot_comment() {
   touch "$comment_file" "$merge_file" "$push_file"
 
   _residue_setup_repo "$git_repo" 'git checkout origin/main -- .'
-  _noop_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls" main
   _residue_git_stub "$push_file"
 
   cd "$git_repo"
@@ -5347,7 +5367,7 @@ _residue_run_fix_bot_comment() {
   # Residue on a.txt (a PR file) plus a real, uncommitted fix to c.txt.
   _residue_setup_repo "$git_repo" "git checkout origin/main -- a.txt
 printf 'c-base\\nc-fix\\n' > c.txt"
-  _noop_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls" main
   _residue_git_stub "$push_file"
 
   cd "$git_repo"
@@ -5360,6 +5380,90 @@ printf 'c-base\\nc-fix\\n' > c.txt"
   grep -qxF "a.txt=a-base|a-pr" "$push_file"
   grep -qxF "b.txt=b-base|b-pr" "$push_file"
   grep -qxF "c.txt=c-base|c-fix" "$push_file"
+}
+
+# L27 Q2 (#2216 AC1): when the residue scan cannot run, the pass is refused only
+# if the worktree has uncommitted changes and this is not a dry run.
+
+@test "base-residue guard: unresolvable PR base + dirty worktree refuses the pass — nothing committed or pushed, claims retracted (#2216, L27 Q2)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  local calls_file="$BATS_TEST_TMPDIR/gh_calls"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file" "$calls_file"
+
+  # A partial revert plus a real fix; the API reports no base for the PR.
+  _residue_setup_repo "$git_repo" "git checkout origin/main -- a.txt
+printf 'c-base\\nc-fix\\n' > c.txt"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$calls_file"
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  _residue_run_fix_bot_comment
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::Base-residue guard: could not check the fix-bot-comment pass"*"no PR base from the API"*"refusing to commit or push"* ]]
+  # No fallback to BASE_REF=main even though origin/main resolves
+  [[ "$output" != *"dropped them, not committed"* ]]
+  [ ! -s "$push_file" ]
+  [ "$(git rev-parse HEAD)" = "$NOOP_HEAD_SHA" ]
+  # retract_unlanded_claims ran: it lists this pass's review-comment replies
+  grep -q "pulls/54/comments" "$calls_file"
+}
+
+@test "base-residue guard: unresolvable PR base + clean worktree proceeds with a warning (#2216, L27 Q2)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file"
+
+  _residue_setup_repo "$git_repo" 'true'
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls"
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  _residue_run_fix_bot_comment
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::Base-residue guard: could not check the fix-bot-comment pass"*"worktree clean"* ]]
+  [[ "$output" != *"refusing to commit or push"* ]]
+  [[ "$output" == *"No changes to commit for intent=fix-bot-comment"* ]]
+  [ ! -s "$push_file" ]
+}
+
+@test "base-residue guard: unresolvable PR base + dirty worktree in a dry run is not refused (#2216, L27 Q2)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file"
+
+  # A dry run skips the engine, so the uncommitted change is there beforehand.
+  _residue_setup_repo "$git_repo" 'true'
+  printf 'c-base\nc-fix\n' > "$git_repo/c.txt"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls"
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  run bash -c "
+    export INTENT_TYPE=fix-bot-comment DEV_LEAD_DRY_RUN=true
+    export PR_NUMBER=54 HEAD_SHA=$NOOP_HEAD_SHA REPO='petry-projects/.github-private'
+    export REVIEW_ENGINE=claude BASE_REF=main PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    export ACTOR='github-copilot[bot]' COMMENT_BODY='template-drift is failing.'
+    export PATH="$STUB_BIN_DIR:\$PATH"
+    bash '$FIX_REVIEWS_SCRIPT'
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run] Base-residue guard: could not check the fix-bot-comment pass"* ]]
+  [[ "$output" != *"::error::Base-residue guard"* ]]
+  [[ "$output" == *"[dry-run] would git add -A"* ]]
+  [ ! -s "$push_file" ]
 }
 
 @test "base-residue prompts: inspect base without checking it out; commit a deliberate restore (#2216)" {

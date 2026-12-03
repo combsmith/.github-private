@@ -112,12 +112,32 @@ setup() {
   [[ -z "$output" ]]
 }
 
-@test "brg_find_residue: an unresolvable base fails open (rc 2, no paths)" {
+@test "brg_find_residue: an unresolvable base cannot be scanned (rc 2, no paths)" {
   git checkout -q origin/main -- .
   run --separate-stderr brg_find_residue no-such-branch
   [[ "$status" -eq 2 ]]
   [[ -z "$output" ]]
   [[ "$stderr" == *"origin/no-such-branch does not resolve"* ]]
+}
+
+@test "brg_find_residue: the origin/<base> tip is read before deepening moves it (codeant, L27 Q2)" {
+  # The agent restored a.txt from the origin/main it saw (BASE_SHA's a.txt is
+  # the merge base, so use a moved tip the agent saw instead).
+  git checkout -q "$BASE_SHA" 2>/dev/null
+  printf 'a-seen-by-agent\n' > a.txt
+  _commit "main moves (seen by the agent)"
+  local seen; seen=$(git rev-parse HEAD)
+  printf 'a-after-deepen\n' > a.txt
+  _commit "main moves again (fetched by the deepen)"
+  local later; later=$(git rev-parse HEAD)
+  git update-ref refs/remotes/origin/main "$seen"
+  git checkout -q -
+  git checkout -q "$seen" -- a.txt
+  # A shallow-checkout deepen that fetches the base advances origin/main.
+  eval "git_history_deepen() { git update-ref refs/remotes/origin/main $later; }"
+  run brg_find_residue main
+  [[ "$status" -eq 0 ]]
+  [[ "$output" == "a.txt" ]]
 }
 
 @test "brg_drop_residue: total revert is dropped back to HEAD — nothing left to commit" {
