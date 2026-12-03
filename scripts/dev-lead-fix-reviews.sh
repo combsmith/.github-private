@@ -401,6 +401,48 @@ sweep_earlier_claims() {
   [ "$failed" -eq 0 ]
 }
 
+# read_pr_head_sha — print the PR's current head SHA from the API, or nothing when
+# the read fails or returns something that is not a commit SHA (#2211). A failed
+# read is retried twice with a short backoff (DEV_LEAD_LOOKUP_RETRY_SEC, as
+# checkout_pr_in_worktree does) so one transient API error does not fail the pass.
+read_pr_head_sha() {
+  local sha="" attempt
+  for attempt in 1 2 3; do
+    if sha=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha // empty' 2>/dev/null); then
+      break
+    fi
+    sha=""
+    if [[ "$attempt" -lt 3 ]]; then sleep "$(( attempt * ${DEV_LEAD_LOOKUP_RETRY_SEC:-2} ))"; fi
+  done
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && printf '%s\n' "$sha"
+  return 0
+}
+
+# verify_worktree_at_pr_head [event] — the checked-out worktree must be at the PR
+# head (HEAD_SHA). A push between that read and the checkout moves the head
+# legitimately, so on a mismatch the head is re-read and adopted if the worktree
+# matches it. Anything else fails loudly, naming both SHAs (#2211). With `event`
+# (HEAD_SHA came from the triggering event, and may be stale), a re-read that
+# cannot be answered keeps today's behaviour with a warning; a head the API does
+# report that the worktree is not at still fails.
+verify_worktree_at_pr_head() {
+  local mode="${1:-}" wt_head current
+  wt_head="$(git rev-parse HEAD 2>/dev/null || true)"
+  [[ -n "$wt_head" ]] && [[ "$wt_head" = "${HEAD_SHA:-}" ]] && return 0
+  current="$(read_pr_head_sha)"
+  if [[ -n "$wt_head" ]] && [[ "$wt_head" = "$current" ]]; then
+    echo "::notice::PR #${PR_NUMBER} head moved from ${HEAD_SHA} to ${current} before checkout — working from ${current}"
+    HEAD_SHA="$current"
+    return 0
+  fi
+  if [[ "$mode" = "event" ]] && [[ -n "$wt_head" ]] && [[ -z "$current" ]]; then
+    echo "::warning::PR #${PR_NUMBER}: the worktree is at ${wt_head}, not the event head ${HEAD_SHA}, and the PR head could not be re-read to confirm the checkout landed — continuing from the checkout (#2211)"
+    return 0
+  fi
+  echo "::error::the worktree for PR #${PR_NUMBER} is at ${wt_head:-<unreadable>}, not the PR head ${HEAD_SHA}${current:+ (API now reports ${current})} — the PR branch checkout did not land, refusing to run ${INTENT_TYPE} from another ref (#2211)" >&2
+  return 1
+}
+
 # Checkout the PR branch for modification (Requirement 1).
 # Use an isolated worktree so switching to the PR branch never overwrites the
 # agent's own prompts/scripts in the working tree (issue #448).
@@ -417,10 +459,30 @@ if [[ "${DEV_LEAD_DRY_RUN:-false}" = "false" ]] && [[ -n "${PR_NUMBER:-}" ]]; th
   # Resolving here rather than before the hold closes the window where an
   # approval could satisfy branch protection during the API call and let
   # GitHub auto-merge the branch before the hold is installed.
+  # A head this pass cannot resolve fails it loudly (#2211): a retry dispatch has
+  # no event SHA, and an empty one would let the pass run unanchored. The push
+  # phase (#2143) is exempt: its head comes from the handoff and DEV_LEAD_BASE_SHA,
+  # and a missing or refused handoff must still reach dlh_enter_push_phase, which
+  # retracts this pass's claim replies and fails.
+  _head_mode=event
   if [[ -z "${HEAD_SHA:-}" ]]; then
-    HEAD_SHA=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.head.sha' 2>/dev/null || true)
+    _head_mode=""
+    HEAD_SHA="$(read_pr_head_sha)"
+    if [[ -z "$HEAD_SHA" ]] && [[ "${DEV_LEAD_PHASE:-}" != "push" ]]; then
+      echo "::error::could not resolve the head SHA of PR #${PR_NUMBER} (GET repos/${REPO}/pulls/${PR_NUMBER} .head.sha) — refusing to run ${INTENT_TYPE} without the PR's head (#2211)" >&2
+      exit 1
+    fi
   fi
   checkout_pr_in_worktree "$PR_NUMBER" "$REPO"
+  # The worktree starts at the agent ref (origin/main) and only `gh pr checkout`
+  # moves it onto the PR, so check that the move landed on every pass: a pass
+  # working from main commits a tree without the PR's changes (#2211). An
+  # event-supplied HEAD_SHA that is legitimately stale is handled there (the head
+  # is re-read and adopted when the worktree matches it). The push phase restores
+  # the work job's commits in dlh_enter_push_phase and is not checked here.
+  if [[ "${DEV_LEAD_PHASE:-}" != "push" ]]; then
+    verify_worktree_at_pr_head "$_head_mode" || exit 1
+  fi
   # Immutable snapshot of the head this pass starts from — captured at the one
   # moment that actually means "before this pass did any work" (#1617). The
   # resolution gate compares against THIS, not HEAD_SHA: HEAD_SHA is the
@@ -3399,10 +3461,12 @@ pr_nets_to_zero() {
 # the needs-human-review label, and disable auto-merge — and suppress the
 # EXIT-trap auto-merge restore so a self-cancelling PR is never silently made
 # mergeable again. Mirrors pr_automation_escalate's escalation shape.
+# <landed> is "discarded" (default: the guard refused the push, so the PR branch
+# is untouched), "pushed" (the rebase engine, or the sync-stub restore after it,
+# already pushed the net-zero result before the check) or "unknown" (the engine
+# pushes itself and the remote head could not be read, so neither is a fact).
 flag_noop_pr() {
-  local intent="$1" pushed_note="no commit was pushed"
-  # [2] "already pushed": the rebased branch and the sync-stub restore commit are on the remote.
-  [[ "${2:-}" == "already pushed" ]] && pushed_note="the rebased branch and the restore commit were already pushed"
+  local intent="$1" landed="${2:-discarded}"
   # A self-cancelling PR must stay unmergeable until a human looks: prevent
   # restore_auto_merge (EXIT trap) from re-enabling what we are about to disable.
   _AM_NEEDS_RESTORE=0
@@ -3418,12 +3482,36 @@ flag_noop_pr() {
     echo "::notice::PR #${PR_NUMBER} already flagged as net-zero for intent=${intent} — not reposting"
     post_hold_failure_note "$REPO" "$PR_NUMBER"
   else
+    # Say what is true (#2211): when the push was refused, the branch never
+    # changed, so there is no fix to restore — only a hold to clear.
+    local what next
+    if [[ "$landed" = "pushed" ]]; then
+      what="The \`${intent}\` pass reverted this PR's own changes and the result was already pushed, so the PR branch's net diff against \`${BASE_REF:-main}\` is now **empty** (zero changed files)."
+      next="Auto-merge has been disabled. A human should restore the PR's changes on the branch or close this PR."
+    elif [[ "$landed" = "unknown" ]]; then
+      local pre="${RESOLUTION_BASE_SHA:-${HEAD_SHA:-}}"
+      what="The \`${intent}\` pass produced a result that reverts this PR's own changes, netting its diff against \`${BASE_REF:-main}\` to **empty** (zero changed files). Whether that result reached the PR branch is **unknown**: the branch's current remote head could not be read${pre:+ (its pre-pass head was \`${pre}\`)}."
+      next="Auto-merge has been disabled. A human should check whether the branch still carries the PR's changes, then restore them or clear the hold (remove \`${NEEDS_HUMAN_REVIEW_LABEL:-needs-human-review}\`)."
+    else
+      # Name the branch's true remote head — after a rebase the engine already
+      # pushed, so the pre-pass head is not where the branch is now.
+      # When the remote head cannot be read, say so and name the pre-pass head as
+      # only that, not as a verified branch head.
+      local head where pre="${RESOLUTION_BASE_SHA:-${HEAD_SHA:-}}"
+      if head="$(cl_remote_head 2>/dev/null)" && [[ -n "$head" ]]; then
+        where="the PR branch is unchanged at \`${head}\`"
+      else
+        where="the PR branch's current remote head could not be read${pre:+ (its pre-pass head was \`${pre}\`)}"
+      fi
+      what="The \`${intent}\` pass produced a result that would have reverted this PR's own changes, netting its diff against \`${BASE_REF:-main}\` to **empty** (zero changed files). That result was **discarded**: nothing from it was pushed, and ${where}."
+      next="Auto-merge has been disabled. A human should check the branch still carries the PR's changes and then clear the hold (remove \`${NEEDS_HUMAN_REVIEW_LABEL:-needs-human-review}\`) — there is no fix to restore."
+    fi
     gh pr comment "$PR_NUMBER" --repo "$REPO" --body "${marker}
 ## No-op fix detected — human attention needed
 
-The \`${intent}\` pass reverted this PR's own changes, so its net diff against \`${BASE_REF:-main}\` is now **empty** (zero changed files). Merging a PR that nets to zero would auto-close its \`Closes #N\` compliance issue while the underlying finding remains unfixed (#1340), and the idempotent audit would immediately re-open it.
+${what} Merging a PR that nets to zero would auto-close its \`Closes #N\` compliance issue while the underlying finding remains unfixed (#1340), and the idempotent audit would immediately re-open it.
 
-Auto-merge has been disabled and ${pushed_note}. A human should restore the correct fix or close this PR.${HOLD_LABEL_NOTE}" \
+${next}${HOLD_LABEL_NOTE}" \
       || echo "::warning::could not post no-op flag comment on PR #${PR_NUMBER}"
   fi
   disable_auto_merge_for_hold "$REPO" "$PR_NUMBER" || true
@@ -4252,7 +4340,7 @@ $(ssg_rebase_restored_body "$restored")" \
         # changed); the direct push bypassed commit_and_push's no-op guard (#1786).
         if pr_nets_to_zero "$BASE_REF"; then
           echo "::error::No-op guard: PR #${PR_NUMBER} nets to zero against ${BASE_REF} after the sync-stub restore — flagging for human (#1786)"
-          flag_noop_pr "rebase" "already pushed"
+          flag_noop_pr "rebase" pushed
           return 1
         fi
       fi
@@ -5003,7 +5091,21 @@ case "$INTENT_TYPE" in
       git fetch origin "$BASE_REF" >/dev/null 2>&1 || true
       if pr_nets_to_zero "$BASE_REF"; then
         echo "::error::No-op guard: PR #${PR_NUMBER} nets to zero changed files against ${BASE_REF} after rebase — flagging for human, not reporting applied (#1786)"
-        flag_noop_pr "rebase"
+        # The engine pushes the rebase itself, but it can exit 0 without having
+        # pushed and pr_nets_to_zero reads the local HEAD (#2211): say "pushed"
+        # only when the remote branch head is that HEAD or a descendant of it (a
+        # concurrent commit landed on top of the pushed result), and neither when
+        # the remote head cannot be read.
+        _noop_remote="$(cl_remote_head 2>/dev/null || true)"
+        _noop_head="$(git rev-parse HEAD 2>/dev/null || true)"
+        if [[ -z "$_noop_remote" ]]; then
+          flag_noop_pr "rebase" unknown
+        elif [[ -n "$_noop_head" ]] && { [[ "$_noop_remote" = "$_noop_head" ]] \
+               || git merge-base --is-ancestor "$_noop_head" "$_noop_remote" 2>/dev/null; }; then
+          flag_noop_pr "rebase" pushed
+        else
+          flag_noop_pr "rebase" discarded
+        fi
         exit "$rc"
       fi
       cp_rc=0
