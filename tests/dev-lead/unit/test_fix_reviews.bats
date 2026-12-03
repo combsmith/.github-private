@@ -139,7 +139,7 @@ case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*)
     echo '[{"body":"<!-- dev-lead-fix-reviews pr=54 intent=rebase status=exhausted -->","user":{"login":"donpetry-bot"},"created_at":"2026-01-01T00:00:00Z"}]' ;;
   *"api"*"pulls/"*)
-    echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -211,7 +211,7 @@ case "$ARGS" in
   *"pr comment"*)
     echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
   *"api"*"pulls/"*)
-    echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -326,7 +326,7 @@ ARGS="$*"
 case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
   *"pr comment"*) echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
-  *"api"*"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"api"*"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -380,7 +380,7 @@ ARGS="$*"
 case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
   *"pr comment"*) echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
-  *"api"*"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"api"*"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -519,7 +519,7 @@ case "$ARGS" in
   *"pr comment"*)
     echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
   *"pulls/"*)
-    echo '{"head":{"sha":"ddd444eee555"}}' ;;
+    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"}}' ;;
   *"copilot"*)
     echo "hit your limit"; exit 1 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
@@ -1027,7 +1027,7 @@ ARGS="$*"
 case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"}}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"}}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -1091,7 +1091,7 @@ case "\$ARGS" in
   *"pr comment"*)
     echo "\$*" >> "$comment_file"
     exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"}}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"}}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -1246,7 +1246,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1401,7 +1401,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1478,7 +1478,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1536,7 +1536,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1611,7 +1611,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1707,7 +1707,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1864,7 +1864,7 @@ case "\$ARGS" in
   *"pulls/"*"--jq .auto_merge // empty"*) [ -z "\${DEFER_AM_ON:-}" ] && echo '{"merge_method":"squash"}' ;;
   *"pulls/"*"--jq .state"*) echo open ;;
   *"pulls/"*"--jq .head.sha"*) echo "${base_sha}" ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2387,7 +2387,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2519,7 +2519,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2576,7 +2576,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2630,7 +2630,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2685,7 +2685,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2752,7 +2752,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${GATE_HEAD_SHA}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${GATE_HEAD_SHA}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -3125,7 +3125,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3388,7 +3388,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3444,7 +3444,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3494,7 +3494,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3548,7 +3548,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3598,7 +3598,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3652,7 +3652,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3730,7 +3730,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3773,7 +3773,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3836,7 +3836,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3896,7 +3896,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3957,7 +3957,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4004,7 +4004,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4067,7 +4067,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4115,7 +4115,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4168,7 +4168,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4226,7 +4226,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4273,7 +4273,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4318,7 +4318,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4368,7 +4368,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4420,7 +4420,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4470,7 +4470,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4532,7 +4532,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4594,7 +4594,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4643,7 +4643,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4704,7 +4704,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4751,7 +4751,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4808,7 +4808,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4861,7 +4861,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4916,7 +4916,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4969,7 +4969,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -5025,7 +5025,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -5110,7 +5110,7 @@ case "\$ARGS" in
   *"reviews"*) echo '[]' ;;
   *"graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"issues/"*"comments"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${head_sha}"},"auto_merge":null,"state":"open"}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${head_sha}"},"auto_merge":null,"state":"open"}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -5313,10 +5313,11 @@ _residue_gh_stub() {
 #!/usr/bin/env bash
 echo "\$*" >> "${calls_file}"
 if [ -n "${base}" ]; then
-  "${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/^{"head":{/{"base":{"ref":"${base}"},"head":{/'
+  "${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main"}/"base":{"ref":"${base}"}/'
   exit "\${PIPESTATUS[0]}"
 fi
-exec "${STUB_BIN_DIR}/gh-noop" "\$@"
+"${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main"},//'
+exit "\${PIPESTATUS[0]}"
 GHEOF
   chmod +x "$STUB_BIN_DIR/gh"
 }
@@ -5595,7 +5596,7 @@ case "\$ARGS" in
   *"graphql"*) echo '${threads_json}' ;;
   *"issues/"*"comments"*) echo '${comments_json}' ;;
   *"issues/comments/"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"'"${EV_HEAD_SHA}"'"},"auto_merge":null,"state":"open"}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"'"${EV_HEAD_SHA}"'"},"auto_merge":null,"state":"open"}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -6669,7 +6670,7 @@ case "\$ARGS" in
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
   *"pulls/"*".base.ref"*) echo main ;;
-  *"pulls/"*) echo '{"head":{"sha":"${T2013_BASE}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${T2013_BASE}"},"auto_merge":null}' ;;
   *"issues/54/comments"*) cat "$T2013_ISSUE" ;;
   *"issues/"*"comments"*) echo '[]' ;;
   *"pr checkout"*) exit 0 ;;
@@ -6827,7 +6828,7 @@ _run_2013() {
 
 @test "#2141: an unresolvable merge base refuses the push (fail closed)" {
   # The pass touches a test file, so the merge base is needed — and origin is gone.
-  _setup_2013 HEAD "printf 'fixed\n' > fix.txt; printf '@test \"new\" {\n  true\n}\n' >> tests/existing.bats; git remote remove origin; git update-ref -d refs/remotes/origin/main"
+  _setup_2013 HEAD "printf 'fixed\n' > fix.txt; printf '@test \"new\" {\n  true\n}\n' >> tests/existing.bats; git add -A; git -c user.email=e@test -c user.name=E commit -q -m fix; git remote remove origin; git update-ref -d refs/remotes/origin/main"
   _run_2013 fix-reviews
 
   [ ! -s "$T2013_PUSH" ]
@@ -7427,7 +7428,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc"},"auto_merge":null}' ;;
   *"issues/"*"comments"*) echo '[]' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
@@ -8132,7 +8133,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${NC_BASE_SHA}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${NC_BASE_SHA}"},"auto_merge":null}' ;;
   *"pr checkout"*|*"pr comment"*|*"pr merge"*) exit 0 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
