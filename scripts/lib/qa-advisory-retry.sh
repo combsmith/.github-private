@@ -37,9 +37,10 @@
 #                                   BOUND: it never dispatches again, however
 #                                   long it waits.
 #     escalate                      its `**Escalate?**` line says yes. dev-lead
-#                                   applies nothing; the sweep records an
-#                                   `outcome=escalated` disposition and adds no
-#                                   hold.
+#                                   applies nothing; the sweep adds
+#                                   dev-lead:needs-human, then records an
+#                                   `outcome=escalated` disposition (a dev-lead
+#                                   hold, not a merge gate).
 #     skip/retry-attempts-exhausted MAX_ATTEMPTS retries were sent and none
 #                                   produced a disposition. The PR is not held:
 #                                   an advisory never blocks merge.
@@ -119,7 +120,7 @@ qa_advisory_retry_marker() {
 qa_advisory_escalation_body() {
   printf '%s\n\n%s\n\n%s%s outcome=escalated -->\n' \
     "**dev-lead: QA Lead advisory escalated to a human.**" \
-    "The QA Lead advisory above says it needs a maintainer before merge, so dev-lead applied none of its items. The advisory is recorded but never blocks merge (ADR-0016)." \
+    "The QA Lead advisory above says it needs a maintainer before merge, so dev-lead applied none of its items and added \`dev-lead:needs-human\` for a maintainer to decide. That label holds dev-lead, not the merge (ADR-0016)." \
     "$QA_ADVISORY_DISPOSITION_PREFIX" "$1"
 }
 
@@ -207,12 +208,25 @@ export_qa_advisories() {
   fi
   pr_author=$(jq -r '.user?.login // empty' <<< "$pr_obj" 2>/dev/null || true)
   # dev_lead_identity lives in dev-lead-retry.sh and is not defined in every
-  # caller (the fix-reviews pass); fall back to DEV_LEAD_USER / the owner account.
+  # caller (the fix-reviews pass). Resolve the login the same way it does: an
+  # explicit DEV_LEAD_USER, else personas/dev-lead/persona.yml. No hardcoded
+  # account: if neither resolves, warn and export nothing (cubic PRRT_kwDOR9SdIs62NHpU).
   local dl_user
   if declare -F dev_lead_identity >/dev/null 2>&1; then
     dl_user=$(dev_lead_identity)
   else
-    dl_user="${DEV_LEAD_USER:-don-petry}"
+    dl_user="${DEV_LEAD_USER:-}"
+    if [[ -z "$dl_user" ]]; then
+      local qa_lib_dir
+      qa_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+      dl_user=$(bash "${qa_lib_dir}/resolve-persona-identity.sh" dev-lead \
+        "${qa_lib_dir}/../../personas" account 2>/dev/null || true)
+    fi
+  fi
+  if [[ -z "$dl_user" ]]; then
+    echo "::warning::review-changes: could not resolve the dev-lead login (DEV_LEAD_USER or personas/dev-lead/persona.yml) — QA Lead advisories not exported (#2487)" >&2
+    printf '[]'
+    return 0
   fi
   if [[ -z "$pr_author" || "$pr_author" != "$dl_user" ]]; then
     [[ -n "$pr_author" ]] || echo "::warning::review-changes: PR #${PR_NUMBER} has no readable author — QA Lead advisories not exported (#2487)" >&2

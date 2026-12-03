@@ -2,7 +2,9 @@
 
 ## Status
 
-proposed
+accepted
+
+Accepted on the Maintainer's Option A decision, #2487 (2026-11-10); the Maintainer's approval of this PR records the acceptance.
 
 ## Context
 
@@ -72,10 +74,13 @@ anything:
    advisory. The loop is therefore bounded at one advisory per PR open, each
    with a bounded number of passes. Bats tests pin the bound.
 5. **Escalation follows `Escalate?`, not the risk tier.** On
-   `**Escalate?** yes` dev-lead applies nothing and records an
-   `outcome=escalated` disposition. A change to an existing test always goes to a
-   human (ADR-0011 rule 4). The pass declines that item and says so. The
-   escalation is recorded but never blocks merge.
+   `**Escalate?** yes` dev-lead applies nothing: the cron adds
+   `dev-lead:needs-human`, then records an `outcome=escalated` disposition. If
+   the label cannot be added, nothing is posted and the next scan tries again.
+   A held PR is skipped by later scans. `dev-lead:needs-human` is a dev-lead
+   hold, not a merge gate: pr-review is unaffected, so the escalation never
+   blocks merge. A change to an existing test always goes to a human (ADR-0011
+   rule 4). The pass declines that item and says so.
 6. **Never blocking.** The advisory stays out of the maintainer gate by its
    `persona:` marker (ADR-0012). A missing, failed or exhausted pass holds
    nothing: the PR's merge does not wait on an advisory.
@@ -103,5 +108,7 @@ anything:
 - The disposition marker is not signed. Any OWNER/MEMBER/COLLABORATOR posting as
   an automation login can end an advisory by hand. The same trust holds for
   every marker under ADR-0012.
-- On `Escalate? yes` the advisory is recorded as escalated but never blocks merge,
-  leaving the decision visible on the PR for a human to act on if they choose.
+- On `Escalate? yes` the cron adds `dev-lead:needs-human`, then records an
+  `outcome=escalated` disposition, so a human is asked to decide and dev-lead
+  stops acting on the PR. A held PR is skipped by later scans. pr-review is
+  unaffected, so the advisory still never blocks merge.

@@ -120,8 +120,10 @@ set -euo pipefail
 #   `dev-lead:advisory-disposition` reply on an open, unheld dev-lead PR, and
 #   sends the existing review-changes retry, whose pass applies or declines each
 #   item. A dispositioned advisory never dispatches again (lib/qa-advisory-retry.sh).
-#   On `Escalate? yes` it records an escalated disposition instead and adds no
-#   label. The advisory never blocks merge either way.
+#   On `Escalate? yes` it adds dev-lead:needs-human, then records an escalated
+#   disposition, and applies nothing. dev-lead:needs-human is a dev-lead hold,
+#   not a merge gate (pr-review pauses only on needs-human-review), so the
+#   advisory never blocks merge either way.
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Escalation gate (#946): pr_has_escalation_label / NEEDS_HUMAN_REVIEW_LABEL.
@@ -1518,6 +1520,44 @@ scan_pr_for_unreplied_bot_threads() {
   echo "1"
 }
 
+# qa_comment_trusted <automation_csv> <login> <association> — succeeds when a
+# comment this scan posted came back under one of our automation logins with a
+# trusted association, the test the next scan applies (qa_ours) before it counts
+# a marker or disposition.
+qa_comment_trusted() {
+  jq -e -n --arg a "$1" --arg l "$2" --arg assoc "$3" \
+    '(($a | split(",") | map(sub("\\[bot\\]$"; ""))) | index($l | sub("\\[bot\\]$"; "")) != null)
+     and (["OWNER","MEMBER","COLLABORATOR"] | index($assoc) != null)' >/dev/null 2>&1
+}
+
+# qa_hold_pr <repo> <pr_number> — add $NEEDS_HUMAN_LABEL, the dev-lead hold that
+# makes later scans skip the PR (pr_resume_suppressed). Returns 1 with a
+# ::warning:: when the label cannot be added.
+qa_hold_pr() {
+  local repo="$1" pr_number="$2"
+  if gh api -X POST "repos/${repo}/issues/${pr_number}/labels" -f "labels[]=${NEEDS_HUMAN_LABEL}" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "  ::warning::qa-advisory retry: could not add ${NEEDS_HUMAN_LABEL} to PR ${pr_number} in ${repo}" >&2
+  return 1
+}
+
+# qa_withdraw_comment <repo> <pr_number> <comment_id> — withdraw a comment this
+# scan posted (a retry marker or an escalated disposition). If the delete fails,
+# the comment stays and a later scan could post another beside it, so the PR is
+# held with $NEEDS_HUMAN_LABEL and later scans skip it: comments cannot pile up
+# (cubic PRRT_kwDOR9SdIs624XGB, L27 Q3). Returns 1 when the delete failed.
+qa_withdraw_comment() {
+  local repo="$1" pr_number="$2" comment_id="$3"
+  [[ -n "$comment_id" ]] || return 0
+  if gh api -X DELETE "repos/${repo}/issues/comments/${comment_id}" >/dev/null 2>&1; then
+    return 0
+  fi
+  echo "  ::warning::qa-advisory retry: could not withdraw comment ${comment_id} on PR ${pr_number} in ${repo} — adding ${NEEDS_HUMAN_LABEL} so later scans stop on this PR" >&2
+  qa_hold_pr "$repo" "$pr_number" || true
+  return 1
+}
+
 # scan_pr_for_qa_advisories <repo> <pr_number>
 # Pulls QA Lead advisories into dev-lead's pass (#2487, ADR-0016). On an open
 # PR dev-lead authored (author plus same-repository head, as the bot-comment
@@ -1526,9 +1566,11 @@ scan_pr_for_unreplied_bot_threads() {
 #   dispatch — post a `dev-lead-qa-advisory-retry` marker, then send the existing
 #              dev-lead-reviews-retry with intent_type review-changes. If the
 #              dispatch fails, withdraw the marker.
-#   escalate — `Escalate? yes`: post an `outcome=escalated` disposition so it is
-#              recorded and never acted on again. No label or hold is added.
-#              Nothing is applied.
+#   escalate — `Escalate? yes`: add dev-lead:needs-human first, then post an
+#              `outcome=escalated` disposition, read back and checked like a
+#              retry marker. Nothing is applied. A held PR is skipped by later
+#              scans; pr-review is unaffected, so merge is not gated (#2487
+#              Maintainer decision, L27 Q3).
 # At most one action per PR per scan (one per-PR lane). Prints only the number of
 # dispatches to stdout. Everything else goes to stderr. Fails closed: 0 dispatches
 # on any read failure. The advisory is never a merge gate, so a skipped or
@@ -1607,24 +1649,44 @@ scan_pr_for_qa_advisories() {
   fi
 
   if [[ "$decision" = "escalate" ]]; then
-    echo "  [escalate] qa-advisory ${cid} on PR ${pr_number}: Escalate? yes → record disposition, nothing applied (advisory never blocks merge)" >&2
+    echo "  [escalate] qa-advisory ${cid} on PR ${pr_number}: Escalate? yes → ${NEEDS_HUMAN_LABEL}, then record the disposition; nothing applied" >&2
     if [[ "$DRY_RUN" = "true" ]]; then
-      echo "  [dry-run] would record an escalated disposition on PR ${pr_number} in ${repo}" >&2
+      echo "  [dry-run] would add ${NEEDS_HUMAN_LABEL} to PR ${pr_number} in ${repo} and record an escalated disposition" >&2
       echo "0"; return 0
     fi
-    # Post the escalated disposition. The advisory is recorded without blocking merge.
-    # Retry the post on failure: a lost disposition would leave the advisory open.
-    local posted=false try
+    # Label first: a disposition without the hold would end the advisory with no
+    # human asked. A failed label posts nothing; the next scan tries again.
+    if ! qa_hold_pr "$repo" "$pr_number"; then
+      echo "0"; return 0
+    fi
+    # Retry the post on failure: a lost disposition would leave the advisory open
+    # (the PR is held, so later scans skip it anyway).
+    local esc_resp="" esc_id="" esc_rest="" esc_login="" esc_assoc="" posted=false try
     for try in 1 2 3; do
-      if gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-           -f body="$(qa_advisory_escalation_body "$cid")" >/dev/null 2>&1; then
+      if esc_resp=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
+           -f body="$(qa_advisory_escalation_body "$cid")" \
+           --jq '"\(.id // "") \(.user.login // "-") \(.author_association // "-")"' 2>/dev/null); then
         posted=true
         break
       fi
       [[ "$try" -lt 3 ]] && sleep "${QA_ADVISORY_POST_RETRY_SLEEP:-2}"
     done
     if [[ "$posted" != true ]]; then
-      echo "  ::warning::qa-advisory retry: PR ${pr_number} in ${repo} has an escalated QA Lead advisory, but its disposition could not be posted" >&2
+      echo "  ::warning::qa-advisory retry: PR ${pr_number} in ${repo} is held for the escalated QA Lead advisory, but its disposition could not be posted" >&2
+      echo "0"; return 0
+    fi
+    esc_id="${esc_resp%% *}"
+    esc_rest="${esc_resp#* }"
+    esc_login="${esc_rest%% *}"
+    esc_assoc="${esc_rest#* }"
+    # The next scan counts a disposition only under our automation logins with a
+    # trusted association (qa_ours). One that fails the test would not end the
+    # advisory: withdraw it (graphite PRRT_kwDOR9SdIs63hLSB).
+    if [[ ! "$esc_id" =~ ^[0-9]+$ ]] || ! qa_comment_trusted "$automation" "$esc_login" "$esc_assoc"; then
+      echo "  ::warning::qa-advisory retry: escalated disposition on PR ${pr_number} was posted as '${esc_login}' (association '${esc_assoc}'), not a recognised trusted automation login — withdrawing it; the PR stays held" >&2
+      if [[ "$esc_id" =~ ^[0-9]+$ ]]; then
+        qa_withdraw_comment "$repo" "$pr_number" "$esc_id" || true
+      fi
     fi
     echo "0"; return 0
   fi
@@ -1655,16 +1717,14 @@ scan_pr_for_qa_advisories() {
     # The next scan counts only markers from our automation logins with a
     # trusted association (qa_ours). A marker failing either test would never be
     # counted, so the attempt bound would not hold: withdraw it, do not dispatch.
-    if ! jq -e -n --arg a "$automation" --arg l "$marker_login" --arg assoc "$marker_assoc" \
-         '(($a | split(",") | map(sub("\\[bot\\]$"; ""))) | index($l | sub("\\[bot\\]$"; "")) != null)
-          and (["OWNER","MEMBER","COLLABORATOR"] | index($assoc) != null)' >/dev/null 2>&1; then
+    if ! qa_comment_trusted "$automation" "$marker_login" "$marker_assoc"; then
       echo "  [warn] qa-advisory retry: retry marker on PR ${pr_number} was posted as '${marker_login}' (association '${marker_assoc}'), not a recognised trusted automation login — withdrawing, not dispatching (attempt would be uncountable)" >&2
-      withdraw_bot_comment_retry_marker "$repo" "$marker_id"
+      qa_withdraw_comment "$repo" "$pr_number" "$marker_id" || true
       echo "0"; return 0
     fi
   fi
   if ! dispatch_reviews_retry "$repo" "$pr_number" "$head_sha" "review-changes"; then
-    withdraw_bot_comment_retry_marker "$repo" "$marker_id"
+    qa_withdraw_comment "$repo" "$pr_number" "$marker_id" || true
     echo "0"; return 0
   fi
   echo "1"

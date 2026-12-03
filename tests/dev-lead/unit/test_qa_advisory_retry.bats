@@ -10,7 +10,8 @@
 #   • the pure decision (lib/qa-advisory-retry.sh, qa_advisory_decisions) — above
 #     all the loop bound: a dispositioned advisory never dispatches again;
 #   • the sweep wiring in dev-lead-retry.sh (one review-changes dispatch per PR,
-#     a retry marker first, escalation labels and dispositions instead);
+#     a retry marker first; on `Escalate? yes` the dev-lead:needs-human label
+#     first, then the escalated disposition);
 #   • that the disposition and retry markers stay out of the maintainer gate and
 #     carry nothing the persona router's recursion guard keys on.
 
@@ -269,7 +270,7 @@ case "$args" in
   *"/labels"*) [ -n "${LABEL_FAILS:-}" ] && { echo "gh: Forbidden (HTTP 403)"; exit 1; }; echo "[]" ;;
   *"api graphql"*) printf '%s' "$COMMENTS_RESPONSE" ;;
   *"--method POST"*"/comments"*) echo "888 ${MARKER_LOGIN:-don-petry} ${MARKER_ASSOC:-OWNER}" ;;
-  *"-X DELETE"*) exit 0 ;;
+  *"-X DELETE"*) [ -n "${DELETE_FAILS:-}" ] && exit 1; exit 0 ;;
   *"/pulls/"*) printf '%s' "$PR_JSON" ;;
   *) echo "[]" ;;
 esac
@@ -319,7 +320,7 @@ teardown() {
   if grep -q -- '--method POST' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
 }
 
-@test "sweep: Escalate? yes posts an escalated disposition, never applies hold label, dispatches nothing" {
+@test "sweep: Escalate? yes adds dev-lead:needs-human, then posts an escalated disposition, dispatches nothing" {
   export COMMENTS_RESPONSE
   COMMENTS_RESPONSE="$(_comments_page "$(_c IC_adv "$(_advisory_body yes 'Fix the assertions.')")")"
   _setup_sweep
@@ -327,8 +328,54 @@ teardown() {
   run scan_pr_for_qa_advisories "combsmith/.github-private" 180
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "0" ]
+  grep -q 'labels\[\]=dev-lead:needs-human' "$GH_LOG"
   grep -q 'dev-lead:advisory-disposition id=IC_adv outcome=escalated' "$GH_LOG"
-  if grep -q 'labels\[\]=dev-lead:needs-human' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+  label_line=$(grep -n '/labels' "$GH_LOG" | head -1 | cut -d: -f1)
+  disp_line=$(grep -n 'advisory-disposition' "$GH_LOG" | head -1 | cut -d: -f1)
+  [ "$label_line" -lt "$disp_line" ]
+  if grep -q -- '-X DELETE' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+  if grep -q '/dispatches' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+}
+
+@test "sweep: Escalate? yes with a failed label posts nothing and leaves the advisory for the next scan" {
+  export COMMENTS_RESPONSE
+  COMMENTS_RESPONSE="$(_comments_page "$(_c IC_adv "$(_advisory_body yes 'Fix the assertions.')")")"
+  export LABEL_FAILS=1
+  _setup_sweep
+
+  run --separate-stderr scan_pr_for_qa_advisories "combsmith/.github-private" 180
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "0" ]
+  [[ "$stderr" == *"::warning::"*"could not add dev-lead:needs-human"* ]]
+  if grep -q 'advisory-disposition' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+  if grep -q '/dispatches' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+}
+
+@test "sweep: an escalated disposition read back under an untrusted login is withdrawn; the PR stays held (graphite)" {
+  export COMMENTS_RESPONSE
+  COMMENTS_RESPONSE="$(_comments_page "$(_c IC_adv "$(_advisory_body yes 'x')")")"
+  export MARKER_LOGIN=stranger
+  _setup_sweep
+
+  run --separate-stderr scan_pr_for_qa_advisories "combsmith/.github-private" 180
+  [ "${lines[-1]}" = "0" ]
+  grep -q 'labels\[\]=dev-lead:needs-human' "$GH_LOG"
+  grep -q -- '-X DELETE.*comments/888' "$GH_LOG"
+  [[ "$stderr" == *"escalated disposition"*"stranger"*"withdrawing"* ]]
+  if grep -q '/dispatches' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+}
+
+@test "sweep(bound): a retry marker that cannot be withdrawn holds the PR with dev-lead:needs-human (cubic)" {
+  export COMMENTS_RESPONSE
+  COMMENTS_RESPONSE="$(_comments_page "$(_adv)")"
+  export MARKER_ASSOC=NONE DELETE_FAILS=1
+  _setup_sweep
+
+  run --separate-stderr scan_pr_for_qa_advisories "combsmith/.github-private" 180
+  [ "${lines[-1]}" = "0" ]
+  grep -q -- '-X DELETE.*comments/888' "$GH_LOG"
+  grep -q 'labels\[\]=dev-lead:needs-human' "$GH_LOG"
+  [[ "$stderr" == *"could not withdraw comment 888"* ]]
   if grep -q '/dispatches' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
 }
 
@@ -557,6 +604,51 @@ teardown() {
   run export_qa_advisories
   [ "$status" -eq 0 ]
   [ "$(jq -r 'map(.id) | join(",")' <<< "$output")" = "IC_open" ]
+}
+
+@test "export_qa_advisories: without dev_lead_identity or DEV_LEAD_USER the login comes from personas/dev-lead/persona.yml" {
+  export PR_NUMBER=1 REPO=o/r BOT_USER=donpetry-bot
+  unset DEV_LEAD_USER
+  unset -f dev_lead_identity
+  expected=$(bash "$SCRIPT_DIR/scripts/lib/resolve-persona-identity.sh" dev-lead "$SCRIPT_DIR/personas" account)
+  [ -n "$expected" ]
+  COMMENTS="$(_list "$(_c IC_open "$(_advisory_body no 'Gap A.')" 2026-10-01T10:00:00Z)")"
+  bcr_fetch_pr_comments() { printf '%s' "$COMMENTS"; }
+  PR_OBJ="{\"user\":{\"login\":\"${expected}\"}}"
+  gh() {
+    case "$*" in
+      *"repos/o/r/pulls/1"*) printf '%s' "$PR_OBJ" ;;
+      *) echo "[]" ;;
+    esac
+  }
+  export -f gh
+  export PR_OBJ
+  run export_qa_advisories
+  [ "$status" -eq 0 ]
+  [ "$(jq -r 'map(.id) | join(",")' <<< "$output")" = "IC_open" ]
+}
+
+@test "export_qa_advisories: an unresolvable dev-lead login warns and exports nothing (no hardcoded fallback)" {
+  export PR_NUMBER=1 REPO=o/r
+  unset DEV_LEAD_USER
+  unset -f dev_lead_identity
+  # A copy of the lib with no personas/ directory beside it.
+  mkdir -p "$BATS_TEST_TMPDIR/scripts/lib"
+  cp "$LIB" "$SCRIPT_DIR/scripts/lib/resolve-persona-identity.sh" "$BATS_TEST_TMPDIR/scripts/lib/"
+  # shellcheck source=/dev/null
+  source "$BATS_TEST_TMPDIR/scripts/lib/qa-advisory-retry.sh"
+  bcr_fetch_pr_comments() { printf '%s' "$(_list "$(_c IC_open "$(_advisory_body no 'Gap A.')")")"; }
+  gh() {
+    case "$*" in
+      *"repos/o/r/pulls/1"*) printf '{"user":{"login":"don-petry"}}' ;;
+      *) echo "[]" ;;
+    esac
+  }
+  export -f gh
+  run --separate-stderr export_qa_advisories
+  [ "$status" -eq 0 ]
+  [ "$output" = "[]" ]
+  [[ "$stderr" == *"::warning::"*"could not resolve the dev-lead login"* ]]
 }
 
 @test "qa: logins list tolerates whitespace around entries" {
