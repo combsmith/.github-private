@@ -122,11 +122,20 @@ checkout that holds `scripts/lib/`), not relative to the working directory. A
 sparse checkout of this repository must include `config/` next to `scripts/`;
 `dev-lead-reusable.yml` does.
 
-If the file is missing, unreadable or malformed, or `jq` is not installed, the
-lib prints an `::error::` and returns non-zero. `engine.sh` reads the file
-when it is sourced, so the step fails before any model runs. There are no
-built-in defaults to fall back to. An `AI_MODELS_*` entry still answers the keys
-it sets, but every other key fails.
+If the file is missing, unreadable, empty or malformed, or `jq` is not
+installed, the lib prints an `::error::` and returns non-zero. Malformed
+includes what the schema rejects and the lib would otherwise read as "no chain"
+or "disabled": a task that is not an object, an empty chain, a model id outside
+the schema's pattern, or a provider whose `enabled` is not `true` or `false`.
+There are no built-in model defaults to fall back to. An `AI_MODELS_*` entry
+still answers the keys it sets, but every other key fails.
+
+The fail-fast guarantee is `engine.sh`'s: it reads the file when it is sourced,
+so the step fails before any model runs. `engine-chain.sh` on its own (for
+example the engine pre-flight in `validate-engines.sh`) does not fail: it
+prints the reader's `::error::` and uses `AI_ENGINES` as set, or its built-in
+provider order (`claude gemini copilot`) when `AI_ENGINES` is unset; any model
+call that follows goes through `engine.sh` and fails there.
 
 The file has three sections:
 

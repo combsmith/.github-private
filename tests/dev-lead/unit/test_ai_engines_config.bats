@@ -174,6 +174,68 @@ _engine() {
   [[ "$output" == *"malformed"* ]]
 }
 
+@test "malformed file: an empty or whitespace-only file is an ::error::, not an empty chain" {
+  : > "$FIXTURE"
+  export AI_ENGINES_CONFIG="$FIXTURE"
+  run ai_models_default claude deep
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"* ]]
+  [[ "$output" == *"empty"* ]]
+  printf '  \n' > "$FIXTURE"
+  run ai_engines_file_providers
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"* ]]
+}
+
+@test "malformed file: a task that is not an object is an ::error::, not an empty chain" {
+  _fixture '.tasks.deep = "claude-opus-5-5"'
+  run ai_models_default claude deep
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+  [[ "$output" == *"tasks.deep"* ]]
+}
+
+@test "malformed file: an empty chain or an invalid model id is an ::error::" {
+  _fixture '.tasks.deep.claude = []'
+  run ai_models_default claude deep
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+  _fixture '.tasks.triage.gemini = [""]'
+  run ai_models_default claude deep
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+  _fixture '.tasks.audit.claude = ["claude-opus-5-5", "bad id"]'
+  run ai_models_default claude deep
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+}
+
+@test "malformed file: a provider whose enabled is not a boolean is an ::error::, not disabled" {
+  _fixture '.providers.gemini.enabled = "true"'
+  run ai_engines_file_providers
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+  [[ "$output" == *"providers.gemini.enabled"* ]]
+  _fixture '.providers.gemini = true'
+  run ai_engines_file_providers
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+  _fixture 'del(.providers.gemini.enabled)'
+  run ai_engines_file_providers
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"malformed"* ]]
+}
+
+@test "missing file: AI_ENGINES set still reports the reader's ::error::" {
+  export AI_ENGINES_CONFIG="$BATS_TEST_TMPDIR/nope.json"
+  export AI_ENGINES="gemini,claude"
+  [ "$(ai_engine_chain 2>/dev/null)" = "gemini claude" ]
+  run ai_engine_chain
+  [[ "$output" == *"::error::"* ]]
+  run ai_engine_chain_problem
+  [[ "$output" == *"::error::"* ]]
+}
+
 @test "missing file: engine.sh fails the step with ::error::" {
   export AI_ENGINES_CONFIG="$BATS_TEST_TMPDIR/nope.json"
   run bash -c "export REVIEW_ENGINE=claude; source '$SCRIPT_DIR/scripts/engine.sh' >/dev/null; echo sourced"

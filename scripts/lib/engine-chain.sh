@@ -56,11 +56,12 @@ _ai_engine_default_chain() {
 }
 
 # _ai_engine_file_disabled — the providers the file disables (space-separated);
-# nothing when the reader is absent or the file cannot be read (the default
-# chain has already reported that).
+# nothing when the reader is absent or the file cannot be read. A read failure
+# keeps the reader's ::error:: on stderr, so a caller that sets AI_ENGINES and
+# never asks for the default chain (validate_engines) still reports it.
 _ai_engine_file_disabled() {
   declare -F ai_engines_file_disabled >/dev/null 2>&1 || return 0
-  ai_engines_file_disabled 2>/dev/null || true
+  ai_engines_file_disabled || true
 }
 
 # _ai_engine_spec — the raw configured value (AI_ENGINES, else DEV_LEAD_ENGINES).

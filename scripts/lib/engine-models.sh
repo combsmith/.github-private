@@ -68,26 +68,38 @@ ai_engines_config_path() {
 #   <provider>:<task>=<model>,<fallback>,…   one per chain the file sets
 #   providers=<the enabled providers, in fallback_order>
 #   disabled=<the providers the file disables>
-# shellcheck disable=SC2016  # a jq program: $p and $t are jq variables
+# It fails closed on what the schema rejects and the lookups would otherwise
+# read as "no chain" or "disabled": a task that is not an object, an empty chain
+# or a model id outside the schema's pattern, and a provider entry that is not
+# an object with a boolean `enabled`. A provider left out of `providers` stays
+# disabled.
+# shellcheck disable=SC2016  # a jq program: $p, $t and $n are jq variables
 _AI_ENGINES_JQ='
   if type != "object" or (.tasks | type) != "object" or (.providers | type) != "object"
      or (.providers.fallback_order | type) != "array" then
     error("expected the tasks and providers sections (providers.fallback_order)")
   else . end
   | .providers as $p
-  | ( .tasks | to_entries[] | select(.value | type == "object") | .key as $t
+  | ( ("claude", "gemini", "copilot") as $n
+      | select($p | has($n))
+      | if ($p[$n] | type) != "object" or ($p[$n].enabled | type) != "boolean" then
+          error("providers.\($n).enabled is not true or false")
+        else empty end ),
+    ( .tasks | to_entries[] | .key as $t
+      | if (.value | type) != "object" then error("tasks.\($t) is not an object") else . end
       | .value | to_entries[]
       | select(.key == "claude" or .key == "gemini" or .key == "copilot")
-      | if (.value | type) != "array" or any(.value[]; type != "string") then
-          error("tasks.\($t).\(.key) is not a list of model ids")
+      | if (.value | type) != "array" or (.value | length) == 0
+           or any(.value[]; type != "string" or (test("^[A-Za-z0-9][A-Za-z0-9._:/@-]*$") | not)) then
+          error("tasks.\($t).\(.key) is not a non-empty list of model ids")
         else "\(.key):\($t)=\(.value | join(","))" end ),
     "providers=\([$p.fallback_order[] | select(type == "string") | select($p[.] | type == "object" and .enabled == true)] | join(" "))",
     "disabled=\([("claude", "gemini", "copilot") | select($p[.] | type != "object" or .enabled != true)] | join(" "))"
 '
 
 # _ai_engines_config_read <path> — prints the flattened table; prints an
-# ::error:: on stderr and returns 1 when the file is missing, unreadable or
-# malformed, or jq is not installed.
+# ::error:: on stderr and returns 1 when the file is missing, unreadable,
+# empty or malformed, or jq is not installed.
 _ai_engines_config_read() {
   local path="$1" out why
   if [[ ! -f "$path" ]] || [[ ! -r "$path" ]]; then
@@ -101,6 +113,11 @@ _ai_engines_config_read() {
   if ! out="$(jq -r "$_AI_ENGINES_JQ" "$path" 2>/dev/null)"; then
     why="$(jq -r "$_AI_ENGINES_JQ" "$path" 2>&1 >/dev/null | head -n 1)"
     printf '::error::engine config %s is malformed (%s). Run python3 scripts/validate-ai-engines.py\n' "$path" "$why" >&2
+    return 1
+  fi
+  # An empty (or whitespace-only) file gives jq no input: no output, exit 0.
+  if [[ -z "$out" ]]; then
+    printf '::error::engine config %s is malformed (empty). Run python3 scripts/validate-ai-engines.py\n' "$path" >&2
     return 1
   fi
   printf '%s' "$out"

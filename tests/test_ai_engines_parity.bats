@@ -17,8 +17,9 @@ setup() {
   ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
   CONFIG="$ROOT/config/ai-engines.json"
   # The checks read the file's chains, not the overrides; unset them anyway so
-  # a runner's own values cannot leak in.
-  unset AI_MODELS_CLAUDE AI_MODELS_GEMINI AI_MODELS_COPILOT AI_ENGINES DEV_LEAD_ENGINES
+  # a runner's own values cannot leak in. AI_ENGINES_CONFIG too: the lib would
+  # read that path while _file_chain reads $CONFIG.
+  unset AI_MODELS_CLAUDE AI_MODELS_GEMINI AI_MODELS_COPILOT AI_ENGINES DEV_LEAD_ENGINES AI_ENGINES_CONFIG
   # shellcheck source=../scripts/lib/engine-models.sh
   source "$ROOT/scripts/lib/engine-models.sh"
 }
