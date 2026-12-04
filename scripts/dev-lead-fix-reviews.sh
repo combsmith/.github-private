@@ -3531,12 +3531,17 @@ ${next}${HOLD_LABEL_NOTE}" \
 # worktree has uncommitted changes; a clean worktree or a dry run continues with
 # a warning (L27 Q2 ruling).
 drop_base_residue() {
-  local intent="$1" residue brg_rc=0 paths base_ref="${BASE_REF:-}" why=""
-  # BASE_REF defaults to main before the PR context is read, so with a PR in
-  # context the API's base is the only trusted one: no fallback to BASE_REF.
+  local intent="$1" residue brg_rc=0 paths base_ref="" why=""
+  # Resolve the PR's actual base branch before scanning (#2216, L27 Q2 ruling).
+  # When PR_NUMBER and REPO are available, read .base.ref from the pull-request
+  # context. If resolution fails, fail open by passing an empty value to
+  # brg_find_residue; use the resolved base_ref for the scan and related residue
+  # messages instead of defaulting to main.
   if [[ -n "${PR_NUMBER:-}" && -n "${REPO:-}" ]]; then
     base_ref=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null | jq -r '.base.ref // empty' 2>/dev/null) || base_ref=""
     [[ -n "$base_ref" ]] || why="no PR base from the API for ${REPO}#${PR_NUMBER}"
+  else
+    why="no PR context (PR_NUMBER or REPO not set)"
   fi
   if [[ -n "$why" ]]; then
     brg_rc=2
