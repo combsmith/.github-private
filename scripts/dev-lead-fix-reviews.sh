@@ -3534,9 +3534,9 @@ drop_base_residue() {
   local intent="$1" residue brg_rc=0 paths base_ref="" why=""
   # Resolve the PR's actual base branch before scanning (#2216, L27 Q2 ruling).
   # When PR_NUMBER and REPO are available, read .base.ref from the pull-request
-  # context. If resolution fails, fail open by passing an empty value to
-  # brg_find_residue; use the resolved base_ref for the scan and related residue
-  # messages instead of defaulting to main.
+  # context. There is no fallback to BASE_REF or main: if resolution fails the
+  # scan "cannot run" (brg_rc=2) and the refusal below applies to a dirty
+  # worktree. The resolved base_ref feeds the scan and the residue messages.
   if [[ -n "${PR_NUMBER:-}" && -n "${REPO:-}" ]]; then
     base_ref=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null | jq -r '.base.ref // empty' 2>/dev/null) || base_ref=""
     [[ -n "$base_ref" ]] || why="no PR base from the API for ${REPO}#${PR_NUMBER}"
