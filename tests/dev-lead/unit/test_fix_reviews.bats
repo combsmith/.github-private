@@ -6,6 +6,7 @@ FIX_REVIEWS_SCRIPT="$SCRIPT_DIR/scripts/dev-lead-fix-reviews.sh"
 STUB_ENGINES_DIR="$SCRIPT_DIR/tests/dev-lead/fixtures/engines"
 GH_STUBS_DIR="$SCRIPT_DIR/tests/dev-lead/fixtures/stubs"
 
+# setup — initialize test environment with stub engines and environment variables.
 setup() {
   export GITHUB_ENV="$(mktemp)"
   export GITHUB_OUTPUT="$(mktemp)"
@@ -54,6 +55,7 @@ GHEOF
   cd "$SCRIPT_DIR"
 }
 
+# teardown — clean up temporary files and stub directories.
 teardown() {
   rm -f "$GITHUB_ENV" "$GITHUB_OUTPUT"
   rm -rf "$STUB_BIN_DIR"
@@ -137,7 +139,7 @@ case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*)
     echo '[{"body":"<!-- dev-lead-fix-reviews pr=54 intent=rebase status=exhausted -->","user":{"login":"donpetry-bot"},"created_at":"2026-01-01T00:00:00Z"}]' ;;
   *"api"*"pulls/"*)
-    echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -209,7 +211,7 @@ case "$ARGS" in
   *"pr comment"*)
     echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
   *"api"*"pulls/"*)
-    echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -324,7 +326,7 @@ ARGS="$*"
 case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
   *"pr comment"*) echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
-  *"api"*"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"api"*"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -378,7 +380,7 @@ ARGS="$*"
 case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
   *"pr comment"*) echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
-  *"api"*"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"api"*"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -517,7 +519,7 @@ case "$ARGS" in
   *"pr comment"*)
     echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
   *"pulls/"*)
-    echo '{"head":{"sha":"ddd444eee555"}}' ;;
+    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"}}' ;;
   *"copilot"*)
     echo "hit your limit"; exit 1 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
@@ -1025,7 +1027,7 @@ ARGS="$*"
 case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"}}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"}}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -1089,7 +1091,7 @@ case "\$ARGS" in
   *"pr comment"*)
     echo "\$*" >> "$comment_file"
     exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"}}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"}}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -1244,7 +1246,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1399,7 +1401,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1476,7 +1478,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1534,7 +1536,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1609,7 +1611,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1705,7 +1707,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1862,7 +1864,7 @@ case "\$ARGS" in
   *"pulls/"*"--jq .auto_merge // empty"*) [ -z "\${DEFER_AM_ON:-}" ] && echo '{"merge_method":"squash"}' ;;
   *"pulls/"*"--jq .state"*) echo open ;;
   *"pulls/"*"--jq .head.sha"*) echo "${base_sha}" ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2385,7 +2387,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2517,7 +2519,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2574,7 +2576,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2628,7 +2630,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2683,7 +2685,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2750,7 +2752,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${GATE_HEAD_SHA}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${GATE_HEAD_SHA}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -3123,7 +3125,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3386,7 +3388,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3442,7 +3444,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3492,7 +3494,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3546,7 +3548,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3596,7 +3598,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3650,7 +3652,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3728,7 +3730,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3771,7 +3773,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3834,7 +3836,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3894,7 +3896,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3955,7 +3957,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4002,7 +4004,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4065,7 +4067,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4113,7 +4115,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4166,7 +4168,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4224,7 +4226,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4271,7 +4273,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4316,7 +4318,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4366,7 +4368,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4418,7 +4420,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4468,7 +4470,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4530,7 +4532,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4592,7 +4594,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4641,7 +4643,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4702,7 +4704,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4749,7 +4751,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4806,7 +4808,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4859,7 +4861,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4914,7 +4916,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4967,7 +4969,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -5023,7 +5025,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -5062,9 +5064,14 @@ STUB
 # refs/remotes/origin/main at the base commit, and install a gh/git stub that
 # records flag comments, label edits, merges, and pushes. The engine (claude
 # stub) rewrites file.txt to the caller-provided content. Captures both base and
-# head SHAs as NOOP_BASE_SHA and NOOP_HEAD_SHA.
+# head SHAs as NOOP_BASE_SHA and NOOP_HEAD_SHA. With a third argument `commit`
+# the engine commits its edit, as the fix-reviews/fix-bot-comment/review-changes
+# prompts require: an UNCOMMITTED revert to base is dropped as residue (#2216),
+# so only a committed one reaches the no-op guard.
 _noop_setup_repo() {
-  local git_repo="$1" engine_content="$2"
+  local git_repo="$1" engine_content="$2" engine_commit="${3:-}"
+  local commit_cmd=""
+  [ "$engine_commit" = "commit" ] && commit_cmd='git add -A && git -c user.email=e@test -c user.name=E commit -q -m "fix: engine edit"'
   git -C "$git_repo" init -q
   printf 'base\n' > "$git_repo/file.txt"
   git -C "$git_repo" add .
@@ -5082,6 +5089,7 @@ _noop_setup_repo() {
 #!/usr/bin/env bash
 echo "Addressed review feedback."
 printf '${engine_content}' > file.txt
+${commit_cmd}
 STUB
   chmod +x "$STUB_BIN_DIR/claude"
 }
@@ -5102,7 +5110,7 @@ case "\$ARGS" in
   *"reviews"*) echo '[]' ;;
   *"graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"issues/"*"comments"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${head_sha}"},"auto_merge":null,"state":"open"}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${head_sha}"},"auto_merge":null,"state":"open"}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -5128,7 +5136,7 @@ GITEOF
   touch "$comment_file" "$merge_file" "$push_file"
 
   # Engine reverts the feature line → net base…head diff becomes empty.
-  _noop_setup_repo "$git_repo" 'base\n'
+  _noop_setup_repo "$git_repo" 'base\n' commit
   _noop_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA"
   _noop_git_stub "$push_file"
 
@@ -5163,7 +5171,7 @@ GITEOF
   mkdir -p "$git_repo"
   touch "$comment_file" "$merge_file" "$push_file"
 
-  _noop_setup_repo "$git_repo" 'base\n'
+  _noop_setup_repo "$git_repo" 'base\n' commit
   _noop_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA"
   _noop_git_stub "$push_file"
 
@@ -5227,7 +5235,7 @@ GITEOF
   mkdir -p "$git_repo"
   touch "$comment_file" "$merge_file" "$push_file"
 
-  _noop_setup_repo "$git_repo" 'base\n'
+  _noop_setup_repo "$git_repo" 'base\n' commit
   _noop_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA"
   _noop_git_stub "$push_file"
 
@@ -5245,6 +5253,226 @@ GITEOF
   grep -q "disable-auto" "$merge_file"
   run grep -q -- "--auto" "$merge_file"
   [ "$status" -eq 1 ]
+}
+
+# ── Base-content residue (#2216): the #2198 shape ─────────────────────────────
+# A fix-bot-comment session ran `git checkout origin/main -- .` while checking
+# whether a failure was "pre-existing on origin/main" and left it in the working
+# tree; the harness's `git add -A` committed the inverse of the PR. Uncommitted
+# residue that restores PR files to base is dropped before staging.
+
+# _residue_setup_repo <git_repo> <engine_cmds> — base has a.txt/b.txt/c.txt; the
+# PR edits a.txt and b.txt. The claude stub runs <engine_cmds> in the worktree.
+_residue_setup_repo() {
+  local git_repo="$1" engine_cmds="$2"
+  git -C "$git_repo" init -q
+  printf 'a-base\n' > "$git_repo/a.txt"
+  printf 'b-base\n' > "$git_repo/b.txt"
+  printf 'c-base\n' > "$git_repo/c.txt"
+  git -C "$git_repo" add .
+  git -C "$git_repo" -c user.email="t@test" -c user.name="T" commit -q -m "base"
+  git -C "$git_repo" update-ref refs/remotes/origin/main "$(git -C "$git_repo" rev-parse HEAD)"
+  printf 'a-base\na-pr\n' > "$git_repo/a.txt"
+  printf 'b-base\nb-pr\n' > "$git_repo/b.txt"
+  git -C "$git_repo" add .
+  git -C "$git_repo" -c user.email="t@test" -c user.name="T" commit -q -m "feat: the PR"
+  NOOP_HEAD_SHA="$(git -C "$git_repo" rev-parse HEAD)"
+
+  cat > "$STUB_BIN_DIR/claude" << STUB
+#!/usr/bin/env bash
+echo "Checked whether the failure is pre-existing on origin/main."
+${engine_cmds}
+STUB
+  chmod +x "$STUB_BIN_DIR/claude"
+}
+
+# _residue_git_stub <push_file> — records each push plus the pushed a/b/c content.
+_residue_git_stub() {
+  local push_file="$1"
+  cat > "$STUB_BIN_DIR/git" << GITEOF
+#!/usr/bin/env bash
+if [ "\$1" = "push" ]; then
+  echo "\$*" >> "${push_file}"
+  for f in a.txt b.txt c.txt; do echo "\$f=\$(/usr/bin/git show HEAD:\$f | paste -sd '|' -)" >> "${push_file}"; done
+  exit 0
+fi
+exec /usr/bin/git "\$@"
+GITEOF
+  chmod +x "$STUB_BIN_DIR/git"
+}
+
+# _residue_gh_stub <comment_file> <merge_file> <head_sha> <calls_file> [base] —
+# the no-op gh stub, plus a log of every gh call in <calls_file>. With [base], the
+# PR object (`pulls/<n>`) carries `"base":{"ref":"<base>"}`, as the real API does;
+# without it the PR base cannot be read from the API (L27 Q2).
+_residue_gh_stub() {
+  local comment_file="$1" merge_file="$2" head_sha="$3" calls_file="$4" base="${5:-}"
+  _noop_gh_stub "$comment_file" "$merge_file" "$head_sha"
+  mv "$STUB_BIN_DIR/gh" "$STUB_BIN_DIR/gh-noop"
+  cat > "$STUB_BIN_DIR/gh" << GHEOF
+#!/usr/bin/env bash
+echo "\$*" >> "${calls_file}"
+if [ -n "${base}" ]; then
+  "${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main"}/"base":{"ref":"${base}"}/'
+  exit "\${PIPESTATUS[0]}"
+fi
+"${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main"},//'
+exit "\${PIPESTATUS[0]}"
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+}
+
+_residue_run_fix_bot_comment() {
+  run bash -c "
+    export INTENT_TYPE=fix-bot-comment DEV_LEAD_DRY_RUN=false
+    export PR_NUMBER=54 HEAD_SHA=$NOOP_HEAD_SHA REPO='petry-projects/.github-private'
+    export REVIEW_ENGINE=claude BASE_REF=main PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    export ACTOR='github-copilot[bot]' COMMENT_BODY='template-drift is failing.'
+    export PATH="$STUB_BIN_DIR:\$PATH"
+    bash '$FIX_REVIEWS_SCRIPT'
+  " 2>&1
+}
+
+@test "base-residue guard: total revert left in the worktree is dropped, not committed (#2216/#2198)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file"
+
+  _residue_setup_repo "$git_repo" 'git checkout origin/main -- .'
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls" main
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  _residue_run_fix_bot_comment
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Base-residue guard"* ]]
+  [[ "$output" == *"a.txt"* && "$output" == *"b.txt"* ]]
+  # Nothing pushed, and no self-cancelling commit for the no-op guard to catch
+  [ ! -s "$push_file" ]
+  [[ "$output" != *"No-op guard"* ]]
+  [[ "$output" == *"No changes to commit for intent=fix-bot-comment"* ]]
+}
+
+@test "base-residue guard: partial revert drops only the residue and pushes the real fix (#2216/#2198)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file"
+
+  # Residue on a.txt (a PR file) plus a real, uncommitted fix to c.txt.
+  _residue_setup_repo "$git_repo" "git checkout origin/main -- a.txt
+printf 'c-base\\nc-fix\\n' > c.txt"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls" main
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  _residue_run_fix_bot_comment
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Base-residue guard"*"a.txt"* ]]
+  # The real fix was pushed, with the PR's a.txt/b.txt intact
+  grep -q "^push" "$push_file"
+  grep -qxF "a.txt=a-base|a-pr" "$push_file"
+  grep -qxF "b.txt=b-base|b-pr" "$push_file"
+  grep -qxF "c.txt=c-base|c-fix" "$push_file"
+}
+
+# L27 Q2 (#2216 AC1): when the residue scan cannot run, the pass is refused only
+# if the worktree has uncommitted changes and this is not a dry run.
+
+@test "base-residue guard: unresolvable PR base + dirty worktree refuses the pass — nothing committed or pushed, claims retracted (#2216, L27 Q2)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  local calls_file="$BATS_TEST_TMPDIR/gh_calls"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file" "$calls_file"
+
+  # A partial revert plus a real fix; the API reports no base for the PR.
+  _residue_setup_repo "$git_repo" "git checkout origin/main -- a.txt
+printf 'c-base\\nc-fix\\n' > c.txt"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$calls_file"
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  _residue_run_fix_bot_comment
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::Base-residue guard: could not check the fix-bot-comment pass"*"no PR base from the API"*"refusing to commit or push"* ]]
+  # No fallback to BASE_REF=main even though origin/main resolves
+  [[ "$output" != *"dropped them, not committed"* ]]
+  [ ! -s "$push_file" ]
+  [ "$(git rev-parse HEAD)" = "$NOOP_HEAD_SHA" ]
+  # retract_unlanded_claims ran: it lists this pass's review-comment replies
+  grep -q "pulls/54/comments" "$calls_file"
+}
+
+@test "base-residue guard: unresolvable PR base + clean worktree proceeds with a warning (#2216, L27 Q2)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file"
+
+  _residue_setup_repo "$git_repo" 'true'
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls"
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  _residue_run_fix_bot_comment
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::Base-residue guard: could not check the fix-bot-comment pass"*"worktree clean"* ]]
+  [[ "$output" != *"refusing to commit or push"* ]]
+  [[ "$output" == *"No changes to commit for intent=fix-bot-comment"* ]]
+  [ ! -s "$push_file" ]
+}
+
+@test "base-residue guard: unresolvable PR base + dirty worktree in a dry run is not refused (#2216, L27 Q2)" {
+  local git_repo="$BATS_TEST_TMPDIR/git_repo"
+  local comment_file="$BATS_TEST_TMPDIR/comment_file"
+  local merge_file="$BATS_TEST_TMPDIR/merge_file"
+  local push_file="$BATS_TEST_TMPDIR/push_file"
+  mkdir -p "$git_repo"
+  touch "$comment_file" "$merge_file" "$push_file"
+
+  # A dry run skips the engine, so the uncommitted change is there beforehand.
+  _residue_setup_repo "$git_repo" 'true'
+  printf 'c-base\nc-fix\n' > "$git_repo/c.txt"
+  _residue_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA" "$BATS_TEST_TMPDIR/gh_calls"
+  _residue_git_stub "$push_file"
+
+  cd "$git_repo"
+  run bash -c "
+    export INTENT_TYPE=fix-bot-comment DEV_LEAD_DRY_RUN=true
+    export PR_NUMBER=54 HEAD_SHA=$NOOP_HEAD_SHA REPO='petry-projects/.github-private'
+    export REVIEW_ENGINE=claude BASE_REF=main PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    export ACTOR='github-copilot[bot]' COMMENT_BODY='template-drift is failing.'
+    export PATH="$STUB_BIN_DIR:\$PATH"
+    bash '$FIX_REVIEWS_SCRIPT'
+  " 2>&1
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run] Base-residue guard: could not check the fix-bot-comment pass"* ]]
+  [[ "$output" != *"::error::Base-residue guard"* ]]
+  [[ "$output" == *"[dry-run] would git add -A"* ]]
+  [ ! -s "$push_file" ]
+}
+
+@test "base-residue prompts: inspect base without checking it out; commit a deliberate restore (#2216)" {
+  local f
+  for f in fix-reviews fix-bot-comment review-changes; do
+    grep -q 'Never check base content out into the worktree' "$SCRIPT_DIR/prompts/dev-lead/$f.md"
+    grep -q 'must be its own commit (#2216)' "$SCRIPT_DIR/prompts/dev-lead/$f.md"
+  done
 }
 
 # ── Prompt guidance (#1340): COMMENTED/overview is neutral, not a change-request ─
@@ -5368,7 +5596,7 @@ case "\$ARGS" in
   *"graphql"*) echo '${threads_json}' ;;
   *"issues/"*"comments"*) echo '${comments_json}' ;;
   *"issues/comments/"*) exit 0 ;;
-  *"pulls/"*) echo '{"head":{"sha":"'"${EV_HEAD_SHA}"'"},"auto_merge":null,"state":"open"}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"'"${EV_HEAD_SHA}"'"},"auto_merge":null,"state":"open"}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -5593,7 +5821,7 @@ GITEOF
   touch "$comment_file" "$merge_file" "$push_file"
 
   # Engine reverts the feature line → net base…head diff becomes empty.
-  _noop_setup_repo "$git_repo" 'base\n'
+  _noop_setup_repo "$git_repo" 'base\n' commit
   _noop_gh_stub "$comment_file" "$merge_file" "$NOOP_HEAD_SHA"
   _noop_git_stub "$push_file"
 
@@ -6442,7 +6670,7 @@ case "\$ARGS" in
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
   *"pulls/"*".base.ref"*) echo main ;;
-  *"pulls/"*) echo '{"head":{"sha":"${T2013_BASE}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${T2013_BASE}"},"auto_merge":null}' ;;
   *"issues/54/comments"*) cat "$T2013_ISSUE" ;;
   *"issues/"*"comments"*) echo '[]' ;;
   *"pr checkout"*) exit 0 ;;
@@ -6600,7 +6828,7 @@ _run_2013() {
 
 @test "#2141: an unresolvable merge base refuses the push (fail closed)" {
   # The pass touches a test file, so the merge base is needed — and origin is gone.
-  _setup_2013 HEAD "printf 'fixed\n' > fix.txt; printf '@test \"new\" {\n  true\n}\n' >> tests/existing.bats; git remote remove origin; git update-ref -d refs/remotes/origin/main"
+  _setup_2013 HEAD "printf 'fixed\n' > fix.txt; printf '@test \"new\" {\n  true\n}\n' >> tests/existing.bats; git add -A; git -c user.email=e@test -c user.name=E commit -q -m fix; git remote remove origin; git update-ref -d refs/remotes/origin/main"
   _run_2013 fix-reviews
 
   [ ! -s "$T2013_PUSH" ]
@@ -7200,7 +7428,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"abc"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc"},"auto_merge":null}' ;;
   *"issues/"*"comments"*) echo '[]' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
@@ -7905,7 +8133,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"head":{"sha":"${NC_BASE_SHA}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${NC_BASE_SHA}"},"auto_merge":null}' ;;
   *"pr checkout"*|*"pr comment"*|*"pr merge"*) exit 0 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;

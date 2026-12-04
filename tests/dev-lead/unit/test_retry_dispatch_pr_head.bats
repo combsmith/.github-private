@@ -178,7 +178,7 @@ _run_pass() {
 @test "no-op hold says the result was discarded and the branch is unchanged at its head (#2211)" {
   _gh_stub real ok
   # The #2198 shape: the session leaves the PR's files at main's content.
-  _engine_stub "git checkout -q origin/main -- . && git rm -q --cached pr.txt && rm -f pr.txt"
+  _engine_stub "git checkout -q origin/main -- . && git rm -q --cached pr.txt && rm -f pr.txt && /usr/bin/git -c user.email=t@t -c user.name=T commit -qm 'fix: engine edit'"
 
   _run_retry_pass
 
