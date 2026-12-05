@@ -191,6 +191,15 @@ inputs.
   old comments are marked superseded — #2702). No branch, commit
   or PR is created; the `ideas/<slug>/` package PR comes later, after
   `idea:approved`. **It never applies `idea:approved`.**
+- **After approval (#2699).** Labelling the Discussion `idea:approved` also
+  fires the `land-approved` job (no model call, so it runs inline). It rebuilds
+  the three files from the marker comments, runs the same `validate-package.sh`
+  gate, and opens the `incubate/<slug>` PR with `open-pr.sh`; the PR body says
+  the brief was approved on the Discussion. A re-approval refreshes the open PR,
+  and a Discussion with no brief only logs a `::notice::`. It runs in its own
+  workflow, so the initiative-planner run on the same label is neither delayed
+  nor changed, and it never touches the Discussion's labels. Wired for this
+  repo's own Discussions; fleet repos do not forward the label yet.
 - Tooling: `scripts/decision-brief/` (tests: `tests/test_decision_brief.bats`,
   `tests/test_decision_brief_workflow.bats`).
 
@@ -292,7 +301,7 @@ the product repo is needed.
 
 | Label | On | Meaning |
 |-------|----|---------|
-| `idea:approved` | Discussion | Human blessed this idea for planning → fires the planner |
+| `idea:approved` | Discussion | Human blessed this idea for planning → fires the planner (and, here, lands the approved brief as the `ideas/<slug>/` PR) |
 | `idea-triage` | Issue | Marks the Idea Promotion Queue tracking issue |
 | `needs-brief` | Discussion | Human asks Mary for a decision brief → fires decision-brief |
 | `decision-brief` | PR | The brief package PR Mary opened in the target repo |
