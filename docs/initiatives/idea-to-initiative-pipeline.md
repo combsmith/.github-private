@@ -186,7 +186,9 @@ inputs.
   PAT) posts the package **on the source Discussion**, where the human decides
   (#2698): one comment per file, each headed by
   `<!-- decision-brief:<slug>:<file> -->`, split into numbered parts when over
-  the comment size limit, and edited in place on a re-brief. No branch, commit
+  the comment size limit, and edited in place on a re-brief (a file whose part
+  count grew is re-posted in order at the bottom, with its later files, and its
+  old comments are marked superseded — #2702). No branch, commit
   or PR is created; the `ideas/<slug>/` package PR comes later, after
   `idea:approved`. **It never applies `idea:approved`.**
 - Tooling: `scripts/decision-brief/` (tests: `tests/test_decision_brief.bats`,
