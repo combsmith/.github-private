@@ -147,13 +147,16 @@ on:
 permissions: {}
 
 concurrency:
-  # One run per (persona, item). item_number is the issue, PR or DISCUSSION
-  # number — the router has always sent a Discussion's number, never an empty
-  # one (#2100), and the post step resolves which kind it is. comment_url
-  # narrows the key per summoning comment where the router sends it; it is
+  # One run per (persona, item, summoning comment). item_number is the issue,
+  # PR or DISCUSSION number — the router has always sent a Discussion's number,
+  # never an empty one (#2100), and the post step resolves which kind it is.
+  # comment_url narrows the key per summoning comment on issues and PRs; it is
   # empty for a discussion mention (a discussion comment payload carries no
-  # `url`), so discussion mentions serialize per (persona, repo, discussion).
-  group: persona-runner-${{ inputs.persona }}-${{ inputs.source_repo }}-${{ inputs.item_number }}-${{ inputs.comment_url }}
+  # `url`), so comment_node_id narrows it there (#2716). Without it every
+  # mention of one persona in one Discussion shared a group, and GitHub keeps
+  # only ONE pending run per group even with cancel-in-progress: false, so a
+  # rapid second mention was cancelled before it started and never answered.
+  group: persona-runner-${{ inputs.persona }}-${{ inputs.source_repo }}-${{ inputs.item_number }}-${{ inputs.comment_url }}-${{ inputs.comment_node_id }}
   cancel-in-progress: false
 
 jobs:
@@ -409,7 +412,6 @@ jobs:
           # #2697: the prompt reads a Discussion summoning comment by its node id.
           ITEM_KIND: ${{ inputs.item_kind }}
           COMMENT_NODE_ID: ${{ inputs.comment_node_id }}
-          REPLY_TO_NODE_ID: ${{ inputs.reply_to_node_id }}
           AGENT_MARKER: ${{ needs.gate.outputs.marker }}
           PROMPT_PATH: ${{ needs.gate.outputs.prompt_path }}
         run: |

@@ -91,9 +91,12 @@ unchanged. Skip step 2's fetches; do step 3 from the pre-fetched block.
      `COMMENT_URL` is **empty for a Discussion**. When `COMMENT_NODE_ID` is
      set, read the exact comment that summoned you first:
      ```bash
-     gh api graphql -f id="$COMMENT_NODE_ID" \
+     # A failed call skips --jq and prints the raw error body to stdout, so
+     # discard that output: this prints nothing unless the read is usable.
+     summon="$(gh api graphql -f id="$COMMENT_NODE_ID" \
        -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
-       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null)" || summon=""
+     if [ -n "$summon" ]; then printf '%s\n' "$summon"; fi
      ```
      If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask
      from the newest comment(s) by `REQUESTED_BY` in the comments above.
