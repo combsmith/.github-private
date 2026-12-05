@@ -108,7 +108,8 @@ jq -se --arg s "$slug" 'any(.[]; .body | contains("\n<!-- decision-brief:format=
 _rebuild() {
   jq -c --arg slug "$slug" --arg file "$1" --argjson fmt2 "$fmt2" '
     def before_last($s): if contains($s) then (split($s) | .[:-1] | join($s)) else . end;
-    def fence_tail: test("\n<!-- decision-brief:fence-split -->\n?$");
+    def fence_tail: test("\n<!-- decision-brief:fence-split(-cut)? -->\n?$");
+    def cut_tail: test("\n<!-- decision-brief:fence-split-cut -->\n?$");
     # The ```yaml fence post-discussion.sh shows the frontmatter in, back to ---.
     def unrender:
       split("\n") as $l
@@ -134,7 +135,8 @@ _rebuild() {
             | [range(0; $n) as $i
               | $parts[$i]
               | if $i > 0 and ($parts[$i - 1] | fence_tail) then (split("\n") | .[1:] | join("\n")) else . end
-              | if fence_tail then sub("\n<!-- decision-brief:fence-split -->\n?$"; "") | split("\n") | .[:-1] + [""] | join("\n") else . end]
+              | if cut_tail then sub("\n *(```+|~~~+)\n<!-- decision-brief:fence-split-cut -->\n?$"; "")
+                elif fence_tail then sub("\n<!-- decision-brief:fence-split -->\n?$"; "") | split("\n") | .[:-1] + [""] | join("\n") else . end]
             | join("")
             | if endswith("\n") then . else . + "\n" end
             | {content: unrender}

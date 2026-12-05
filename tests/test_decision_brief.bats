@@ -649,6 +649,7 @@ case "$q" in
       "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
     jq -nc --arg id "$id" '{data:{addDiscussionComment:{comment:{id:$id, url:("https://github.com/acme/widgets/discussions/413#" + $id)}}}}' ;;
   *updateDiscussionComment*)
+    if [ -n "${UPDATE_FAILS_ON:-}" ] && jq -e --arg m "$UPDATE_FAILS_ON" '.variables.body | contains($m)' <<<"$req" >/dev/null; then echo "gh: HTTP 502" >&2; exit 1; fi
     jq --argjson r "$req" 'map(if .id == $r.variables.id then .body = $r.variables.body else . end)' \
       "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
     jq -nc --argjson r "$req" '{data:{updateDiscussionComment:{comment:{id:$r.variables.id, url:("https://github.com/acme/widgets/discussions/413#" + $r.variables.id)}}}}' ;;
@@ -708,7 +709,7 @@ post_disc() {
   [ "$status" -eq 0 ]
   [ "$(jq length "$TMP/comments.json")" -eq 4 ]
   ! grep -q addDiscussionComment "$GH_LOG.req" || false
-  [ "$(grep -c updateDiscussionComment "$GH_LOG.req")" -eq 3 ]
+  [ "$(grep -c updateDiscussionComment "$GH_LOG.req")" -eq 4 ]  # 3 refreshes + 1 withdrawing the old completion marker first
   # The edit carries the new content, on the comment that held the brief.
   [ "$(jq -r '.[] | select(.body | contains("Revised after review.")) | .id' "$TMP/comments.json")" = "DC_2" ]
 }
@@ -1492,6 +1493,35 @@ land() {
   DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
   [ "$status" -ne 0 ]
   [[ "$output" == *"older post format"* ]]
+}
+
+@test "land-approved: a line cut inside a fence is rebuilt whole, not dropped with the synthetic closer" {
+  pkg="$(big_pkg)"
+  { printf -- '---\nartifact: ost\nstatus: final\n---\n\n# Opportunity-solution tree — WidgetLint\n\n- **Slug:** `widget-lint`\n\n```mermaid\nflowchart TD\n  O["Outcome"]\n  O --> L["'
+    printf 'long%.0s' $(seq 1 600)
+    printf '"]\n```\n'; } >"$pkg/ost.md"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq -e 'any(.[]; .body | contains("fence-split-cut"))' "$TMP/comments.json" >/dev/null
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  diff -u "$pkg/ost.md" "$TMP/rebuilt/ost.md" || { echo "rebuild of ost.md differs"; return 1; }
+}
+
+@test "land-approved: a refresh that failed part-way is not landed as a complete brief" {
+  pkg="$(big_pkg)"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  echo "A refreshed paragraph." >>"$pkg/brief.md"
+  echo "A refreshed OST line." >>"$pkg/ost.md"
+  UPDATE_FAILS_ON="A refreshed OST line." MAX_COMMENT_CHARS=1000 post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"incomplete decision brief"* ]]
 }
 
 @test "land-approved: the brief whose completion comment was edited last wins, not the last in list order" {

@@ -111,11 +111,15 @@ while :; do
     echo "::error::discussion node ${DISCUSSION_NODE_ID} (#${DISCUSSION_NUMBER} in ${REPO}) was not found" >&2
     exit 1
   fi
-  jq -c --arg p "decision-brief:${SLUG}:" '
+  jq -c --arg p "decision-brief:${SLUG}:" --arg s "$SLUG" '
     .data.node.comments.nodes[]
     | select(.viewerCanUpdate == true and .viewerDidAuthor == true)
-    | {id, key: ((.body // "") | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k)}
-    | select(.key | startswith($p))' <<<"$page" >>"$existing"
+    | ((.body // "") | gsub("\r\n"; "\n")) as $b
+    | {id, key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k),
+       complete: ($b | test("(^|\n)<!-- decision-brief:" + $s + ":complete -->[ \t]*(\n|$)")),
+       body: $b}
+    | select(.key | startswith($p))
+    | if .complete then . else del(.body) end' <<<"$page" >>"$existing"
   [[ "$(jq -r '.data.node.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
   after="$(jq -r '.data.node.comments.pageInfo.endCursor // empty' <<<"$page")"
   [[ -n "$after" ]] || break
@@ -165,13 +169,18 @@ _render() {
 # ```text, since the remainder is not a valid diagram). A single line longer
 # than a part is cut, as a last resort.
 FENCE_SPLIT='<!-- decision-brief:fence-split -->'
+# A fence closed in the middle of a cut line gets this tag instead, and its closer
+# on a line of its own, so that undoing the repair keeps the cut fragment.
+FENCE_SPLIT_CUT='<!-- decision-brief:fence-split-cut -->'
 FOOTNOTES_TAG='<!-- decision-brief:footnotes -->'
 _split() {
-  LC_ALL=C awk -v B="$2" -v out="$3" -v tag="$FENCE_SPLIT" '
-    function room() { return B - (infence ? length(reopen) + length(closer) + length(tag) + 4 : 0) }
+  LC_ALL=C awk -v B="$2" -v out="$3" -v tag="$FENCE_SPLIT" -v tagcut="$FENCE_SPLIT_CUT" '
+    function room() { return B - (infence ? length(reopen) + length(closer) + length(tagcut) + 5 : 0) }
     function emit(   f) {
       n++; f = out "." n
-      if (infence) printf "%s%s\n%s\n", buf, closer, tag > f; else printf "%s", buf > f
+      if (infence && substr(buf, length(buf), 1) != "\n") printf "%s\n%s\n%s\n", buf, closer, tagcut > f
+      else if (infence) printf "%s%s\n%s\n", buf, closer, tag > f
+      else printf "%s", buf > f
       close(f)
       buf = ""
       if (infence) buf = reopen "\n"
@@ -268,6 +277,25 @@ _mutate() {
 # _post <key> <bodyfile> <file> <part> <parts> — edit the comment carrying
 # <key>, or add one.
 _post() { _mutate "$(_existing_id "$1")" "$@"; }
+
+# ── withdraw the completion marker before refreshing anything ───────────────
+# A refresh that fails part-way must not leave an earlier run's completion
+# marker over a mix of old and new comments: land-approved.sh would take the
+# mixed package as complete. The marker is re-added by the last comment of this run.
+while IFS= read -r cid; do
+  [[ -n "$cid" ]] || continue
+  stripped="$work/uncomplete.${cid//[^A-Za-z0-9]/_}"
+  jq -rj --arg id "$cid" --arg s "$SLUG" 'select(.id == $id) | .body
+    | sub("(\n<!-- decision-brief:format=2 -->)?\n<!-- decision-brief:" + $s + ":complete -->[ \t\n]*$"; "\n")' "$existing" >"$stripped"
+  if _is_dry_run; then
+    _dry_log "$(jq -nc --arg repo "$REPO" --argjson n "$DISCUSSION_NUMBER" --arg cid "$cid" \
+      '{op:"withdraw_completion_marker", repo:$repo, discussion:$n, comment_id:$cid}')"
+  else
+    jq -nc --arg id "$cid" --rawfile body "$stripped" \
+      '{query:"mutation($id:ID!,$body:String!){ updateDiscussionComment(input:{commentId:$id, body:$body}){ comment{ id } } }", variables:{id:$id, body:$body}}' \
+      | _gql >/dev/null || { echo "::error::could not withdraw the completion marker on discussion #${DISCUSSION_NUMBER} — not refreshing" >&2; exit 1; }
+  fi
+done < <(jq -r 'select(.complete == true) | .id' "$existing")
 
 # ── post, in reading order ────────────────────────────────────────────────────
 brief_url=""
