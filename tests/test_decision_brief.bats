@@ -643,6 +643,7 @@ q="$(jq -r '.query' <<<"$req")"
 case "$q" in
   *addDiscussionComment*)
     [ "${ADD_FAILS:-0}" = 1 ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    [ -n "${ADD_FAIL_AT_LEN:-}" ] && [ "$(jq length "$DISC_STATE")" -ge "$ADD_FAIL_AT_LEN" ] && { echo "gh: HTTP 502" >&2; exit 1; }
     id="DC_$(( $(jq length "$DISC_STATE") + 1 ))"
     jq --arg id "$id" --argjson r "$req" '. + [{id:$id, body:$r.variables.body, viewerCanUpdate:true, viewerDidAuthor:true}]' \
       "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
@@ -736,6 +737,80 @@ post_disc() {
   [ "$(jq length "$TMP/comments.json")" -eq "$total" ]
   ! grep -q addDiscussionComment "$GH_LOG.req" || false
   jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md:part-2 -->\n")) | .body | test("superseded")' "$TMP/comments.json" >/dev/null
+}
+
+# heads — the marker line of every comment on the stub Discussion, in thread order.
+heads() { jq -r '.[] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'|' -; }
+
+@test "post-discussion (#2702): a file that grows from 1 to 2 parts is re-posted in order below; the old comment is superseded" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  printf '%s' "$(jq -c '. + [{id:"DC_h", body:"a human reply", viewerCanUpdate:false, viewerDidAuthor:false}]' "$TMP/comments.json")" >"$TMP/comments.json"
+  # The brief grows past one comment (~65 kB against the 60000-byte default).
+  for i in $(seq 1 700); do printf 'Growth line %03d keeps the brief long enough to need a second comment part on re-run.\n' "$i"; done >>"$pkg/brief.md"
+  : >"$GH_LOG.req"
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  p='<!-- decision-brief:widget-lint'
+  # Old brief → superseded note in place; then, below the human reply, the brief
+  # parts 1 and 2 in order, and the later files re-posted after them.
+  [ "$(heads)" = "${p}:brief.md:superseded -->|${p}:market-research.md:superseded -->|${p}:ost.md:superseded -->|a human reply|${p}:brief.md -->|${p}:brief.md:part-2 -->|${p}:market-research.md -->|${p}:ost.md -->" ]
+  jq -e '.[0].body | test("superseded") and (contains("Growth line") | not) and (contains("idea:approved") | not)' "$TMP/comments.json" >/dev/null
+  jq -e '.[4].body | test("part 1 of 2")' "$TMP/comments.json" >/dev/null
+  jq -e '.[5].body | test("part 2 of 2") and contains("Growth line 700")' "$TMP/comments.json" >/dev/null
+  # New comments are posted before the old ones are superseded (a failed add leaves the old brief readable).
+  [ "$(jq -r '.query | if test("addDiscussionComment") then "add" elif test("updateDiscussionComment") then "update" else empty end' "$GH_LOG.req" | paste -sd, -)" = "add,add,add,add,update,update,update" ]
+  # The completion marker is on the final comment only.
+  [ "$(jq '[.[] | select(.body | contains("<!-- decision-brief:widget-lint:complete -->"))] | length' "$TMP/comments.json")" -eq 1 ]
+  jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
+  # A further same-count run edits the re-posted comments in place; the superseded ones are never matched again.
+  printf '\nRevised once more.\n' >>"$pkg/brief.md"
+  : >"$GH_LOG.req"
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  ! grep -q addDiscussionComment "$GH_LOG.req" || false
+  [ "$(jq -r '.[] | select(.body | contains("Revised once more.")) | .id' "$TMP/comments.json")" = "DC_6" ]
+  jq -e '.[0:3] | all(.body | split("\n")[0] | endswith(":superseded -->"))' "$TMP/comments.json" >/dev/null
+  jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion (#2702): a re-post interrupted after the grown brief was added is recovered, not edited in place" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  for i in $(seq 1 700); do printf 'Growth line %03d keeps the brief long enough to need a second comment part on re-run.\n' "$i"; done >>"$pkg/brief.md"
+  # The brief's two new parts land (3 -> 5 comments); the market-research add then fails.
+  ADD_FAIL_AT_LEN=5 post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  # The retry sees two active generations of brief.md and re-posts cleanly.
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  p='<!-- decision-brief:widget-lint'
+  active="$(jq -r '.[] | .body | split("\n")[0] | select(endswith(":superseded -->") | not)' "$TMP/comments.json" | paste -sd'|' -)"
+  [ "$active" = "${p}:brief.md -->|${p}:brief.md:part-2 -->|${p}:market-research.md -->|${p}:ost.md -->" ]
+  jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion (#2702): a same-count re-run of a split file edits every part in place; the completion marker stays last" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1200 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  before="$(heads)"
+  total="$(jq length "$TMP/comments.json")"
+  sed -i.bak 's/^# /# Revised: /' "$pkg/brief.md" && rm -f "$pkg/brief.md.bak"
+  : >"$GH_LOG.req"
+  MAX_COMMENT_CHARS=1200 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  ! grep -q addDiscussionComment "$GH_LOG.req" || false
+  [ "$(grep -c updateDiscussionComment "$GH_LOG.req")" -eq "$total" ]
+  [ "$(heads)" = "$before" ]
+  ! jq -e 'any(.[]; .body | test("superseded"))' "$TMP/comments.json" >/dev/null || false
+  [ "$(jq '[.[] | select(.body | contains(":complete -->"))] | length' "$TMP/comments.json")" -eq 1 ]
+  jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
 }
 
 @test "post-discussion: an open code fence is closed at a part boundary and reopened in the next part" {
