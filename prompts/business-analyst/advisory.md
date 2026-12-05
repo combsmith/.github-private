@@ -57,9 +57,15 @@ unchanged. Skip step 1's fetch; do step 2 from the pre-fetched block.
      ```
    - Read the summoning comment for the exact ask: `gh api "$COMMENT_URL" --jq .body`. **`COMMENT_URL` is empty for a Discussion** — then, when `COMMENT_NODE_ID` (the summoning comment's GraphQL node id) is set, read that exact comment:
      ```bash
-     gh api graphql -f id="$COMMENT_NODE_ID" \
-       -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
-       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+     # A failed call skips --jq and prints the raw error body to stdout, so
+     # discard that output: this prints nothing unless the read is usable.
+     summon=""
+     if [ -n "$COMMENT_NODE_ID" ]; then
+       summon="$(gh api graphql -f id="$COMMENT_NODE_ID" \
+         -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
+         --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null)" || summon=""
+     fi
+     if [ -n "$summon" ]; then printf '%s\n' "$summon"; fi
      ```
      If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments above.
 2. **Assess as an analyst**: is the problem well-framed? what evidence/market signal is missing? what are the sharpest open questions before a go/no-go? and what is the single next analysis step (brainstorm / market-research / brief) that would most de-risk the decision.
