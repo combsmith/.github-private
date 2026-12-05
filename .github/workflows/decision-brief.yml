@@ -2,15 +2,19 @@
 # Decision Brief — BMAD Analyst (Mary)
 #
 # Turns ONE ripe idea (an Ideas Discussion) into the decision-grade artifact a
-# human approves `idea:approved` on: ideas/<slug>/brief.md (+ market-research.md
-# and ost.md), filled from the TARGET repo's own ideas/_TEMPLATE/, scored with
-# RICE or ICE, with a riskiest-assumption + cheapest-test table and a go/no-go
-# recommendation — opened as a PR in the target repo. It NEVER applies
-# `idea:approved`: the brief informs the go/no-go, the human makes it.
+# human approves `idea:approved` on: a brief (+ market research and an
+# opportunity-solution tree), filled from the TARGET repo's own ideas/_TEMPLATE/
+# (or the stage's bundled copies of combsmith/incubator's when the target has
+# none), scored with RICE or ICE, with a riskiest-assumption + cheapest-test
+# table and a go/no-go recommendation. It posts the brief on the Discussion
+# where the human decides: one comment per file, edited in place on a re-run
+# (#2698). No branch, commit or PR: the ideas/<slug>/ package PR is a later
+# step, after idea:approved. It NEVER applies `idea:approved`: the brief
+# informs the go/no-go, the human makes it.
 #
 # Pipeline position (closes the gap named in combsmith/incubator#3):
 #   feature-ideation (Discussions) -> idea-triage (shortlist: Ripe)
-#   -> THIS (brief PR)  -> ★ human adds idea:approved
+#   -> THIS (posts the brief on the Discussion)  -> ★ human adds idea:approved
 #   -> initiative-planner (epic + DAG) -> ★ human adds initiative:auto
 #   -> initiative-driver -> dev-lead
 #
@@ -29,14 +33,14 @@
 # cites a source, is tagged [ASSUMPTION], or says "unknown — needs discovery".
 # scripts/decision-brief/validate-package.sh enforces this in a SEPARATE job
 # (`land`) from a clean checkout AFTER the model job, so a package that
-# fabricates — or a model step that tampers with the tooling — never becomes a PR.
+# fabricates — or a model step that tampers with the tooling — is never posted.
 #
 # This is org-private automation (like initiative-planner.yml), not a thin
 # caller. All tooling + the vendored BMAD skills live in this repo and are
 # unit-tested (scripts/decision-brief/, prompts/incubation/).
 # ─────────────────────────────────────────────────────────────────────────────
 name: Decision Brief (BMAD Analyst)
-# readme-agent: Decision-brief agent (BMAD Analyst) — drafts the go/no-go brief for a ripe idea as a PR in the target repo.
+# readme-agent: Decision-brief agent (BMAD Analyst) — drafts the go/no-go brief for a ripe idea and posts it on the idea's Discussion.
 
 on:
   workflow_dispatch:
@@ -47,7 +51,7 @@ on:
         default: ''
         type: string
       target_repo:
-        description: 'Target repo (owner/repo) to brief FOR — read its Discussion + ideas/_TEMPLATE/, open the PR there. Empty => this repo (the dogfood/self path).'
+        description: 'Target repo (owner/repo) to brief FOR — read its Discussion + ideas/_TEMPLATE/, post the brief on that Discussion. Empty => this repo (the dogfood/self path).'
         required: false
         default: ''
         type: string
@@ -67,7 +71,7 @@ on:
         default: ''
         type: string
       dry_run:
-        description: 'Draft and validate the package but log the intended PR to an artifact instead of opening it (sweep mode: log the intended dispatches).'
+        description: 'Draft and validate the package but log the intended Discussion comments to an artifact instead of posting them (sweep mode: log the intended dispatches).'
         required: false
         default: true
         type: boolean
@@ -202,9 +206,9 @@ jobs:
       # deliberately NOT a job-level env var: a job-level env reaches every step,
       # including the model step, where Bash + untrusted Discussion text could
       # read it. It is set per step, only on the three steps that need it
-      # (guard, gather-context, open-pr). GITHUB_TOKEN is never used for writes,
-      # so this job needs no contents:write and the model step's token stays
-      # read-only. (A PAT-authored PR also gets CI; a GITHUB_TOKEN one does not.)
+      # (guard, gather-context, and the land job's post). GITHUB_TOKEN is never
+      # used for writes, so this job needs no contents:write and the model
+      # step's token stays read-only.
       DISCUSSION_NUMBER: ${{ github.event.inputs.discussion }}
       SLUG: ${{ github.event.inputs.slug }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
@@ -219,7 +223,7 @@ jobs:
             exit 1
           fi
           if [ -z "${TARGET_GH_TOKEN}" ]; then
-            echo "::error::GH_PAT_DON_PETRY (or legacy GH_PAT_WORKFLOWS) is required — it reads the target Discussion and opens the brief PR."
+            echo "::error::GH_PAT_DON_PETRY (or legacy GH_PAT_WORKFLOWS) is required — it reads the target Discussion and posts the brief on it."
             exit 1
           fi
 
@@ -281,7 +285,8 @@ jobs:
         # read-scoped GITHUB_TOKEN of this job (contents: read on this repo),
         # never the org PAT (a per-step env on the gather step, never job-level),
         # and NOTHING privileged runs after it in this job: validation and the
-        # PR happen in the separate `land` job from a clean checkout. Everything grounded is already
+        # Discussion post happen in the separate `land` job from a clean
+        # checkout. Everything grounded is already
         # in $CONTEXT_PATH (gather-context ran with the PAT); the target repos
         # are public, so unauthenticated reads still work for extra grounding.
         env:
@@ -302,7 +307,7 @@ jobs:
 
             Read the orchestration overlay and follow every step. It binds the
             vendored BMAD analysis skills (`frameworks/bmad-method/src/bmm-skills/1-analysis/`)
-            to this stage's output contract — the TARGET repo's own template,
+            to this stage's output contract — the template in `$CONTEXT_PATH`,
             RICE/ICE with evidence-tied Confidence, the riskiest-assumption +
             cheapest-test table, the go/no-go — and to the provenance rules:
 
@@ -316,9 +321,10 @@ jobs:
             Everything you may treat as grounded fact is in `$CONTEXT_PATH`
             (JSON): the Discussion (title, body, comments), the feature-ideation
             enhancement comment (if any), the idea-triage queue verdict (if any),
-            the target repo's `ideas/_TEMPLATE/` files you must fill, its
-            `package-spec.json`, anything already under `ideas/<slug>/`, and the
-            issues the thread references:
+            the templates you must fill (the target repo's own
+            `ideas/_TEMPLATE/`, or the stage's bundled set when it has none:
+            `template_source` says which), its `package-spec.json`, anything
+            already under `ideas/<slug>/`, and the issues the thread references:
 
             ```bash
             cat "$CONTEXT_PATH" | jq .
@@ -363,7 +369,7 @@ jobs:
             ```
 
             Fix every FAIL line and re-run until it passes. The workflow runs the
-            same check again after you; a failing package is never opened as a PR.
+            same check again after you; a failing package is never posted.
 
             ## Hard constraints
 
@@ -372,14 +378,15 @@ jobs:
               "unknown — needs discovery". An honestly thin brief that recommends
               *park: buy evidence first* is a correct output.
             - Do not apply labels, open PRs, or comment on the Discussion yourself
-              — open-pr.sh does that, DRY_RUN-aware. Do not modify this repo.
+              — post-discussion.sh posts the brief there, DRY_RUN-aware. Do not
+              modify this repo.
             - Keep the brief to a page or two; detail goes to market-research.md.
             - Finish with a 3–5 line summary: the recommendation, the score and
               its Confidence, the riskiest assumption, and the open questions.
 
       - name: Upload the drafted package
         # Always: in dry-run it is the only output; live, it is what the `land`
-        # job validates and opens as the PR — from a CLEAN checkout, so nothing
+        # job validates and posts on the Discussion — from a CLEAN checkout, so nothing
         # the model step could have changed in this workspace (scripts, env)
         # reaches the privileged steps.
         if: ${{ always() }}
@@ -406,8 +413,8 @@ jobs:
     timeout-minutes: 10
     # Two Discussions can derive the same slug; the workflow-level group keys on
     # the Discussion number (the slug is unknown until gather runs). Landing is
-    # therefore serialized per (target, slug) here, and open-pr.sh refuses a
-    # branch whose brief belongs to another Discussion.
+    # therefore serialized per (target, slug) here; gather-context.sh refuses a
+    # slug whose ideas/<slug>/ package belongs to another Discussion.
     concurrency:
       group: decision-brief-land-${{ github.event.inputs.target_repo || github.repository }}-${{ needs.brief.outputs.slug }}
       cancel-in-progress: false
@@ -426,10 +433,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Guard — slug present
+      - name: Guard — slug and Discussion node id present
         run: |
           if ! [[ "${SLUG}" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; then
             echo "::error::no valid slug reached the land job (got '${SLUG}') — the gather step did not complete"
+            exit 1
+          fi
+          if [ -z "${DISCUSSION_NODE_ID}" ]; then
+            echo "::error::no Discussion node id reached the land job — the gather step did not complete"
             exit 1
           fi
 
@@ -475,23 +486,28 @@ jobs:
       - name: Provenance + structure gate
         # The deterministic half of the guard, run from the clean checkout: the
         # same validator the model was told to run. A package that fails here
-        # stays an artifact, never a PR.
+        # stays an artifact and is never posted.
         run: |
           spec_args=()
           [ -s "$SPEC_PATH" ] && spec_args=(--spec "$SPEC_PATH")
           bash scripts/decision-brief/validate-package.sh "$PACKAGE_DIR" \
             --slug "$SLUG" --discussion "$DISCUSSION_NUMBER" "${spec_args[@]}"
 
-      - name: Open (or refresh) the brief PR in the target repo
-        id: pr
+      - name: Post the brief on the source Discussion
+        # #2698: the brief informs the go/no-go, so it lands on the Discussion
+        # where the human decides: one marker comment per file
+        # (<!-- decision-brief:<slug>:<file> -->), edited in place on a re-run.
+        # No branch, commit or PR; the ideas/<slug>/ package PR is a later
+        # step, after idea:approved.
+        id: post
         env:
           # The only write-capable credential in the run, scoped to this step
           # of this isolated job.
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: bash scripts/decision-brief/open-pr.sh
+        run: bash scripts/decision-brief/post-discussion.sh
 
-      - name: Upload dry-run PR log
+      - name: Upload dry-run comment log
         if: ${{ env.DRY_RUN == '1' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
