@@ -36,9 +36,10 @@ def attrs: (.attributes // [])
   | from_entries;
 def full: if startswith("claude_code.") then . else "claude_code." + . end;
 def is_identifier: test("^[a-zA-Z0-9_.]+$");
+def name_like: select(type == "string" and test("^(claude_code\\.)?[a-z_]+$")) | full;
 def evname($a): (($a["event.name"] // null) | if . == null then null else tostring | full end)
-  // ((.eventName | select(. != null) | tostring | full | select(is_identifier)) // null)
-  // ((.body.stringValue | select(. != null) | tostring | full | select(is_identifier)) // null)
+  // (.eventName | select(. != null) | tostring | name_like)
+  // (.body.stringValue | select(. != null) | tostring | name_like)
   // "(unnamed)";
 def events:
   (.payload.resourceLogs // [])[] | (.resource | attrs) as $r
