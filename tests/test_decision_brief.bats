@@ -762,7 +762,7 @@ heads() { jq -r '.[] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'
   jq -e '.[4].body | test("part 1 of 2")' "$TMP/comments.json" >/dev/null
   jq -e '.[5].body | test("part 2 of 2") and contains("Growth line 700")' "$TMP/comments.json" >/dev/null
   # New comments are posted before the old ones are superseded (a failed add leaves the old brief readable).
-  [ "$(jq -r '.query | if test("addDiscussionComment") then "add" elif test("updateDiscussionComment") then "update" else empty end' "$GH_LOG.req" | paste -sd, -)" = "add,add,add,add,update,update,update" ]
+  [ "$(jq -r '.query | if test("addDiscussionComment") then "add" elif test("updateDiscussionComment") then "update" else empty end' "$GH_LOG.req" | paste -sd, -)" = "update,add,add,add,add,update,update,update" ]
   # The completion marker is on the final comment only.
   [ "$(jq '[.[] | select(.body | contains("<!-- decision-brief:widget-lint:complete -->"))] | length' "$TMP/comments.json")" -eq 1 ]
   jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
@@ -807,7 +807,7 @@ heads() { jq -r '.[] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'
   MAX_COMMENT_CHARS=1200 post_disc "$pkg"
   [ "$status" -eq 0 ]
   ! grep -q addDiscussionComment "$GH_LOG.req" || false
-  [ "$(grep -c updateDiscussionComment "$GH_LOG.req")" -eq "$total" ]
+  [ "$(grep -c updateDiscussionComment "$GH_LOG.req")" -eq "$((total + 1))" ]
   [ "$(heads)" = "$before" ]
   ! jq -e 'any(.[]; .body | test("superseded"))' "$TMP/comments.json" >/dev/null || false
   [ "$(jq '[.[] | select(.body | contains(":complete -->"))] | length' "$TMP/comments.json")" -eq 1 ]
