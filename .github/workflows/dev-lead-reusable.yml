@@ -785,6 +785,13 @@ jobs:
           printf '%s\n' "$summary"
           fence="\`\`\`"
           printf '### OTel probe\n\n%s\n%s\n%s\n' "$fence" "$summary" "$fence" >> "$GITHUB_STEP_SUMMARY"
+          # Only a redacted copy may leave the runner (epic #2703): write it
+          # from the raw file, then delete the raw capture.
+          if bash .dev-lead/scripts/otel-probe-redact.sh "$PROBE_DIR/capture.jsonl" "$PROBE_DIR/capture.redacted.jsonl"; then
+            rm -f "$PROBE_DIR/capture.jsonl"
+          else
+            rm -f "$PROBE_DIR/capture.jsonl" "$PROBE_DIR/capture.redacted.jsonl"
+          fi
 
       - name: Upload OTel probe capture (opt-in)
         if: always() && vars.OTEL_PROBE == 'true'
@@ -792,9 +799,9 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: otel-probe-${{ github.run_id }}
-          path: ${{ runner.temp }}/otel-probe-${{ github.run_id }}/capture.jsonl
+          path: ${{ runner.temp }}/otel-probe-${{ github.run_id }}/capture.redacted.jsonl
           if-no-files-found: ignore
-          # Sensitive (full tool parameters): keep it short-lived.
+          # Redacted capture only (no commands, paths or emails); still short-lived.
           retention-days: 3
 
   # ── test-suite ──────────────────────────────────────────────────────────────

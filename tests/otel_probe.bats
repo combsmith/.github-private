@@ -273,3 +273,40 @@ EOF
   [ "$status" -eq 0 ]
   run ! grep -nE "0\.0\.0\.0|bind\(\(\"\"" "$SINK"
 }
+
+# ---------------------------------------------------------------------------
+# redaction (epic #2703: commands, file paths and user.email never leave the runner)
+# ---------------------------------------------------------------------------
+
+@test "redact: strips command, path and email; keeps names; summary bytes match raw" {
+  local red="$BATS_TEST_TMPDIR/capture.redacted.jsonl"
+  run bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$FIX/sensitive.jsonl" "$red"
+  [ "$status" -eq 0 ]
+  run ! grep -E "SECRET|leaky.person|example.invalid" "$red"
+  grep -q '<redacted:' "$red"
+  grep -q 'dev-lead-implement' "$red"
+  grep -q '"event.name"' "$red"
+  grep -q 'tool_result' "$red"
+  grep -q 'api_request' "$red"
+  run otel_probe_total_bytes "$red"
+  [ "$output" = "2048" ]
+  run otel_probe_total_bytes "$FIX/sensitive.jsonl"
+  [ "$output" = "2048" ]
+  run otel_probe_skill_names "$red"
+  [ "$output" = "dev-lead-implement" ]
+  run otel_probe_event_counts "$red"
+  [ "$output" = "$(otel_probe_event_counts "$FIX/sensitive.jsonl")" ]
+}
+
+@test "redact: replaces the value with its byte size" {
+  local red="$BATS_TEST_TMPDIR/r.jsonl"
+  bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$FIX/sensitive.jsonl" "$red"
+  grep -q '<redacted:28 bytes>' "$red"
+}
+
+@test "redact: usage and missing-input errors" {
+  run bash "$REPO_ROOT/scripts/otel-probe-redact.sh"
+  [ "$status" -eq 2 ]
+  run bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$BATS_TEST_TMPDIR/nope" "$BATS_TEST_TMPDIR/o"
+  [ "$status" -eq 1 ]
+}
