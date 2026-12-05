@@ -52,8 +52,8 @@ unchanged. Skip step 1's fetch; do step 2 from the pre-fetched block.
      ```bash
      gh api graphql \
        -f owner="${SOURCE_REPO%/*}" -f name="${SOURCE_REPO#*/}" -F number="$ITEM_NUMBER" \
-       -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body comments(last:20){ nodes { author { login } createdAt body } } } } }' \
-       --jq '.data.repository.discussion | "\(.title)\n\n\(.body)\n\n--- latest comments ---\n" + ([.comments.nodes[] | "[\(.author.login // "ghost") \(.createdAt)]\n\(.body)"] | join("\n\n"))' 2>/dev/null || true
+       -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body comments(last:20){ nodes { author { login } createdAt body replies(last:20){ nodes { author { login } createdAt body } } } } } } }' \
+       --jq '.data.repository.discussion | "\(.title)\n\n\(.body)\n\n--- latest comments ---\n" + ([.comments.nodes[] | ("[\(.author.login // "ghost") \(.createdAt)]\n\(.body)"), (.replies.nodes[] | "  [reply: \(.author.login // "ghost") \(.createdAt)]\n\(.body)")] | join("\n\n"))' 2>/dev/null || true
      ```
    - Read the summoning comment for the exact ask: `gh api "$COMMENT_URL" --jq .body`. **`COMMENT_URL` is empty for a Discussion** — then read the ask from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments above.
 2. **Assess as an analyst**: is the problem well-framed? what evidence/market signal is missing? what are the sharpest open questions before a go/no-go? and what is the single next analysis step (brainstorm / market-research / brief) that would most de-risk the decision.
