@@ -27,8 +27,10 @@ advisory.
 - `SOURCE_REPO` — `owner/name` the item lives in (a public repo).
 - `ITEM_NUMBER` — the issue, PR, or discussion number.
 - `COMMENT_URL` — the **API** URL of the summoning comment (the router sends the
-  comment's `.url`, so `gh api "$COMMENT_URL"` returns it directly). It may be
-  empty; if so, work from the item's title/body/diff.
+  comment's `.url`, so `gh api "$COMMENT_URL"` returns it directly). It is
+  **always empty for a Discussion** (a discussion comment carries no `.url`);
+  then read the ask from the newest comment(s) by `REQUESTED_BY` (step 3). If it
+  is empty otherwise, work from the item's title/body/diff.
 - `REQUESTED_BY` — the login of the human who mentioned you.
 - `AGENT_MARKER` — the exact marker string; see "Output".
 
@@ -90,20 +92,22 @@ unchanged. Skip step 3's fetches; do step 4 from the pre-fetched block.
    - PR: `gh pr view "$ITEM_NUMBER" --repo "$SOURCE_REPO" --json title,body,files`
      and `gh pr diff "$ITEM_NUMBER" --repo "$SOURCE_REPO" | head -n 400 || true`
    - Issue: `gh issue view "$ITEM_NUMBER" --repo "$SOURCE_REPO" --json title,body,labels`
-   - Discussion: `gh pr/issue view` cannot read a Discussion, so query its title
-     and body over the read-only GraphQL API using the forwarded `SOURCE_REPO`
-     and `ITEM_NUMBER` (the discussion number):
+   - Discussion: `gh pr/issue view` cannot read a Discussion, so query its title,
+     body and latest comments over the read-only GraphQL API using the forwarded
+     `SOURCE_REPO` and `ITEM_NUMBER` (the discussion number):
      ```bash
      gh api graphql \
        -f owner="${SOURCE_REPO%/*}" -f name="${SOURCE_REPO#*/}" -F number="$ITEM_NUMBER" \
-       -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body } } }' \
-       --jq '.data.repository.discussion | "\(.title)\n\n\(.body)"' 2>/dev/null || true
+       -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body comments(last:20){ nodes { author { login } createdAt body replies(last:20){ nodes { author { login } createdAt body } } } } } } }' \
+       --jq '.data.repository.discussion | "\(.title)\n\n\(.body)\n\n--- latest comments ---\n" + ([.comments.nodes[] | ("[\(.author.login // "ghost") \(.createdAt)]\n\(.body)"), (.replies.nodes[] | "  [reply: \(.author.login // "ghost") \(.createdAt)]\n\(.body)")] | join("\n\n"))' 2>/dev/null || true
      ```
    - Read the exact question you were asked:
      ```bash
      gh api "$COMMENT_URL" --jq '.body' 2>/dev/null || true
      ```
-     If that fails, proceed from the item title/body/diff alone.
+     **`COMMENT_URL` is empty for a Discussion** — then read the ask from the
+     newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments
+     above. If neither yields it, proceed from the item title/body/diff alone.
    Never fetch anything you were not asked about. Never run a write command; you
    have no token that could post, so do not try.
 
