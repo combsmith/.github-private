@@ -1298,8 +1298,8 @@ case "$*" in
     req="$(cat)"; printf '%s\n' "$req" >>"$GH_LOG.req"
     [ "${LIST_FAILS:-0}" = 1 ] && { echo "gh: HTTP 503" >&2; exit 1; }
     off="$(jq -r '.variables.after // "0"' <<<"$req")"
-    jq -c --argjson off "$off" '
-      {data:{repository:{discussion:{id:"D_x", title:"WidgetLint", url:"https://github.com/acme/widgets/discussions/413",
+    jq -c --argjson off "$off" --arg title "${DISC_TITLE:-WidgetLint}" '
+      {data:{repository:{discussion:{id:"D_x", title:$title, url:"https://github.com/acme/widgets/discussions/413",
         comments:{nodes: .[$off:$off+2],
           pageInfo:{hasNextPage: (length > $off+2), endCursor: (if length > $off+2 then ($off+2|tostring) else null end)}}}}}}' "$DISC_STATE" ;;
   "api repos/acme/widgets/contents/ideas/package-spec.json --jq .content") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -1527,10 +1527,45 @@ land() {
 @test "land-approved: the brief whose completion comment was edited last wins, not the last in list order" {
   mk() { jq -nc --arg s "$1" --arg at "$2" --rawfile b "$3" '{body:("<!-- decision-brief:"+$s+":brief.md -->\nh\n\n"+$b+"\n<!-- decision-brief:"+$s+":complete -->\n"), viewerDidAuthor:true, createdAt:"2026-01-01T00:00:00Z", lastEditedAt:$at}'; }
   pkg="$(big_pkg)"
-  { mk older "2026-02-01T00:00:00Z" "$pkg/brief.md"; mk newer "2026-03-01T00:00:00Z" "$pkg/brief.md"; mk older "2026-04-01T00:00:00Z" "$pkg/brief.md"; } | jq -s . >"$TMP/c"
+  { mk older "2026-04-01T00:00:00Z" "$pkg/brief.md"; mk newer "2026-03-01T00:00:00Z" "$pkg/brief.md"; } | jq -s . >"$TMP/c"
   q='[.[] | select(.lastEditedAt)] | length'
-  jq -e "$q == 3" "$TMP/c" >/dev/null
+  jq -e "$q == 2" "$TMP/c" >/dev/null
   mock_gh_land; cp "$TMP/c" "$TMP/comments.json"
   DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
   [[ "$output" == *"rebuilt the older brief"* ]]
+}
+
+@test "land-approved: two active comments under one marker (a refresh whose retirement failed) are refused" {
+  pkg="$(big_pkg)"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq '. + [.[0]]' "$TMP/comments.json" >"$TMP/c" && mv "$TMP/c" "$TMP/comments.json"
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"duplicate active comments"* ]]
+}
+
+@test "land-approved: a title ending in (part 1 of 2) does not make a single-part brief look split" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  IDEA_TITLE="WidgetLint (part 1 of 2)" post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  DISC_TITLE="WidgetLint (part 1 of 2)" DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  diff -u "$pkg/brief.md" "$TMP/rebuilt/brief.md"
+}
+
+@test "land-approved: a literal footnotes tag in a single-part file survives the rebuild" {
+  pkg="$(copy_good)"
+  printf '\n<!-- decision-brief:footnotes -->\nA qualitative detail after the tag.\n' >>"$pkg/market-research.md"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  diff -u "$pkg/market-research.md" "$TMP/rebuilt/market-research.md"
 }

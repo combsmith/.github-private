@@ -96,6 +96,15 @@ fi
 pkg="${PACKAGE_OUT:-$work/package/ideas/${slug}}"
 mkdir -p "$pkg"
 comments="$work/comments.json"
+# Two active comments under one key mean a refresh whose retirement of the old
+# generation failed: the reduction below would keep the old body under the new
+# completion marker. Retired comments share a :superseded key by design.
+if jq -se --arg p "decision-brief:${slug}:" '
+    [.[] | select(.key | startswith($p)) | select(.key | endswith(":superseded") | not) | .key]
+    | group_by(.) | any(length > 1)' "$trusted" >/dev/null; then
+  echo "::error::the ${slug} brief on discussion #${DISCUSSION_NUMBER} has duplicate active comments (an interrupted refresh) — not landing; re-run the brief, then approve again" >&2
+  exit 1
+fi
 jq -s --arg p "decision-brief:${slug}:" '
   map(select(.key | startswith($p)))
   | reduce .[] as $x ({}; if has($x.key) then . else .[$x.key] = $x.body end)' "$trusted" >"$comments"
@@ -106,7 +115,13 @@ jq -se --arg s "$slug" 'any(.[]; .body | contains("\n<!-- decision-brief:format=
 
 # _rebuild <file> — print {content} or {missing:true} or {error} for <file>.
 _rebuild() {
-  jq -c --arg slug "$slug" --arg file "$1" --argjson fmt2 "$fmt2" '
+  jq -c --arg slug "$slug" --arg file "$1" --argjson fmt2 "$fmt2" --arg title "$(jq -r '.title // empty' <<<"$meta")" '
+    # Only the footnote definitions post-discussion.sh repeats after the tag: a
+    # literal tag line in the author'"'"'s Markdown is left alone.
+    def strip_footnotes:
+      "\n<!-- decision-brief:footnotes -->\n" as $t
+      | if contains($t) and ((split($t) | last) | test("^(\\[\\^[^] ]+\\]:[^\n]*\n?( {2,}[^\n]*\n?|\t[^\n]*\n?)*)+$"))
+        then (split($t) | .[:-1] | join($t)) else . end;
     def before_last($s): if contains($s) then (split($s) | .[:-1] | join($s)) else . end;
     def fence_tail: test("\n<!-- decision-brief:fence-split(-cut)? -->\n?$");
     def cut_tail: test("\n<!-- decision-brief:fence-split-cut -->\n?$");
@@ -119,7 +134,11 @@ _rebuild() {
     | ("decision-brief:" + $slug + ":" + $file) as $base
     | if $c[$base] == null then {missing: true}
       else
-        ((($c[$base] | split("\n")[1] // "") | capture(" \\(part 1 of (?<n>[0-9]+)\\)$") | .n | tonumber) // 1) as $n
+        # The heading ends with the Discussion title, then " (part 1 of N)" when split;
+        # drop a trailing title first so a title ending in "(part 1 of 2)" is not a count.
+        (($c[$base] | split("\n")[1] // "") as $h
+          | (if $title != "" and ($h | endswith(" — " + $title)) then "" else $h end)
+          | ((capture(" \\(part 1 of (?<n>[0-9]+)\\)$") | .n | tonumber) // 1)) as $n
         | [range(1; $n + 1) | if . == 1 then $base else "\($base):part-\(.)" end] as $keys
         | [$keys[] | select($c[.] == null)] as $miss
         | if ($miss | length) > 0 then {error: ("missing " + ($miss | join(", ")))}
@@ -131,7 +150,7 @@ _rebuild() {
                   sub("(\n<!-- decision-brief:format=2 -->)?\n<!-- decision-brief:" + $slug + ":complete -->[ \t\n]*$"; "")
                   | if $file == "brief.md" then before_last("\n\n---\n**Decide here.**") else . end
                 else . end
-              | before_last("\n<!-- decision-brief:footnotes -->\n")] as $parts
+              | if $n > 1 then strip_footnotes else . end] as $parts
             | [range(0; $n) as $i
               | $parts[$i]
               | if $i > 0 and ($parts[$i - 1] | fence_tail) then (split("\n") | .[1:] | join("\n")) else . end
