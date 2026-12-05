@@ -4,8 +4,14 @@
 #
 # The mention router (in combsmith/.github) fires `persona-mention` at this
 # repo with client_payload {persona, mode, source_repo, item_number, comment_url,
-# requested_by, surface, event_action}. This stub hands that payload to the
-# reusable, which runs the addressed persona's advisory prompt.
+# requested_by, surface, event_action, item_kind, comment_node_id,
+# reply_to_node_id}. This stub hands that payload to the reusable, which runs
+# the addressed persona's advisory prompt.
+#
+# item_kind / comment_node_id / reply_to_node_id (combsmith/.github#1657, #2697)
+# name the item's kind and the summoning comment, so a Discussion reply threads
+# under it. Absent fields forward as '' and the reusable falls back to its #2100
+# behaviour (kind probe, top-level reply).
 #
 # `surface` selects which suppressors the reusable applies before the engine:
 # it defaults to `mention` (existing mention dispatches unchanged), and a
@@ -49,6 +55,10 @@ jobs:
       # Absent surface -> 'mention' so existing dispatches are unchanged (#1905).
       surface: ${{ github.event.client_payload.surface || 'mention' }}
       event_action: ${{ github.event.client_payload.event_action || '' }}
+      # #2697: optional; '' when the router does not send them.
+      item_kind: ${{ github.event.client_payload.item_kind || '' }}
+      comment_node_id: ${{ github.event.client_payload.comment_node_id || '' }}
+      reply_to_node_id: ${{ github.event.client_payload.reply_to_node_id || '' }}
     # Named, not inherited: the reusable gets the three secrets it declares and no
     # other org secret.
     secrets:

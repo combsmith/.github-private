@@ -85,7 +85,7 @@ triggers:
       enabled: false
       mode: advisory
       bridge: repository_dispatch
-      notes: "Intended future surface, encoding the repository_dispatch bridge design of issue #571 (discussions can't run the agent inline). NOT served: nothing sends that dispatch, and the discussion mention surface has no labels API (#1318), so the persona's :hands-off label cannot opt out a discussion. To serve: build the #571 bridge and a labels-API opt-out workaround, then record the repository_dispatch event in interaction.yml."
+      notes: "Discussion MENTIONS are served: an @mention in a discussion comment (the `discussion_comment` event on the mention surface) is routed by persona-mention as a repository_dispatch carrying item_kind=discussion and the summoning comment's node ids, and the persona runtime reads that comment and replies on the Discussion, threaded under it (replyToId; #2100, #2697). This entry is the broader labeled/commented discussion surface, which stays NOT served: no workflow fires on discussion labels or un-mentioned comments, and discussions have no labels API (#1318), so the persona's :hands-off label cannot opt out a discussion. To serve: wire those events to the same repository_dispatch bridge (#571) with a labels-API opt-out workaround, then record them in interaction.yml."
 
 trust:
   author_association_floor: [OWNER, MEMBER, COLLABORATOR]
