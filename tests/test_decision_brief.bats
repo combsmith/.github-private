@@ -1457,6 +1457,8 @@ land() {
   [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
   REPO="not a repo" DISCUSSION_NUMBER=413 run bash "$DB_DIR/land-approved.sh"
   [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
+  REPO="acme/widgets" DISCUSSION_NUMBER=413 CENTRAL_REPO="not a repo" run bash "$DB_DIR/land-approved.sh"
+  [ "$status" -ne 0 ]; [[ "$output" == *"CENTRAL_REPO must be owner/repo"* ]]; [ ! -s "$GH_LOG" ]
 }
 
 @test "open-pr (APPROVED=1, DRY_RUN): the PR body says the brief was approved on the Discussion" {

@@ -53,6 +53,7 @@ DISCUSSION_NUMBER="${DISCUSSION_NUMBER:?DISCUSSION_NUMBER required}"
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::REPO must be owner/repo, got '$REPO'" >&2; exit 1; }
 
 CENTRAL_REPO="${CENTRAL_REPO:-combsmith/.github-private}"
+[[ "$CENTRAL_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::CENTRAL_REPO must be owner/repo, got '$CENTRAL_REPO'" >&2; exit 1; }
 # The manual land (#2719): retries without re-labelling the Discussion.
 land_by_hand="land it by hand, no need to re-label (that re-fires initiative-planner): gh workflow run decision-brief.yml --repo ${CENTRAL_REPO} -f land_approved=true -f discussion=${DISCUSSION_NUMBER} -f target_repo=${REPO} -f dry_run=false"
 
