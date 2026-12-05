@@ -1289,6 +1289,7 @@ big_pkg() {
 # open-pr.sh live calls. PR_EXISTS / BRANCH_EXISTS switch the refresh path.
 mock_gh_land() {
   export DISC_STATE="$TMP/comments.json"
+  export LAND_ALLOWED_OWNER=acme
   [ -f "$DISC_STATE" ] || echo '[]' >"$DISC_STATE"
   cat >"$MOCK_BIN/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -1298,8 +1299,10 @@ case "$*" in
     req="$(cat)"; printf '%s\n' "$req" >>"$GH_LOG.req"
     [ "${LIST_FAILS:-0}" = 1 ] && { echo "gh: HTTP 503" >&2; exit 1; }
     off="$(jq -r '.variables.after // "0"' <<<"$req")"
+    if [ -n "${SWAP_AFTER_PAGE1:-}" ] && [ "$off" != 0 ] && [ ! -e "$DISC_STATE.swapped" ]; then cp "$SWAP_AFTER_PAGE1" "$DISC_STATE"; : >"$DISC_STATE.swapped"; fi
     jq -c --argjson off "$off" --arg title "${DISC_TITLE:-WidgetLint}" '
       {data:{repository:{discussion:{id:"D_x", title:$title, url:"https://github.com/acme/widgets/discussions/413",
+        labels:{nodes: (if env.NOT_APPROVED == "1" then [] else [{name:"idea:approved"}] end)},
         comments:{nodes: .[$off:$off+2],
           pageInfo:{hasNextPage: (length > $off+2), endCursor: (if length > $off+2 then ($off+2|tostring) else null end)}}}}}}' "$DISC_STATE" ;;
   "api repos/acme/widgets/contents/ideas/package-spec.json --jq .content") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -1457,6 +1460,8 @@ land() {
   [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
   REPO="not a repo" DISCUSSION_NUMBER=413 run bash "$DB_DIR/land-approved.sh"
   [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
+  REPO="acme/widgets" DISCUSSION_NUMBER=413 CENTRAL_REPO="not a repo" run bash "$DB_DIR/land-approved.sh"
+  [ "$status" -ne 0 ]; [[ "$output" == *"CENTRAL_REPO must be owner/repo"* ]]; [ ! -s "$GH_LOG" ]
 }
 
 @test "open-pr (APPROVED=1, DRY_RUN): the PR body says the brief was approved on the Discussion" {
@@ -1593,4 +1598,119 @@ land() {
   [ "$status" -eq 0 ]
   diff -u "$pkg/brief.md" "$TMP/rebuilt/brief.md"
   ! grep -q extra.md "$TMP/dry.jsonl"
+}
+
+# ── #2719: never land a mixed package; retry by hand, not by re-labelling ─────
+
+@test "land-approved (#2719): an in-place re-brief interrupted part-way is never landed as a mixed package" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  ost_id="$(jq -r '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md -->")) | .id' "$TMP/comments.json")"
+  [ -n "$ost_id" ]
+  # Same part count, so the re-brief edits every comment in place; it dies on the
+  # market-research edit, after brief.md was already rewritten.
+  echo "Re-brief brief line." >>"$pkg/brief.md"
+  echo "Re-brief market line." >>"$pkg/market-research.md"
+  echo "Re-brief OST line." >>"$pkg/ost.md"
+  : >"$GH_LOG.req"
+  UPDATE_FAILS_ON="Re-brief market line." post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  # The thread now mixes generations: a new brief over the old research and OST ...
+  jq -e 'any(.[]; .body | startswith("<!-- decision-brief:widget-lint:brief.md -->") and contains("Re-brief brief line."))' "$TMP/comments.json" >/dev/null
+  ! jq -e 'any(.[]; .body | contains("Re-brief OST line.") or contains("Re-brief market line."))' "$TMP/comments.json" >/dev/null || false
+  # ... and no comment still claims the package is complete: the old marker was
+  # withdrawn by the very first mutation of the run, before any content edit.
+  ! jq -e 'any(.[]; .body | contains(":complete -->"))' "$TMP/comments.json" >/dev/null || false
+  first="$(grep -m1 -E 'updateDiscussionComment|addDiscussionComment' "$GH_LOG.req")"
+  [ "$(jq -r '.variables.id' <<<"$first")" = "$ost_id" ]
+  ! jq -e '.variables.body | contains(":complete -->")' <<<"$first" >/dev/null || false
+  # An approval now lands nothing: a notice, no PR, no file staged.
+  mock_gh_land
+  : >"$GH_LOG"
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"incomplete decision brief"* ]]
+  [ ! -e "$TMP/rebuilt" ]
+  [ ! -s "$TMP/dry.jsonl" ]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  # A clean re-run restores the marker, and the approval then lands one generation only.
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  for f in brief.md market-research.md ost.md; do
+    diff -u "$pkg/$f" "$TMP/rebuilt/$f" || { echo "rebuild of $f differs"; return 1; }
+  done
+}
+
+@test "land-approved (#2719): a gate failure points at the manual land_approved run, not at re-labelling" {
+  pkg="$(copy_good)"
+  awk '{ print } /^## Market signal$/ { print "The addressable market is $2.4B and growing 30% a year." }' \
+    "$FIX/good/market-research.md" >"$pkg/market-research.md"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  CENTRAL_REPO=combsmith/.github-private land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no PR opened"* ]]
+  [[ "$output" == *"land_approved=true"* ]]
+  [[ "$output" == *"-f discussion=413"* ]]
+  [[ "$output" == *"-f target_repo=acme/widgets"* ]]
+  [[ "$output" == *"--repo combsmith/.github-private"* ]]
+  [[ "$output" == *"no need to re-label"* ]]
+  [[ "$output" != *"approve again"* ]]
+}
+
+@test "land-approved (#2719): an unfinished brief's notice names the manual land too" {
+  printf '%s' '[{"id":"DC_1","body":"<!-- decision-brief:widget-lint:brief.md -->\n### x\n\nbody\n","viewerCanUpdate":true,"viewerDidAuthor":true}]' >"$TMP/comments.json"
+  mock_gh_land
+  land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"incomplete"*"land_approved=true"* ]]
+  [[ "$output" != *"approve again"* ]]
+}
+
+@test "land-approved (#2721): a Discussion without idea:approved lands nothing, and a read without labels fails closed" {
+  mock_gh_disc
+  post_disc "$(copy_good)"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  : >"$GH_LOG"
+  NOT_APPROVED=1 land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"idea:approved"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  : >"$GH_LOG"
+  land
+  [ "$status" -eq 0 ]
+  grep -qE 'pr create' "$GH_LOG"
+}
+
+@test "land-approved (#2721): the target must be a combsmith repo, with no .. segment" {
+  mock_gh_land
+  unset LAND_ALLOWED_OWNER
+  for r in acme/widgets combsmith/.. combsmith/a..b "combsmith/x/y"; do
+    : >"$GH_LOG"
+    REPO="$r" DISCUSSION_NUMBER=413 run bash "$DB_DIR/land-approved.sh"
+    [ "$status" -ne 0 ]; [[ "$output" == *"REPO must be"* ]]; [ ! -s "$GH_LOG" ]
+  done
+}
+
+@test "land-approved (#2721): a refresh landing between page reads is refused, not landed as a mixed generation" {
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$(big_pkg)"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  # A refreshed thread (every edit time moved) replaces the state after page one.
+  jq 'map(.lastEditedAt = "2099-01-01T00:00:00Z" | .body += "\n")' "$TMP/comments.json" >"$TMP/refreshed.json"
+  : >"$GH_LOG"
+  SWAP_AFTER_PAGE1="$TMP/refreshed.json" land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed while they were being read"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
 }
