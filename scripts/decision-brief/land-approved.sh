@@ -50,7 +50,7 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # ── the Discussion and the comments this token authored ──────────────────────
-q='query($owner:String!,$name:String!,$number:Int!,$after:String){ repository(owner:$owner,name:$name){ discussion(number:$number){ id title url comments(first:100, after:$after){ nodes{ body viewerDidAuthor } pageInfo{ hasNextPage endCursor } } } } }'
+q='query($owner:String!,$name:String!,$number:Int!,$after:String){ repository(owner:$owner,name:$name){ discussion(number:$number){ id title url comments(first:100, after:$after){ nodes{ body viewerDidAuthor createdAt lastEditedAt } pageInfo{ hasNextPage endCursor } } } } }'
 trusted="$work/trusted.jsonl"
 : >"$trusted"
 meta=""
@@ -73,15 +73,17 @@ while :; do
     .data.repository.discussion.comments.nodes[]
     | select(.viewerDidAuthor == true)
     | ((.body // "") | gsub("\r\n"; "\n")) as $b
-    | {key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k), body: $b}
+    | {key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k), body: $b, at: (.lastEditedAt // .createdAt // "")}
     | select(.key | startswith("decision-brief:"))' <<<"$page" >>"$trusted"
   [[ "$(jq -r '.data.repository.discussion.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
   after="$(jq -r '.data.repository.discussion.comments.pageInfo.endCursor // empty' <<<"$page")"
   [[ -n "$after" ]] || break
 done
 
-# ── which brief: the slug of the newest completion marker ────────────────────
-slug="$(jq -rs '[.[] | .body | capture("(^|\n)<!-- decision-brief:(?<s>[a-z0-9]+(-[a-z0-9]+)*):complete -->[ \t]*(\n|$)") | .s] | last // empty' "$trusted")"
+# ── which brief: the slug whose completion comment was written last ─────────
+# post-discussion.sh edits a re-briefed slug's comments in place, so list order
+# is not completion order: compare when each completion comment was last edited.
+slug="$(jq -rs '[.[] | . as $x | ($x.body | capture("(^|\n)<!-- decision-brief:(?<s>[a-z0-9]+(-[a-z0-9]+)*):complete -->[ \t]*(\n|$)")) | {s, at: $x.at}] | sort_by(.at) | last | .s // empty' "$trusted")"
 if [[ -z "$slug" ]]; then
   if jq -se 'any(.[]; .key | test("^decision-brief:[a-z0-9-]+:brief\\.md$"))' "$trusted" >/dev/null; then
     echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} carries an incomplete decision brief (no completion marker: the post never finished) — nothing to land; re-run the brief, then approve again"
@@ -97,17 +99,21 @@ comments="$work/comments.json"
 jq -s --arg p "decision-brief:${slug}:" '
   map(select(.key | startswith($p)))
   | reduce .[] as $x ({}; if has($x.key) then . else .[$x.key] = $x.body end)' "$trusted" >"$comments"
+# Briefs posted since the repair tags carry a format=2 line before the completion
+# marker. An older split brief has untagged repairs we cannot undo exactly.
+fmt2=false
+jq -se --arg s "$slug" 'any(.[]; .body | contains("\n<!-- decision-brief:format=2 -->\n<!-- decision-brief:" + $s + ":complete -->"))' "$trusted" >/dev/null && fmt2=true
 
 # _rebuild <file> — print {content} or {missing:true} or {error} for <file>.
 _rebuild() {
-  jq -c --arg slug "$slug" --arg file "$1" '
+  jq -c --arg slug "$slug" --arg file "$1" --argjson fmt2 "$fmt2" '
     def before_last($s): if contains($s) then (split($s) | .[:-1] | join($s)) else . end;
     def fence_tail: test("\n<!-- decision-brief:fence-split -->\n?$");
     # The ```yaml fence post-discussion.sh shows the frontmatter in, back to ---.
     def unrender:
       split("\n") as $l
       | ([range(1; $l | length) | select($l[.] == "```")] | first) as $j
-      | if $l[0] == "```yaml" and $j != null then ($l | .[0] = "---" | .[$j] = "---" | join("\n")) else join("\n") end;
+      | if $l[0] == "```yaml" and $j != null then ($l | .[0] = "---" | .[$j] = "---" | join("\n")) else . end;
     . as $c
     | ("decision-brief:" + $slug + ":" + $file) as $base
     | if $c[$base] == null then {missing: true}
@@ -116,11 +122,12 @@ _rebuild() {
         | [range(1; $n + 1) | if . == 1 then $base else "\($base):part-\(.)" end] as $keys
         | [$keys[] | select($c[.] == null)] as $miss
         | if ($miss | length) > 0 then {error: ("missing " + ($miss | join(", ")))}
+          elif $n > 1 and ($fmt2 | not) then {error: "split across comments by an older post format whose repairs cannot be undone exactly; re-run the brief to repost it"}
           else
             [range(0; $n) as $i
               | $c[$keys[$i]] | split("\n") | .[3:] | join("\n")
               | if $i == $n - 1 then
-                  sub("\n<!-- decision-brief:" + $slug + ":complete -->[ \t\n]*$"; "")
+                  sub("(\n<!-- decision-brief:format=2 -->)?\n<!-- decision-brief:" + $slug + ":complete -->[ \t\n]*$"; "")
                   | if $file == "brief.md" then before_last("\n\n---\n**Decide here.**") else . end
                 else . end
               | before_last("\n<!-- decision-brief:footnotes -->\n")] as $parts
@@ -170,6 +177,21 @@ spec_args=()
 [[ -s "$spec" ]] && spec_args=(--spec "$spec")
 if ! bash "$SCRIPT_DIR/validate-package.sh" "$pkg" --slug "$slug" --discussion "$DISCUSSION_NUMBER" ${spec_args[@]+"${spec_args[@]}"}; then
   echo "::error::the approved ${slug} brief rebuilt from discussion #${DISCUSSION_NUMBER} fails validate-package.sh — no PR opened; re-run the brief, then approve again" >&2
+  exit 1
+fi
+
+# ── slug collision: the default branch must not hold another Discussion's package
+# gather-context.sh checks this at drafting time, but a package can merge while
+# the brief awaits approval, and open-pr.sh checks ownership only on the branch.
+err="$work/pkg.err"
+if existing_brief="$(gh api "repos/${REPO}/contents/ideas/${slug}/brief.md" --jq '.content' 2>"$err")"; then
+  existing_brief="$(printf '%s' "$existing_brief" | base64 -d 2>/dev/null || true)"
+  if ! grep -qE "/discussions/${DISCUSSION_NUMBER}([^0-9]|$)" <<<"$existing_brief"; then
+    echo "::error::ideas/${slug}/brief.md on the default branch of ${REPO} belongs to another Discussion — slug collision; no PR opened. Re-run the brief with an explicit slug, then approve again" >&2
+    exit 1
+  fi
+elif ! grep -qE 'HTTP 404|Not Found' "$err"; then
+  echo "::error::could not read ${REPO}:ideas/${slug}/brief.md — $(tr '\n' ' ' <"$err" | cut -c1-200)" >&2
   exit 1
 fi
 

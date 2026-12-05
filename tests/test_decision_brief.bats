@@ -1309,6 +1309,9 @@ case "$*" in
      else echo "{\"message\":\"Not Found\"}"; echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   *"contents/ideas/widget-lint/brief.md?ref=incubate/widget-lint"*)
      printf "%s" "# brief for https://github.com/acme/widgets/discussions/413" | base64 | tr -d "\n" ;;
+  "api repos/acme/widgets/contents/ideas/widget-lint/brief.md --jq .content")
+     if [ -n "${DEFAULT_BRIEF:-}" ]; then printf "%s" "$DEFAULT_BRIEF" | base64 | tr -d "\n";
+     else echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
   api\ repos/acme/widgets/git/commits/*) echo tree222 ;;
   "api repos/acme/widgets/git/blobs -X POST --input - --jq .sha") cat >>"$GH_LOG.blobs"; echo blob333 ;;
   "api repos/acme/widgets/git/trees -X POST --input - --jq .sha") cat >>"$GH_LOG.tree"; echo tree444 ;;
@@ -1464,4 +1467,40 @@ land() {
   [ "$status" -eq 0 ]
   [ "$(jq -r 'select(.op=="open_pr") | .approved' "$TMP/dry.jsonl")" = "true" ]
   jq -r 'select(.op=="open_pr") | .body' "$TMP/dry.jsonl" | grep -qF 'approved on https://github.com/acme/widgets/discussions/413'
+}
+
+@test "land-approved: refuses a slug whose default-branch package belongs to another Discussion" {
+  pkg="$(big_pkg)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  DEFAULT_BRIEF="# other idea https://github.com/acme/widgets/discussions/7" DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"another Discussion"* ]]
+  DEFAULT_BRIEF="# mine https://github.com/acme/widgets/discussions/413" DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt2" land
+  [ "$status" -eq 0 ]
+}
+
+@test "land-approved: a split brief posted in the older format is refused, not landed corrupted" {
+  pkg="$(big_pkg)"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq 'map(.body |= gsub("<!-- decision-brief:format=2 -->\n"; ""))' "$TMP/comments.json" >"$TMP/c" && mv "$TMP/c" "$TMP/comments.json"
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"older post format"* ]]
+}
+
+@test "land-approved: the brief whose completion comment was edited last wins, not the last in list order" {
+  mk() { jq -nc --arg s "$1" --arg at "$2" --rawfile b "$3" '{body:("<!-- decision-brief:"+$s+":brief.md -->\nh\n\n"+$b+"\n<!-- decision-brief:"+$s+":complete -->\n"), viewerDidAuthor:true, createdAt:"2026-01-01T00:00:00Z", lastEditedAt:$at}'; }
+  pkg="$(big_pkg)"
+  { mk older "2026-02-01T00:00:00Z" "$pkg/brief.md"; mk newer "2026-03-01T00:00:00Z" "$pkg/brief.md"; mk older "2026-04-01T00:00:00Z" "$pkg/brief.md"; } | jq -s . >"$TMP/c"
+  q='[.[] | select(.lastEditedAt)] | length'
+  jq -e "$q == 3" "$TMP/c" >/dev/null
+  mock_gh_land; cp "$TMP/c" "$TMP/comments.json"
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [[ "$output" == *"rebuilt the older brief"* ]]
 }

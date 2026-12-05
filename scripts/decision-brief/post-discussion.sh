@@ -21,7 +21,8 @@
 # closed at a boundary is followed by <!-- decision-brief:fence-split --> (the
 # next part's first line is the reopened fence), and repeated footnote
 # definitions are preceded by <!-- decision-brief:footnotes -->.
-# The last comment posted carries <!-- decision-brief:<slug>:complete -->, so
+# The last comment posted carries <!-- decision-brief:<slug>:complete --> (after a
+# <!-- decision-brief:format=2 --> line that says the repairs above are tagged), so
 # the queue sweep can tell a finished package from an interrupted one.
 #
 # No branch, commit or PR is created. The ideas/<slug>/ package PR is a later
@@ -295,7 +296,7 @@ for file in brief.md market-research.md ost.md; do
   head_max="$(printf '<!-- %s:part-9999 -->\n### 📊 Decision brief · `%s` — %s (part 9999 of 9999)\n\n' "$base_key" "$file" "$IDEA_TITLE")"
   marker_reserve=0
   if [[ "$file" == "$last_file" ]]; then
-    marker_reserve="$(printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG" | LC_ALL=C wc -c)"
+    marker_reserve="$(printf '\n<!-- decision-brief:format=2 -->\n<!-- decision-brief:%s:complete -->\n' "$SLUG" | LC_ALL=C wc -c)"
     marker_reserve="${marker_reserve//[[:space:]]/}"
   fi
   budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - marker_reserve - 8 ))
@@ -332,7 +333,7 @@ for file in brief.md market-research.md ost.md; do
       cat "$work/${file}.part.${i}"
       if (( parts > 1 && fn_repeat )); then _footnotes "$work/${file}.render" "$work/${file}.part.${i}"; fi
       if (( i == parts )) && [[ -n "$footer" ]]; then printf '%s\n' "$footer"; fi
-      if (( i == parts )) && [[ "$file" == "$last_file" ]]; then printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG"; fi
+      if (( i == parts )) && [[ "$file" == "$last_file" ]]; then printf '\n<!-- decision-brief:format=2 -->\n<!-- decision-brief:%s:complete -->\n' "$SLUG"; fi
     } >"$bodyf"
     if (( repost )); then
       url="$(_mutate "" "$key" "$bodyf" "$file" "$i" "$parts")"
