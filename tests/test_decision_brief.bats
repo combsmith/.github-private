@@ -1289,6 +1289,7 @@ big_pkg() {
 # open-pr.sh live calls. PR_EXISTS / BRANCH_EXISTS switch the refresh path.
 mock_gh_land() {
   export DISC_STATE="$TMP/comments.json"
+  export LAND_ALLOWED_OWNER=acme
   [ -f "$DISC_STATE" ] || echo '[]' >"$DISC_STATE"
   cat >"$MOCK_BIN/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -1298,8 +1299,10 @@ case "$*" in
     req="$(cat)"; printf '%s\n' "$req" >>"$GH_LOG.req"
     [ "${LIST_FAILS:-0}" = 1 ] && { echo "gh: HTTP 503" >&2; exit 1; }
     off="$(jq -r '.variables.after // "0"' <<<"$req")"
+    if [ -n "${SWAP_AFTER_PAGE1:-}" ] && [ "$off" != 0 ] && [ ! -e "$DISC_STATE.swapped" ]; then cp "$SWAP_AFTER_PAGE1" "$DISC_STATE"; : >"$DISC_STATE.swapped"; fi
     jq -c --argjson off "$off" --arg title "${DISC_TITLE:-WidgetLint}" '
       {data:{repository:{discussion:{id:"D_x", title:$title, url:"https://github.com/acme/widgets/discussions/413",
+        labels:{nodes: (if env.NOT_APPROVED == "1" then [] else [{name:"idea:approved"}] end)},
         comments:{nodes: .[$off:$off+2],
           pageInfo:{hasNextPage: (length > $off+2), endCursor: (if length > $off+2 then ($off+2|tostring) else null end)}}}}}}' "$DISC_STATE" ;;
   "api repos/acme/widgets/contents/ideas/package-spec.json --jq .content") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
@@ -1670,4 +1673,44 @@ land() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"::notice"*"incomplete"*"land_approved=true"* ]]
   [[ "$output" != *"approve again"* ]]
+}
+
+@test "land-approved (#2721): a Discussion without idea:approved lands nothing, and a read without labels fails closed" {
+  mock_gh_disc
+  post_disc "$(copy_good)"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  : >"$GH_LOG"
+  NOT_APPROVED=1 land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"idea:approved"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  : >"$GH_LOG"
+  land
+  [ "$status" -eq 0 ]
+  grep -qE 'pr create' "$GH_LOG"
+}
+
+@test "land-approved (#2721): the target must be a combsmith repo, with no .. segment" {
+  mock_gh_land
+  unset LAND_ALLOWED_OWNER
+  for r in acme/widgets combsmith/.. combsmith/a..b "combsmith/x/y"; do
+    : >"$GH_LOG"
+    REPO="$r" DISCUSSION_NUMBER=413 run bash "$DB_DIR/land-approved.sh"
+    [ "$status" -ne 0 ]; [[ "$output" == *"REPO must be"* ]]; [ ! -s "$GH_LOG" ]
+  done
+}
+
+@test "land-approved (#2721): a refresh landing between page reads is refused, not landed as a mixed generation" {
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$(big_pkg)"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  # A refreshed thread (every edit time moved) replaces the state after page one.
+  jq 'map(.lastEditedAt = "2099-01-01T00:00:00Z" | .body += "\n")' "$TMP/comments.json" >"$TMP/refreshed.json"
+  : >"$GH_LOG"
+  SWAP_AFTER_PAGE1="$TMP/refreshed.json" land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed while they were being read"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
 }

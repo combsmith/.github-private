@@ -202,7 +202,7 @@ inputs.
   the label reaches the same job through `decision-brief-reusable.yml`, which
   checks the labeller has write access and re-dispatches the central workflow
   with `land_approved=true` and the repo as `target_repo` (#2719). The land
-  runs in its own concurrency lane (`decision-brief-land-<repo>-<discussion>`).
+  runs in its own concurrency lane (`decision-brief-approve-<repo>-<discussion>`).
   A failed land is retried by hand with that same dispatch, not by
   re-labelling, which would re-fire the planner.
 - Tooling: `scripts/decision-brief/` (tests: `tests/test_decision_brief.bats`,

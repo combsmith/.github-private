@@ -50,7 +50,12 @@ REPO="${REPO:?REPO required}"
 DISCUSSION_NUMBER="${DISCUSSION_NUMBER:?DISCUSSION_NUMBER required}"
 
 [[ "$DISCUSSION_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::DISCUSSION_NUMBER must be a positive integer, got '$DISCUSSION_NUMBER'" >&2; exit 1; }
-[[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::REPO must be owner/repo, got '$REPO'" >&2; exit 1; }
+# The land opens a PR with the org PAT, so the target is held to the org: a
+# dispatch can name only a combsmith repo (LAND_ALLOWED_OWNER overrides it for
+# tests), and no `..` segment.
+ALLOWED_OWNER="${LAND_ALLOWED_OWNER:-combsmith}"
+[[ "$ALLOWED_OWNER" =~ ^[A-Za-z0-9_-]+$ ]] || { echo "::error::LAND_ALLOWED_OWNER must be a plain owner name, got '$ALLOWED_OWNER'" >&2; exit 1; }
+[[ "$REPO" =~ ^${ALLOWED_OWNER}/[A-Za-z0-9_.-]+$ && "$REPO" != *..* ]] || { echo "::error::REPO must be ${ALLOWED_OWNER}/<repo> (owner/repo, no '..'), got '$REPO'" >&2; exit 1; }
 
 CENTRAL_REPO="${CENTRAL_REPO:-combsmith/.github-private}"
 [[ "$CENTRAL_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::CENTRAL_REPO must be owner/repo, got '$CENTRAL_REPO'" >&2; exit 1; }
@@ -62,35 +67,60 @@ work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 # ── the Discussion and the comments this token authored ──────────────────────
-q='query($owner:String!,$name:String!,$number:Int!,$after:String){ repository(owner:$owner,name:$name){ discussion(number:$number){ id title url comments(first:100, after:$after){ nodes{ body viewerDidAuthor createdAt lastEditedAt } pageInfo{ hasNextPage endCursor } } } } }'
-trusted="$work/trusted.jsonl"
-: >"$trusted"
+# The read spans several GraphQL pages, and post-discussion.sh may refresh the
+# brief (a separate concurrency lane) while it runs, so one pass could see the
+# old brief on page 1 and the new OST on page 2. The comments are therefore read
+# twice, and the script lands only when both snapshots (bodies and edit times)
+# are byte-identical: a refresh finishing during or between the passes changes a
+# body or an edit time, so a mixed generation is never landed.
+q='query($owner:String!,$name:String!,$number:Int!,$after:String){ repository(owner:$owner,name:$name){ discussion(number:$number){ id title url labels(first:100){ nodes{ name } } comments(first:100, after:$after){ nodes{ body viewerDidAuthor createdAt lastEditedAt } pageInfo{ hasNextPage endCursor } } } } }'
 meta=""
-after=""
-while :; do
-  if ! page="$(jq -nc --arg q "$q" --arg owner "${REPO%%/*}" --arg name "${REPO#*/}" \
-      --argjson number "$DISCUSSION_NUMBER" --arg after "$after" \
-      '{query:$q, variables:({owner:$owner, name:$name, number:$number} + (if $after == "" then {} else {after:$after} end))}' \
-      | gh api graphql --input -)"; then
-    echo "::error::could not read the comments of discussion #${DISCUSSION_NUMBER} in ${REPO} — not landing; once the API recovers, ${land_by_hand}" >&2
-    exit 1
-  fi
-  if ! jq -e '.data.repository.discussion.comments' <<<"$page" >/dev/null 2>&1; then
-    echo "::error::discussion #${DISCUSSION_NUMBER} was not found in ${REPO}" >&2
-    exit 1
-  fi
-  [[ -n "$meta" ]] || meta="$(jq -c '.data.repository.discussion | {id, title}' <<<"$page")"
-  # One line per authored marker comment: {key, body}. GitHub may store CRLF.
-  jq -c '
-    .data.repository.discussion.comments.nodes[]
-    | select(.viewerDidAuthor == true)
-    | ((.body // "") | gsub("\r\n"; "\n")) as $b
-    | {key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k), body: $b, at: (.lastEditedAt // .createdAt // "")}
-    | select(.key | startswith("decision-brief:"))' <<<"$page" >>"$trusted"
-  [[ "$(jq -r '.data.repository.discussion.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
-  after="$(jq -r '.data.repository.discussion.comments.pageInfo.endCursor // empty' <<<"$page")"
-  [[ -n "$after" ]] || break
-done
+approved=""
+# read_comments <outfile> — authored marker comments, one JSON line each.
+read_comments() {
+  local out="$1" after="" page
+  : >"$out"
+  while :; do
+    if ! page="$(jq -nc --arg q "$q" --arg owner "${REPO%%/*}" --arg name "${REPO#*/}" \
+        --argjson number "$DISCUSSION_NUMBER" --arg after "$after" \
+        '{query:$q, variables:({owner:$owner, name:$name, number:$number} + (if $after == "" then {} else {after:$after} end))}' \
+        | gh api graphql --input -)"; then
+      echo "::error::could not read the comments of discussion #${DISCUSSION_NUMBER} in ${REPO} — not landing; once the API recovers, ${land_by_hand}" >&2
+      exit 1
+    fi
+    if ! jq -e '.data.repository.discussion.comments' <<<"$page" >/dev/null 2>&1; then
+      echo "::error::discussion #${DISCUSSION_NUMBER} was not found in ${REPO}" >&2
+      exit 1
+    fi
+    [[ -n "$meta" ]] || meta="$(jq -c '.data.repository.discussion | {id, title}' <<<"$page")"
+    # Fail closed: a missing or unreadable labels field counts as not approved.
+    approved="$(jq -r '[.data.repository.discussion.labels.nodes[]?.name] | any(. == "idea:approved")' <<<"$page")"
+    # One line per authored marker comment: {key, body}. GitHub may store CRLF.
+    jq -c '
+      .data.repository.discussion.comments.nodes[]
+      | select(.viewerDidAuthor == true)
+      | ((.body // "") | gsub("\r\n"; "\n")) as $b
+      | {key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k), body: $b, at: (.lastEditedAt // .createdAt // "")}
+      | select(.key | startswith("decision-brief:"))' <<<"$page" >>"$out"
+    [[ "$(jq -r '.data.repository.discussion.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
+    after="$(jq -r '.data.repository.discussion.comments.pageInfo.endCursor // empty' <<<"$page")"
+    [[ -n "$after" ]] || break
+  done
+}
+trusted="$work/trusted.jsonl"
+read_comments "$trusted"
+# Approval is the human gate: the brief stays on the Discussion until someone
+# applies idea:approved, whichever path started this run (label or dispatch).
+if [[ "$approved" != "true" ]]; then
+  echo "::error::discussion #${DISCUSSION_NUMBER} in ${REPO} does not carry the idea:approved label — not landing; a brief is landed only once a human approves the idea" >&2
+  exit 1
+fi
+read_comments "$work/trusted.second.jsonl"
+if ! cmp -s "$trusted" "$work/trusted.second.jsonl"; then
+  echo "::error::the brief comments on discussion #${DISCUSSION_NUMBER} changed while they were being read (a refresh is in progress) — not landing a mixed generation; once the re-brief finishes, ${land_by_hand}" >&2
+  exit 1
+fi
+[[ "$approved" == "true" ]] || { echo "::error::idea:approved was removed from discussion #${DISCUSSION_NUMBER} — not landing" >&2; exit 1; }
 
 # ── which brief: the slug whose completion comment was written last ─────────
 # post-discussion.sh edits a re-briefed slug's comments in place, so list order

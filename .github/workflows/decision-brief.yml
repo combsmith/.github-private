@@ -107,13 +107,13 @@ concurrency:
   # One brief per (target repo, discussion) at a time; never cancel an in-flight
   # draft. A sweep run has no discussion number and takes the `queue` lane.
   # A land run (an `idea:approved` label, or a land_approved dispatch) takes its
-  # own lane, decision-brief-land-<repo>-<discussion> (#2719): another label
+  # own lane, decision-brief-approve-<repo>-<discussion> (#2719): another label
   # event on the same Discussion never replaces it while it is queued, and it
   # never waits behind an in-flight re-brief. A land that overlaps a re-brief
   # finds the completion marker withdrawn and lands nothing (post-discussion.sh).
   # (Folded below for line length: the fold only adds a space inside ${{ }}.)
   group: >-
-    decision-brief-${{ (github.event.label.name == 'idea:approved' || inputs.land_approved == true) && 'land-' || '' }}${{
+    decision-brief-${{ (github.event.label.name == 'idea:approved' || inputs.land_approved == true) && 'approve-' || '' }}${{
     github.event.inputs.target_repo || github.repository }}-${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}
   cancel-in-progress: false
 

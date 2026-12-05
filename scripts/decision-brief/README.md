@@ -55,7 +55,7 @@ fleet repo: ★ human reads the brief, adds idea:approved to the Discussion → 
    ▼
 combsmith/.github-private  decision-brief.yml  -f land_approved=true  -f discussion=N  -f target_repo=<fleet repo>
    │   (this repo, dogfood: the idea:approved label fires the same job inline, after the same guard)
-   │   land-approved job, lane decision-brief-land-<repo>-<discussion>, no model call
+   │   land-approved job, lane decision-brief-approve-<repo>-<discussion>, no model call
    │   land-approved.sh: rebuild from the marker comments → validate-package.sh → open-pr.sh
    ▼
 incubate/<slug> PR in the fleet repo with ideas/<slug>/ (body: approved on the Discussion); re-approval refreshes it

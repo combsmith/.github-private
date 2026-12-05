@@ -147,10 +147,10 @@ setup() { cd "$ROOT"; }
 }
 
 @test "central: one lane per (target repo, discussion); sweep takes the queue lane; never cancels" {
-  # #2719: a land run takes the `land-` lane (the prefix below), every other run the brief lane.
+  # #2719: a land run takes the `approve-` lane (the prefix below), every other run the brief lane.
   # The group is folded (`>-`) for line length; compare the value YAML reads.
   group="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["concurrency"]["group"])' "$CENTRAL")"
-  grep -q "^decision-brief-\${{ (github.event.label.name == 'idea:approved' || inputs.land_approved == true) && 'land-' || '' }}\${{ github.event.inputs.target_repo || github.repository }}-\${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}$" <<<"$group"
+  grep -q "^decision-brief-\${{ (github.event.label.name == 'idea:approved' || inputs.land_approved == true) && 'approve-' || '' }}\${{ github.event.inputs.target_repo || github.repository }}-\${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}$" <<<"$group"
   grep -q 'cancel-in-progress: false' "$CENTRAL"
 }
 
