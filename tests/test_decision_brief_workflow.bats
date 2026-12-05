@@ -275,3 +275,23 @@ setup() { cd "$ROOT"; }
   grep -q 'validate-package.sh' "$f"
   [ -f "$ROOT/prompts/incubation/producer-ost.md" ]
 }
+
+@test "central: idea:approved fires the land-approved job inline — no model, gate before PR, never touches Discussion labels" {
+  job="$(sed -n '/^  land-approved:/,$p' "$CENTRAL")"
+  [ -n "$job" ]
+  grep -qE "if: github\.event_name == 'discussion' && github\.event\.label\.name == 'idea:approved'" <<<"$job"
+  grep -q 'run: bash scripts/decision-brief/land-approved.sh' <<<"$job"
+  grep -q 'uses: actions/checkout@' <<<"$job"
+  # Deterministic: no model credential or action, and no label mutation.
+  ! grep -qE 'CLAUDE_CODE_OAUTH_TOKEN|claude-code-action' <<<"$job" || false
+  ! grep -vE '^[[:space:]]*#' <<<"$job" | grep -qE 'Labelable|--add-label|--remove-label|gh label' || false
+  # The PAT is per step, never job-level; GITHUB_TOKEN gets no write permission.
+  grep -q 'GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}' <<<"$job"
+  ! grep -qE '^\s+(contents|pull-requests|discussions): write' <<<"$job" || false
+  # The script runs the existing gate and opener.
+  grep -q 'validate-package.sh' "$ROOT/scripts/decision-brief/land-approved.sh"
+  grep -q 'open-pr.sh' "$ROOT/scripts/decision-brief/land-approved.sh"
+  # initiative-planner is untouched: it still fires on the label in its own workflow.
+  grep -qE '^  discussion:$' "$ROOT/.github/workflows/initiative-planner.yml"
+  ! grep -q 'land-approved' "$ROOT/.github/workflows/initiative-planner.yml" || false
+}

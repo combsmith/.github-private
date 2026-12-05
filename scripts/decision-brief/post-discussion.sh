@@ -16,11 +16,18 @@
 # Mermaid fence reopens as plain text: the remainder is not a renderable
 # diagram on its own). Footnote definitions a part cites but does not hold are
 # appended to that part, since GitHub resolves footnotes per comment.
-# The last comment posted carries <!-- decision-brief:<slug>:complete -->, so
+# Both repairs are tagged with an invisible line, so land-approved.sh can undo
+# them exactly when it rebuilds the files after idea:approved (#2699): a fence
+# closed at a boundary is followed by <!-- decision-brief:fence-split --> (the
+# next part's first line is the reopened fence), and repeated footnote
+# definitions are preceded by <!-- decision-brief:footnotes -->.
+# The last comment posted carries <!-- decision-brief:<slug>:complete --> (after a
+# <!-- decision-brief:format=2 --> line that says the repairs above are tagged), so
 # the queue sweep can tell a finished package from an interrupted one.
 #
 # No branch, commit or PR is created. The ideas/<slug>/ package PR is a later
-# workflow, after idea:approved (open-pr.sh is kept for it).
+# step, after idea:approved: land-approved.sh rebuilds the files from these
+# comments and opens it with open-pr.sh.
 #
 # Idempotent:
 #   - a comment already carrying the marker -> edited (updateDiscussionComment),
@@ -104,11 +111,15 @@ while :; do
     echo "::error::discussion node ${DISCUSSION_NODE_ID} (#${DISCUSSION_NUMBER} in ${REPO}) was not found" >&2
     exit 1
   fi
-  jq -c --arg p "decision-brief:${SLUG}:" '
+  jq -c --arg p "decision-brief:${SLUG}:" --arg s "$SLUG" '
     .data.node.comments.nodes[]
     | select(.viewerCanUpdate == true and .viewerDidAuthor == true)
-    | {id, key: ((.body // "") | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k)}
-    | select(.key | startswith($p))' <<<"$page" >>"$existing"
+    | ((.body // "") | gsub("\r\n"; "\n")) as $b
+    | {id, key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k),
+       complete: ($b | test("(^|\n)<!-- decision-brief:" + $s + ":complete -->[ \t]*(\n|$)")),
+       body: $b}
+    | select(.key | startswith($p))
+    | if .complete then . else del(.body) end' <<<"$page" >>"$existing"
   [[ "$(jq -r '.data.node.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
   after="$(jq -r '.data.node.comments.pageInfo.endCursor // empty' <<<"$page")"
   [[ -n "$after" ]] || break
@@ -153,15 +164,23 @@ _render() {
 
 # _split <file> <budget> <outprefix> — split <file> on line boundaries into
 # <outprefix>.1 … .N, each at most <budget> bytes, and print N. A fence open at
-# a boundary is closed in that part and its opening line repeats at the top of
-# the next (a Mermaid fence continues as ```text, since the remainder is not a
-# valid diagram). A single line longer than a part is cut, as a last resort.
+# a boundary is closed in that part, tagged with the FENCE_SPLIT line, and its
+# opening line repeats at the top of the next (a Mermaid fence continues as
+# ```text, since the remainder is not a valid diagram). A single line longer
+# than a part is cut, as a last resort.
+FENCE_SPLIT='<!-- decision-brief:fence-split -->'
+# A fence closed in the middle of a cut line gets this tag instead, and its closer
+# on a line of its own, so that undoing the repair keeps the cut fragment.
+FENCE_SPLIT_CUT='<!-- decision-brief:fence-split-cut -->'
+FOOTNOTES_TAG='<!-- decision-brief:footnotes -->'
 _split() {
-  LC_ALL=C awk -v B="$2" -v out="$3" '
-    function room() { return B - (infence ? length(reopen) + length(closer) + 3 : 0) }
+  LC_ALL=C awk -v B="$2" -v out="$3" -v tag="$FENCE_SPLIT" -v tagcut="$FENCE_SPLIT_CUT" '
+    function room() { return B - (infence ? length(reopen) + length(closer) + length(tagcut) + 5 : 0) }
     function emit(   f) {
       n++; f = out "." n
-      if (infence) printf "%s%s\n", buf, closer > f; else printf "%s", buf > f
+      if (infence && substr(buf, length(buf), 1) != "\n") printf "%s\n%s\n%s\n", buf, closer, tagcut > f
+      else if (infence) printf "%s%s\n%s\n", buf, closer, tag > f
+      else printf "%s", buf > f
       close(f)
       buf = ""
       if (infence) buf = reopen "\n"
@@ -203,9 +222,10 @@ _split() {
 }
 
 # _footnotes <full-render> <partfile> — print the footnote definitions the part
-# cites (`[^id]`) but does not itself define, taken from the whole file.
+# cites (`[^id]`) but does not itself define, taken from the whole file, after
+# the FOOTNOTES_TAG line.
 _footnotes() {
-  LC_ALL=C awk '
+  LC_ALL=C awk -v tag="$FOOTNOTES_TAG" '
     function scan(line,   s, id) {
       s = line
       while (match(s, /\[\^[^] ]+\]/)) {
@@ -224,7 +244,7 @@ _footnotes() {
     }
     END {
       for (i = 1; i <= u; i++) { id = order[i]; if ((id in defs) && !(id in held)) out = out defs[id] "\n" }
-      if (out != "") printf "\n%s", out
+      if (out != "") printf "\n%s\n%s", tag, out
     }
   ' "$1" "$2"
 }
@@ -258,6 +278,25 @@ _mutate() {
 # <key>, or add one.
 _post() { _mutate "$(_existing_id "$1")" "$@"; }
 
+# ── withdraw the completion marker before refreshing anything ───────────────
+# A refresh that fails part-way must not leave an earlier run's completion
+# marker over a mix of old and new comments: land-approved.sh would take the
+# mixed package as complete. The marker is re-added by the last comment of this run.
+while IFS= read -r cid; do
+  [[ -n "$cid" ]] || continue
+  stripped="$work/uncomplete.${cid//[^A-Za-z0-9]/_}"
+  jq -rj --arg id "$cid" --arg s "$SLUG" 'select(.id == $id) | .body
+    | sub("(\n<!-- decision-brief:format=2 -->)?\n<!-- decision-brief:" + $s + ":complete -->[ \t\n]*$"; "\n")' "$existing" >"$stripped"
+  if _is_dry_run; then
+    _dry_log "$(jq -nc --arg repo "$REPO" --argjson n "$DISCUSSION_NUMBER" --arg cid "$cid" \
+      '{op:"withdraw_completion_marker", repo:$repo, discussion:$n, comment_id:$cid}')"
+  else
+    jq -nc --arg id "$cid" --rawfile body "$stripped" \
+      '{query:"mutation($id:ID!,$body:String!){ updateDiscussionComment(input:{commentId:$id, body:$body}){ comment{ id } } }", variables:{id:$id, body:$body}}' \
+      | _gql >/dev/null || { echo "::error::could not withdraw the completion marker on discussion #${DISCUSSION_NUMBER} — not refreshing" >&2; exit 1; }
+  fi
+done < <(jq -r 'select(.complete == true) | .id' "$existing")
+
 # ── post, in reading order ────────────────────────────────────────────────────
 brief_url=""
 posted=0
@@ -285,7 +324,7 @@ for file in brief.md market-research.md ost.md; do
   head_max="$(printf '<!-- %s:part-9999 -->\n### 📊 Decision brief · `%s` — %s (part 9999 of 9999)\n\n' "$base_key" "$file" "$IDEA_TITLE")"
   marker_reserve=0
   if [[ "$file" == "$last_file" ]]; then
-    marker_reserve="$(printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG" | LC_ALL=C wc -c)"
+    marker_reserve="$(printf '\n<!-- decision-brief:format=2 -->\n<!-- decision-brief:%s:complete -->\n' "$SLUG" | LC_ALL=C wc -c)"
     marker_reserve="${marker_reserve//[[:space:]]/}"
   fi
   budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - marker_reserve - 8 ))
@@ -294,7 +333,7 @@ for file in brief.md market-research.md ost.md; do
   # Room for the footnote definitions every part may need to repeat.
   fn_defs="$(LC_ALL=C awk '/^\[\^[^] ]+\]:/ { f = 1 } f && (/^\[\^[^] ]+\]:/ || /^( {2,}|\t)/) { print; next } { f = 0 }' "$work/${file}.render" | LC_ALL=C wc -c)"
   fn_defs="${fn_defs//[[:space:]]/}"
-  if (( fn_defs > 0 && fn_defs <= budget / 3 )); then budget=$(( budget - fn_defs - 2 )); fn_repeat=1; else fn_repeat=0; fi
+  if (( fn_defs > 0 && fn_defs <= budget / 3 )); then budget=$(( budget - fn_defs - ${#FOOTNOTES_TAG} - 3 )); fn_repeat=1; else fn_repeat=0; fi
   parts="$(_split "$work/${file}.render" "$budget" "$work/${file}.part")"
   # A part with no marker comment yet would land at the bottom of the thread,
   # out of reading order: post every part of this file as a new comment instead.
@@ -322,7 +361,7 @@ for file in brief.md market-research.md ost.md; do
       cat "$work/${file}.part.${i}"
       if (( parts > 1 && fn_repeat )); then _footnotes "$work/${file}.render" "$work/${file}.part.${i}"; fi
       if (( i == parts )) && [[ -n "$footer" ]]; then printf '%s\n' "$footer"; fi
-      if (( i == parts )) && [[ "$file" == "$last_file" ]]; then printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG"; fi
+      if (( i == parts )) && [[ "$file" == "$last_file" ]]; then printf '\n<!-- decision-brief:format=2 -->\n<!-- decision-brief:%s:complete -->\n' "$SLUG"; fi
     } >"$bodyf"
     if (( repost )); then
       url="$(_mutate "" "$key" "$bodyf" "$file" "$i" "$parts")"
