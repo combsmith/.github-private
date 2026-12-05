@@ -27,6 +27,16 @@
 #                                              never duplicated
 #   - a re-run that needs fewer parts       -> the extra part comments are edited
 #                                              to a short "superseded" note
+#   - a re-run that needs a comment the     -> all of that file's parts are posted
+#     file has no marker comment for yet       again as new comments, in order, and
+#     (its part count grew, #2702)             its old comments are edited to a
+#                                              "superseded — see below" note under
+#                                              <!-- decision-brief:<slug>:<file>:superseded -->,
+#                                              a marker no later run matches; every
+#                                              later file is re-posted after it the
+#                                              same way, so the package reads in
+#                                              order and the completion marker stays
+#                                              on the bottom comment
 #   - only comments this token may edit AND authored (viewerCanUpdate and
 #     viewerDidAuthor) are matched, so a human quoting a marker is never
 #     mistaken for the brief and never overwritten
@@ -219,11 +229,10 @@ _footnotes() {
   ' "$1" "$2"
 }
 
-# _post <key> <bodyfile> <file> <part> <parts> — edit the comment carrying
-# <key>, or add one. Prints the comment URL (empty in dry-run).
-_post() {
-  local key="$1" bodyf="$2" file="$3" part="$4" parts="$5" id resp
-  id="$(_existing_id "$key")"
+# _mutate <id> <key> <bodyfile> <file> <part> <parts> — edit comment <id>, or
+# add a new comment when <id> is empty. Prints the comment URL (empty in dry-run).
+_mutate() {
+  local id="$1" key="$2" bodyf="$3" file="$4" part="$5" parts="$6" resp
   if _is_dry_run; then
     _dry_log "$(jq -nc --arg op "$([[ -n $id ]] && echo update_discussion_comment || echo add_discussion_comment)" \
       --arg repo "$REPO" --argjson n "$DISCUSSION_NUMBER" --arg marker "$key" --arg file "$file" \
@@ -245,9 +254,20 @@ _post() {
   fi
 }
 
+# _post <key> <bodyfile> <file> <part> <parts> — edit the comment carrying
+# <key>, or add one.
+_post() { _mutate "$(_existing_id "$1")" "$@"; }
+
 # ── post, in reading order ────────────────────────────────────────────────────
 brief_url=""
 posted=0
+# Once a file is re-posted at the bottom of the thread, every later file is too,
+# or it would read above the file it follows. The old comments of a re-posted
+# file are superseded only after everything is posted, so a failed add leaves
+# the previous package readable.
+repost=0
+supersede="$work/supersede.tsv"
+: >"$supersede"
 last_file=""
 for file in brief.md market-research.md ost.md; do
   [[ -f "$PACKAGE_DIR/$file" ]] && last_file="$file"
@@ -276,6 +296,22 @@ for file in brief.md market-research.md ost.md; do
   fn_defs="${fn_defs//[[:space:]]/}"
   if (( fn_defs > 0 && fn_defs <= budget / 3 )); then budget=$(( budget - fn_defs - 2 )); fn_repeat=1; else fn_repeat=0; fi
   parts="$(_split "$work/${file}.render" "$budget" "$work/${file}.part")"
+  # A part with no marker comment yet would land at the bottom of the thread,
+  # out of reading order: post every part of this file as a new comment instead.
+  if (( ! repost )); then
+    for ((i = 1; i <= parts; i++)); do
+      key="$base_key"
+      if (( i > 1 )); then key="${base_key}:part-${i}"; fi
+      [[ -n "$(_existing_id "$key")" ]] || { repost=1; break; }
+    done
+  fi
+  # Two active comments under one marker mean an earlier re-post was interrupted
+  # before it could supersede the old generation: editing in place would mix the
+  # generations, so re-post this file (and every later one) afresh.
+  if (( ! repost )) && [[ -n "$(jq -r --arg k "$base_key" \
+      'select(.key == $k or (.key | startswith($k + ":part-"))) | .key' "$existing" | sort | uniq -d | head -n1)" ]]; then
+    repost=1
+  fi
   for ((i = 1; i <= parts; i++)); do
     key="$base_key"; label=""
     if (( i > 1 )); then key="${base_key}:part-${i}"; fi
@@ -288,10 +324,20 @@ for file in brief.md market-research.md ost.md; do
       if (( i == parts )) && [[ -n "$footer" ]]; then printf '%s\n' "$footer"; fi
       if (( i == parts )) && [[ "$file" == "$last_file" ]]; then printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG"; fi
     } >"$bodyf"
-    url="$(_post "$key" "$bodyf" "$file" "$i" "$parts")"
+    if (( repost )); then
+      url="$(_mutate "" "$key" "$bodyf" "$file" "$i" "$parts")"
+    else
+      url="$(_post "$key" "$bodyf" "$file" "$i" "$parts")"
+    fi
     [[ "$file" == "brief.md" && $i -eq 1 ]] && brief_url="$url"
     posted=$((posted + 1))
   done
+  if (( repost )); then
+    # Every earlier comment of this file is superseded at the end of the run.
+    jq -r --arg k "$base_key" --arg f "$file" \
+      'select(.key == $k or (.key | startswith($k + ":part-"))) | [.id, $f] | @tsv' "$existing" >>"$supersede"
+    continue
+  fi
   # Part comments a longer earlier run left behind: edited to a short note, so
   # no stale text survives and the comment ids stay stable for the next run.
   while IFS= read -r stale; do
@@ -304,6 +350,16 @@ for file in brief.md market-research.md ost.md; do
     _post "$stale" "$bodyf" "$file" "$n" "$parts" >/dev/null
   done < <(jq -r --arg p "${base_key}:part-" 'select(.key | startswith($p)) | .key' "$existing" | sort -u)
 done
+
+# The comments of re-posted files, retired under a marker no later run matches.
+while IFS=$'\t' read -r sid sfile; do
+  [[ -n "$sid" ]] || continue
+  skey="decision-brief:${SLUG}:${sfile}:superseded"
+  bodyf="$work/superseded.${sid//[^A-Za-z0-9_-]/_}"
+  printf '<!-- %s -->\n_This comment of `%s` was superseded — see below: the current version is posted further down this thread._\n' \
+    "$skey" "$sfile" >"$bodyf"
+  _mutate "$sid" "$skey" "$bodyf" "$sfile" 0 0 >/dev/null
+done <"$supersede"
 
 if _is_dry_run; then
   echo "[dry-run] would post ${posted} comment(s) for ${SLUG} on ${REPO} discussion #${DISCUSSION_NUMBER}; see ${DRY_RUN_LOG:-./dry-run.jsonl}"
