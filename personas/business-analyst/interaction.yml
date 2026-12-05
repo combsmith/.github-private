@@ -14,6 +14,11 @@
 # discussion:labeled, reviewer-assignment) that the router does not yet wire — the
 # contract records what is actually deployed, not the aspiration (persona-standards
 # finding 10 / combsmith/.github#755).
+#
+# discussion_comment mentions ARE served end to end: the router dispatches them
+# with item_kind=discussion and the summoning comment's node ids, and the runtime
+# reads that comment and replies on the Discussion, threaded under it
+# (persona-runner-reusable.yml; #2100, #2697).
 
 schema_version: 1
 role: business-analyst
