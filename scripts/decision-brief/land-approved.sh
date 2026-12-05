@@ -32,7 +32,8 @@
 # Env:
 #   REPO               owner/repo holding the Discussion; the PR opens here (required)
 #   DISCUSSION_NUMBER  the approved Discussion (required)
-#   PACKAGE_OUT        directory to rebuild the files into (default: a temp dir)
+#   PACKAGE_OUT        directory the rebuilt files are copied to (the rebuild itself
+#                      always runs in a fresh staging dir)
 #   RUN_URL / GIT_USER_NAME / GIT_USER_EMAIL   passed through to open-pr.sh
 #   DRY_RUN / DRY_RUN_LOG                       passed through (reads still happen)
 #   GH_TOKEN           token with discussions:read and contents + pull-requests
@@ -83,7 +84,10 @@ done
 # ── which brief: the slug whose completion comment was written last ─────────
 # post-discussion.sh edits a re-briefed slug's comments in place, so list order
 # is not completion order: compare when each completion comment was last edited.
-slug="$(jq -rs '[.[] | . as $x | ($x.body | capture("(^|\n)<!-- decision-brief:(?<s>[a-z0-9]+(-[a-z0-9]+)*):complete -->[ \t]*(\n|$)")) | {s, at: $x.at}] | sort_by(.at) | last | .s // empty' "$trusted")"
+# The slug comes from each comment's own first-line key, and only a comment that
+# ends with that same slug's completion marker counts: marker-like text inside the
+# approved Markdown (a fenced example of another idea's marker) is never read.
+slug="$(jq -rs '[.[] | . as $x | ($x.key | capture("^decision-brief:(?<s>[a-z0-9]+(-[a-z0-9]+)*):[^:]+(:part-[0-9]+)?$")) as $k | select($x.body | test("(^|\n)<!-- decision-brief:" + $k.s + ":complete -->[ \t]*\n*$")) | {s: $k.s, at: $x.at}] | sort_by(.at) | last | .s // empty' "$trusted")"
 if [[ -z "$slug" ]]; then
   if jq -se 'any(.[]; .key | test("^decision-brief:[a-z0-9-]+:brief\\.md$"))' "$trusted" >/dev/null; then
     echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} carries an incomplete decision brief (no completion marker: the post never finished) — nothing to land; re-run the brief, then approve again"
@@ -93,7 +97,9 @@ if [[ -z "$slug" ]]; then
   exit 0
 fi
 
-pkg="${PACKAGE_OUT:-$work/package/ideas/${slug}}"
+# Always rebuild into a fresh staging directory so files left in PACKAGE_OUT by an
+# earlier run can never satisfy the gate or enter the PR; PACKAGE_OUT gets a copy.
+pkg="$work/package/ideas/${slug}"
 mkdir -p "$pkg"
 comments="$work/comments.json"
 # Two active comments under one key mean a refresh whose retirement of the old
@@ -179,7 +185,11 @@ for file in brief.md market-research.md ost.md; do
   fi
   jq -j '.content' <<<"$res" >"$pkg/$file"
 done
-echo "rebuilt the ${slug} brief from discussion #${DISCUSSION_NUMBER} into ${pkg}"
+if [[ -n "${PACKAGE_OUT:-}" ]]; then
+  mkdir -p "$PACKAGE_OUT"
+  cp -Rp "$pkg"/. "$PACKAGE_OUT"/
+fi
+echo "rebuilt the ${slug} brief from discussion #${DISCUSSION_NUMBER} into ${PACKAGE_OUT:-$pkg}"
 
 # ── the gate: the target's package spec, then validate-package.sh ────────────
 spec="$work/package-spec.json"

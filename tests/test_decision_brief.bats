@@ -1568,3 +1568,29 @@ land() {
   [ "$status" -eq 0 ]
   diff -u "$pkg/market-research.md" "$TMP/rebuilt/market-research.md"
 }
+
+@test "land-approved: a fenced example of another idea's completion marker does not pick that slug" {
+  pkg="$(copy_good)"
+  printf '\n```\n<!-- decision-brief:other-idea:complete -->\n```\n' >>"$pkg/ost.md"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  diff -u "$pkg/ost.md" "$TMP/rebuilt/ost.md"
+}
+
+@test "land-approved: files left in PACKAGE_OUT by an earlier run never enter the package" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  mkdir -p "$TMP/rebuilt"
+  echo stale >"$TMP/rebuilt/extra.md"
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  diff -u "$pkg/brief.md" "$TMP/rebuilt/brief.md"
+  ! grep -q extra.md "$TMP/dry.jsonl"
+}
