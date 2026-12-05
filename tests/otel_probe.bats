@@ -28,6 +28,14 @@ setup() {
   source "${REPO_ROOT}/scripts/lib/otel-probe.sh"
 }
 
+# Stop the sink on every test outcome. SINK_PID is set where the sink starts.
+teardown() {
+  if [[ -n "${SINK_PID:-}" ]]; then
+    kill "$SINK_PID" 2>/dev/null || true
+    wait "$SINK_PID" 2>/dev/null || true
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # event counts and metric names
 # ---------------------------------------------------------------------------
@@ -254,9 +262,11 @@ EOF
   local out="$BATS_TEST_TMPDIR/capture.jsonl" portf="$BATS_TEST_TMPDIR/port"
   python3 "$SINK" --out "$out" --port-file "$portf" &
   local pid=$!
+  SINK_PID=$pid
   for _ in $(seq 1 50); do [ -s "$portf" ] && break; sleep 0.1; done
   [ -s "$portf" ]
   local port; port="$(cat "$portf")"
+  # teardown() stops the sink if an assertion below fails before the kill
   local logs='{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","attributes":[{"key":"event.name","value":{"stringValue":"api_request"}},{"key":"session.id","value":{"stringValue":"s1"}}]}]}]}]}'
   curl -fsS -H 'Content-Type: application/json' --data "$logs" "http://127.0.0.1:$port/v1/logs" >/dev/null
   curl -fsS -H 'Content-Type: application/json' --data '{"resourceSpans":[]}' "http://127.0.0.1:$port/v1/traces" >/dev/null
