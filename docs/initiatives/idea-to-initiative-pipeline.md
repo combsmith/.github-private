@@ -198,8 +198,13 @@ inputs.
   the brief was approved on the Discussion. A re-approval refreshes the open PR,
   and a Discussion with no brief only logs a `::notice::`. It runs in its own
   workflow, so the initiative-planner run on the same label is neither delayed
-  nor changed, and it never touches the Discussion's labels. Wired for this
-  repo's own Discussions; fleet repos do not forward the label yet.
+  nor changed, and it never touches the Discussion's labels. In a fleet repo
+  the label reaches the same job through `decision-brief-reusable.yml`, which
+  checks the labeller has write access and re-dispatches the central workflow
+  with `land_approved=true` and the repo as `target_repo` (#2719). The land
+  runs in its own concurrency lane (`decision-brief-land-<repo>-<discussion>`).
+  A failed land is retried by hand with that same dispatch, not by
+  re-labelling, which would re-fire the planner.
 - Tooling: `scripts/decision-brief/` (tests: `tests/test_decision_brief.bats`,
   `tests/test_decision_brief_workflow.bats`).
 
@@ -301,7 +306,7 @@ the product repo is needed.
 
 | Label | On | Meaning |
 |-------|----|---------|
-| `idea:approved` | Discussion | Human blessed this idea for planning → fires the planner (and, here, lands the approved brief as the `ideas/<slug>/` PR) |
+| `idea:approved` | Discussion | Human blessed this idea for planning → fires the planner and lands the approved brief as the `ideas/<slug>/` PR |
 | `idea-triage` | Issue | Marks the Idea Promotion Queue tracking issue |
 | `needs-brief` | Discussion | Human asks Mary for a decision brief → fires decision-brief |
 | `decision-brief` | PR | The brief package PR Mary opened in the target repo |

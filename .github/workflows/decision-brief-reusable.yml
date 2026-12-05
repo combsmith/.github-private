@@ -4,13 +4,19 @@
 # (standards/workflows/decision-brief.yml in this repo until it is promoted to
 # combsmith/.github/standards/workflows/).
 #
-# Two signals from the CALLER repo reach the CENTRAL decision-brief workflow in
-# combsmith/.github-private, which runs Mary (the BMAD Analyst) there with the
-# caller as `target_repo` — the brief PR is opened in the caller:
-#   - `needs-brief` added to an Ideas Discussion  -> one brief for that idea
+# Three signals from the CALLER repo reach the CENTRAL decision-brief workflow in
+# combsmith/.github-private, which runs there with the caller as `target_repo`:
+#   - `needs-brief` added to an Ideas Discussion  -> Mary (the BMAD Analyst)
+#     drafts one brief for that idea and posts it on the Discussion
+#   - `idea:approved` added to an Ideas Discussion -> the central land-approved
+#     job (land_approved=true, no model call) turns the brief approved there
+#     into the ideas/<slug>/ PR in the caller (#2719)
 #   - the caller's schedule / manual dispatch      -> sweep: one brief per idea
 #     idea-triage ranked "Ripe" in the caller's Idea Promotion Queue that has no
 #     brief yet (capped per sweep)
+# Both label paths need a trusted actor (write collaborator on the caller).
+# The caller stub subscribes to every `discussion: labeled` event; this
+# reusable picks the two labels above.
 #
 # It does NOT draft inline: the vendored BMAD frameworks and the provenance
 # guard live centrally, and claude-code-action aborts on `discussion` event
@@ -53,6 +59,11 @@ on:
         required: false
         default: "needs-brief"
         type: string
+      approved_label:
+        description: "Discussion label that approves an idea: lands the brief approved on the Discussion as the ideas/<slug>/ PR (central land_approved run)."
+        required: false
+        default: "idea:approved"
+        type: string
       max_briefs:
         description: "Sweep cap: how many Ripe ideas one sweep may dispatch briefs for."
         required: false
@@ -73,11 +84,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
-    # Fire on: the configured label added to a Discussion; a schedule or manual
-    # dispatch of the caller (sweep, or a single idea when `discussion` is set).
-    # Any other caller event is ignored.
+    # Fire on: the brief or approval label added to a Discussion; a schedule or
+    # manual dispatch of the caller (sweep, or a single idea when `discussion`
+    # is set). Any other caller event is ignored.
     if: >-
       (github.event_name == 'discussion' && github.event.action == 'labeled' && github.event.label.name == inputs.label) ||
+      (github.event_name == 'discussion' && github.event.action == 'labeled' && github.event.label.name == inputs.approved_label) ||
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch'
     env:
@@ -99,8 +111,9 @@ jobs:
 
       - name: Guard — trusted actor
         id: trust
-        # Only admin/write collaborators may spend brief budget by labelling a
-        # Discussion. The discussion `labeled` payload carries no
+        # Only admin/write collaborators may spend brief budget, or cause a PR
+        # opened with the org PAT, by labelling a Discussion. The discussion
+        # `labeled` payload carries no
         # author_association, so query the collaborator permission API.
         # Schedule and manual dispatch are trusted by construction.
         env:
@@ -138,8 +151,23 @@ jobs:
           # pass one through `discussion`; a schedule never has one (sweep).
           DISCUSSION_NUMBER: ${{ github.event.discussion.number || inputs.discussion }}
           MAX_BRIEFS: ${{ inputs.max_briefs }}
+          # Set only when the event is the approval label: land, don't draft.
+          LAND: ${{ github.event_name == 'discussion' && github.event.label.name == inputs.approved_label && 'true' || '' }}
         run: |
-          if [ -n "${DISCUSSION_NUMBER}" ]; then
+          if [ "${LAND}" = "true" ]; then
+            if ! [[ "${DISCUSSION_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
+              echo "::error::discussion number must be a positive integer, got: '${DISCUSSION_NUMBER}'"
+              exit 1
+            fi
+            echo "approval on ${TARGET_REPO} discussion #${DISCUSSION_NUMBER} → dispatching central land-approved in ${CENTRAL_REPO}@${CENTRAL_REF}."
+            gh workflow run decision-brief.yml \
+              --repo "${CENTRAL_REPO}" --ref "${CENTRAL_REF}" \
+              -f land_approved=true \
+              -f discussion="${DISCUSSION_NUMBER}" \
+              -f target_repo="${TARGET_REPO}" \
+              -f dry_run=false
+            echo "Dispatched decision-brief.yml (land_approved=true, discussion=${DISCUSSION_NUMBER}, target_repo=${TARGET_REPO}, dry_run=false)."
+          elif [ -n "${DISCUSSION_NUMBER}" ]; then
             # Validate the discussion number before it reaches the gh command line.
             if ! [[ "${DISCUSSION_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then
               echo "::error::discussion number must be a positive integer, got: '${DISCUSSION_NUMBER}'"
