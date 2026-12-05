@@ -8,7 +8,8 @@ set -euo pipefail
 # machine. The raw capture holds them, and artifacts of public-repo runs are
 # downloadable by any signed-in GitHub user, so only the redacted copy may be
 # uploaded. The values of full_command, tool_parameters, tool_input, file_path,
-# prompt and user.email are replaced with "<redacted:N bytes>" (N = the value's
+# prompt, user.email, user.id, user.account_uuid, user.account_id, organization.id and
+# error (free text that can carry paths and command output) are replaced with "<redacted:N bytes>" (N = the value's
 # UTF-8 size). Keys, event and metric names, skill and tool names, timestamps and
 # the top-level "bytes" size are kept, so the summary of the redacted copy equals
 # the summary of the raw capture. Lines that are not JSON objects are dropped,
@@ -29,7 +30,7 @@ fi
 
 # shellcheck disable=SC2016 # jq program, not shell
 jq -cR '
-  def sensitive: ["full_command","tool_parameters","tool_input","file_path","prompt","user.email"];
+  def sensitive: ["full_command","tool_parameters","tool_input","file_path","prompt","user.email","user.id","user.account_uuid","user.account_id","organization.id","error"];
   def size: (if type == "string" then . else tojson end) | utf8bytelength;
   def mask: "<redacted:\(size) bytes>";
   def redact:

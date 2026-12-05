@@ -772,6 +772,8 @@ jobs:
           PROBE_DIR: ${{ runner.temp }}/otel-probe-${{ github.run_id }}
           OTEL_PROBE_MONTHLY_RUNS: ${{ vars.OTEL_PROBE_MONTHLY_RUNS || '' }}
         run: |
+          # Delete only the raw capture on any exit; the redacted file stays for upload.
+          trap 'rm -f "$PROBE_DIR/capture.jsonl"' EXIT
           if [ -s "$PROBE_DIR/sink.pid" ]; then
             kill "$(cat "$PROBE_DIR/sink.pid")" 2>/dev/null || true
           fi
@@ -781,7 +783,9 @@ jobs:
           fi
           runs=()
           if [[ "$OTEL_PROBE_MONTHLY_RUNS" =~ ^[0-9]+$ ]]; then runs=("$OTEL_PROBE_MONTHLY_RUNS"); fi
-          summary="$(bash .dev-lead/scripts/otel-probe-summary.sh "$PROBE_DIR/capture.jsonl" "${runs[@]}")"
+          rc=0
+          summary="$(bash .dev-lead/scripts/otel-probe-summary.sh "$PROBE_DIR/capture.jsonl" "${runs[@]}")" || rc=$?
+          if [ "$rc" -ne 0 ]; then summary="OTel probe summary failed (exit $rc)"; fi
           printf '%s\n' "$summary"
           fence='```'
           printf '### OTel probe\n\n%s\n%s\n%s\n' "$fence" "$summary" "$fence" >> "$GITHUB_STEP_SUMMARY"

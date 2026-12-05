@@ -282,7 +282,7 @@ EOF
   local red="$BATS_TEST_TMPDIR/capture.redacted.jsonl"
   run bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$FIX/sensitive.jsonl" "$red"
   [ "$status" -eq 0 ]
-  run ! grep -E "SECRET|leaky.person|example.invalid" "$red"
+  run ! grep -E "SECRET|leaky.person|example.invalid|ENOENT" "$red"
   grep -q '<redacted:' "$red"
   grep -q 'dev-lead-implement' "$red"
   grep -q '"event.name"' "$red"
