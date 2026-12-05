@@ -125,9 +125,12 @@ on:
 permissions: {}
 
 concurrency:
-  # One run per (persona, item). item_number is empty for discussions, so key on
-  # comment_url too — otherwise every discussion mention for one persona+repo
-  # would collapse into a single group and drop concurrent advisories.
+  # One run per (persona, item). item_number is the issue, PR or DISCUSSION
+  # number — the router has always sent a Discussion's number, never an empty
+  # one (#2100), and the post step resolves which kind it is. comment_url
+  # narrows the key per summoning comment where the router sends it; it is
+  # empty for a discussion mention (a discussion comment payload carries no
+  # `url`), so discussion mentions serialize per (persona, repo, discussion).
   group: persona-runner-${{ inputs.persona }}-${{ inputs.source_repo }}-${{ inputs.item_number }}-${{ inputs.comment_url }}
   cancel-in-progress: false
 
@@ -342,6 +345,9 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      # read a Discussion when the persona is summoned from one (#2100) —
+      # github.token reads it over GraphQL; the reply is posted by the post job.
+      discussions: read
     steps:
       - name: Checkout persona tooling + prompts
         if: needs.gate.outputs.proceed == 'true'
