@@ -13,9 +13,11 @@
 # Skips (idempotency, cheapest first):
 #   - a Discussion already labelled `idea:approved` (past the decision)
 #   - a Discussion not in the Ideas category
-#   - a Discussion that already carries a `<!-- decision-brief:` marker comment
-#     (post-discussion.sh lands the brief there, #2698; the old open-pr.sh
-#     back-link `<!-- decision-brief:pr -->` counts too)
+#   - a Discussion that already carries the completion marker
+#     `<!-- decision-brief:<slug>:complete -->` (post-discussion.sh writes it in
+#     the last comment it posts, #2698, so a package interrupted part-way stays
+#     retriable; the old open-pr.sh back-link `<!-- decision-brief:pr -->`
+#     counts too)
 #   - ideas/<slug>/brief.md already on the default branch (landed the old way)
 #   - an open PR from incubate/<slug> (a brief landed the old way, in flight)
 # and caps the dispatches per sweep (MAX_BRIEFS, default 3) so one triage pass
@@ -74,7 +76,7 @@ dbq_discussion_numbers() {
 }
 
 # dbq_has_brief_comment <owner> <name> <num> <first-page-json> — print "yes"
-# when any comment on the Discussion carries a `<!-- decision-brief:` marker,
+# when any comment on the Discussion carries a completion marker,
 # else "no". The first 100 comments come from the sweep's own query
 # (<first-page-json>); later pages are fetched here. A failed page read
 # returns 1: a briefed idea must not be re-briefed because a read failed.
@@ -82,7 +84,7 @@ dbq_has_brief_comment() {
   local owner="$1" name="$2" num="$3" page="$4" after
   local path='.data.repository.discussion.comments'
   while :; do
-    if jq -e "any(${path}.nodes[]?; (.body // \"\") | contains(\"<!-- decision-brief:\"))" <<<"$page" >/dev/null 2>&1; then
+    if jq -e "any(${path}.nodes[]?; (.body // \"\") | test(\"<!-- decision-brief:(pr|[a-z0-9-]+:complete) -->\"))" <<<"$page" >/dev/null 2>&1; then
       echo yes; return 0
     fi
     [[ "$(jq -r "${path}.pageInfo.hasNextPage // false" <<<"$page")" == "true" ]] || break

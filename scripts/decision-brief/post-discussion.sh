@@ -12,8 +12,12 @@
 # A file over the comment size limit is split on line boundaries into numbered
 # parts. Part 1 keeps the plain marker; part N (N ≥ 2) is headed
 # <!-- decision-brief:<slug>:<file>:part-N -->. A code fence left open at a
-# part boundary is closed there and reopened at the top of the next part, so a
-# split Mermaid OST still renders.
+# part boundary is closed there and reopened at the top of the next part (a
+# Mermaid fence reopens as plain text: the remainder is not a renderable
+# diagram on its own). Footnote definitions a part cites but does not hold are
+# appended to that part, since GitHub resolves footnotes per comment.
+# The last comment posted carries <!-- decision-brief:<slug>:complete -->, so
+# the queue sweep can tell a finished package from an interrupted one.
 #
 # No branch, commit or PR is created. The ideas/<slug>/ package PR is a later
 # workflow, after idea:approved (open-pr.sh is kept for it).
@@ -139,16 +143,17 @@ _render() {
 # _split <file> <budget> <outprefix> — split <file> on line boundaries into
 # <outprefix>.1 … .N, each at most <budget> bytes, and print N. A fence open at
 # a boundary is closed in that part and its opening line repeats at the top of
-# the next. A single line longer than a part is cut, as a last resort.
+# the next (a Mermaid fence continues as ```text, since the remainder is not a
+# valid diagram). A single line longer than a part is cut, as a last resort.
 _split() {
   LC_ALL=C awk -v B="$2" -v out="$3" '
-    function room() { return B - (infence ? length(opener) + length(closer) + 3 : 0) }
+    function room() { return B - (infence ? length(reopen) + length(closer) + 3 : 0) }
     function emit(   f) {
       n++; f = out "." n
       if (infence) printf "%s%s\n", buf, closer > f; else printf "%s", buf > f
       close(f)
       buf = ""
-      if (infence) buf = opener "\n"
+      if (infence) buf = reopen "\n"
       base = length(buf)
     }
     BEGIN { n = 0; buf = ""; base = 0; infence = 0 }
@@ -164,6 +169,9 @@ _split() {
       if (!infence && match($0, /^ *(```+|~~~+)/)) {
         infence = 1; opener = $0
         closer = substr($0, RSTART, RLENGTH); sub(/^ +/, "", closer)
+        # A Mermaid continuation is not a diagram (it lacks the declaration),
+        # so it reopens as plain text rather than as a broken render.
+        reopen = (tolower($0) ~ /mermaid/) ? closer "text" : opener
       } else if (infence && match($0, /^ *(```+|~~~+)[ \t]*$/)) {
         tok = substr($0, RSTART, RLENGTH); sub(/^ +/, "", tok); sub(/[ \t]+$/, "", tok)
         if (substr(tok, 1, 1) == substr(closer, 1, 1) && length(tok) >= length(closer)) infence = 0
@@ -174,6 +182,33 @@ _split() {
       print n
     }
   ' "$1"
+}
+
+# _footnotes <full-render> <partfile> — print the footnote definitions the part
+# cites (`[^id]`) but does not itself define, taken from the whole file.
+_footnotes() {
+  LC_ALL=C awk '
+    function scan(line,   s, id) {
+      s = line
+      while (match(s, /\[\^[^] ]+\]/)) {
+        id = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
+        if (!(id in used)) { used[id] = 1; order[++u] = id }
+      }
+    }
+    NR == FNR {
+      if (match($0, /^\[\^[^] ]+\]:/)) { cur = substr($0, 1, RLENGTH - 1); defs[cur] = $0; next }
+      if (cur != "" && $0 ~ /^( {2,}|\t)/) { defs[cur] = defs[cur] "\n" $0; next }
+      cur = ""; next
+    }
+    {
+      if (match($0, /^\[\^[^] ]+\]:/)) { held[substr($0, 1, RLENGTH - 1)] = 1; sub(/^\[\^[^] ]+\]:/, "") }
+      scan($0)
+    }
+    END {
+      for (i = 1; i <= u; i++) { id = order[i]; if ((id in defs) && !(id in held)) out = out defs[id] "\n" }
+      if (out != "") printf "\n%s", out
+    }
+  ' "$1" "$2"
 }
 
 # _post <key> <bodyfile> <file> <part> <parts> — edit the comment carrying
@@ -205,6 +240,10 @@ _post() {
 # ── post, in reading order ────────────────────────────────────────────────────
 brief_url=""
 posted=0
+last_file=""
+for file in brief.md market-research.md ost.md; do
+  [[ -f "$PACKAGE_DIR/$file" ]] && last_file="$file"
+done
 for file in brief.md market-research.md ost.md; do
   if [[ ! -f "$PACKAGE_DIR/$file" ]]; then
     echo "::warning::PACKAGE_DIR has no ${file} — not posted"
@@ -219,6 +258,10 @@ for file in brief.md market-research.md ost.md; do
   budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - 8 ))
   (( budget >= 200 )) || { echo "::error::MAX_COMMENT_CHARS=${MAX_COMMENT_CHARS} leaves no room for ${file} after its heading" >&2; exit 1; }
   _render "$PACKAGE_DIR/$file" >"$work/${file}.render"
+  # Room for the footnote definitions every part may need to repeat.
+  fn_defs="$(LC_ALL=C awk '/^\[\^[^] ]+\]:/ { f = 1 } f && (/^\[\^[^] ]+\]:/ || /^( {2,}|\t)/) { print; next } { f = 0 }' "$work/${file}.render" | LC_ALL=C wc -c)"
+  fn_defs="${fn_defs//[[:space:]]/}"
+  if (( fn_defs > 0 && fn_defs <= budget / 3 )); then budget=$(( budget - fn_defs - 2 )); fn_repeat=1; else fn_repeat=0; fi
   parts="$(_split "$work/${file}.render" "$budget" "$work/${file}.part")"
   for ((i = 1; i <= parts; i++)); do
     key="$base_key"; label=""
@@ -228,7 +271,9 @@ for file in brief.md market-research.md ost.md; do
     {
       printf '<!-- %s -->\n### 📊 Decision brief · `%s` — %s%s\n\n' "$key" "$file" "$IDEA_TITLE" "$label"
       cat "$work/${file}.part.${i}"
+      if (( parts > 1 && fn_repeat )); then _footnotes "$work/${file}.render" "$work/${file}.part.${i}"; fi
       if (( i == parts )) && [[ -n "$footer" ]]; then printf '%s\n' "$footer"; fi
+      if (( i == parts )) && [[ "$file" == "$last_file" ]]; then printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG"; fi
     } >"$bodyf"
     url="$(_post "$key" "$bodyf" "$file" "$i" "$parts")"
     [[ "$file" == "brief.md" && $i -eq 1 ]] && brief_url="$url"

@@ -748,9 +748,28 @@ post_disc() {
   [ "$status" -eq 0 ]
   n="$(jq '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md"))] | length' "$TMP/comments.json")"
   [ "$n" -ge 2 ]
-  # Every ost part holds an even number of fence lines and part 2 opens with the mermaid fence.
+  # Every ost part holds an even number of fence lines and part 2 reopens it as plain text (a mermaid continuation is not a diagram).
   jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md")) | [.body | split("\n")[] | select(test("^```"))] | length % 2 == 0] | all' "$TMP/comments.json" >/dev/null
-  jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md:part-2 -->")) | .body | contains("```mermaid")' "$TMP/comments.json" >/dev/null
+  jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md:part-2 -->")) | .body | (contains("```text") and (contains("```mermaid") | not))' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion: footnote definitions follow the citations into every split part" {
+  pkg="$(copy_good)"
+  { printf '# Research\n\n'
+    for i in $(seq 1 60); do printf 'Claim number %s is well established by the survey data. [^1]\n\n' "$i"; done
+    printf '## Sources\n\n[^1]: https://example.com/source\n'; } >"$pkg/market-research.md"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1500 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:market-research.md")) | .body | contains("[^1]: https://example.com/source")] | length >= 2 and all' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion: only the last comment posted carries the completion marker" {
+  mock_gh_disc
+  post_disc "$(copy_good)"
+  [ "$status" -eq 0 ]
+  [ "$(jq '[.[] | select(.body | contains("<!-- decision-brief:widget-lint:complete -->"))] | length' "$TMP/comments.json")" -eq 1 ]
+  jq -e '.[] | select(.body | contains(":complete -->")) | .body | startswith("<!-- decision-brief:widget-lint:ost.md -->")' "$TMP/comments.json" >/dev/null
 }
 
 @test "post-discussion (DRY_RUN): logs the intended comment mutations as JSONL and writes nothing" {
@@ -900,12 +919,16 @@ exit 0'
 @test "ripe-from-queue: a Discussion that already carries a decision-brief marker comment is briefed — skipped" {
   export QUEUE_FILE="$FIX/queue-body.md"
   mock_gh_sweep
-  COMMENTS_413='{"body":"nice"},{"body":"<!-- decision-brief:widget-lint:brief.md -->\n### brief"}' \
+  COMMENTS_413='{"body":"nice"},{"body":"<!-- decision-brief:widget-lint:complete -->"}' \
     REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
   [ "$status" -eq 0 ]
   [[ "$output" == *"skip #413: the Discussion already carries a decision brief"* ]]
   ! grep -qF -- "-f discussion=413" "$GH_LOG" || false
   grep -qF -- "-f discussion=44" "$GH_LOG"
+  # A partial package (no completion marker) stays retriable.
+  : >"$GH_LOG"
+  COMMENTS_413='{"body":"<!-- decision-brief:widget-lint:brief.md -->\n### brief"}' REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
+  grep -qF -- "-f discussion=413" "$GH_LOG"
   # An ordinary comment is not a brief.
   : >"$GH_LOG"
   COMMENTS_413='{"body":"see the decision-brief stage"}' REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
