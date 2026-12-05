@@ -45,7 +45,17 @@ Everything else below — the analysis and the sentinel-wrapped output shape —
 unchanged. Skip step 1's fetch; do step 2 from the pre-fetched block.
 
 ## Steps
-1. **Gather context** read-only (skip this entirely in offline mode above — use the pre-fetched block instead): `gh issue view "$ITEM_NUMBER" --repo "$SOURCE_REPO" --json title,body,labels` (or `gh pr view "$ITEM_NUMBER" --repo "$SOURCE_REPO" --json title,body,labels`). Read the summoning comment for the exact ask.
+1. **Gather context** read-only (skip this entirely in offline mode above — use the pre-fetched block instead). `ITEM_NUMBER` may be an issue, a pull request **or a Discussion**:
+   - Issue: `gh issue view "$ITEM_NUMBER" --repo "$SOURCE_REPO" --json title,body,labels`
+   - PR: `gh pr view "$ITEM_NUMBER" --repo "$SOURCE_REPO" --json title,body,labels`
+   - Discussion: if both of those fail with "could not resolve" / "doesn't exist", the number is a Discussion. `gh pr/issue view` cannot read a Discussion, so query its title, body and latest comments over the read-only GraphQL API:
+     ```bash
+     gh api graphql \
+       -f owner="${SOURCE_REPO%/*}" -f name="${SOURCE_REPO#*/}" -F number="$ITEM_NUMBER" \
+       -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body comments(last:20){ nodes { author { login } createdAt body replies(last:20){ nodes { author { login } createdAt body } } } } } } }' \
+       --jq '.data.repository.discussion | "\(.title)\n\n\(.body)\n\n--- latest comments ---\n" + ([.comments.nodes[] | ("[\(.author.login // "ghost") \(.createdAt)]\n\(.body)"), (.replies.nodes[] | "  [reply: \(.author.login // "ghost") \(.createdAt)]\n\(.body)")] | join("\n\n"))' 2>/dev/null || true
+     ```
+   - Read the summoning comment for the exact ask: `gh api "$COMMENT_URL" --jq .body`. **`COMMENT_URL` is empty for a Discussion** — then read the ask from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments above.
 2. **Assess as an analyst**: is the problem well-framed? what evidence/market signal is missing? what are the sharpest open questions before a go/no-go? and what is the single next analysis step (brainstorm / market-research / brief) that would most de-risk the decision.
 
 ## Advisory shape
@@ -77,9 +87,10 @@ alone on its own line, and print nothing after the closing sentinel:
 ```
 
 The workflow reads between the sentinels, guarantees the recursion marker, and
-posts it. Inputs arrive as env vars: SOURCE_REPO, ITEM_NUMBER, COMMENT_URL (API
-url of the summoning comment — `gh api "$COMMENT_URL" --jq .body`), REQUESTED_BY,
-AGENT_MARKER.
+posts it — on the issue, PR or Discussion it was summoned from. Inputs arrive
+as env vars: SOURCE_REPO, ITEM_NUMBER (issue, PR or Discussion number),
+COMMENT_URL (API url of the summoning comment — `gh api "$COMMENT_URL" --jq .body`;
+**empty for a Discussion**, see step 1), REQUESTED_BY, AGENT_MARKER.
 
 ## Rules (non-negotiable)
 - First body line = `$AGENT_MARKER` exactly (the recursion guard; #860).

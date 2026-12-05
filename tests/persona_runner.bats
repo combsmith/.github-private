@@ -335,12 +335,45 @@ STUB
 # _login_stub <fails> — a gh stub whose `api user` prints an error body and
 # exits non-zero for the first <fails> calls, then prints <login> (default
 # don-petry). Calls are counted in $BATS_TEST_TMPDIR/user-calls; a comment
-# post is recorded to $BATS_TEST_TMPDIR/posted.txt.
+# post is recorded to $BATS_TEST_TMPDIR/posted.txt. Every call's arguments are
+# appended, one call per line, to $BATS_TEST_TMPDIR/gh.log.
+#
+# The item-kind query (#2100) is answered from $BATS_TEST_TMPDIR/kind.json and
+# exits with $BATS_TEST_TMPDIR/kind.rc (default: an Issue, the way GitHub
+# answers it — a NOT_FOUND error on the null `discussion` field, and gh exit 1).
+# addDiscussionComment exits with $BATS_TEST_TMPDIR/mutation.rc (default 0).
 _login_stub() {
   stub="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$stub"
   cat > "$stub/gh" <<STUB
 #!/usr/bin/env bash
+printf '%s\n' "\$*" | tr '\n' ' ' >> "$BATS_TEST_TMPDIR/gh.log"
+echo >> "$BATS_TEST_TMPDIR/gh.log"
+if [ "\$2" = "graphql" ]; then
+  case "\$*" in
+    *addDiscussionComment*)
+      for a in "\$@"; do
+        case "\$a" in body=*) printf '%s' "\${a#body=}" > "$BATS_TEST_TMPDIR/posted.txt" ;; esac
+      done
+      rc=\$(cat "$BATS_TEST_TMPDIR/mutation.rc" 2>/dev/null || echo 0)
+      if [ "\$rc" -ne 0 ]; then
+        echo '{"data":{"addDiscussionComment":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by personal access token"}]}'
+        echo "gh: Resource not accessible by personal access token" >&2
+        exit "\$rc"
+      fi
+      echo '{"data":{"addDiscussionComment":{"comment":{"url":"https://github.com/o/r/discussions/1#discussioncomment-9"}}}}'
+      exit 0
+      ;;
+    *issueOrPullRequest*)
+      if [ -f "$BATS_TEST_TMPDIR/kind.json" ]; then
+        cat "$BATS_TEST_TMPDIR/kind.json"
+      else
+        printf '%s\n' '$(_kind_json Issue)'
+      fi
+      exit "\$(cat "$BATS_TEST_TMPDIR/kind.rc" 2>/dev/null || echo 1)"
+      ;;
+  esac
+fi
 if [ "\$2" = "user" ]; then
   n=\$(( \$(cat "$BATS_TEST_TMPDIR/user-calls" 2>/dev/null || echo 0) + 1 ))
   echo "\$n" > "$BATS_TEST_TMPDIR/user-calls"
@@ -358,6 +391,22 @@ done
 exit 0
 STUB
   chmod +x "$stub/gh"
+}
+
+# _kind_json <Issue|PullRequest|Discussion|none> — the item-kind query's body
+# as GitHub returns it: the field that resolved carries the item, the other is
+# null with a NOT_FOUND error naming its path.
+_kind_json() {
+  local nf_iop='{"type":"NOT_FOUND","path":["repository","issueOrPullRequest"],"message":"Could not resolve to an issue or pull request with the number of 2188."}'
+  local nf_disc='{"type":"NOT_FOUND","path":["repository","discussion"],"message":"Could not resolve to a Discussion with the number of 2188."}'
+  case "$1" in
+    Issue|PullRequest)
+      printf '{"data":{"repository":{"issueOrPullRequest":{"__typename":"%s"},"discussion":null}},"errors":[%s]}' "$1" "$nf_disc" ;;
+    Discussion)
+      printf '{"data":{"repository":{"issueOrPullRequest":null,"discussion":{"id":"D_kwDOAbc123"}}},"errors":[%s]}' "$nf_iop" ;;
+    none)
+      printf '{"data":{"repository":{"issueOrPullRequest":null,"discussion":null}},"errors":[%s,%s]}' "$nf_iop" "$nf_disc" ;;
+  esac
 }
 
 # _run_post — run pr_run_post in a clean shell against the stub.
@@ -497,6 +546,164 @@ STUB
   '
   [ "$status" -eq 0 ]
   [ ! -f "$BATS_TEST_TMPDIR/posted.txt" ]
+}
+
+# --- item kind: issue, pull request or discussion (#2100) --------------------
+# The router sends the Discussion number as ITEM_NUMBER and no item kind, so
+# the runner must find out what the number is before it posts. Posting a
+# discussion's number to issues/<n>/comments 404s and loses the advisory.
+
+@test "pr_resolve_item_kind: an issue, a pull request and a discussion" {
+  _login_stub 0
+  _kind_json Issue > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -eq 0 ]
+  [ "$output" = "issue" ]
+  _kind_json PullRequest > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -eq 0 ]
+  [ "$output" = "pull_request" ]
+  _kind_json Discussion > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -eq 0 ]
+  [ "$output" = "discussion D_kwDOAbc123" ]
+  grep -q -- "owner=o" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q -- "name=r" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q -- "number=2188" "$BATS_TEST_TMPDIR/gh.log"
+}
+
+@test "pr_resolve_item_kind: both null reports unknown" {
+  _login_stub 0
+  _kind_json none > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -eq 0 ]
+  [ "$output" = "unknown" ]
+}
+
+@test "pr_resolve_item_kind: an API error is an error, never 'not a discussion'" {
+  _login_stub 0
+  # A rate-limit error with no data.
+  echo '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}' > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -ne 0 ]
+  [[ "$output" != "issue" && "$output" != "unknown" && "$output" != discussion* ]]
+  # A non-JSON 502 page.
+  echo '<html>502 Bad Gateway</html>' > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -ne 0 ]
+  # Data present, but an error other than the null field's NOT_FOUND.
+  printf '{"data":{"repository":{"issueOrPullRequest":null,"discussion":null}},"errors":[{"type":"FORBIDDEN","path":["repository","discussion"],"message":"no"}]}' > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -ne 0 ]
+  # The repository itself did not resolve.
+  printf '{"data":{"repository":null},"errors":[{"type":"NOT_FOUND","path":["repository"],"message":"Could not resolve to a Repository"}]}' > "$BATS_TEST_TMPDIR/kind.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r 2188'
+  [ "$status" -ne 0 ]
+}
+
+@test "pr_resolve_item_kind: refuses an empty or non-numeric number without calling gh" {
+  _login_stub 0
+  for n in "" "abc" "0" "12;rm"; do
+    run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_item_kind o/r "$1"' _ "$n"
+    [ "$status" -ne 0 ]
+  done
+  [ ! -f "$BATS_TEST_TMPDIR/gh.log" ]
+}
+
+@test "pr_run_post: an issue posts to the issues endpoint" {
+  _login_stub 0
+  _kind_json Issue > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post
+  [ "$status" -eq 0 ]
+  grep -q "repos/combsmith/.github-private/issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log"
+  ! grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log" || false
+  run cat "$BATS_TEST_TMPDIR/posted.txt"
+  [ "${lines[0]}" = "<!-- persona:qa-lead -->" ]
+}
+
+@test "pr_run_post: a pull request posts to the issues endpoint" {
+  _login_stub 0
+  _kind_json PullRequest > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post
+  [ "$status" -eq 0 ]
+  grep -q "repos/combsmith/.github-private/issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log"
+  ! grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log" || false
+}
+
+@test "pr_run_post: a discussion posts with addDiscussionComment, never the issues endpoint" {
+  _login_stub 0
+  _kind_json Discussion > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post
+  [ "$status" -eq 0 ]
+  grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q "discussionId=D_kwDOAbc123" "$BATS_TEST_TMPDIR/gh.log"
+  ! grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log" || false
+  [[ "$output" == *"discussion"* ]]
+  run cat "$BATS_TEST_TMPDIR/posted.txt"
+  [ "${lines[0]}" = "<!-- persona:qa-lead -->" ]   # marker enforced on this path too
+  [[ "$output" == *"risk: low"* ]]
+}
+
+@test "pr_run_post: a discussion post publishes a redacted body" {
+  _login_stub 0
+  _kind_json Discussion > "$BATS_TEST_TMPDIR/kind.json"
+  fake="ghp_$(printf 'abcdefghij1234567890ABCDEFGHIJ')"
+  raw="$BATS_TEST_TMPDIR/agent-out.txt"
+  printf '===PERSONA-ADVISORY-BEGIN===\ntoken %s\n===PERSONA-ADVISORY-END===\n' "$fake" > "$raw"
+  run env PATH="$stub:$PATH" GH_TOKEN=fake bash -c '
+    source "'"$LIB"'"
+    pr_run_post qa-lead o/r 2188 don-petry CRED "'"$raw"'" "'"$BATS_TEST_TMPDIR/body.md"'" /dev/null
+  '
+  [ "$status" -eq 0 ]
+  run cat "$BATS_TEST_TMPDIR/posted.txt"
+  [[ "$output" == *"***REDACTED-GH-TOKEN***"* ]]
+  [[ "$output" != *"$fake"* ]]
+}
+
+@test "pr_run_post: a failing discussion post preserves the advisory and exits non-zero" {
+  _login_stub 0
+  _kind_json Discussion > "$BATS_TEST_TMPDIR/kind.json"
+  echo 1 > "$BATS_TEST_TMPDIR/mutation.rc"
+  _run_post
+  [ "$status" -ne 0 ]
+  ! grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log" || false
+  run cat "$body_file"
+  [ "${lines[0]}" = "<!-- persona:qa-lead -->" ]
+  [[ "$output" == *"risk: low"* ]]
+  run cat "$summary_file"
+  [[ "$output" == *"preserved for retry"* ]]
+  [[ "$output" == *"risk: low"* ]]
+}
+
+@test "pr_run_post: a GraphQL error on the kind query preserves the advisory and exits non-zero" {
+  _login_stub 0
+  echo '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}' > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post
+  [ "$status" -ne 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/posted.txt" ]
+  ! grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log" || false
+  ! grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log" || false
+  [[ "$output" == *"::error::"* ]]
+  run cat "$body_file"
+  [ "${lines[0]}" = "<!-- persona:qa-lead -->" ]
+  [[ "$output" == *"risk: low"* ]]
+  run cat "$summary_file"
+  [[ "$output" == *"preserved for retry"* ]]
+  [[ "$output" == *"risk: low"* ]]
+}
+
+@test "pr_run_post: no issue, pull request or discussion preserves the advisory and exits non-zero" {
+  _login_stub 0
+  _kind_json none > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post
+  [ "$status" -ne 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/posted.txt" ]
+  ! grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log" || false
+  ! grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log" || false
+  run cat "$body_file"
+  [[ "$output" == *"risk: low"* ]]
+  run cat "$summary_file"
+  [[ "$output" == *"preserved for retry"* ]]
 }
 
 # --- handoff from the agent job to the post job ------------------------------
@@ -800,4 +1007,14 @@ PY
   _jobs "len(steps('run')) == 4"
   _jobs "all(s['if'] == \"needs.gate.outputs.proceed == 'true'\" for s in steps('run')[:3])"
   _jobs "step('run', 'Upload the advisory')['if'] == \"steps.advise.outputs.skip_post == 'false'\""
+}
+
+@test "workflow: the model's job can read a Discussion (#2100)" {
+  _jobs "jobs['run']['permissions'].get('discussions') == 'read'"
+  # Read only: the model's job never gets a write scope.
+  _jobs "all(v == 'read' for v in jobs['run']['permissions'].values())"
+}
+
+@test "workflow: the concurrency comment no longer claims item_number is empty for discussions" {
+  ! grep -q "item_number is empty for discussions" "$WORKFLOW" || false
 }
