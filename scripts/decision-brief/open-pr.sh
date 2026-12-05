@@ -5,7 +5,12 @@
 # `incubate/<slug>` of the target repo (the incubator's own incubation-PR
 # naming, ideas/PACKAGE.md) and opens — or refreshes — the PR for it, then
 # links the PR from the source Discussion. Nothing is merged and no label is
-# applied to the Discussion: the human still decides by adding `idea:approved`.
+# applied to (or removed from) the Discussion.
+#
+# Since #2698 the brief is posted on the Discussion, not opened as a PR; this
+# script runs after a human approves it there, called by land-approved.sh with
+# APPROVED=1 (#2699): the PR title and body say the brief was approved on the
+# Discussion, and the Discussion back-link is posted only when the PR is new.
 #
 # Everything goes through the GitHub API (`gh api`, Git Data endpoints), not a
 # clone, so there is no checkout of the target repo, no credential on disk, one
@@ -35,6 +40,8 @@
 #                      commit author (default: the business-analyst persona's
 #                      runtime identity, via scripts/lib/resolve-persona-identity.sh)
 #   RUN_URL            link to this Actions run (optional, for provenance)
+#   APPROVED           1 => the brief was approved on the Discussion (idea:approved)
+#                      and is landing for implementation (land-approved.sh)
 #   DRY_RUN / DRY_RUN_LOG
 #   GH_TOKEN           token with contents+pull-requests(+discussions) write on
 #                      the target (required when not DRY_RUN)
@@ -48,6 +55,8 @@ IDEAS_DIR="${IDEAS_DIR:-ideas}"
 BRANCH_PREFIX="${BRANCH_PREFIX:-incubate}"
 PR_LABEL="${PR_LABEL:-decision-brief}"
 IDEA_TITLE="${IDEA_TITLE:-discussion #${DISCUSSION_NUMBER}}"
+APPROVED="${APPROVED:-0}"
+[[ "$APPROVED" == "1" || "${APPROVED,,}" == "true" ]] && APPROVED=1 || APPROVED=0
 
 [[ "$DISCUSSION_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::DISCUSSION_NUMBER must be a positive integer" >&2; exit 1; }
 [[ "$SLUG" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || { echo "::error::SLUG must be kebab-case, got '$SLUG'" >&2; exit 1; }
@@ -76,6 +85,7 @@ branch="${BRANCH_PREFIX}/${SLUG}"
 dest_prefix="${IDEAS_DIR}/${SLUG}"
 disc_url="https://github.com/${REPO}/discussions/${DISCUSSION_NUMBER}"
 title="brief(${SLUG}): decision brief for \"${IDEA_TITLE}\" (discussion #${DISCUSSION_NUMBER})"
+[[ "$APPROVED" == "1" ]] && title="brief(${SLUG}): approved decision brief for \"${IDEA_TITLE}\" (discussion #${DISCUSSION_NUMBER})"
 
 # ── PR body ───────────────────────────────────────────────────────────────────
 status_summary=""
@@ -96,7 +106,22 @@ file_list=""
 for f in "${files[@]}"; do
   file_list+="- \`${dest_prefix}/${f}\`"$'\n'
 done
-body="$(cat <<EOF
+if [[ "$APPROVED" == "1" ]]; then
+  intro="$(cat <<EOF
+<!-- decision-brief:slug=${SLUG} discussion=${DISCUSSION_NUMBER} approved -->
+## Approved decision brief — ${IDEA_TITLE}
+
+The brief was approved on ${disc_url} (a human added \`idea:approved\` there).
+Drafted by **Mary (Analyst)** via the org decision-brief stage and posted on that
+Discussion, it lands here as \`${dest_prefix}/\` now that the idea is being implemented.
+The files are the approved Discussion comments, rebuilt verbatim. Merging records the
+package; the incubation gate may stay red until the rest of the package — brainstorm,
+PRD — exists.
+EOF
+)"
+  status_default="_the recommendation and score are in \`brief.md\`_"
+else
+  intro="$(cat <<EOF
 <!-- decision-brief:slug=${SLUG} discussion=${DISCUSSION_NUMBER} -->
 ## Decision brief — ${IDEA_TITLE}
 
@@ -105,12 +130,18 @@ This brief **informs** the go/no-go; it does not make it. Approve the idea by ad
 \`idea:approved\` to the source Discussion, or decline it there — not by merging this PR
 (merging records the package; the incubation gate may stay red until the rest of the
 package — brainstorm, PRD — exists).
+EOF
+)"
+  status_default="_no status file attached_"
+fi
+body="$(cat <<EOF
+${intro}
 
 ### Files
 ${file_list}
 
 ### Mary's status
-${status_summary:-_no status file attached_}
+${status_summary:-${status_default}}
 
 ### Provenance
 Every market claim in the package either cites a source, is tagged \`[ASSUMPTION]\`, or says
@@ -123,9 +154,9 @@ EOF
 
 if _is_dry_run; then
   _dry_log "$(jq -nc --arg op open_pr --arg repo "$REPO" --arg branch "$branch" --arg title "$title" \
-    --arg body "$body" --arg author "$GIT_USER_NAME" \
+    --arg body "$body" --arg author "$GIT_USER_NAME" --argjson approved "$([[ $APPROVED == 1 ]] && echo true || echo false)" \
     --argjson files "$(printf '%s\n' "${files[@]}" | jq -R . | jq -sc --arg p "$dest_prefix" 'map($p + "/" + .)')" \
-    '{op:$op, repo:$repo, branch:$branch, title:$title, files:$files, author:$author, body_len:($body|length)}')"
+    '{op:$op, repo:$repo, branch:$branch, title:$title, files:$files, author:$author, approved:$approved, body:$body, body_len:($body|length)}')"
   if [[ -n "${DISCUSSION_NODE_ID:-}" ]]; then
     _dry_log "$(jq -nc --arg op discussion_comment --arg repo "$REPO" --argjson n "$DISCUSSION_NUMBER" \
       '{op:$op, repo:$repo, discussion:$n}')"
@@ -219,8 +250,10 @@ if [[ -n "$existing_pr" ]]; then
     --body "$(printf '<!-- decision-brief:refresh -->\nRefreshed by the decision-brief stage: commit %s updates `%s/`; the PR title and summary above reflect the current brief.%s' \
       "${commit_sha:0:7}" "$dest_prefix" "${RUN_URL:+ Run: ${RUN_URL}}")" >/dev/null
   pr_url="$existing_pr"
+  pr_is_new=0
   echo "refreshed existing PR ${pr_url} (title + summary updated)"
 else
+  pr_is_new=1
   gh label create "$PR_LABEL" --repo "$REPO" \
     --description "Decision brief drafted by the org decision-brief stage (Mary)" --color 5319e7 2>/dev/null || true
   body_file="$(mktemp)"
@@ -233,7 +266,18 @@ fi
 [[ -n "${GITHUB_OUTPUT:-}" ]] && printf 'pr_url=%s\n' "$pr_url" >>"$GITHUB_OUTPUT"
 
 # ── back-link from the Discussion (best effort) ───────────────────────────────
-if [[ -n "${DISCUSSION_NODE_ID:-}" ]]; then
+# After approval a re-approval only refreshes the PR, so the Discussion gets one
+# back-link, when the PR is opened.
+if [[ -n "${DISCUSSION_NODE_ID:-}" && "$APPROVED" == "1" && "$pr_is_new" == "1" ]]; then
+  comment="$(printf '<!-- decision-brief:pr -->\n## Approved brief landed\n\nThe brief approved here now lands as `%s/` (brief.md, market-research.md, ost.md) for implementation: %s' \
+    "$dest_prefix" "$pr_url")"
+  if ! gh api graphql -f query='mutation($id:ID!,$body:String!){ addDiscussionComment(input:{discussionId:$id, body:$body}){ comment{ url } } }' \
+      -F id="$DISCUSSION_NODE_ID" -F body="$comment" >/dev/null; then
+    echo "::warning::could not post the PR link back to discussion #${DISCUSSION_NUMBER} (needs discussions:write on ${REPO}); the PR is open: ${pr_url}"
+  else
+    echo "linked PR from discussion #${DISCUSSION_NUMBER}"
+  fi
+elif [[ -n "${DISCUSSION_NODE_ID:-}" && "$APPROVED" != "1" ]]; then
   comment="$(printf '<!-- decision-brief:pr -->\n## Decision brief drafted\n\nMary drafted `%s/brief.md` (+ market-research.md, ost.md): %s\n\nRead the brief, then decide here: add `idea:approved` to this Discussion to approve, or say why not. The brief informs the call; it does not make it.' \
     "$dest_prefix" "$pr_url")"
   if ! gh api graphql -f query='mutation($id:ID!,$body:String!){ addDiscussionComment(input:{discussionId:$id, body:$body}){ comment{ url } } }' \

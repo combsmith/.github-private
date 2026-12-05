@@ -8,14 +8,17 @@
 # none), scored with RICE or ICE, with a riskiest-assumption + cheapest-test
 # table and a go/no-go recommendation. It posts the brief on the Discussion
 # where the human decides: one comment per file, edited in place on a re-run
-# (#2698). No branch, commit or PR: the ideas/<slug>/ package PR is a later
-# step, after idea:approved. It NEVER applies `idea:approved`: the brief
-# informs the go/no-go, the human makes it.
+# (#2698). No branch, commit or PR at that stage. The ideas/<slug>/ package PR
+# is a later step: once a human labels the Discussion `idea:approved`, the
+# land-approved job rebuilds the brief from those comments and opens it (#2699).
+# It NEVER applies `idea:approved`: the brief informs the go/no-go, the human
+# makes it.
 #
 # Pipeline position (closes the gap named in combsmith/incubator#3):
 #   feature-ideation (Discussions) -> idea-triage (shortlist: Ripe)
 #   -> THIS (posts the brief on the Discussion)  -> ★ human adds idea:approved
-#   -> initiative-planner (epic + DAG) -> ★ human adds initiative:auto
+#   -> THIS, land-approved (ideas/<slug>/ PR)  ‖  initiative-planner (epic + DAG)
+#   -> ★ human adds initiative:auto
 #   -> initiative-driver -> dev-lead
 #
 # Triggers:
@@ -28,6 +31,9 @@
 #                       of this same workflow per idea, capped).
 #   discussion:labeled  `needs-brief` on THIS repo's Discussions (dogfood path)
 #                       — bridged to workflow_dispatch by the redispatch job.
+#   discussion:labeled  `idea:approved` on THIS repo's Discussions — the
+#                       land-approved job runs inline (no model call): the
+#                       approved brief becomes the incubate/<slug> PR.
 #
 # Provenance guard (.github-private#1160): every market claim in the package
 # cites a source, is tagged [ASSUMPTION], or says "unknown — needs discovery".
@@ -535,3 +541,46 @@ jobs:
           echo "::notice title=Agent fleet paused::Decision Brief: not run, the agent fleet is paused (AGENTS_PAUSED=true)." \
             "Pause source: ${PAUSE_SOURCE:-not set (paused by hand)}." \
             "Paused until: ${PAUSE_UNTIL:-not set}."
+
+  # ── after idea:approved: land the approved brief as the ideas/<slug>/ PR ─────
+  # #2699. The brief lives on the Discussion until a human approves the idea;
+  # labelling it `idea:approved` fires this job, which rebuilds brief.md,
+  # market-research.md and ost.md from the <!-- decision-brief:<slug>:<file> -->
+  # comments (joining numbered parts), runs the same validate-package.sh gate as
+  # `land`, and opens — or, on a re-approval, refreshes — the incubate/<slug> PR
+  # through open-pr.sh. A Discussion with no brief is a ::notice:: and a green
+  # run. No model call, so it runs inline on the discussion event (no redispatch)
+  # and is not fleet-paused. It is a separate workflow from initiative-planner.yml,
+  # which fires on the same label in its own run: this job neither delays nor
+  # changes it. It never applies or removes a label on the Discussion.
+  land-approved:
+    if: github.event_name == 'discussion' && github.event.label.name == 'idea:approved'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # checkout of the tooling; every target read and write uses the PAT
+    steps:
+      - name: Checkout agent repo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Guard — PAT present
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+        run: |
+          if [ -z "${GH_TOKEN}" ]; then
+            echo "::error::GH_PAT_DON_PETRY (or legacy GH_PAT_WORKFLOWS) is required — it reads the Discussion and opens the PR."
+            exit 1
+          fi
+
+      - name: Rebuild the approved brief, gate it, open or refresh the PR
+        env:
+          # Reads the Discussion comments and the target package spec, and
+          # writes the incubate/<slug> branch + PR. Scoped to this step.
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          # Dogfood path: this repo's own Ideas Discussions, so the target is self.
+          REPO: ${{ github.repository }}
+          DISCUSSION_NUMBER: ${{ github.event.discussion.number }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/decision-brief/land-approved.sh
