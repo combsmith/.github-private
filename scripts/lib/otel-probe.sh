@@ -35,8 +35,10 @@ def attrs: (.attributes // [])
   | map({key: .key, value: (.value | (.stringValue // .intValue // .doubleValue // .boolValue // null))})
   | from_entries;
 def full: if startswith("claude_code.") then . else "claude_code." + . end;
+def is_identifier: test("^[a-zA-Z0-9_]+$");
 def evname($a): (($a["event.name"] // null) | if . == null then null else tostring | full end)
-  // .eventName // .body.stringValue // "(unnamed)";
+  // ((($a["eventName"] // null) | tostring | select(is_identifier) | full) // null)
+  // "(unnamed)";
 def events:
   (.payload.resourceLogs // [])[] | (.resource | attrs) as $r
   | (.scopeLogs // [])[] | (.logRecords // [])[]
