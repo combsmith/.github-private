@@ -22,7 +22,12 @@
 #                      the idea-triage ripeness verdict and its promotion note
 #   template           ideas/_TEMPLATE/{brief,market-research,ost}.md from the
 #                      TARGET repo's default branch — Mary fills THESE, so each
-#                      repo controls its own brief shape
+#                      repo controls its own brief shape. A target with NONE of
+#                      them gets the stage's bundled copies of
+#                      combsmith/incubator's templates (scripts/decision-brief/
+#                      templates/, #2698), with a ::notice::; a partial set is a
+#                      broken target contract and fails loud
+#   template_source    "target" or "bundled" — where `template` came from
 #   package_spec       ideas/package-spec.json (the gate's required sections), or
 #                      null when the target has none
 #   existing_package   files already under ideas/<slug>/ — on the open
@@ -136,14 +141,28 @@ _fetch_file() {
 tmpl_brief="$(_fetch_file "${TEMPLATE_DIR}/brief.md")"
 tmpl_mr="$(_fetch_file "${TEMPLATE_DIR}/market-research.md")"
 tmpl_ost="$(_fetch_file "${TEMPLATE_DIR}/ost.md")"
-# All three templates are the target's contract for this package; a missing one
-# would have Mary invent a shape of her own for that artifact.
+# All three templates are the target's contract for this package. A target with
+# no incubation scaffolding at all gets the bundled set (vendored copies of
+# combsmith/incubator's ideas/_TEMPLATE/). A target with SOME of them has a
+# contract of its own that is incomplete: mixing its shape with the bundled one
+# would hand Mary two templates that disagree, so that still fails loud.
 missing_tmpl=()
 [[ -n $tmpl_brief ]] || missing_tmpl+=("brief.md")
 [[ -n $tmpl_mr ]] || missing_tmpl+=("market-research.md")
 [[ -n $tmpl_ost ]] || missing_tmpl+=("ost.md")
-if [[ ${#missing_tmpl[@]} -gt 0 ]]; then
-  echo "::error::${REPO} is missing ${TEMPLATE_DIR}/{${missing_tmpl[*]}} on its default branch — the decision-brief stage fills the TARGET repo's own templates (copy ideas/_TEMPLATE/ from combsmith/incubator first)" >&2
+template_source="target"
+if [[ ${#missing_tmpl[@]} -eq 3 ]]; then
+  bundled_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/templates"
+  for f in brief.md market-research.md ost.md; do
+    [[ -s "$bundled_dir/$f" ]] || { echo "::error::the bundled template ${bundled_dir}/${f} is missing — cannot fall back" >&2; exit 1; }
+  done
+  tmpl_brief="$(cat "$bundled_dir/brief.md")"
+  tmpl_mr="$(cat "$bundled_dir/market-research.md")"
+  tmpl_ost="$(cat "$bundled_dir/ost.md")"
+  template_source="bundled"
+  echo "::notice::${REPO} has no ${TEMPLATE_DIR}/ templates on its default branch — using the stage's bundled copies of combsmith/incubator's (scripts/decision-brief/templates/)"
+elif [[ ${#missing_tmpl[@]} -gt 0 ]]; then
+  echo "::error::${REPO} is missing ${TEMPLATE_DIR}/{${missing_tmpl[*]}} on its default branch — the decision-brief stage fills the TARGET repo's own templates; add the missing file(s) (copy them from combsmith/incubator's ideas/_TEMPLATE/), or remove the folder to use the bundled set" >&2
   exit 1
 fi
 spec_raw="$(_fetch_file "${IDEAS_DIR}/package-spec.json")"
@@ -161,9 +180,9 @@ if [[ -n $spec_raw ]]; then
 fi
 
 # ── anything already under ideas/<slug>/ (re-brief / update mode) ────────────
-# A brief PR may already be open from incubate/<slug>; a re-dispatch must see
-# THAT branch's files (reviewed / hand-edited in flight), not the default
-# branch's, because open-pr.sh appends to the same branch.
+# A package landed the old way (#2698 moved the brief onto the Discussion) may
+# still have a PR open from incubate/<slug>; a re-dispatch must see THAT
+# branch's files (reviewed / hand-edited in flight), not the default branch's.
 # _probe_404 <api-path> <jq> — prints the result; prints nothing on a 404;
 # exits the script on any other failure (an outage must not read as "absent").
 _probe_404() {
@@ -226,6 +245,7 @@ jq -n \
   --argjson enhancement "$enhancement" \
   --argjson queue "$queue_excerpt" \
   --arg tb "$tmpl_brief" --arg tm "$tmpl_mr" --arg to "$tmpl_ost" \
+  --arg tsrc "$template_source" \
   --argjson spec "$package_spec" \
   --argjson existing "$existing_files" \
   --arg existing_brief "$existing_brief" \
@@ -246,6 +266,7 @@ jq -n \
      enhancement: $enhancement,
      queue_excerpt: $queue,
      template: {"brief.md": $tb, "market-research.md": $tm, "ost.md": $to},
+     template_source: $tsrc,
      package_spec: $spec,
      existing_package: {ref: (if $pkg_ref == "" then null else $pkg_ref end), files: $existing, "brief.md": (if $existing_brief == "" then null else $existing_brief end)},
      referenced_issues: $refs

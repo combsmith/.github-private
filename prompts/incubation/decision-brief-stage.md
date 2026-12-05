@@ -39,7 +39,9 @@ citation:
   repo + market context, impact/effort, suggested ACs) or `null`
 - `queue_excerpt` — the idea-triage lines about this idea (Ripe/Soon verdict and
   its promotion note) or `null`
-- `template` — the TARGET repo's `ideas/_TEMPLATE/{brief,market-research,ost}.md`.
+- `template` — the TARGET repo's `ideas/_TEMPLATE/{brief,market-research,ost}.md`,
+  or the stage's bundled copies of combsmith/incubator's when the target has none
+  (`template_source`: `target` or `bundled`).
   **Fill these, not a shape of your own**: the headers are gate-enforced.
 - `package_spec` — `ideas/package-spec.json` (required sections) or `null`
 - `existing_package` — files already under `ideas/<slug>/`, with `brief.md`'s
@@ -124,7 +126,7 @@ known"). Adaptations, in order of precedence:
 ## 6. Provenance guard (hard rule — .github-private#1160)
 
 `scripts/decision-brief/validate-package.sh` fails the package, and the
-workflow refuses to open the PR, when a line in brief §1–§3 or anywhere in
+workflow refuses to post it on the Discussion, when a line in brief §1–§3 or anywhere in
 market-research.md (outside Sources) states a quantified market claim — a
 number with `%`, `$`, million/billion, users, customers, downloads, stars,
 companies… — without one of:
