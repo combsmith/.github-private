@@ -30,6 +30,9 @@ flakiness-as-critical-tech-debt) and write the advisory.
 - `COMMENT_URL` — the **API** URL of the summoning comment (the router sends the
   comment's `.url`, so `gh api "$COMMENT_URL"` returns it directly). It may be
   empty; if so, work from the item's title/body/diff.
+- `COMMENT_NODE_ID` — the GraphQL node id of the summoning comment. The router
+  sends it for a Discussion mention, where `COMMENT_URL` is empty; read the
+  comment with it (step 1). It may be empty.
 - `REQUESTED_BY` — the login of the human who mentioned you.
 - `AGENT_MARKER` — the exact marker string; see "Output".
 
@@ -84,8 +87,15 @@ Everything else below — the risk assessment and the sentinel-wrapped output sh
        -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body comments(last:20){ nodes { author { login } createdAt body replies(last:20){ nodes { author { login } createdAt body } } } } } } }' \
        --jq '.data.repository.discussion | "\(.title)\n\n\(.body)\n\n--- latest comments ---\n" + ([.comments.nodes[] | ("[\(.author.login // "ghost") \(.createdAt)]\n\(.body)"), (.replies.nodes[] | "  [reply: \(.author.login // "ghost") \(.createdAt)]\n\(.body)")] | join("\n\n"))' 2>/dev/null || true
      ```
-     `COMMENT_URL` is **empty for a Discussion**: read the ask from the newest
-     comment(s) by `REQUESTED_BY` in the comments above.
+     `COMMENT_URL` is **empty for a Discussion**. When `COMMENT_NODE_ID` is
+     set, read the exact comment that summoned you first:
+     ```bash
+     gh api graphql -f id="$COMMENT_NODE_ID" \
+       -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
+       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+     ```
+     If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask
+     from the newest comment(s) by `REQUESTED_BY` in the comments above.
    - Read the exact question you were asked:
      ```bash
      gh api "$COMMENT_URL" --jq '.body' 2>/dev/null || true
