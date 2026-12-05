@@ -27,8 +27,9 @@
 #                                              never duplicated
 #   - a re-run that needs fewer parts       -> the extra part comments are edited
 #                                              to a short "superseded" note
-#   - only comments this token may edit (viewerCanUpdate) are matched, so a
-#     human quoting a marker is never mistaken for the brief
+#   - only comments this token may edit AND authored (viewerCanUpdate and
+#     viewerDidAuthor) are matched, so a human quoting a marker is never
+#     mistaken for the brief and never overwritten
 #   - DRY_RUN=1                             -> every intended mutation is logged
 #                                              to $DRY_RUN_LOG as JSONL; the
 #                                              comments are read, nothing is written
@@ -81,7 +82,7 @@ _gql() { gh api graphql --input -; }
 # The first comment per key wins.
 existing="$work/existing.jsonl"
 : >"$existing"
-list_q='query($id:ID!,$after:String){ node(id:$id){ ... on Discussion { comments(first:100, after:$after){ nodes{ id body viewerCanUpdate } pageInfo{ hasNextPage endCursor } } } } }'
+list_q='query($id:ID!,$after:String){ node(id:$id){ ... on Discussion { comments(first:100, after:$after){ nodes{ id body viewerCanUpdate viewerDidAuthor } pageInfo{ hasNextPage endCursor } } } } }'
 after=""
 while :; do
   if ! page="$(jq -nc --arg q "$list_q" --arg id "$DISCUSSION_NODE_ID" --arg after "$after" \
@@ -95,7 +96,7 @@ while :; do
   fi
   jq -c --arg p "decision-brief:${SLUG}:" '
     .data.node.comments.nodes[]
-    | select(.viewerCanUpdate == true)
+    | select(.viewerCanUpdate == true and .viewerDidAuthor == true)
     | {id, key: ((.body // "") | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k)}
     | select(.key | startswith($p))' <<<"$page" >>"$existing"
   [[ "$(jq -r '.data.node.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
@@ -154,6 +155,10 @@ _split() {
       close(f)
       buf = ""
       if (infence) buf = reopen "\n"
+      if (infence && room() <= length(buf)) {
+        print "::error::a code-fence opener leaves no room for content in a comment part" > "/dev/stderr"
+        exit 1
+      }
       base = length(buf)
     }
     BEGIN { n = 0; buf = ""; base = 0; infence = 0 }
@@ -258,7 +263,12 @@ for file in brief.md market-research.md ost.md; do
   # Fixed overhead per comment: the longest marker + heading this file can get
   # (a part suffix of up to 4 digits), the blank lines, and the footer.
   head_max="$(printf '<!-- %s:part-9999 -->\n### 📊 Decision brief · `%s` — %s (part 9999 of 9999)\n\n' "$base_key" "$file" "$IDEA_TITLE")"
-  budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - 8 ))
+  marker_reserve=0
+  if [[ "$file" == "$last_file" ]]; then
+    marker_reserve="$(printf '\n<!-- decision-brief:%s:complete -->\n' "$SLUG" | LC_ALL=C wc -c)"
+    marker_reserve="${marker_reserve//[[:space:]]/}"
+  fi
+  budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - marker_reserve - 8 ))
   (( budget >= 200 )) || { echo "::error::MAX_COMMENT_CHARS=${MAX_COMMENT_CHARS} leaves no room for ${file} after its heading" >&2; exit 1; }
   _render "$PACKAGE_DIR/$file" >"$work/${file}.render"
   # Room for the footnote definitions every part may need to repeat.

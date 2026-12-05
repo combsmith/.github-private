@@ -644,7 +644,7 @@ case "$q" in
   *addDiscussionComment*)
     [ "${ADD_FAILS:-0}" = 1 ] && { echo "gh: HTTP 502" >&2; exit 1; }
     id="DC_$(( $(jq length "$DISC_STATE") + 1 ))"
-    jq --arg id "$id" --argjson r "$req" '. + [{id:$id, body:$r.variables.body, viewerCanUpdate:true}]' \
+    jq --arg id "$id" --argjson r "$req" '. + [{id:$id, body:$r.variables.body, viewerCanUpdate:true, viewerDidAuthor:true}]' \
       "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
     jq -nc --arg id "$id" '{data:{addDiscussionComment:{comment:{id:$id, url:("https://github.com/acme/widgets/discussions/413#" + $id)}}}}' ;;
   *updateDiscussionComment*)
@@ -774,7 +774,7 @@ post_disc() {
 
 @test "post-discussion (DRY_RUN): logs the intended comment mutations as JSONL and writes nothing" {
   pkg="$(copy_good)"
-  printf '%s' '[{"id":"DC_old","body":"<!-- decision-brief:widget-lint:brief.md -->\nold","viewerCanUpdate":true}]' >"$TMP/comments.json"
+  printf '%s' '[{"id":"DC_old","body":"<!-- decision-brief:widget-lint:brief.md -->\nold","viewerCanUpdate":true,"viewerDidAuthor":true}]' >"$TMP/comments.json"
   mock_gh_disc
   DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" post_disc "$pkg"
   [ "$status" -eq 0 ]
@@ -1162,4 +1162,31 @@ exit 0'
   SLUG="Not Valid" REPO="acme/widgets" DISCUSSION_NUMBER=413 CONTEXT_PATH="$TMP/ctx2.json" \
     run bash "$DB_DIR/gather-context.sh"
   [ "$status" -ne 0 ]
+}
+
+@test "post-discussion: a marker comment another user wrote is never edited, even when the token may edit it" {
+  pkg="$(copy_good)"
+  printf '%s' '[{"id":"DC_o","body":"<!-- decision-brief:widget-lint:brief.md -->\nquoted","viewerCanUpdate":true,"viewerDidAuthor":false}]' >"$TMP/comments.json"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  ! grep -q updateDiscussionComment "$GH_LOG.req" || false
+  [ "$(jq -r '.[0].body' "$TMP/comments.json")" = $'<!-- decision-brief:widget-lint:brief.md -->\nquoted' ]
+}
+
+@test "post-discussion: a fence opener that leaves no room for content fails instead of looping" {
+  pkg="$(copy_good)"
+  { printf '```%s\n' "$(head -c 1500 /dev/zero | tr '\0' x)"; seq 1 400; echo '```'; } >"$pkg/market-research.md"
+  MAX_COMMENT_CHARS=1500 REPO=acme/widgets SLUG=widget-lint PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 \
+    DISCUSSION_NODE_ID=D_x IDEA_TITLE=W mock_gh_disc
+  MAX_COMMENT_CHARS=1500 run timeout 20 bash -c "REPO=acme/widgets SLUG=widget-lint PACKAGE_DIR='$pkg' DISCUSSION_NUMBER=413 DISCUSSION_NODE_ID=D_x bash '$DB_DIR/post-discussion.sh'"
+  [ "$status" -ne 0 ]
+  [ "$status" -ne 124 ]
+}
+
+@test "ripe-from-queue: a completion marker quoted inline in a human comment is not a brief" {
+  export QUEUE_FILE="$FIX/queue-body.md"
+  mock_gh_sweep
+  COMMENTS_413='{"body":"Example: <!-- decision-brief:other-idea:complete --> is how it ends"}' REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
+  grep -qF -- "-f discussion=413" "$GH_LOG"
 }

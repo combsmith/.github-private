@@ -84,7 +84,10 @@ dbq_has_brief_comment() {
   local owner="$1" name="$2" num="$3" page="$4" after
   local path='.data.repository.discussion.comments'
   while :; do
-    if jq -e "any(${path}.nodes[]?; (.body // \"\") | test(\"<!-- decision-brief:(pr|[a-z0-9-]+:complete) -->\"))" <<<"$page" >/dev/null 2>&1; then
+    # A marker counts only on a line of its own (a quoted inline marker does
+    # not), and the completion marker only inside a managed artifact comment
+    # (first line is a decision-brief marker). The legacy PR back-link counts alone.
+    if jq -e "any(${path}.nodes[]?; (.body // \"\") as \$b | (\$b | test(\"(^|\\\\n)<!-- decision-brief:pr -->[ \\\\t\\\\r]*(\\\\n|\$)\")) or ((\$b | test(\"^<!-- decision-brief:\")) and (\$b | test(\"(^|\\\\n)<!-- decision-brief:[a-z0-9-]+:complete -->[ \\\\t\\\\r]*(\\\\n|\$)\"))))" <<<"$page" >/dev/null 2>&1; then
       echo yes; return 0
     fi
     [[ "$(jq -r "${path}.pageInfo.hasNextPage // false" <<<"$page")" == "true" ]] || break
