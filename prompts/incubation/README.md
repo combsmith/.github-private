@@ -50,7 +50,8 @@ Ideas Discussion — or an idea ranked **Ripe** by idea-triage — bridges throu
 `workflow_dispatch` (claude-code-action aborts on `discussion` contexts), runs
 [`decision-brief-stage.md`](decision-brief-stage.md) → `producer-market-research.md`
 → `producer-ost.md` → `producer-brief.md`, enforces the provenance guard with
-`scripts/decision-brief/validate-package.sh`, and opens the package as a PR on
-`incubate/<slug>` in the target repo (combsmith/incubator#3). The brainstorm and
+`scripts/decision-brief/validate-package.sh`, and posts the brief on the source
+Discussion as marker comments, edited in place on a re-brief (combsmith/incubator#3,
+#2698). The brainstorm and
 PRD producers are not wired by that stage: brainstorm stays human-facilitated,
 and the PRD is John's, after `idea:approved`.
