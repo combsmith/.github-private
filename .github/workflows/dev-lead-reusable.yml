@@ -783,7 +783,8 @@ jobs:
           if [[ "$OTEL_PROBE_MONTHLY_RUNS" =~ ^[0-9]+$ ]]; then runs=("$OTEL_PROBE_MONTHLY_RUNS"); fi
           summary="$(bash .dev-lead/scripts/otel-probe-summary.sh "$PROBE_DIR/capture.jsonl" "${runs[@]}")"
           printf '%s\n' "$summary"
-          printf '### OTel probe\n\n```\n%s\n```\n' "$summary" >> "$GITHUB_STEP_SUMMARY"
+          fence='```'
+          printf '### OTel probe\n\n%s\n%s\n%s\n' "$fence" "$summary" "$fence" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload OTel probe capture (opt-in)
         if: always() && vars.OTEL_PROBE == 'true'
