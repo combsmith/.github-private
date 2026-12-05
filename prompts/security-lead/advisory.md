@@ -92,9 +92,12 @@ unchanged. Skip step 2's fetches; do step 3 from the pre-fetched block.
      ```bash
      # A failed call skips --jq and prints the raw error body to stdout, so
      # discard that output: this prints nothing unless the read is usable.
-     summon="$(gh api graphql -f id="$COMMENT_NODE_ID" \
-       -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
-       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null)" || summon=""
+     summon=""
+     if [ -n "$COMMENT_NODE_ID" ]; then
+       summon="$(gh api graphql -f id="$COMMENT_NODE_ID" \
+         -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
+         --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null)" || summon=""
+     fi
      if [ -n "$summon" ]; then printf '%s\n' "$summon"; fi
      ```
      If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask
