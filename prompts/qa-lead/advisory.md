@@ -92,7 +92,7 @@ Everything else below — the risk assessment and the sentinel-wrapped output sh
      ```bash
      gh api graphql -f id="$COMMENT_NODE_ID" \
        -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
-       --jq '.data.node | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
      ```
      If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask
      from the newest comment(s) by `REQUESTED_BY` in the comments above.

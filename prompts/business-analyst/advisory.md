@@ -59,7 +59,7 @@ unchanged. Skip step 1's fetch; do step 2 from the pre-fetched block.
      ```bash
      gh api graphql -f id="$COMMENT_NODE_ID" \
        -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
-       --jq '.data.node | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+       --jq '.data.node | select(. != null and ((.body // "") != "")) | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
      ```
      If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments above.
 2. **Assess as an analyst**: is the problem well-framed? what evidence/market signal is missing? what are the sharpest open questions before a go/no-go? and what is the single next analysis step (brainstorm / market-research / brief) that would most de-risk the decision.
