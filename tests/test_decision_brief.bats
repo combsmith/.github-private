@@ -1514,7 +1514,6 @@ land() {
   mock_gh_disc
   MAX_COMMENT_CHARS=1000 post_disc "$pkg"
   [ "$status" -eq 0 ]
-  echo "A refreshed paragraph." >>"$pkg/brief.md"
   echo "A refreshed OST line." >>"$pkg/ost.md"
   UPDATE_FAILS_ON="A refreshed OST line." MAX_COMMENT_CHARS=1000 post_disc "$pkg"
   [ "$status" -ne 0 ]
