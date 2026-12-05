@@ -1147,6 +1147,19 @@ PY
   ! grep -q "item_number is empty for discussions" "$WORKFLOW" || false
 }
 
+# #2716: comment_url is always empty for a Discussion, so without the node id
+# every mention of one persona in one Discussion shares a group, and GitHub
+# keeps only one pending run per group — a rapid second mention is dropped.
+@test "workflow: the concurrency group is keyed per summoning comment, including comment_node_id (#2716)" {
+  WF="$WORKFLOW" python3 - <<'PY2'
+import os, yaml
+group = yaml.safe_load(open(os.environ["WF"]))["concurrency"]["group"]
+for k in ("persona", "source_repo", "item_number", "comment_url", "comment_node_id"):
+    assert "${{ inputs.%s }}" % k in group, (k, group)
+PY2
+  _jobs "True"  # the file still parses
+}
+
 @test "workflow: the caller forwards item_kind, comment_node_id and reply_to_node_id (#2697)" {
   WF="$WORKFLOW" CALLER="$SCRIPT_DIR/.github/workflows/persona-runner.yml" python3 - <<'PY'
 import os, yaml
@@ -1164,7 +1177,8 @@ PY
 @test "workflow: the run and post steps expose the #2697 payload fields" {
   _jobs "step('run', 'Produce the advisory')['env']['ITEM_KIND'] == '\${{ inputs.item_kind }}'"
   _jobs "step('run', 'Produce the advisory')['env']['COMMENT_NODE_ID'] == '\${{ inputs.comment_node_id }}'"
-  _jobs "step('run', 'Produce the advisory')['env']['REPLY_TO_NODE_ID'] == '\${{ inputs.reply_to_node_id }}'"
+  # #2716: the agent never posts, so it does not get the reply target.
+  _jobs "'REPLY_TO_NODE_ID' not in step('run', 'Produce the advisory')['env']"
   _jobs "step('post', 'Enforce marker')['env']['ITEM_KIND'] == '\${{ inputs.item_kind }}'"
   _jobs "step('post', 'Enforce marker')['env']['REPLY_TO_NODE_ID'] == '\${{ inputs.reply_to_node_id }}'"
   script="$(_step_field post 'Enforce marker' run)"
@@ -1181,5 +1195,46 @@ PY
     fallback_line="$(grep -nF 'by `REQUESTED_BY`' "$f" | tail -n 1 | cut -d: -f1)"
     [ -n "$node_line" ] && [ -n "$fallback_line" ]
     [ "$node_line" -lt "$fallback_line" ]
+  done
+}
+
+# _node_read_block <prompt-file> — print the bash block that reads the
+# summoning comment by COMMENT_NODE_ID.
+_node_read_block() {
+  F="$1" python3 - <<'PY2'
+import os, re
+text = open(os.environ["F"]).read()
+blocks = re.findall(r"```bash\n(.*?)```", text, re.S)
+found = [b for b in blocks if '-f id="$COMMENT_NODE_ID"' in b]
+assert len(found) == 1, len(found)
+print(found[0])
+PY2
+}
+
+# #2716: the "yields nothing" fallback must be reachable. On a failed call gh
+# skips --jq and prints the raw error body to stdout, so that stdout has to be
+# discarded; a usable read must still print the comment.
+@test "prompts: the COMMENT_NODE_ID read prints nothing on a failed call and the comment on success (#2716)" {
+  stub="$BATS_TEST_TMPDIR/stubbin"
+  mkdir -p "$stub"
+  cat > "$stub/gh" <<'SH'
+#!/usr/bin/env bash
+if [ "${GH_STUB_MODE:-}" = fail ]; then
+  echo '{"data":{"node":null},"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a node"}]}'
+  echo 'gh: Could not resolve to a node' >&2
+  exit 1
+fi
+printf '[octocat]\nplease review the rollout\n'
+SH
+  chmod +x "$stub/gh"
+  for p in business-analyst solution-architect qa-lead devops-lead security-lead sre-lead; do
+    f="$SCRIPT_DIR/prompts/$p/advisory.md"
+    block="$(_node_read_block "$f")"
+    # Real results only: the jq filter drops a null node and an empty body.
+    [[ "$block" == *'select(. != null and ((.body // "") != ""))'* ]]
+    out="$(PATH="$stub:$PATH" GH_STUB_MODE=fail COMMENT_NODE_ID=DC_x bash -c "$block")"
+    [ -z "$out" ] || { echo "$p printed on failure: $out"; false; }
+    out="$(PATH="$stub:$PATH" COMMENT_NODE_ID=DC_x bash -c "$block")"
+    [[ "$out" == *"please review the rollout"* ]] || { echo "$p lost the body: $out"; false; }
   done
 }
