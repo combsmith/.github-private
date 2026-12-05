@@ -7,14 +7,17 @@
 # template. This sweep reads the Ripe section, and for every Discussion it
 # names that has no brief yet, dispatches ONE central decision-brief run
 # (`gh workflow run decision-brief.yml -f discussion=N`) — so each idea gets its
-# own run, its own concurrency lane and its own PR, and the `needs-brief` label
-# path and this path converge on the same workflow.
+# own run and its own concurrency lane, and the `needs-brief` label path and
+# this path converge on the same workflow.
 #
 # Skips (idempotency, cheapest first):
 #   - a Discussion already labelled `idea:approved` (past the decision)
 #   - a Discussion not in the Ideas category
-#   - ideas/<slug>/brief.md already on the default branch
-#   - an open PR from incubate/<slug> (a brief is in flight)
+#   - a Discussion that already carries a `<!-- decision-brief:` marker comment
+#     (post-discussion.sh lands the brief there, #2698; the old open-pr.sh
+#     back-link `<!-- decision-brief:pr -->` counts too)
+#   - ideas/<slug>/brief.md already on the default branch (landed the old way)
+#   - an open PR from incubate/<slug> (a brief landed the old way, in flight)
 # and caps the dispatches per sweep (MAX_BRIEFS, default 3) so one triage pass
 # cannot spend an unbounded model budget.
 #
@@ -70,6 +73,31 @@ dbq_discussion_numbers() {
   ' | grep -oE '(#|/discussions/)[0-9]+' | grep -oE '[0-9]+' | awk '!seen[$0]++'
 }
 
+# dbq_has_brief_comment <owner> <name> <num> <first-page-json> — print "yes"
+# when any comment on the Discussion carries a `<!-- decision-brief:` marker,
+# else "no". The first 100 comments come from the sweep's own query
+# (<first-page-json>); later pages are fetched here. A failed page read
+# returns 1: a briefed idea must not be re-briefed because a read failed.
+dbq_has_brief_comment() {
+  local owner="$1" name="$2" num="$3" page="$4" after
+  local path='.data.repository.discussion.comments'
+  while :; do
+    if jq -e "any(${path}.nodes[]?; (.body // \"\") | contains(\"<!-- decision-brief:\"))" <<<"$page" >/dev/null 2>&1; then
+      echo yes; return 0
+    fi
+    [[ "$(jq -r "${path}.pageInfo.hasNextPage // false" <<<"$page")" == "true" ]] || break
+    after="$(jq -r "${path}.pageInfo.endCursor // empty" <<<"$page")"
+    [[ -n "$after" ]] || break
+    page="$(gh api graphql -f query='
+      query($owner:String!,$name:String!,$num:Int!,$after:String!){
+        repository(owner:$owner,name:$name){
+          discussion(number:$num){ comments(first:100, after:$after){ nodes{ body } pageInfo{ hasNextPage endCursor } } }
+        }
+      }' -F owner="$owner" -F name="$name" -F num="$num" -f after="$after")" || return 1
+  done
+  echo no
+}
+
 dbq_main() {
   REPO="${REPO:?REPO required}"
   CENTRAL_REPO="${CENTRAL_REPO:-$REPO}"
@@ -119,7 +147,8 @@ dbq_main() {
     if ! disc="$(gh api graphql -f query='
       query($owner:String!,$name:String!,$num:Int!){
         repository(owner:$owner,name:$name){
-          discussion(number:$num){ title category{ name } labels(first:100){ nodes{ name } } }
+          discussion(number:$num){ title category{ name } labels(first:100){ nodes{ name } }
+            comments(first:100){ nodes{ body } pageInfo{ hasNextPage endCursor } } }
         }
       }' -F owner="$owner" -F name="$name" -F num="$n")"; then
       # gh exits non-zero on a GraphQL `errors` body too. A NOT_FOUND on the
@@ -137,6 +166,12 @@ dbq_main() {
     labels="$(printf '%s' "$disc" | jq -r '[.data.repository.discussion.labels.nodes[].name] | join(",")')"
     if [[ "$category" != "Ideas" ]]; then echo "skip #${n}: category '${category}'"; skipped=$((skipped+1)); continue; fi
     if [[ ",${labels}," == *",idea:approved,"* ]]; then echo "skip #${n}: already idea:approved"; skipped=$((skipped+1)); continue; fi
+    local has_brief
+    if ! has_brief="$(dbq_has_brief_comment "$owner" "$name" "$n" "$disc")"; then
+      echo "::error::could not read the comments of discussion #${n} in ${REPO} — sweep aborted" >&2
+      return 1
+    fi
+    if [[ "$has_brief" == "yes" ]]; then echo "skip #${n}: the Discussion already carries a decision brief"; skipped=$((skipped+1)); continue; fi
     slug="$(db_slug_from_title "$title")"
     if ! db_slug_is_valid "$slug"; then echo "skip #${n}: no valid slug from '${title}'"; skipped=$((skipped+1)); continue; fi
     # Idempotency probes: "absent" is only a 404 / an empty list. Any other

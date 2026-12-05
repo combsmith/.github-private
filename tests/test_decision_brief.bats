@@ -621,6 +621,169 @@ exit 0'
   grep -q "\"author\":{\"name\":\"${expected}\"" "$GH_LOG.commit"
 }
 
+# ── post-discussion (#2698: the brief lands ON the Discussion) ────────────────
+
+# mock_gh_disc — a stateful GraphQL stub for the source Discussion. The
+# Discussion's comments live in $DISC_STATE (a JSON array of
+# {id, body, viewerCanUpdate}); addDiscussionComment appends, and
+# updateDiscussionComment rewrites in place, so a second run sees what the
+# first one posted. The list query is served two comments per page to
+# exercise pagination. Every request body (JSON on stdin) is appended to
+# $GH_LOG.req.
+mock_gh_disc() {
+  export DISC_STATE="$TMP/comments.json"
+  [ -f "$DISC_STATE" ] || echo '[]' >"$DISC_STATE"
+  cat >"$MOCK_BIN/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+if [ "$1 $2" != "api graphql" ]; then exit 0; fi
+req="$(cat)"
+printf '%s\n' "$req" >>"$GH_LOG.req"
+q="$(jq -r '.query' <<<"$req")"
+case "$q" in
+  *addDiscussionComment*)
+    [ "${ADD_FAILS:-0}" = 1 ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    id="DC_$(( $(jq length "$DISC_STATE") + 1 ))"
+    jq --arg id "$id" --argjson r "$req" '. + [{id:$id, body:$r.variables.body, viewerCanUpdate:true}]' \
+      "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
+    jq -nc --arg id "$id" '{data:{addDiscussionComment:{comment:{id:$id, url:("https://github.com/acme/widgets/discussions/413#" + $id)}}}}' ;;
+  *updateDiscussionComment*)
+    jq --argjson r "$req" 'map(if .id == $r.variables.id then .body = $r.variables.body else . end)' \
+      "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
+    jq -nc --argjson r "$req" '{data:{updateDiscussionComment:{comment:{id:$r.variables.id, url:("https://github.com/acme/widgets/discussions/413#" + $r.variables.id)}}}}' ;;
+  *comments*)
+    [ "${LIST_FAILS:-0}" = 1 ] && { echo "gh: HTTP 503" >&2; exit 1; }
+    off="$(jq -r '.variables.after // "0"' <<<"$req")"
+    jq -c --argjson off "$off" '
+      {data:{node:{comments:{
+        nodes: .[$off:$off+2],
+        pageInfo:{hasNextPage: (length > $off+2), endCursor: (if length > $off+2 then ($off+2|tostring) else null end)}}}}}' "$DISC_STATE" ;;
+  *) echo '{}' ;;
+esac
+exit 0
+EOF
+  chmod +x "$MOCK_BIN/gh"
+}
+
+post_disc() {
+  REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$1" DISCUSSION_NUMBER=413 \
+    DISCUSSION_NODE_ID="D_x" IDEA_TITLE="WidgetLint" run bash "$DB_DIR/post-discussion.sh"
+}
+
+@test "post-discussion (first run): one marker comment per file, brief first, and no branch / commit / PR call" {
+  pkg="$(copy_good)"
+  # A human comment and a foreign comment quoting a marker are left alone.
+  printf '%s' '[{"id":"DC_h","body":"great idea","viewerCanUpdate":false},{"id":"DC_q","body":"<!-- decision-brief:widget-lint:brief.md -->\nquoted","viewerCanUpdate":false}]' >"$TMP/comments.json"
+  mock_gh_disc
+  GITHUB_OUTPUT="$TMP/out" post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c addDiscussionComment "$GH_LOG.req")" -eq 3 ]
+  ! grep -q updateDiscussionComment "$GH_LOG.req" || false
+  # Posted on THIS Discussion, in order, each headed by its marker.
+  [ "$(jq -r 'select(.query|test("addDiscussionComment")) | .variables.id' "$GH_LOG.req" | sort -u)" = "D_x" ]
+  [ "$(jq -r '.[2:][] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'|' -)" = \
+    "<!-- decision-brief:widget-lint:brief.md -->|<!-- decision-brief:widget-lint:market-research.md -->|<!-- decision-brief:widget-lint:ost.md -->" ]
+  # The file content is carried verbatim (the mermaid OST renders on the Discussion).
+  jq -e '.[4].body | contains("```mermaid")' "$TMP/comments.json" >/dev/null
+  jq -e '.[2].body | contains("idea:approved")' "$TMP/comments.json" >/dev/null
+  # YAML frontmatter is shown as a yaml fence, not left to render as a setext heading.
+  jq -e '.[2].body | contains("\n```yaml\nartifact: brief\nstatus: final\n```\n")' "$TMP/comments.json" >/dev/null
+  [ "$(jq -r '.[0].body' "$TMP/comments.json")" = "great idea" ]
+  grep -q '^brief_comment_url=https://github.com/acme/widgets/discussions/413#DC_3$' "$TMP/out"
+  # The land path never touches git refs, commits, branches or PRs.
+  ! grep -qE 'git/(refs|ref/|blobs|trees|commits)|pr (create|edit|comment|list)|incubate/' "$GH_LOG" || false
+}
+
+@test "post-discussion (re-run): edits the existing marker comments instead of adding duplicates" {
+  pkg="$(copy_good)"
+  printf '%s' '[{"id":"DC_h","body":"great idea","viewerCanUpdate":false}]' >"$TMP/comments.json"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  [ "$(jq length "$TMP/comments.json")" -eq 4 ]
+  printf '\nRevised after review.\n' >>"$pkg/brief.md"
+  : >"$GH_LOG.req"
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  [ "$(jq length "$TMP/comments.json")" -eq 4 ]
+  ! grep -q addDiscussionComment "$GH_LOG.req" || false
+  [ "$(grep -c updateDiscussionComment "$GH_LOG.req")" -eq 3 ]
+  # The edit carries the new content, on the comment that held the brief.
+  [ "$(jq -r '.[] | select(.body | contains("Revised after review.")) | .id' "$TMP/comments.json")" = "DC_2" ]
+}
+
+@test "post-discussion: a file over the comment limit is split into numbered parts; a re-run that needs fewer parts supersedes the extras" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1200 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  # brief.md (2.3 kB) no longer fits in one comment.
+  parts="$(jq -r '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md"))] | length' "$TMP/comments.json")"
+  [ "$parts" -ge 2 ]
+  jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md:part-2 -->\n"))] | length == 1' "$TMP/comments.json" >/dev/null
+  jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md -->\n"))] | first | .body | test("part 1 of [0-9]+")' "$TMP/comments.json" >/dev/null
+  # Every comment respects the limit; no line of the file is lost.
+  jq -e 'all(.[]; (.body | utf8bytelength) <= 1200)' "$TMP/comments.json" >/dev/null
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    jq -e --arg l "$line" '[.[] | .body] | join("\n") | contains($l)' "$TMP/comments.json" >/dev/null || { echo "lost: $line"; return 1; }
+  done <"$pkg/brief.md"
+  total="$(jq length "$TMP/comments.json")"
+  # Now it fits again: part 1 is edited back to the whole file, the rest are superseded, nothing is added.
+  : >"$GH_LOG.req"
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  [ "$(jq length "$TMP/comments.json")" -eq "$total" ]
+  ! grep -q addDiscussionComment "$GH_LOG.req" || false
+  jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md:part-2 -->\n")) | .body | test("superseded")' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion: an open code fence is closed at a part boundary and reopened in the next part" {
+  pkg="$(copy_good)"
+  { printf -- '---\nartifact: ost\n---\n# OST\n\n```mermaid\nflowchart TD\n'
+    for i in $(seq 1 80); do printf '  N%s["node number %s of the tree"]\n' "$i" "$i"; done
+    printf '```\n'; } >"$pkg/ost.md"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1500 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  n="$(jq '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md"))] | length' "$TMP/comments.json")"
+  [ "$n" -ge 2 ]
+  # Every ost part holds an even number of fence lines and part 2 opens with the mermaid fence.
+  jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md")) | [.body | split("\n")[] | select(test("^```"))] | length % 2 == 0] | all' "$TMP/comments.json" >/dev/null
+  jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md:part-2 -->")) | .body | contains("```mermaid")' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion (DRY_RUN): logs the intended comment mutations as JSONL and writes nothing" {
+  pkg="$(copy_good)"
+  printf '%s' '[{"id":"DC_old","body":"<!-- decision-brief:widget-lint:brief.md -->\nold","viewerCanUpdate":true}]' >"$TMP/comments.json"
+  mock_gh_disc
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  ! grep -qE 'addDiscussionComment|updateDiscussionComment' "$GH_LOG.req" || false
+  [ "$(jq -r '.[0].body' "$TMP/comments.json")" = $'<!-- decision-brief:widget-lint:brief.md -->\nold' ]
+  [ "$(jq -sr 'map(.op) | join(",")' "$TMP/dry.jsonl")" = "update_discussion_comment,add_discussion_comment,add_discussion_comment" ]
+  [ "$(jq -sr 'map(.marker) | join(",")' "$TMP/dry.jsonl")" = "decision-brief:widget-lint:brief.md,decision-brief:widget-lint:market-research.md,decision-brief:widget-lint:ost.md" ]
+  [ "$(jq -sr '.[0].comment_id' "$TMP/dry.jsonl")" = "DC_old" ]
+  jq -se 'all(.[]; .repo == "acme/widgets" and .discussion == 413 and .body_len > 0)' "$TMP/dry.jsonl" >/dev/null
+}
+
+@test "post-discussion: input guards fire before any call; a failed read or post fails the step" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  REPO=acme/widgets SLUG="Bad_Slug" PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 DISCUSSION_NODE_ID=D_x run bash "$DB_DIR/post-discussion.sh"
+  [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
+  REPO=acme/widgets SLUG=widget-lint PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 DISCUSSION_NODE_ID= run bash "$DB_DIR/post-discussion.sh"
+  [ "$status" -ne 0 ]; [[ "$output" == *"DISCUSSION_NODE_ID"* ]]; [ ! -s "$GH_LOG" ]
+  rm "$pkg/brief.md"
+  post_disc "$pkg"
+  [ "$status" -ne 0 ]; [[ "$output" == *"no brief.md"* ]]; [ ! -s "$GH_LOG" ]
+  pkg="$(cp -R "$FIX/good" "$TMP/pkg2" && echo "$TMP/pkg2")"
+  LIST_FAILS=1 post_disc "$pkg"
+  [ "$status" -ne 0 ]; ! grep -q addDiscussionComment "$GH_LOG.req" || false
+  ADD_FAILS=1 post_disc "$pkg"
+  [ "$status" -ne 0 ]
+}
+
 # ── ripe-from-queue ───────────────────────────────────────────────────────────
 
 @test "ripe-from-queue helpers: only the Ripe section's Idea column is read; numbers are distinct and in order" {
@@ -692,7 +855,9 @@ case "$*" in
   *"issue list --repo acme/widgets --label idea-triage"*) jq -Rs "{title:\"🧭 Idea Promotion Queue\", body:.}" < "$QUEUE_FILE" | jq -r ".body" ;;
   *graphql*)
      case "$*" in
-       *"num=413"*) echo "{\"data\":{\"repository\":{\"discussion\":{\"title\":\"💡 WidgetLint — a lint\",\"category\":{\"name\":\"Ideas\"},\"labels\":{\"nodes\":[${LABELS_413:-}]}}}}}" ;;
+       *"after=c1"*) if [ "${PAGE_OUTAGE:-0}" = 1 ]; then echo "gh: HTTP 503" >&2; exit 1; fi
+                     echo "{\"data\":{\"repository\":{\"discussion\":{\"comments\":{\"nodes\":[{\"body\":\"<!-- decision-brief:pr -->\"}],\"pageInfo\":{\"hasNextPage\":false,\"endCursor\":null}}}}}}" ;;
+       *"num=413"*) echo "{\"data\":{\"repository\":{\"discussion\":{\"title\":\"💡 WidgetLint — a lint\",\"category\":{\"name\":\"Ideas\"},\"labels\":{\"nodes\":[${LABELS_413:-}]},\"comments\":{\"nodes\":[${COMMENTS_413:-}],\"pageInfo\":{\"hasNextPage\":${MORE_413:-false},\"endCursor\":\"c1\"}}}}}}" ;;
        *"num=44"*)  echo "{\"data\":{\"repository\":{\"discussion\":{\"title\":\"DemandRadar\",\"category\":{\"name\":\"Ideas\"},\"labels\":{\"nodes\":[]}}}}}" ;;
        *) echo "{}" ;;
      esac ;;
@@ -732,6 +897,37 @@ exit 0'
   [[ "$output" == *"cap reached"* ]]
 }
 
+@test "ripe-from-queue: a Discussion that already carries a decision-brief marker comment is briefed — skipped" {
+  export QUEUE_FILE="$FIX/queue-body.md"
+  mock_gh_sweep
+  COMMENTS_413='{"body":"nice"},{"body":"<!-- decision-brief:widget-lint:brief.md -->\n### brief"}' \
+    REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skip #413: the Discussion already carries a decision brief"* ]]
+  ! grep -qF -- "-f discussion=413" "$GH_LOG" || false
+  grep -qF -- "-f discussion=44" "$GH_LOG"
+  # An ordinary comment is not a brief.
+  : >"$GH_LOG"
+  COMMENTS_413='{"body":"see the decision-brief stage"}' REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
+  grep -qF -- "-f discussion=413" "$GH_LOG"
+}
+
+@test "ripe-from-queue: the marker search pages past the first 100 comments; a failed page aborts" {
+  export QUEUE_FILE="$FIX/queue-body.md"
+  mock_gh_sweep
+  # The first page has no marker but says there is more; the next page
+  # (after: c1) has one — the old open-pr.sh back-link, a brief landed the old way.
+  MORE_413=true REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skip #413: the Discussion already carries a decision brief"* ]]
+  grep -qF -- "after=c1" "$GH_LOG"
+  : >"$GH_LOG"
+  PAGE_OUTAGE=1 MORE_413=true REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not read the comments of discussion #413"* ]]
+  ! grep -q 'workflow run' "$GH_LOG" || false
+}
+
 @test "ripe-from-queue: an API error on the idempotency probes aborts instead of dispatching" {
   export QUEUE_FILE="$FIX/queue-body.md"
   mock_gh_sweep
@@ -766,9 +962,11 @@ mock_gh_gather() {
 case "$*" in
   *graphql*) echo "{\"data\":{\"repository\":{\"discussion\":{\"id\":\"D_target\",\"title\":\"💡 WidgetLint — a lint for manifests\",\"body\":\"see #12\",\"url\":\"https://github.com/acme/widgets/discussions/413\",\"createdAt\":\"t\",\"updatedAt\":\"t\",\"author\":{\"login\":\"don\"},\"category\":{\"name\":\"Ideas\",\"slug\":\"ideas\"},\"labels\":{\"nodes\":[{\"name\":\"needs-brief\"}]},\"comments\":{\"totalCount\":1,\"nodes\":[{\"author\":{\"login\":\"bot\"},\"body\":\"<!-- feature-ideation:enhanced -->\\n## Enhancement\",\"createdAt\":\"t\",\"url\":\"u\"}]}}}}}" ;;
   *"issue list --repo acme/widgets --label idea-triage"*) if [ "${QUEUE_OUTAGE:-0}" = 1 ]; then echo "gh: HTTP 503" >&2; exit 1; fi; echo "${QUEUE_JSON:-}" ;;
+  *"contents/ideas/_TEMPLATE/"*) if [ "${NO_TEMPLATES:-0}" = 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi; case "$*" in
   *"contents/ideas/_TEMPLATE/brief.md"*) if [ "${NO_TEMPLATE:-0}" = 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi; base64 < "'"$FIX"'/template/brief.md" | tr -d "\n" ;;
   *"contents/ideas/_TEMPLATE/market-research.md"*) base64 < "'"$FIX"'/template/market-research.md" | tr -d "\n" ;;
   *"contents/ideas/_TEMPLATE/ost.md"*) if [ "${NO_OST:-0}" = 1 ]; then echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi; base64 < "'"$FIX"'/template/ost.md" | tr -d "\n" ;;
+  esac ;;
   *"contents/ideas/package-spec.json"*)
      case "${SPEC_MODE:-ok}" in
        ok) printf "{\"required_artifacts\":[]}" | base64 | tr -d "\n" ;;
@@ -867,7 +1065,34 @@ exit 0'
   grep -q 'labels(first:100)' "$GH_LOG"
 }
 
-@test "gather-context: fails loud when the target lacks ANY of the three templates" {
+@test "gather-context: a target with NONE of the templates falls back to the bundled set, with a notice" {
+  mock_gh_gather
+  export NO_TEMPLATES=1
+  REPO="acme/widgets" DISCUSSION_NUMBER=413 CONTEXT_PATH="$TMP/ctx.json" run bash "$DB_DIR/gather-context.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice::"*"acme/widgets has no ideas/_TEMPLATE/"*"scripts/decision-brief/templates/"* ]]
+  [ "$(jq -r '.template_source' "$TMP/ctx.json")" = "bundled" ]
+  for f in brief.md market-research.md ost.md; do
+    [ "$(jq -r --arg f "$f" '.template[$f]' "$TMP/ctx.json")" = "$(cat "$DB_DIR/templates/$f")" ]
+  done
+}
+
+@test "gather-context: the bundled templates are copies of combsmith/incubator's ideas/_TEMPLATE/" {
+  # The fixture is the untouched incubator template; the vendored copies must match it.
+  for f in brief.md market-research.md ost.md; do
+    cmp "$DB_DIR/templates/$f" "$FIX/template/$f"
+  done
+}
+
+@test "gather-context: a target with its own templates keeps using them" {
+  mock_gh_gather
+  REPO="acme/widgets" DISCUSSION_NUMBER=413 CONTEXT_PATH="$TMP/ctx.json" run bash "$DB_DIR/gather-context.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.template_source' "$TMP/ctx.json")" = "target" ]
+  [[ "$output" != *"bundled"* ]]
+}
+
+@test "gather-context: fails loud when the target carries only PART of the template set" {
   mock_gh_gather
   export NO_TEMPLATE=1
   REPO="acme/widgets" DISCUSSION_NUMBER=413 CONTEXT_PATH="$TMP/ctx.json" run bash "$DB_DIR/gather-context.sh"
