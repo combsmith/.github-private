@@ -59,11 +59,6 @@ on:
         required: false
         default: "needs-brief"
         type: string
-      approved_label:
-        description: "Discussion label that approves an idea: lands the brief approved on the Discussion as the ideas/<slug>/ PR (central land_approved run)."
-        required: false
-        default: "idea:approved"
-        type: string
       max_briefs:
         description: "Sweep cap: how many Ripe ideas one sweep may dispatch briefs for."
         required: false
@@ -89,7 +84,7 @@ jobs:
     # is set). Any other caller event is ignored.
     if: >-
       (github.event_name == 'discussion' && github.event.action == 'labeled' && github.event.label.name == inputs.label) ||
-      (github.event_name == 'discussion' && github.event.action == 'labeled' && github.event.label.name == inputs.approved_label) ||
+      (github.event_name == 'discussion' && github.event.action == 'labeled' && github.event.label.name == 'idea:approved') ||
       github.event_name == 'schedule' ||
       github.event_name == 'workflow_dispatch'
     env:
@@ -152,7 +147,7 @@ jobs:
           DISCUSSION_NUMBER: ${{ github.event.discussion.number || inputs.discussion }}
           MAX_BRIEFS: ${{ inputs.max_briefs }}
           # Set only when the event is the approval label: land, don't draft.
-          LAND: ${{ github.event_name == 'discussion' && github.event.label.name == inputs.approved_label && 'true' || '' }}
+          LAND: ${{ github.event_name == 'discussion' && github.event.label.name == 'idea:approved' && 'true' || '' }}
         run: |
           if [ "${LAND}" = "true" ]; then
             if ! [[ "${DISCUSSION_NUMBER}" =~ ^[1-9][0-9]*$ ]]; then

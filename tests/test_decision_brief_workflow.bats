@@ -347,9 +347,8 @@ setup() { cd "$ROOT"; }
 }
 
 @test "reusable (#2719): idea:approved is forwarded as a land_approved dispatch, behind the same trust guard" {
-  grep -qE '^      approved_label:' "$REUSABLE"
-  grep -q 'default: "idea:approved"' "$REUSABLE"
-  grep -q "github.event.action == 'labeled' && github.event.label.name == inputs.approved_label" "$REUSABLE"
+  ! grep -qE '^      approved_label:' "$REUSABLE"
+  grep -q "github.event.action == 'labeled' && github.event.label.name == 'idea:approved'" "$REUSABLE"
   disp="$(sed -n '/name: Dispatch central decision-brief for this repo/,$p' "$REUSABLE")"
   grep -q "if: steps.trust.outputs.trusted == 'true'" <<<"$disp"
   grep -q -- '-f land_approved=true' <<<"$disp"
