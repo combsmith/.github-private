@@ -35,10 +35,10 @@ def attrs: (.attributes // [])
   | map({key: .key, value: (.value | (.stringValue // .intValue // .doubleValue // .boolValue // null))})
   | from_entries;
 def full: if startswith("claude_code.") then . else "claude_code." + . end;
-def is_identifier: test("^[a-zA-Z0-9_]+$");
+def is_identifier: test("^[a-zA-Z0-9_.]+$");
 def evname($a): (($a["event.name"] // null) | if . == null then null else tostring | full end)
-  // ((.eventName | select(. != null) | tostring | select(is_identifier) | full) // null)
-  // ((.body.stringValue | select(. != null) | tostring | select(is_identifier) | full) // null)
+  // ((.eventName | select(. != null) | tostring | full | select(is_identifier)) // null)
+  // ((.body.stringValue | select(. != null) | tostring | full | select(is_identifier)) // null)
   // "(unnamed)";
 def events:
   (.payload.resourceLogs // [])[] | (.resource | attrs) as $r
@@ -59,7 +59,7 @@ def points:
      session: (($a["session.id"] // $r["session.id"] // "unknown") | tostring),
      skill: $a["skill.name"]};
 def sessions_of: [events.session, points.session] | unique;
-def size: (.bytes // (.payload | tojson | utf8bytelength)) | tonumber? // 0;
+def size: (.bytes // (.payload | select(. != null) | tojson | utf8bytelength) // 0) | tonumber? // 0;
 '
 
 # _otel_probe_lines <capture> — the capture's valid lines (JSON objects), compact.
