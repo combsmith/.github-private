@@ -244,32 +244,16 @@ pr_post_failure_message() {
   printf 'posting as %s (credential %s): %s' "$account" "$credential" "$kind"
 }
 
-# pr_post_advisory_or_preserve <persona> <source_repo> <item_number> <account>
-#     <credential> <marked_body> <body_file> <summary_file>
-# Post the marker-complete body via `gh api`. On success: print a confirmation
-# and return 0 — nothing is preserved (AC #5). On failure: write the REDACTED
-# body to <body_file> (the untruncated, byte-for-byte re-postable artifact copy,
-# AC #1/#4), mirror a truncated copy plus a naming notice into <summary_file>
-# (AC #1), emit the auth-vs-authz diagnostic (AC #3), and return the post's
-# non-zero status so the run still fails (AC #2).
-pr_post_advisory_or_preserve() {
-  local persona="$1" source_repo="$2" item_number="$3" account="$4" credential="$5"
-  local body="$6" body_file="$7" summary_file="$8"
-  local redacted err rc=0
-  # Redact BEFORE posting, not only on the failure path: a successful post
-  # publishes the body to a PR comment, so credential-like text in agent output
-  # must be scrubbed there too (redact.sh is defense-in-depth before publishing).
-  redacted="$(printf '%s' "$body" | redact_secrets)"
-  err="$(gh api "repos/${source_repo}/issues/${item_number}/comments" -f body="$redacted" 2>&1 >/dev/null)" || rc=$?
-  if [ "$rc" -eq 0 ]; then
-    printf 'Posted %s advisory on %s#%s.\n' "$persona" "$source_repo" "$item_number"
-    return 0
-  fi
-
-  local artifact diag
+# pr_preserve_failed_post <persona> <source_repo> <item_number> <diag>
+#     <redacted_body> <body_file> <summary_file>
+# The failure half of every post path: write the REDACTED body to <body_file>
+# (the untruncated, byte-for-byte re-postable artifact copy), mirror a truncated
+# copy plus a naming notice into <summary_file>, and emit <diag> as an
+# ::error::. The caller returns non-zero so the run still fails.
+pr_preserve_failed_post() {
+  local persona="$1" source_repo="$2" item_number="$3" diag="$4"
+  local redacted="$5" body_file="$6" summary_file="$7" artifact
   artifact="$(pr_artifact_name "$persona" "$source_repo" "$item_number")"
-  diag="$(pr_post_failure_message "$err" "$account" "$credential")"
-
   printf '%s' "$redacted" > "$body_file"
   {
     printf '### Persona advisory not posted — preserved for retry\n\n'
@@ -277,10 +261,146 @@ pr_post_advisory_or_preserve() {
     pr_summary_mirror "$redacted" "$artifact"
     printf '\n'
   } >> "$summary_file"
-
-  printf '%s\n' "$err" >&2
   printf '::error::%s\n' "$diag" >&2
+}
+
+# The top-level Discussion reply (#2100). Threading under the summoning comment
+# (replyToId) needs the router to send that comment's node id — out of scope.
+PR_ADD_DISCUSSION_COMMENT_MUTATION='mutation($discussionId:ID!,$body:String!){ addDiscussionComment(input:{discussionId:$discussionId,body:$body}){ comment { url } } }'
+
+# pr_post_advisory_or_preserve <persona> <source_repo> <item_number> <account>
+#     <credential> <marked_body> <body_file> <summary_file> [discussion_id]
+# Post the marker-complete body. With no <discussion_id> it goes to
+# issues/<n>/comments (issues and PRs). With a <discussion_id> (the
+# Discussion's GraphQL node id, from pr_resolve_item_kind) it goes through
+# addDiscussionComment, and a reply that carries no comment counts as a
+# failure. On success: print a confirmation and return 0 — nothing is preserved
+# (AC #5). On failure: write the REDACTED body to <body_file> (the untruncated,
+# byte-for-byte re-postable artifact copy, AC #1/#4), mirror a truncated copy
+# plus a naming notice into <summary_file> (AC #1), emit the auth-vs-authz
+# diagnostic (AC #3), and return the post's non-zero status so the run still
+# fails (AC #2).
+pr_post_advisory_or_preserve() {
+  local persona="$1" source_repo="$2" item_number="$3" account="$4" credential="$5"
+  local body="$6" body_file="$7" summary_file="$8" discussion_id="${9:-}"
+  local redacted err rc=0
+  # Redact BEFORE posting, not only on the failure path: a successful post
+  # publishes the body to a PR comment, so credential-like text in agent output
+  # must be scrubbed there too (redact.sh is defense-in-depth before publishing).
+  redacted="$(printf '%s' "$body" | redact_secrets)"
+  if [[ -z "$discussion_id" ]]; then
+    err="$(gh api "repos/${source_repo}/issues/${item_number}/comments" -f body="$redacted" 2>&1 >/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      printf 'Posted %s advisory on %s#%s.\n' "$persona" "$source_repo" "$item_number"
+      return 0
+    fi
+  else
+    local out="" errfile url=""
+    if errfile="$(mktemp)"; then
+      out="$(gh api graphql -f query="$PR_ADD_DISCUSSION_COMMENT_MUTATION" \
+        -f discussionId="$discussion_id" -f body="$redacted" 2>"$errfile")" || rc=$?
+      err="$(cat "$errfile")"
+      rm -f "$errfile"
+    else
+      # Still preserve below — a lost temp file must not lose the advisory.
+      rc=1
+      err="could not create a temporary file to post the discussion reply"
+    fi
+    url="$(printf '%s' "$out" | jq -r '.data.addDiscussionComment.comment.url // empty' 2>/dev/null || true)"
+    if [ "$rc" -eq 0 ] && [[ -n "$url" ]]; then
+      printf 'Posted %s advisory on %s discussion #%s (%s).\n' "$persona" "$source_repo" "$item_number" "$url"
+      return 0
+    fi
+    # GraphQL errors arrive in the body, not stderr: carry their messages.
+    local gql_errors
+    gql_errors="$(printf '%s' "$out" | jq -r '[.errors[]?.message] | join("; ")' 2>/dev/null || true)"
+    err="${err:+$err }${gql_errors:+GraphQL: $gql_errors}"
+    if [ "$rc" -eq 0 ]; then
+      rc=1
+      err="${err:-addDiscussionComment returned no comment}"
+    fi
+  fi
+
+  local diag
+  diag="$(pr_post_failure_message "$err" "$account" "$credential")"
+  printf '%s\n' "$err" >&2
+  pr_preserve_failed_post "$persona" "$source_repo" "$item_number" "$diag" \
+    "$redacted" "$body_file" "$summary_file"
   return "$rc"
+}
+
+# ----------------------------------------------------------------------------
+# Item kind: issue, pull request or discussion (#2100)
+# ----------------------------------------------------------------------------
+# The router sends a Discussion's number as ITEM_NUMBER and sends no item kind,
+# so the number alone cannot say where to post. Issues, PRs and discussions
+# share one number sequence per repository, so at most one of the two lookups
+# below resolves.
+PR_ITEM_KIND_QUERY='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ issueOrPullRequest(number:$number){ __typename } discussion(number:$number){ id } } }'
+
+# pr_resolve_item_kind <source_repo> <item_number> — what the number is.
+#   rc 0, stdout one of: issue | pull_request | discussion <node-id> | unknown
+#        (unknown = both lookups are null: no such item).
+#   rc 1, stdout a one-line, redacted reason: the kind could NOT be determined
+#        (bad input, API error, unparseable reply). Never "not a discussion".
+# GitHub answers a null lookup with a NOT_FOUND error on that field and gh then
+# exits non-zero, so the exit status alone cannot tell an error from a miss.
+# The reply is judged by its body instead: the repository must resolve, and the
+# only tolerated errors are NOT_FOUND on a lookup field that is itself null.
+pr_resolve_item_kind() {
+  local source_repo="$1" item_number="$2"
+  if [[ ! "$item_number" =~ ^[1-9][0-9]{0,9}$ ]]; then
+    printf "item number '%s' is not a positive integer" "$item_number" | redact_secrets | cut -c1-300
+    return 1
+  fi
+  if [[ ! "$source_repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+    printf "source repo '%s' is not owner/name" "$source_repo" | redact_secrets | cut -c1-300
+    return 1
+  fi
+
+  local out err errfile rc=0 kind
+  errfile="$(mktemp)" || {
+    printf 'could not create a temporary file to read the item kind'
+    return 1
+  }
+  out="$(gh api graphql -f owner="${source_repo%%/*}" -f name="${source_repo#*/}" \
+    -F number="$item_number" -f query="$PR_ITEM_KIND_QUERY" 2>"$errfile")" || rc=$?
+  err="$(cat "$errfile")"
+  rm -f "$errfile"
+
+  kind="$(printf '%s' "$out" | jq -r '
+    if type != "object" or ((.data.repository? | type) != "object") then "error"
+    else
+      .data.repository as $r
+      | def tolerated:
+          .type == "NOT_FOUND"
+          and ((.path // []) | length) == 2
+          and .path[0] == "repository"
+          and (.path[1] == "issueOrPullRequest" or .path[1] == "discussion")
+          and $r[.path[1]] == null;
+        if ([.errors[]? | select(tolerated | not)] | length) > 0 then "error"
+        elif ($r.issueOrPullRequest | type) == "object" then
+          if $r.issueOrPullRequest.__typename == "Issue" then "issue"
+          elif $r.issueOrPullRequest.__typename == "PullRequest" then "pull_request"
+          else "error" end
+        elif ($r.discussion | type) == "object" then
+          if (($r.discussion.id | type) == "string") and ($r.discussion.id | test("^[A-Za-z0-9_=-]+$"))
+          then "discussion \($r.discussion.id)" else "error" end
+        elif $r.issueOrPullRequest == null and $r.discussion == null then "unknown"
+        else "error" end
+    end' 2>/dev/null || true)"
+
+  case "$kind" in
+    issue | pull_request | unknown | "discussion "*)
+      printf '%s' "$kind"
+      return 0
+      ;;
+  esac
+  local why
+  why="$(printf '%s' "$out" | jq -r '[.errors[]?.message] | join("; ")' 2>/dev/null || true)"
+  why="item-kind query failed (gh rc=${rc}): ${why:-${err:-$out}}"
+  printf '%s' "$why" | tr '\r\n' '  ' | redact_secrets | cut -c1-300
+  return 1
 }
 
 # ----------------------------------------------------------------------------
@@ -380,7 +500,8 @@ pr_verify_posting_identity() {
 # marker; write the REDACTED body to <body_file> BEFORE any identity check, so
 # the failure-only upload step preserves it on ANY post-step failure (#2196 —
 # #1775 only covered a failing `gh api` post); verify the posting identity;
-# then post via pr_post_advisory_or_preserve. Caller exports GH_TOKEN.
+# resolve the item's kind (pr_resolve_item_kind, #2100 — fails closed); then
+# post via pr_post_advisory_or_preserve. Caller exports GH_TOKEN.
 pr_run_post() {
   local persona="$1" source_repo="$2" item_number="$3" account="$4" credential="$5"
   local agent_out="$6" body_file="$7" summary_file="$8" body
@@ -405,17 +526,37 @@ pr_run_post() {
 
   pr_verify_posting_identity "$account" "$credential" || return 1
 
-  if [[ -z "${item_number}" ]]; then
-    echo "::notice::discussion advisory not yet supported by the runner post-path — skipping post for ${source_repo}"
-    return 0
+  # Work out where the number points before posting (#2100). The router sends
+  # a Discussion's number as ITEM_NUMBER with no item kind, so an empty-number
+  # guard never fired and the post 404'd on issues/<n>/comments. Fail closed: a
+  # kind that cannot be read, or a number that is nothing, preserves the
+  # advisory and fails the run — it is never read as "not a discussion".
+  local kind krc=0 discussion_id=""
+  kind="$(pr_resolve_item_kind "$source_repo" "$item_number")" || krc=$?
+  if [ "$krc" -ne 0 ]; then
+    pr_preserve_failed_post "$persona" "$source_repo" "$item_number" \
+      "could not tell whether ${source_repo}#${item_number} is an issue, pull request or discussion (${kind}) — refusing to guess a post target" \
+      "$(printf '%s' "$body" | redact_secrets)" "$body_file" "$summary_file"
+    return 1
   fi
+  case "$kind" in
+    issue | pull_request) ;;
+    "discussion "*) discussion_id="${kind#discussion }" ;;
+    *)
+      pr_preserve_failed_post "$persona" "$source_repo" "$item_number" \
+        "no issue, pull request or discussion #${item_number} exists in ${source_repo} — nothing to post to" \
+        "$(printf '%s' "$body" | redact_secrets)" "$body_file" "$summary_file"
+      return 1
+      ;;
+  esac
 
-  # Post via the orchestrator so a failing gh api cannot take the advisory
-  # with it: on failure it re-preserves the redacted, marker-complete body to
+  # Post via the orchestrator so a failing post cannot take the advisory with
+  # it: on failure it re-preserves the redacted, marker-complete body to
   # <body_file> and mirrors a truncated copy to the job summary, then returns
-  # non-zero so the run STILL fails (#1775). Issue-comments endpoint serves PRs.
+  # non-zero so the run STILL fails (#1775). Issue-comments endpoint serves PRs;
+  # a discussion gets a top-level addDiscussionComment reply.
   pr_post_advisory_or_preserve \
     "$persona" "$source_repo" "$item_number" \
     "$account" "$credential" \
-    "$body" "$body_file" "$summary_file"
+    "$body" "$body_file" "$summary_file" "$discussion_id"
 }
