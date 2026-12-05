@@ -27,11 +27,17 @@
 #   - a brief whose post never finished    -> ::notice::, exit 0
 #   - a missing part, a failed read, a gate failure -> ::error::, exit 1, no PR
 #
+# Every failure and the unfinished-brief notice end with the manual retry: a
+# workflow_dispatch of the central decision-brief.yml with land_approved=true
+# (#2719). Re-labelling would work too, but it also re-fires initiative-planner.
+#
 # It never applies or removes a label on the Discussion.
 #
 # Env:
 #   REPO               owner/repo holding the Discussion; the PR opens here (required)
 #   DISCUSSION_NUMBER  the approved Discussion (required)
+#   CENTRAL_REPO       repo hosting decision-brief.yml, named in the retry hint
+#                      (default combsmith/.github-private)
 #   PACKAGE_OUT        directory the rebuilt files are copied to (the rebuild itself
 #                      always runs in a fresh staging dir)
 #   RUN_URL / GIT_USER_NAME / GIT_USER_EMAIL   passed through to open-pr.sh
@@ -45,6 +51,11 @@ DISCUSSION_NUMBER="${DISCUSSION_NUMBER:?DISCUSSION_NUMBER required}"
 
 [[ "$DISCUSSION_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::DISCUSSION_NUMBER must be a positive integer, got '$DISCUSSION_NUMBER'" >&2; exit 1; }
 [[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::REPO must be owner/repo, got '$REPO'" >&2; exit 1; }
+
+CENTRAL_REPO="${CENTRAL_REPO:-combsmith/.github-private}"
+[[ "$CENTRAL_REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::CENTRAL_REPO must be owner/repo, got '$CENTRAL_REPO'" >&2; exit 1; }
+# The manual land (#2719): retries without re-labelling the Discussion.
+land_by_hand="land it by hand, no need to re-label (that re-fires initiative-planner): gh workflow run decision-brief.yml --repo ${CENTRAL_REPO} -f land_approved=true -f discussion=${DISCUSSION_NUMBER} -f target_repo=${REPO} -f dry_run=false"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 work="$(mktemp -d)"
@@ -61,7 +72,7 @@ while :; do
       --argjson number "$DISCUSSION_NUMBER" --arg after "$after" \
       '{query:$q, variables:({owner:$owner, name:$name, number:$number} + (if $after == "" then {} else {after:$after} end))}' \
       | gh api graphql --input -)"; then
-    echo "::error::could not read the comments of discussion #${DISCUSSION_NUMBER} in ${REPO} — not landing" >&2
+    echo "::error::could not read the comments of discussion #${DISCUSSION_NUMBER} in ${REPO} — not landing; once the API recovers, ${land_by_hand}" >&2
     exit 1
   fi
   if ! jq -e '.data.repository.discussion.comments' <<<"$page" >/dev/null 2>&1; then
@@ -90,7 +101,7 @@ done
 slug="$(jq -rs '[.[] | . as $x | ($x.key | capture("^decision-brief:(?<s>[a-z0-9]+(-[a-z0-9]+)*):[^:]+(:part-[0-9]+)?$")) as $k | select($x.body | test("(^|\n)<!-- decision-brief:" + $k.s + ":complete -->[ \t]*\n*$")) | {s: $k.s, at: $x.at}] | sort_by(.at) | last | .s // empty' "$trusted")"
 if [[ -z "$slug" ]]; then
   if jq -se 'any(.[]; .key | test("^decision-brief:[a-z0-9-]+:brief\\.md$"))' "$trusted" >/dev/null; then
-    echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} carries an incomplete decision brief (no completion marker: the post never finished) — nothing to land; re-run the brief, then approve again"
+    echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} carries an incomplete decision brief (no completion marker: the post never finished) — nothing to land; re-run the brief, then ${land_by_hand}"
   else
     echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} has no decision brief comment — nothing to land"
   fi
@@ -108,7 +119,7 @@ comments="$work/comments.json"
 if jq -se --arg p "decision-brief:${slug}:" '
     [.[] | select(.key | startswith($p)) | select(.key | endswith(":superseded") | not) | .key]
     | group_by(.) | any(length > 1)' "$trusted" >/dev/null; then
-  echo "::error::the ${slug} brief on discussion #${DISCUSSION_NUMBER} has duplicate active comments (an interrupted refresh) — not landing; re-run the brief, then approve again" >&2
+  echo "::error::the ${slug} brief on discussion #${DISCUSSION_NUMBER} has duplicate active comments (an interrupted refresh) — not landing; re-run the brief, then ${land_by_hand}" >&2
   exit 1
 fi
 jq -s --arg p "decision-brief:${slug}:" '
@@ -196,18 +207,18 @@ spec="$work/package-spec.json"
 err="$work/spec.err"
 if content="$(gh api "repos/${REPO}/contents/ideas/package-spec.json" --jq '.content' 2>"$err")"; then
   printf '%s' "$content" | base64 -d >"$spec"
-  jq -e . "$spec" >/dev/null 2>&1 || { echo "::error::${REPO}:ideas/package-spec.json is not valid JSON — fix it, then approve again" >&2; exit 1; }
+  jq -e . "$spec" >/dev/null 2>&1 || { echo "::error::${REPO}:ideas/package-spec.json is not valid JSON — fix it, then ${land_by_hand}" >&2; exit 1; }
 elif grep -qE 'HTTP 404|Not Found' "$err"; then
   rm -f "$spec"
   echo "::notice::${REPO} has no ideas/package-spec.json — validating against the stage's built-in sections only"
 else
-  echo "::error::could not read ${REPO}:ideas/package-spec.json — $(tr '\n' ' ' <"$err" | cut -c1-200)" >&2
+  echo "::error::could not read ${REPO}:ideas/package-spec.json — $(tr '\n' ' ' <"$err" | cut -c1-200) — no PR opened; once the API recovers, ${land_by_hand}" >&2
   exit 1
 fi
 spec_args=()
 [[ -s "$spec" ]] && spec_args=(--spec "$spec")
 if ! bash "$SCRIPT_DIR/validate-package.sh" "$pkg" --slug "$slug" --discussion "$DISCUSSION_NUMBER" ${spec_args[@]+"${spec_args[@]}"}; then
-  echo "::error::the approved ${slug} brief rebuilt from discussion #${DISCUSSION_NUMBER} fails validate-package.sh — no PR opened; re-run the brief, then approve again" >&2
+  echo "::error::the approved ${slug} brief rebuilt from discussion #${DISCUSSION_NUMBER} fails validate-package.sh — no PR opened; fix the brief (re-run it), then ${land_by_hand}" >&2
   exit 1
 fi
 
@@ -218,7 +229,7 @@ err="$work/pkg.err"
 if existing_brief="$(gh api "repos/${REPO}/contents/ideas/${slug}/brief.md" --jq '.content' 2>"$err")"; then
   existing_brief="$(printf '%s' "$existing_brief" | base64 -d 2>/dev/null || true)"
   if ! grep -qE "/discussions/${DISCUSSION_NUMBER}([^0-9]|$)" <<<"$existing_brief"; then
-    echo "::error::ideas/${slug}/brief.md on the default branch of ${REPO} belongs to another Discussion — slug collision; no PR opened. Re-run the brief with an explicit slug, then approve again" >&2
+    echo "::error::ideas/${slug}/brief.md on the default branch of ${REPO} belongs to another Discussion — slug collision; no PR opened. Re-run the brief with an explicit slug, then ${land_by_hand}" >&2
     exit 1
   fi
 elif ! grep -qE 'HTTP 404|Not Found' "$err"; then

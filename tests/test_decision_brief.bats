@@ -1457,6 +1457,8 @@ land() {
   [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
   REPO="not a repo" DISCUSSION_NUMBER=413 run bash "$DB_DIR/land-approved.sh"
   [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
+  REPO="acme/widgets" DISCUSSION_NUMBER=413 CENTRAL_REPO="not a repo" run bash "$DB_DIR/land-approved.sh"
+  [ "$status" -ne 0 ]; [[ "$output" == *"CENTRAL_REPO must be owner/repo"* ]]; [ ! -s "$GH_LOG" ]
 }
 
 @test "open-pr (APPROVED=1, DRY_RUN): the PR body says the brief was approved on the Discussion" {
@@ -1593,4 +1595,79 @@ land() {
   [ "$status" -eq 0 ]
   diff -u "$pkg/brief.md" "$TMP/rebuilt/brief.md"
   ! grep -q extra.md "$TMP/dry.jsonl"
+}
+
+# ── #2719: never land a mixed package; retry by hand, not by re-labelling ─────
+
+@test "land-approved (#2719): an in-place re-brief interrupted part-way is never landed as a mixed package" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  ost_id="$(jq -r '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md -->")) | .id' "$TMP/comments.json")"
+  [ -n "$ost_id" ]
+  # Same part count, so the re-brief edits every comment in place; it dies on the
+  # market-research edit, after brief.md was already rewritten.
+  echo "Re-brief brief line." >>"$pkg/brief.md"
+  echo "Re-brief market line." >>"$pkg/market-research.md"
+  echo "Re-brief OST line." >>"$pkg/ost.md"
+  : >"$GH_LOG.req"
+  UPDATE_FAILS_ON="Re-brief market line." post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  # The thread now mixes generations: a new brief over the old research and OST ...
+  jq -e 'any(.[]; .body | startswith("<!-- decision-brief:widget-lint:brief.md -->") and contains("Re-brief brief line."))' "$TMP/comments.json" >/dev/null
+  ! jq -e 'any(.[]; .body | contains("Re-brief OST line.") or contains("Re-brief market line."))' "$TMP/comments.json" >/dev/null || false
+  # ... and no comment still claims the package is complete: the old marker was
+  # withdrawn by the very first mutation of the run, before any content edit.
+  ! jq -e 'any(.[]; .body | contains(":complete -->"))' "$TMP/comments.json" >/dev/null || false
+  first="$(grep -m1 -E 'updateDiscussionComment|addDiscussionComment' "$GH_LOG.req")"
+  [ "$(jq -r '.variables.id' <<<"$first")" = "$ost_id" ]
+  ! jq -e '.variables.body | contains(":complete -->")' <<<"$first" >/dev/null || false
+  # An approval now lands nothing: a notice, no PR, no file staged.
+  mock_gh_land
+  : >"$GH_LOG"
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"incomplete decision brief"* ]]
+  [ ! -e "$TMP/rebuilt" ]
+  [ ! -s "$TMP/dry.jsonl" ]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  # A clean re-run restores the marker, and the approval then lands one generation only.
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  for f in brief.md market-research.md ost.md; do
+    diff -u "$pkg/$f" "$TMP/rebuilt/$f" || { echo "rebuild of $f differs"; return 1; }
+  done
+}
+
+@test "land-approved (#2719): a gate failure points at the manual land_approved run, not at re-labelling" {
+  pkg="$(copy_good)"
+  awk '{ print } /^## Market signal$/ { print "The addressable market is $2.4B and growing 30% a year." }' \
+    "$FIX/good/market-research.md" >"$pkg/market-research.md"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  CENTRAL_REPO=combsmith/.github-private land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no PR opened"* ]]
+  [[ "$output" == *"land_approved=true"* ]]
+  [[ "$output" == *"-f discussion=413"* ]]
+  [[ "$output" == *"-f target_repo=acme/widgets"* ]]
+  [[ "$output" == *"--repo combsmith/.github-private"* ]]
+  [[ "$output" == *"no need to re-label"* ]]
+  [[ "$output" != *"approve again"* ]]
+}
+
+@test "land-approved (#2719): an unfinished brief's notice names the manual land too" {
+  printf '%s' '[{"id":"DC_1","body":"<!-- decision-brief:widget-lint:brief.md -->\n### x\n\nbody\n","viewerCanUpdate":true,"viewerDidAuthor":true}]' >"$TMP/comments.json"
+  mock_gh_land
+  land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"incomplete"*"land_approved=true"* ]]
+  [[ "$output" != *"approve again"* ]]
 }
