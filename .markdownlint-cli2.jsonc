@@ -69,6 +69,10 @@
   // of the already-ignored prompts/dev-lead/*.md, carrying the duplicate Phase
   // headings the duplicate-decl-gate must detect. Linting them would demand
   // edits that defeat the fixture's purpose.
+  //
+  // scripts/decision-brief/templates/ holds byte copies of combsmith/incubator's
+  // ideas/_TEMPLATE/ (the decision-brief fallback, #2698); a test pins them to
+  // the upstream bytes, so they cannot be reformatted to this repo's style.
   "ignores": [
     ".claude/**",
     "frameworks/**",
@@ -78,6 +82,9 @@
     "dist/**",
     "build/**",
     "coverage/**",
-    "tests/**/fixtures/**"
+    "tests/**/fixtures/**",
+    "scripts/decision-brief/templates/brief.md",
+    "scripts/decision-brief/templates/market-research.md",
+    "scripts/decision-brief/templates/ost.md"
   ]
 }
