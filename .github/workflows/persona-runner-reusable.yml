@@ -102,6 +102,28 @@ on:
         required: false
         type: string
         default: ''
+      item_kind:
+        # issue | pull_request | discussion, from the router (combsmith/.github
+        # #1657, #2697). When set, the post step uses it and skips the #2100
+        # item-kind probe; empty (an older router) or unrecognised falls back to
+        # the probe.
+        required: false
+        type: string
+        default: ''
+      comment_node_id:
+        # GraphQL node id of the summoning comment. The agent reads a Discussion
+        # summoning comment with it (a discussion comment has no REST url, so
+        # comment_url is empty there).
+        required: false
+        type: string
+        default: ''
+      reply_to_node_id:
+        # For a discussion mention: the top-level comment to thread the reply
+        # under (the summoning comment, or its parent when it is a reply —
+        # replyToId takes only a top-level comment). Empty posts top-level.
+        required: false
+        type: string
+        default: ''
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
@@ -384,6 +406,10 @@ jobs:
           ITEM_NUMBER: ${{ inputs.item_number }}
           COMMENT_URL: ${{ inputs.comment_url }}
           REQUESTED_BY: ${{ inputs.requested_by }}
+          # #2697: the prompt reads a Discussion summoning comment by its node id.
+          ITEM_KIND: ${{ inputs.item_kind }}
+          COMMENT_NODE_ID: ${{ inputs.comment_node_id }}
+          REPLY_TO_NODE_ID: ${{ inputs.reply_to_node_id }}
           AGENT_MARKER: ${{ needs.gate.outputs.marker }}
           PROMPT_PATH: ${{ needs.gate.outputs.prompt_path }}
         run: |
@@ -408,7 +434,7 @@ jobs:
           [ -z "$persona_fallback" ] || persona_model_args+=(--fallback-model "$persona_fallback")
 
           {
-            echo "You are running headless for persona '${PERSONA}'. The work item details and summoner are provided in the environment variables SOURCE_REPO, ITEM_NUMBER, COMMENT_URL, and REQUESTED_BY."
+            echo "You are running headless for persona '${PERSONA}'. The work item details and summoner are provided in the environment variables SOURCE_REPO, ITEM_NUMBER, ITEM_KIND, COMMENT_URL, COMMENT_NODE_ID, and REQUESTED_BY."
             echo "Follow your instructions exactly. PRINT the advisory between the"
             echo "sentinels; do not attempt to post it (you cannot)."
             echo
@@ -495,6 +521,10 @@ jobs:
           POSTING_CREDENTIAL: ${{ needs.gate.outputs.credential }}
           SOURCE_REPO: ${{ inputs.source_repo }}
           ITEM_NUMBER: ${{ inputs.item_number }}
+          # #2697: a known kind skips the item-kind probe; a discussion reply
+          # threads under REPLY_TO_NODE_ID when it is set.
+          ITEM_KIND: ${{ inputs.item_kind }}
+          REPLY_TO_NODE_ID: ${{ inputs.reply_to_node_id }}
           HANDOFF_DIR: ${{ runner.temp }}/persona-handoff
         run: |
           set -euo pipefail
@@ -527,7 +557,8 @@ jobs:
           pr_run_post \
             "$PERSONA" "$SOURCE_REPO" "$ITEM_NUMBER" \
             "$POSTING_ACCOUNT" "$POSTING_CREDENTIAL" \
-            "$HANDOFF_DIR/$PR_HANDOFF_FILE" "$body_file" "$GITHUB_STEP_SUMMARY"
+            "$HANDOFF_DIR/$PR_HANDOFF_FILE" "$body_file" "$GITHUB_STEP_SUMMARY" \
+            "$ITEM_KIND" "$REPLY_TO_NODE_ID"
 
       - name: Preserve the advisory as a run artifact (post failed)
         # Failure-only, byte-for-byte re-postable copy of record. Named
