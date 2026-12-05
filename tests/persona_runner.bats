@@ -342,6 +342,8 @@ STUB
 # exits with $BATS_TEST_TMPDIR/kind.rc (default: an Issue, the way GitHub
 # answers it — a NOT_FOUND error on the null `discussion` field, and gh exit 1).
 # addDiscussionComment exits with $BATS_TEST_TMPDIR/mutation.rc (default 0).
+# The discussion-only id lookup (#2697) answers from $BATS_TEST_TMPDIR/discid.json
+# (default: D_kwDOAbc123) and exits with $BATS_TEST_TMPDIR/discid.rc (default 0).
 _login_stub() {
   stub="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$stub"
@@ -371,6 +373,16 @@ if [ "\$2" = "graphql" ]; then
         printf '%s\n' '$(_kind_json Issue)'
       fi
       exit "\$(cat "$BATS_TEST_TMPDIR/kind.rc" 2>/dev/null || echo 1)"
+      ;;
+    *"discussion(number"*)
+      # The discussion-only node-id lookup (#2697: item_kind=discussion skips
+      # the kind probe but still needs the Discussion's id to reply to).
+      if [ -f "$BATS_TEST_TMPDIR/discid.json" ]; then
+        cat "$BATS_TEST_TMPDIR/discid.json"
+      else
+        echo '{"data":{"repository":{"discussion":{"id":"D_kwDOAbc123"}}}}'
+      fi
+      exit "\$(cat "$BATS_TEST_TMPDIR/discid.rc" 2>/dev/null || echo 0)"
       ;;
   esac
 fi
@@ -409,7 +421,9 @@ _kind_json() {
   esac
 }
 
-# _run_post — run pr_run_post in a clean shell against the stub.
+# _run_post [item_kind] [reply_to_node_id] — run pr_run_post in a clean shell
+# against the stub. The two optional arguments are the router's #1657 payload
+# fields (#2697); with neither, the call is the #2100 eight-argument form.
 _run_post() {
   raw="$BATS_TEST_TMPDIR/agent-out.txt"
   printf 'chatter\n===PERSONA-ADVISORY-BEGIN===\n## advisory\nrisk: low\n===PERSONA-ADVISORY-END===\n' > "$raw"
@@ -419,8 +433,8 @@ _run_post() {
     set -euo pipefail
     source "'"$LIB"'"
     pr_run_post qa-lead combsmith/.github-private 2188 \
-      don-petry GH_PAT_DON_PETRY "'"$raw"'" "'"$body_file"'" "'"$summary_file"'"
-  '
+      don-petry GH_PAT_DON_PETRY "'"$raw"'" "'"$body_file"'" "'"$summary_file"'" "$@"
+  ' _ "$@"
 }
 
 @test "pr_valid_login accepts ordinary GitHub logins" {
@@ -704,6 +718,120 @@ STUB
   [[ "$output" == *"risk: low"* ]]
   run cat "$summary_file"
   [[ "$output" == *"preserved for retry"* ]]
+}
+
+# --- threaded Discussion replies and the router's item_kind (#2697) ----------
+# The router (combsmith/.github#1657) now sends item_kind, comment_node_id and
+# reply_to_node_id. A discussion reply threads under reply_to_node_id; a known
+# item_kind replaces the #2100 kind probe, which stays as the fallback.
+
+@test "pr_run_post: a discussion with reply_to_node_id posts a threaded reply (replyToId)" {
+  _login_stub 0
+  _run_post discussion DC_kwDOReply42
+  [ "$status" -eq 0 ]
+  grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q "replyToId=DC_kwDOReply42" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q "discussionId=D_kwDOAbc123" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q 'replyToId:\$replyToId' "$BATS_TEST_TMPDIR/gh.log"
+  ! grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log" || false
+  run cat "$BATS_TEST_TMPDIR/posted.txt"
+  [ "${lines[0]}" = "<!-- persona:qa-lead -->" ]   # marker enforced on the threaded path
+  [[ "$output" == *"risk: low"* ]]
+}
+
+@test "pr_run_post: a discussion with an empty reply_to_node_id posts top-level" {
+  _login_stub 0
+  _run_post discussion ""
+  [ "$status" -eq 0 ]
+  grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q "discussionId=D_kwDOAbc123" "$BATS_TEST_TMPDIR/gh.log"
+  ! grep -q "replyToId" "$BATS_TEST_TMPDIR/gh.log" || false
+}
+
+@test "pr_run_post: a probed discussion (no item_kind) still threads under reply_to_node_id" {
+  _login_stub 0
+  _kind_json Discussion > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post "" DC_kwDOReply42
+  [ "$status" -eq 0 ]
+  grep -q "issueOrPullRequest" "$BATS_TEST_TMPDIR/gh.log"   # fallback probe ran
+  grep -q "replyToId=DC_kwDOReply42" "$BATS_TEST_TMPDIR/gh.log"
+}
+
+@test "pr_run_post: a malformed reply_to_node_id is ignored and the reply goes top-level" {
+  _login_stub 0
+  _run_post discussion 'DC_x"){ evil }'
+  [ "$status" -eq 0 ]
+  grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log"
+  ! grep -q "replyToId" "$BATS_TEST_TMPDIR/gh.log" || false
+  [[ "$output" == *"::warning::"* ]]
+}
+
+@test "pr_run_post: item_kind=issue or pull_request skips the kind probe and posts to the issues endpoint" {
+  for k in issue pull_request; do
+    rm -f "$BATS_TEST_TMPDIR/gh.log" "$BATS_TEST_TMPDIR/posted.txt"
+    _login_stub 0
+    # Would answer "Discussion" if probed — proves the probe is not consulted.
+    _kind_json Discussion > "$BATS_TEST_TMPDIR/kind.json"
+    _run_post "$k" DC_kwDOReply42
+    [ "$status" -eq 0 ]
+    ! grep -q "issueOrPullRequest" "$BATS_TEST_TMPDIR/gh.log" || false
+    ! grep -q "graphql" "$BATS_TEST_TMPDIR/gh.log" || false
+    grep -q "repos/combsmith/.github-private/issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log"
+  done
+}
+
+@test "pr_run_post: item_kind=discussion skips the kind probe" {
+  _login_stub 0
+  # Would answer "Issue" if probed — proves the probe is not consulted.
+  _kind_json Issue > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post discussion DC_kwDOReply42
+  [ "$status" -eq 0 ]
+  ! grep -q "issueOrPullRequest" "$BATS_TEST_TMPDIR/gh.log" || false
+  grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log"
+}
+
+@test "pr_run_post: an unrecognised item_kind falls back to the kind probe" {
+  _login_stub 0
+  _kind_json PullRequest > "$BATS_TEST_TMPDIR/kind.json"
+  _run_post wiki ""
+  [ "$status" -eq 0 ]
+  grep -q "issueOrPullRequest" "$BATS_TEST_TMPDIR/gh.log"
+  grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log"
+}
+
+@test "pr_run_post: item_kind=discussion whose id cannot be read preserves the advisory and fails" {
+  _login_stub 0
+  echo '{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}' > "$BATS_TEST_TMPDIR/discid.json"
+  echo 1 > "$BATS_TEST_TMPDIR/discid.rc"
+  _run_post discussion DC_kwDOReply42
+  [ "$status" -ne 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/posted.txt" ]
+  ! grep -q "addDiscussionComment" "$BATS_TEST_TMPDIR/gh.log" || false
+  ! grep -q "issues/2188/comments" "$BATS_TEST_TMPDIR/gh.log" || false
+  [[ "$output" == *"::error::"* ]]
+  run cat "$body_file"
+  [[ "$output" == *"risk: low"* ]]
+  run cat "$summary_file"
+  [[ "$output" == *"preserved for retry"* ]]
+}
+
+@test "pr_resolve_discussion_id: returns the node id, and fails on a miss or a bad reply" {
+  _login_stub 0
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_discussion_id o/r 2188'
+  [ "$status" -eq 0 ]
+  [ "$output" = "D_kwDOAbc123" ]
+  grep -q -- "number=2188" "$BATS_TEST_TMPDIR/gh.log"
+  printf '{"data":{"repository":{"discussion":null}},"errors":[{"type":"NOT_FOUND","path":["repository","discussion"],"message":"no"}]}' > "$BATS_TEST_TMPDIR/discid.json"
+  echo 1 > "$BATS_TEST_TMPDIR/discid.rc"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_discussion_id o/r 2188'
+  [ "$status" -ne 0 ]
+  echo '<html>502</html>' > "$BATS_TEST_TMPDIR/discid.json"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_discussion_id o/r 2188'
+  [ "$status" -ne 0 ]
+  rm -f "$BATS_TEST_TMPDIR/gh.log"
+  run env PATH="$stub:$PATH" bash -c 'source "'"$LIB"'"; pr_resolve_discussion_id o/r abc'
+  [ "$status" -ne 0 ]
+  [ ! -f "$BATS_TEST_TMPDIR/gh.log" ]
 }
 
 # --- handoff from the agent job to the post job ------------------------------
@@ -1017,4 +1145,41 @@ PY
 
 @test "workflow: the concurrency comment no longer claims item_number is empty for discussions" {
   ! grep -q "item_number is empty for discussions" "$WORKFLOW" || false
+}
+
+@test "workflow: the caller forwards item_kind, comment_node_id and reply_to_node_id (#2697)" {
+  WF="$WORKFLOW" CALLER="$SCRIPT_DIR/.github/workflows/persona-runner.yml" python3 - <<'PY'
+import os, yaml
+caller = yaml.safe_load(open(os.environ["CALLER"]))["jobs"]["run"]["with"]
+declared = yaml.safe_load(open(os.environ["WF"]))[True]["workflow_call"]["inputs"]
+for k in ("item_kind", "comment_node_id", "reply_to_node_id"):
+    assert caller[k] == "${{ github.event.client_payload.%s || '' }}" % k, (k, caller.get(k))
+    assert declared[k]["required"] is False and declared[k]["default"] == "", k
+    assert declared[k]["type"] == "string", k
+# Every forwarded input is declared (no unexpected-input failure at call time).
+assert set(caller) <= set(declared), sorted(set(caller) - set(declared))
+PY
+}
+
+@test "workflow: the run and post steps expose the #2697 payload fields" {
+  _jobs "step('run', 'Produce the advisory')['env']['ITEM_KIND'] == '\${{ inputs.item_kind }}'"
+  _jobs "step('run', 'Produce the advisory')['env']['COMMENT_NODE_ID'] == '\${{ inputs.comment_node_id }}'"
+  _jobs "step('run', 'Produce the advisory')['env']['REPLY_TO_NODE_ID'] == '\${{ inputs.reply_to_node_id }}'"
+  _jobs "step('post', 'Enforce marker')['env']['ITEM_KIND'] == '\${{ inputs.item_kind }}'"
+  _jobs "step('post', 'Enforce marker')['env']['REPLY_TO_NODE_ID'] == '\${{ inputs.reply_to_node_id }}'"
+  script="$(_step_field post 'Enforce marker' run)"
+  [[ "$script" == *'"$ITEM_KIND" "$REPLY_TO_NODE_ID"'* ]]
+}
+
+@test "prompts: every Discussion-reading advisory prompt reads the summoning comment by COMMENT_NODE_ID first (#2697)" {
+  for p in business-analyst solution-architect qa-lead devops-lead security-lead sre-lead; do
+    f="$SCRIPT_DIR/prompts/$p/advisory.md"
+    grep -qF 'node(id:$id){ ... on DiscussionComment { body author { login } } }' "$f"
+    grep -qF -- '-f id="$COMMENT_NODE_ID"' "$f"
+    # The node read comes before the REQUESTED_BY fallback.
+    node_line="$(grep -nF -- '-f id="$COMMENT_NODE_ID"' "$f" | head -n 1 | cut -d: -f1)"
+    fallback_line="$(grep -nF 'by `REQUESTED_BY`' "$f" | tail -n 1 | cut -d: -f1)"
+    [ -n "$node_line" ] && [ -n "$fallback_line" ]
+    [ "$node_line" -lt "$fallback_line" ]
+  done
 }
