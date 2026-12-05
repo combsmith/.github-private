@@ -36,6 +36,8 @@ jobs:
       contents: read
       pull-requests: read
       issues: read
+      # reusable reads a Discussion when summoned from one (#2100); caller must grant it.
+      discussions: read
     uses: ./.github/workflows/persona-runner-reusable.yml
     with:
       persona: ${{ github.event.client_payload.persona }}
