@@ -1265,3 +1265,203 @@ exit 0'
   COMMENTS_413='{"body":"Example: <!-- decision-brief:other-idea:complete --> is how it ends"}' REPO="acme/widgets" run bash "$DB_DIR/ripe-from-queue.sh"
   grep -qF -- "-f discussion=413" "$GH_LOG"
 }
+
+# ── land-approved (#2699: after idea:approved, the Discussion brief → PR) ─────
+
+# A package whose market research and OST each split across comments at
+# MAX_COMMENT_CHARS=1000: the OST mermaid fence crosses a part boundary and the
+# market research cites a footnote defined only in its last part. It still
+# passes the gate, so the round trip ends in a PR.
+big_pkg() {
+  local pkg; pkg="$(copy_good)"
+  { printf -- '---\nartifact: ost\nstatus: final\n---\n\n# Opportunity-solution tree — WidgetLint\n\n'
+    printf -- '- **Slug:** `widget-lint`\n\n```mermaid\nflowchart TD\n  O["Outcome: fewer broken configs"]\n'
+    for i in $(seq 1 40); do printf '  O --> N%s["a leaf of the tree"]\n' "$i"; done
+    printf '```\n'; } >"$pkg/ost.md"
+  awk '/^## Market signal$/ { print; for (i = 0; i < 30; i++) print "This claim is backed by the package registry. [^1]"; next } { print }' \
+    "$FIX/good/market-research.md" >"$pkg/market-research.md"
+  echo "$pkg"
+}
+
+# mock_gh_land — the Discussion read (GraphQL repository.discussion, served
+# from $DISC_STATE two comments a page, as mock_gh_disc posts them) plus the
+# open-pr.sh live calls. PR_EXISTS / BRANCH_EXISTS switch the refresh path.
+mock_gh_land() {
+  export DISC_STATE="$TMP/comments.json"
+  [ -f "$DISC_STATE" ] || echo '[]' >"$DISC_STATE"
+  cat >"$MOCK_BIN/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_LOG"
+case "$*" in
+  "api graphql --input -")
+    req="$(cat)"; printf '%s\n' "$req" >>"$GH_LOG.req"
+    [ "${LIST_FAILS:-0}" = 1 ] && { echo "gh: HTTP 503" >&2; exit 1; }
+    off="$(jq -r '.variables.after // "0"' <<<"$req")"
+    jq -c --argjson off "$off" '
+      {data:{repository:{discussion:{id:"D_x", title:"WidgetLint", url:"https://github.com/acme/widgets/discussions/413",
+        comments:{nodes: .[$off:$off+2],
+          pageInfo:{hasNextPage: (length > $off+2), endCursor: (if length > $off+2 then ($off+2|tostring) else null end)}}}}}}' "$DISC_STATE" ;;
+  "api repos/acme/widgets/contents/ideas/package-spec.json --jq .content") echo "gh: Not Found (HTTP 404)" >&2; exit 1 ;;
+  "api repos/acme/widgets --jq .default_branch") echo main ;;
+  "api repos/acme/widgets/git/ref/heads/main --jq .object.sha") echo ba5e000000000000000000000000000000000000 ;;
+  "api repos/acme/widgets/git/ref/heads/incubate/widget-lint --jq .object.sha")
+     if [ "${BRANCH_EXISTS:-0}" = 1 ]; then echo 4ead111111111111111111111111111111111111;
+     else echo "{\"message\":\"Not Found\"}"; echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi ;;
+  *"contents/ideas/widget-lint/brief.md?ref=incubate/widget-lint"*)
+     printf "%s" "# brief for https://github.com/acme/widgets/discussions/413" | base64 | tr -d "\n" ;;
+  api\ repos/acme/widgets/git/commits/*) echo tree222 ;;
+  "api repos/acme/widgets/git/blobs -X POST --input - --jq .sha") cat >>"$GH_LOG.blobs"; echo blob333 ;;
+  "api repos/acme/widgets/git/trees -X POST --input - --jq .sha") cat >>"$GH_LOG.tree"; echo tree444 ;;
+  "api repos/acme/widgets/git/commits -X POST --input - --jq .sha") cat >>"$GH_LOG.commit"; echo commit555 ;;
+  *"pr list --repo acme/widgets --head incubate/widget-lint"*) if [ "${PR_EXISTS:-0}" = 1 ]; then echo "https://github.com/acme/widgets/pull/9"; fi ;;
+  *"pr create"*|*"pr edit"*) for a in "$@"; do [ -n "$prev_body" ] && cp "$a" "$GH_LOG.body" && break; [ "$a" = "--body-file" ] && prev_body=1; done
+     case "$*" in *"pr create"*) echo "https://github.com/acme/widgets/pull/10" ;; esac ;;
+  *) : ;;
+esac
+exit 0
+EOF
+  chmod +x "$MOCK_BIN/gh"
+}
+
+land() {
+  REPO="acme/widgets" DISCUSSION_NUMBER=413 GIT_USER_NAME=t run bash "$DB_DIR/land-approved.sh"
+}
+
+@test "land-approved: rebuilds the posted package byte for byte from the marker comments, split parts included" {
+  pkg="$(big_pkg)"
+  # The package is gate-clean before it is posted.
+  validate "$pkg" --slug widget-lint --discussion 413
+  [ "$status" -eq 0 ]
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  # Both the OST and the market research were split, so the join is exercised.
+  jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:ost.md:part-2 -->\n"))] | length == 1' "$TMP/comments.json" >/dev/null
+  jq -e '[.[] | select(.body | startswith("<!-- decision-brief:widget-lint:market-research.md:part-2 -->\n"))] | length == 1' "$TMP/comments.json" >/dev/null
+  # ... and the split repaired a fence and repeated a footnote, which the rebuild must undo.
+  jq -e 'any(.[]; .body | contains("```\n<!-- decision-brief:fence-split -->\n"))' "$TMP/comments.json" >/dev/null
+  jq -e 'any(.[]; .body | contains("<!-- decision-brief:footnotes -->\n[^1]: https://www.npmjs.com/package/ajv"))' "$TMP/comments.json" >/dev/null
+  # A human comment after the brief is ignored.
+  jq '. + [{id:"DC_h", body:"looks good, approving", viewerCanUpdate:false, viewerDidAuthor:false}]' "$TMP/comments.json" >"$TMP/c" && mv "$TMP/c" "$TMP/comments.json"
+  mock_gh_land
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
+  [ "$status" -eq 0 ]
+  for f in brief.md market-research.md ost.md; do
+    diff -u "$pkg/$f" "$TMP/rebuilt/$f" || { echo "rebuild of $f differs"; return 1; }
+  done
+  [ "$(jq -r 'select(.op=="open_pr") | .branch' "$TMP/dry.jsonl")" = "incubate/widget-lint" ]
+  # Dry run: only reads.
+  ! grep -qE 'git/(refs|blobs|trees)|pr (create|edit|comment)' "$GH_LOG" || false
+}
+
+@test "land-approved (live): opens the incubate/<slug> PR whose body links the Discussion and says the brief was approved there" {
+  mock_gh_disc
+  post_disc "$(copy_good)"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  : >"$GH_LOG"
+  GITHUB_OUTPUT="$TMP/out" RUN_URL="https://example.test/run/1" land
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'git/blobs -X POST' "$GH_LOG")" -eq 3 ]
+  grep -q 'pr create --repo acme/widgets --base main --head incubate/widget-lint' "$GH_LOG"
+  grep -qF 'approved on https://github.com/acme/widgets/discussions/413' "$GH_LOG.body"
+  grep -q 'idea:approved' "$GH_LOG.body"
+  grep -q 'pr_url=https://github.com/acme/widgets/pull/10' "$TMP/out"
+  # The rebuilt brief (not the comment wrapping) is what was committed.
+  jq -se 'map(.content) | any(startswith("---\nartifact: brief\n"))' "$GH_LOG.blobs" >/dev/null
+  ! jq -se 'map(.content) | any(test("decision-brief:widget-lint|Decide here"))' "$GH_LOG.blobs" >/dev/null || false
+  # The job never applies or removes a label on the Discussion.
+  ! grep -qE 'Labelable|discussions/413/labels|discussion edit' "$GH_LOG" || false
+}
+
+@test "land-approved (live, re-approval): refreshes the existing PR instead of opening a second one" {
+  mock_gh_disc
+  post_disc "$(copy_good)"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  : >"$GH_LOG"
+  BRANCH_EXISTS=1 PR_EXISTS=1 land
+  [ "$status" -eq 0 ]
+  ! grep -q 'pr create' "$GH_LOG" || false
+  grep -q 'pr edit https://github.com/acme/widgets/pull/9' "$GH_LOG"
+  grep -q 'pr comment https://github.com/acme/widgets/pull/9' "$GH_LOG"
+  grep -qF 'git/refs/heads/incubate/widget-lint -X PATCH' "$GH_LOG"
+  grep -qF 'approved on https://github.com/acme/widgets/discussions/413' "$GH_LOG.body"
+  # No second back-link comment on the Discussion for a refresh.
+  ! grep -q 'addDiscussionComment' "$GH_LOG" || false
+}
+
+@test "land-approved: a rebuilt package that fails the provenance gate opens no PR" {
+  pkg="$(copy_good)"
+  awk '{ print } /^## Market signal$/ { print "The addressable market is $2.4B and growing 30% a year." }' \
+    "$FIX/good/market-research.md" >"$pkg/market-research.md"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  mock_gh_land
+  : >"$GH_LOG"
+  land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"2.4B"* ]]
+  [[ "$output" == *"no PR"* ]]
+  ! grep -qE 'git/(refs|blobs|trees)|pr (create|edit|comment|list)' "$GH_LOG" || false
+}
+
+@test "land-approved: a Discussion with no brief comment is a notice only — exit 0, no write" {
+  printf '%s' '[{"id":"DC_h","body":"great idea","viewerCanUpdate":false,"viewerDidAuthor":false}]' >"$TMP/comments.json"
+  mock_gh_land
+  land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"no decision brief"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)|package-spec' "$GH_LOG" || false
+}
+
+@test "land-approved: a marker comment someone else wrote is not a brief; an interrupted post is a notice too" {
+  # A human quoting the markers (viewerDidAuthor false) is never trusted.
+  printf '%s' '[{"id":"DC_q","body":"<!-- decision-brief:widget-lint:brief.md -->\nfake\n<!-- decision-brief:widget-lint:complete -->","viewerCanUpdate":true,"viewerDidAuthor":false}]' >"$TMP/comments.json"
+  mock_gh_land
+  land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"no decision brief"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  # Our own brief.md comment without the completion marker: the post never finished.
+  printf '%s' '[{"id":"DC_1","body":"<!-- decision-brief:widget-lint:brief.md -->\n### x\n\nbody\n","viewerCanUpdate":true,"viewerDidAuthor":true}]' >"$TMP/comments.json"
+  : >"$GH_LOG"
+  land
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::notice"*"incomplete"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+}
+
+@test "land-approved: a missing split part or a failed read fails loud before any write; input guards fire first" {
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1000 post_disc "$(copy_good)"
+  [ "$status" -eq 0 ]
+  jq 'map(select(.body | startswith("<!-- decision-brief:widget-lint:brief.md:part-2 -->") | not))' "$TMP/comments.json" >"$TMP/c" && mv "$TMP/c" "$TMP/comments.json"
+  mock_gh_land
+  : >"$GH_LOG"
+  land
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"part-2"* ]]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  : >"$GH_LOG"
+  LIST_FAILS=1 land
+  [ "$status" -ne 0 ]
+  ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+  : >"$GH_LOG"
+  REPO="acme/widgets" DISCUSSION_NUMBER=abc run bash "$DB_DIR/land-approved.sh"
+  [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
+  REPO="not a repo" DISCUSSION_NUMBER=413 run bash "$DB_DIR/land-approved.sh"
+  [ "$status" -ne 0 ]; [ ! -s "$GH_LOG" ]
+}
+
+@test "open-pr (APPROVED=1, DRY_RUN): the PR body says the brief was approved on the Discussion" {
+  pkg="$(copy_good)"
+  mock_gh 'echo "gh must not be called in dry-run" >&2; exit 99'
+  APPROVED=1 DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" \
+    DISCUSSION_NUMBER=413 IDEA_TITLE="WidgetLint" GIT_USER_NAME=tester \
+    run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r 'select(.op=="open_pr") | .approved' "$TMP/dry.jsonl")" = "true" ]
+  jq -r 'select(.op=="open_pr") | .body' "$TMP/dry.jsonl" | grep -qF 'approved on https://github.com/acme/widgets/discussions/413'
+}

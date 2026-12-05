@@ -16,11 +16,17 @@
 # Mermaid fence reopens as plain text: the remainder is not a renderable
 # diagram on its own). Footnote definitions a part cites but does not hold are
 # appended to that part, since GitHub resolves footnotes per comment.
+# Both repairs are tagged with an invisible line, so land-approved.sh can undo
+# them exactly when it rebuilds the files after idea:approved (#2699): a fence
+# closed at a boundary is followed by <!-- decision-brief:fence-split --> (the
+# next part's first line is the reopened fence), and repeated footnote
+# definitions are preceded by <!-- decision-brief:footnotes -->.
 # The last comment posted carries <!-- decision-brief:<slug>:complete -->, so
 # the queue sweep can tell a finished package from an interrupted one.
 #
 # No branch, commit or PR is created. The ideas/<slug>/ package PR is a later
-# workflow, after idea:approved (open-pr.sh is kept for it).
+# step, after idea:approved: land-approved.sh rebuilds the files from these
+# comments and opens it with open-pr.sh.
 #
 # Idempotent:
 #   - a comment already carrying the marker -> edited (updateDiscussionComment),
@@ -153,15 +159,18 @@ _render() {
 
 # _split <file> <budget> <outprefix> — split <file> on line boundaries into
 # <outprefix>.1 … .N, each at most <budget> bytes, and print N. A fence open at
-# a boundary is closed in that part and its opening line repeats at the top of
-# the next (a Mermaid fence continues as ```text, since the remainder is not a
-# valid diagram). A single line longer than a part is cut, as a last resort.
+# a boundary is closed in that part, tagged with the FENCE_SPLIT line, and its
+# opening line repeats at the top of the next (a Mermaid fence continues as
+# ```text, since the remainder is not a valid diagram). A single line longer
+# than a part is cut, as a last resort.
+FENCE_SPLIT='<!-- decision-brief:fence-split -->'
+FOOTNOTES_TAG='<!-- decision-brief:footnotes -->'
 _split() {
-  LC_ALL=C awk -v B="$2" -v out="$3" '
-    function room() { return B - (infence ? length(reopen) + length(closer) + 3 : 0) }
+  LC_ALL=C awk -v B="$2" -v out="$3" -v tag="$FENCE_SPLIT" '
+    function room() { return B - (infence ? length(reopen) + length(closer) + length(tag) + 4 : 0) }
     function emit(   f) {
       n++; f = out "." n
-      if (infence) printf "%s%s\n", buf, closer > f; else printf "%s", buf > f
+      if (infence) printf "%s%s\n%s\n", buf, closer, tag > f; else printf "%s", buf > f
       close(f)
       buf = ""
       if (infence) buf = reopen "\n"
@@ -203,9 +212,10 @@ _split() {
 }
 
 # _footnotes <full-render> <partfile> — print the footnote definitions the part
-# cites (`[^id]`) but does not itself define, taken from the whole file.
+# cites (`[^id]`) but does not itself define, taken from the whole file, after
+# the FOOTNOTES_TAG line.
 _footnotes() {
-  LC_ALL=C awk '
+  LC_ALL=C awk -v tag="$FOOTNOTES_TAG" '
     function scan(line,   s, id) {
       s = line
       while (match(s, /\[\^[^] ]+\]/)) {
@@ -224,7 +234,7 @@ _footnotes() {
     }
     END {
       for (i = 1; i <= u; i++) { id = order[i]; if ((id in defs) && !(id in held)) out = out defs[id] "\n" }
-      if (out != "") printf "\n%s", out
+      if (out != "") printf "\n%s\n%s", tag, out
     }
   ' "$1" "$2"
 }
@@ -294,7 +304,7 @@ for file in brief.md market-research.md ost.md; do
   # Room for the footnote definitions every part may need to repeat.
   fn_defs="$(LC_ALL=C awk '/^\[\^[^] ]+\]:/ { f = 1 } f && (/^\[\^[^] ]+\]:/ || /^( {2,}|\t)/) { print; next } { f = 0 }' "$work/${file}.render" | LC_ALL=C wc -c)"
   fn_defs="${fn_defs//[[:space:]]/}"
-  if (( fn_defs > 0 && fn_defs <= budget / 3 )); then budget=$(( budget - fn_defs - 2 )); fn_repeat=1; else fn_repeat=0; fi
+  if (( fn_defs > 0 && fn_defs <= budget / 3 )); then budget=$(( budget - fn_defs - ${#FOOTNOTES_TAG} - 3 )); fn_repeat=1; else fn_repeat=0; fi
   parts="$(_split "$work/${file}.render" "$budget" "$work/${file}.part")"
   # A part with no marker comment yet would land at the bottom of the thread,
   # out of reading order: post every part of this file as a new comment instead.

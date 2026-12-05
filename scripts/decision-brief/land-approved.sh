@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+# land-approved.sh — after idea:approved, land the brief approved on the
+# Discussion as the ideas/<slug>/ package PR (#2699).
+#
+# The brief lives on the Discussion until a human approves the idea (#2698):
+# post-discussion.sh posts brief.md, market-research.md and ost.md there as
+# marker comments, <!-- decision-brief:<slug>:<file> --> (+ :part-N for a split
+# file, and <!-- decision-brief:<slug>:complete --> on the last one). When the
+# Discussion is labelled `idea:approved`, this script:
+#
+#   1. reads those comments (only ones this token authored, the same trust rule
+#      post-discussion.sh edits by, so a human quoting a marker is never read
+#      as the brief) and picks the slug of the newest completion marker;
+#   2. rebuilds the three files, joining numbered parts and undoing everything
+#      post-discussion.sh added: the marker + heading lines, the "Decide here"
+#      footer, the completion marker, the footnote definitions repeated into a
+#      split part, a code fence closed and reopened at a part boundary, and the
+#      ```yaml fence that shows the frontmatter;
+#   3. runs the provenance + structure gate (validate-package.sh) against the
+#      target's ideas/package-spec.json, exactly as the land job does;
+#   4. calls open-pr.sh (APPROVED=1) to open the incubate/<slug> PR, or refresh
+#      it on a re-approval.
+#
+# Outcomes:
+#   - no brief comment on the Discussion  -> ::notice::, exit 0 (never fails the
+#     run; initiative-planner runs in its own workflow regardless)
+#   - a brief whose post never finished    -> ::notice::, exit 0
+#   - a missing part, a failed read, a gate failure -> ::error::, exit 1, no PR
+#
+# It never applies or removes a label on the Discussion.
+#
+# Env:
+#   REPO               owner/repo holding the Discussion; the PR opens here (required)
+#   DISCUSSION_NUMBER  the approved Discussion (required)
+#   PACKAGE_OUT        directory to rebuild the files into (default: a temp dir)
+#   RUN_URL / GIT_USER_NAME / GIT_USER_EMAIL   passed through to open-pr.sh
+#   DRY_RUN / DRY_RUN_LOG                       passed through (reads still happen)
+#   GH_TOKEN           token with discussions:read and contents + pull-requests
+#                      write on the target (required)
+set -euo pipefail
+
+REPO="${REPO:?REPO required}"
+DISCUSSION_NUMBER="${DISCUSSION_NUMBER:?DISCUSSION_NUMBER required}"
+
+[[ "$DISCUSSION_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::DISCUSSION_NUMBER must be a positive integer, got '$DISCUSSION_NUMBER'" >&2; exit 1; }
+[[ "$REPO" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]] || { echo "::error::REPO must be owner/repo, got '$REPO'" >&2; exit 1; }
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+
+# ── the Discussion and the comments this token authored ──────────────────────
+q='query($owner:String!,$name:String!,$number:Int!,$after:String){ repository(owner:$owner,name:$name){ discussion(number:$number){ id title url comments(first:100, after:$after){ nodes{ body viewerDidAuthor } pageInfo{ hasNextPage endCursor } } } } }'
+trusted="$work/trusted.jsonl"
+: >"$trusted"
+meta=""
+after=""
+while :; do
+  if ! page="$(jq -nc --arg q "$q" --arg owner "${REPO%%/*}" --arg name "${REPO#*/}" \
+      --argjson number "$DISCUSSION_NUMBER" --arg after "$after" \
+      '{query:$q, variables:({owner:$owner, name:$name, number:$number} + (if $after == "" then {} else {after:$after} end))}' \
+      | gh api graphql --input -)"; then
+    echo "::error::could not read the comments of discussion #${DISCUSSION_NUMBER} in ${REPO} — not landing" >&2
+    exit 1
+  fi
+  if ! jq -e '.data.repository.discussion.comments' <<<"$page" >/dev/null 2>&1; then
+    echo "::error::discussion #${DISCUSSION_NUMBER} was not found in ${REPO}" >&2
+    exit 1
+  fi
+  [[ -n "$meta" ]] || meta="$(jq -c '.data.repository.discussion | {id, title}' <<<"$page")"
+  # One line per authored marker comment: {key, body}. GitHub may store CRLF.
+  jq -c '
+    .data.repository.discussion.comments.nodes[]
+    | select(.viewerDidAuthor == true)
+    | ((.body // "") | gsub("\r\n"; "\n")) as $b
+    | {key: ($b | split("\n")[0] | (capture("^<!-- (?<k>[^ ]+) -->$") // {k: ""}) | .k), body: $b}
+    | select(.key | startswith("decision-brief:"))' <<<"$page" >>"$trusted"
+  [[ "$(jq -r '.data.repository.discussion.comments.pageInfo.hasNextPage' <<<"$page")" == "true" ]] || break
+  after="$(jq -r '.data.repository.discussion.comments.pageInfo.endCursor // empty' <<<"$page")"
+  [[ -n "$after" ]] || break
+done
+
+# ── which brief: the slug of the newest completion marker ────────────────────
+slug="$(jq -rs '[.[] | .body | capture("(^|\n)<!-- decision-brief:(?<s>[a-z0-9]+(-[a-z0-9]+)*):complete -->[ \t]*(\n|$)") | .s] | last // empty' "$trusted")"
+if [[ -z "$slug" ]]; then
+  if jq -se 'any(.[]; .key | test("^decision-brief:[a-z0-9-]+:brief\\.md$"))' "$trusted" >/dev/null; then
+    echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} carries an incomplete decision brief (no completion marker: the post never finished) — nothing to land; re-run the brief, then approve again"
+  else
+    echo "::notice::discussion #${DISCUSSION_NUMBER} in ${REPO} has no decision brief comment — nothing to land"
+  fi
+  exit 0
+fi
+
+pkg="${PACKAGE_OUT:-$work/package/ideas/${slug}}"
+mkdir -p "$pkg"
+comments="$work/comments.json"
+jq -s --arg p "decision-brief:${slug}:" '
+  map(select(.key | startswith($p)))
+  | reduce .[] as $x ({}; if has($x.key) then . else .[$x.key] = $x.body end)' "$trusted" >"$comments"
+
+# _rebuild <file> — print {content} or {missing:true} or {error} for <file>.
+_rebuild() {
+  jq -c --arg slug "$slug" --arg file "$1" '
+    def before_last($s): if contains($s) then (split($s) | .[:-1] | join($s)) else . end;
+    def fence_tail: test("\n<!-- decision-brief:fence-split -->\n?$");
+    # The ```yaml fence post-discussion.sh shows the frontmatter in, back to ---.
+    def unrender:
+      split("\n") as $l
+      | ([range(1; $l | length) | select($l[.] == "```")] | first) as $j
+      | if $l[0] == "```yaml" and $j != null then ($l | .[0] = "---" | .[$j] = "---" | join("\n")) else join("\n") end;
+    . as $c
+    | ("decision-brief:" + $slug + ":" + $file) as $base
+    | if $c[$base] == null then {missing: true}
+      else
+        ((($c[$base] | split("\n")[1] // "") | capture(" \\(part 1 of (?<n>[0-9]+)\\)$") | .n | tonumber) // 1) as $n
+        | [range(1; $n + 1) | if . == 1 then $base else "\($base):part-\(.)" end] as $keys
+        | [$keys[] | select($c[.] == null)] as $miss
+        | if ($miss | length) > 0 then {error: ("missing " + ($miss | join(", ")))}
+          else
+            [range(0; $n) as $i
+              | $c[$keys[$i]] | split("\n") | .[3:] | join("\n")
+              | if $i == $n - 1 then
+                  sub("\n<!-- decision-brief:" + $slug + ":complete -->[ \t\n]*$"; "")
+                  | if $file == "brief.md" then before_last("\n\n---\n**Decide here.**") else . end
+                else . end
+              | before_last("\n<!-- decision-brief:footnotes -->\n")] as $parts
+            | [range(0; $n) as $i
+              | $parts[$i]
+              | if $i > 0 and ($parts[$i - 1] | fence_tail) then (split("\n") | .[1:] | join("\n")) else . end
+              | if fence_tail then sub("\n<!-- decision-brief:fence-split -->\n?$"; "") | split("\n") | .[:-1] + [""] | join("\n") else . end]
+            | join("")
+            | if endswith("\n") then . else . + "\n" end
+            | {content: unrender}
+          end
+      end' "$comments"
+}
+
+for file in brief.md market-research.md ost.md; do
+  res="$(_rebuild "$file")"
+  if jq -e '.error' <<<"$res" >/dev/null; then
+    echo "::error::the ${slug} brief on discussion #${DISCUSSION_NUMBER} is incomplete: ${file} — $(jq -r '.error' <<<"$res") — not landing" >&2
+    exit 1
+  fi
+  if jq -e '.missing' <<<"$res" >/dev/null; then
+    if [[ "$file" == "brief.md" ]]; then
+      echo "::error::discussion #${DISCUSSION_NUMBER} marks the ${slug} brief complete but holds no brief.md comment — not landing" >&2
+      exit 1
+    fi
+    echo "::warning::discussion #${DISCUSSION_NUMBER} holds no ${file} comment for ${slug}"
+    continue
+  fi
+  jq -j '.content' <<<"$res" >"$pkg/$file"
+done
+echo "rebuilt the ${slug} brief from discussion #${DISCUSSION_NUMBER} into ${pkg}"
+
+# ── the gate: the target's package spec, then validate-package.sh ────────────
+spec="$work/package-spec.json"
+err="$work/spec.err"
+if content="$(gh api "repos/${REPO}/contents/ideas/package-spec.json" --jq '.content' 2>"$err")"; then
+  printf '%s' "$content" | base64 -d >"$spec"
+  jq -e . "$spec" >/dev/null 2>&1 || { echo "::error::${REPO}:ideas/package-spec.json is not valid JSON — fix it, then approve again" >&2; exit 1; }
+elif grep -qE 'HTTP 404|Not Found' "$err"; then
+  rm -f "$spec"
+  echo "::notice::${REPO} has no ideas/package-spec.json — validating against the stage's built-in sections only"
+else
+  echo "::error::could not read ${REPO}:ideas/package-spec.json — $(tr '\n' ' ' <"$err" | cut -c1-200)" >&2
+  exit 1
+fi
+spec_args=()
+[[ -s "$spec" ]] && spec_args=(--spec "$spec")
+if ! bash "$SCRIPT_DIR/validate-package.sh" "$pkg" --slug "$slug" --discussion "$DISCUSSION_NUMBER" ${spec_args[@]+"${spec_args[@]}"}; then
+  echo "::error::the approved ${slug} brief rebuilt from discussion #${DISCUSSION_NUMBER} fails validate-package.sh — no PR opened; re-run the brief, then approve again" >&2
+  exit 1
+fi
+
+# ── the PR ────────────────────────────────────────────────────────────────────
+APPROVED=1 SLUG="$slug" PACKAGE_DIR="$pkg" \
+  DISCUSSION_NODE_ID="$(jq -r '.id // empty' <<<"$meta")" \
+  IDEA_TITLE="$(jq -r '.title // empty' <<<"$meta")" \
+  bash "$SCRIPT_DIR/open-pr.sh"
