@@ -60,7 +60,7 @@ def make_handler(out_path, lock):
                     elif encoding == "deflate":
                         body = zlib.decompress(raw)
                     payload = json.loads(body)
-                except (OSError, ValueError, zlib.error):
+                except Exception:  # Decompression and JSON parsing can raise various exceptions
                     payload = None
                 line = json.dumps(
                     {"signal": signal, "bytes": len(raw), "payload": payload},
