@@ -305,6 +305,13 @@ for file in brief.md market-research.md ost.md; do
       [[ -n "$(_existing_id "$key")" ]] || { repost=1; break; }
     done
   fi
+  # Two active comments under one marker mean an earlier re-post was interrupted
+  # before it could supersede the old generation: editing in place would mix the
+  # generations, so re-post this file (and every later one) afresh.
+  if (( ! repost )) && [[ -n "$(jq -r --arg k "$base_key" \
+      'select(.key == $k or (.key | startswith($k + ":part-"))) | .key' "$existing" | sort | uniq -d | head -n1)" ]]; then
+    repost=1
+  fi
   for ((i = 1; i <= parts; i++)); do
     key="$base_key"; label=""
     if (( i > 1 )); then key="${base_key}:part-${i}"; fi

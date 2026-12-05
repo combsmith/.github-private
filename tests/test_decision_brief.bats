@@ -643,6 +643,7 @@ q="$(jq -r '.query' <<<"$req")"
 case "$q" in
   *addDiscussionComment*)
     [ "${ADD_FAILS:-0}" = 1 ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    [ -n "${ADD_FAIL_AT_LEN:-}" ] && [ "$(jq length "$DISC_STATE")" -ge "$ADD_FAIL_AT_LEN" ] && { echo "gh: HTTP 502" >&2; exit 1; }
     id="DC_$(( $(jq length "$DISC_STATE") + 1 ))"
     jq --arg id "$id" --argjson r "$req" '. + [{id:$id, body:$r.variables.body, viewerCanUpdate:true, viewerDidAuthor:true}]' \
       "$DISC_STATE" >"$DISC_STATE.tmp" && mv "$DISC_STATE.tmp" "$DISC_STATE"
@@ -772,6 +773,24 @@ heads() { jq -r '.[] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'
   ! grep -q addDiscussionComment "$GH_LOG.req" || false
   [ "$(jq -r '.[] | select(.body | contains("Revised once more.")) | .id' "$TMP/comments.json")" = "DC_6" ]
   jq -e '.[0:3] | all(.body | split("\n")[0] | endswith(":superseded -->"))' "$TMP/comments.json" >/dev/null
+  jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
+}
+
+@test "post-discussion (#2702): a re-post interrupted after the grown brief was added is recovered, not edited in place" {
+  pkg="$(copy_good)"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  for i in $(seq 1 700); do printf 'Growth line %03d keeps the brief long enough to need a second comment part on re-run.\n' "$i"; done >>"$pkg/brief.md"
+  # The brief's two new parts land (3 -> 5 comments); the market-research add then fails.
+  ADD_FAIL_AT_LEN=5 post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  # The retry sees two active generations of brief.md and re-posts cleanly.
+  post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  p='<!-- decision-brief:widget-lint'
+  active="$(jq -r '.[] | .body | split("\n")[0] | select(endswith(":superseded -->") | not)' "$TMP/comments.json" | paste -sd'|' -)"
+  [ "$active" = "${p}:brief.md -->|${p}:brief.md:part-2 -->|${p}:market-research.md -->|${p}:ost.md -->" ]
   jq -e '.[-1].body | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
 }
 
