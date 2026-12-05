@@ -147,7 +147,10 @@ setup() { cd "$ROOT"; }
 }
 
 @test "central: one lane per (target repo, discussion); sweep takes the queue lane; never cancels" {
-  grep -q "group: decision-brief-\${{ github.event.inputs.target_repo || github.repository }}-\${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}" "$CENTRAL"
+  # #2719: a land run takes the `approve-` lane (the prefix below), every other run the brief lane.
+  # The group is folded (`>-`) for line length; compare the value YAML reads.
+  group="$(python3 -c 'import sys, yaml; print(yaml.safe_load(open(sys.argv[1]))["concurrency"]["group"])' "$CENTRAL")"
+  grep -q "^decision-brief-\${{ (github.event.label.name == 'idea:approved' || inputs.land_approved == true) && 'approve-' || '' }}\${{ github.event.inputs.target_repo || github.repository }}-\${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}$" <<<"$group"
   grep -q 'cancel-in-progress: false' "$CENTRAL"
 }
 
@@ -189,7 +192,7 @@ setup() { cd "$ROOT"; }
 @test "reusable: dispatches the central workflow with target_repo=caller, dry_run=false; sweep uses from_queue=true" {
   grep -q 'gh workflow run decision-brief.yml' "$REUSABLE"
   # Dispatched at the pinned channel, never implicitly at main.
-  [ "$(grep -c -- '--repo "${CENTRAL_REPO}" --ref "${CENTRAL_REF}"' "$REUSABLE")" -eq 2 ]
+  [ "$(grep -c -- '--repo "${CENTRAL_REPO}" --ref "${CENTRAL_REF}"' "$REUSABLE")" -eq 3 ]
   grep -q 'default: "decision-brief/v1-stable"' "$REUSABLE"
   grep -qE -- '-f discussion="\$\{DISCUSSION_NUMBER\}"' "$REUSABLE"
   grep -qE -- '-f target_repo="\$\{TARGET_REPO\}"' "$REUSABLE"
@@ -279,7 +282,7 @@ setup() { cd "$ROOT"; }
 @test "central: idea:approved fires the land-approved job inline — no model, gate before PR, never touches Discussion labels" {
   job="$(sed -n '/^  land-approved:/,$p' "$CENTRAL")"
   [ -n "$job" ]
-  grep -qE "if: github\.event_name == 'discussion' && github\.event\.label\.name == 'idea:approved'" <<<"$job"
+  grep -qE "\(github\.event_name == 'discussion' && github\.event\.label\.name == 'idea:approved'\)" <<<"$job"
   grep -q 'run: bash scripts/decision-brief/land-approved.sh' <<<"$job"
   grep -q 'uses: actions/checkout@' <<<"$job"
   # Deterministic: no model credential or action, and no label mutation.
@@ -294,4 +297,71 @@ setup() { cd "$ROOT"; }
   # initiative-planner is untouched: it still fires on the label in its own workflow.
   grep -qE '^  discussion:$' "$ROOT/.github/workflows/initiative-planner.yml"
   ! grep -q 'land-approved' "$ROOT/.github/workflows/initiative-planner.yml" || false
+}
+
+# ── #2719: fleet path, own lane, trusted actor, manual land ───────────────────
+
+@test "central (#2719): land_approved is a boolean dispatch input, off by default" {
+  inp="$(sed -n '/^      land_approved:/,/^      [a-z_]*:$/p' "$CENTRAL")"
+  [ -n "$inp" ]
+  grep -q 'type: boolean' <<<"$inp"
+  grep -q 'default: false' <<<"$inp"
+}
+
+@test "central (#2719): land-approved runs on the label OR a land_approved dispatch, and reads the TARGET repo" {
+  job="$(sed -n '/^  land-approved:/,$p' "$CENTRAL")"
+  grep -qE "\(github\.event_name == 'workflow_dispatch' && inputs\.land_approved == true\)" <<<"$job"
+  step="$(sed -n '/name: Rebuild the approved brief/,/run: bash scripts\/decision-brief\/land-approved.sh/p' <<<"$job")"
+  grep -q 'REPO: ${{ github.event.inputs.target_repo || github.repository }}' <<<"$step"
+  grep -q 'DISCUSSION_NUMBER: ${{ github.event.inputs.discussion || github.event.discussion.number }}' <<<"$step"
+  # No hardcoded self target in the land step any more (the trust guard reads
+  # this repo's collaborators on purpose: the label path is this repo's own).
+  ! grep -qE '^\s+REPO: \$\{\{ github\.repository \}\}' <<<"$step" || false
+  # A manual land defaults to a dry run like every other dispatch; the log is uploaded.
+  grep -q "DRY_RUN: \${{ inputs.dry_run == true && '1' || '0' }}" <<<"$job"
+  grep -q 'dry-run.jsonl' <<<"$job"
+  grep -qE 'uses: actions/upload-artifact@[0-9a-f]{40}' <<<"$job"
+}
+
+@test "central (#2719): a land dispatch starts no brief, sweep or pause notice" {
+  grep -qE "if: vars\.AGENTS_PAUSED != 'true' && github\.event_name == 'workflow_dispatch' && inputs\.from_queue != true && inputs\.land_approved != true" "$CENTRAL"
+  sweep="$(sed -n '/^  sweep:/,/^    runs-on:/p' "$CENTRAL")"
+  grep -q 'inputs.land_approved != true' <<<"$sweep"
+  paused="$(sed -n '/^  fleet-paused:/,/^    runs-on:/p' "$CENTRAL")"
+  grep -q 'inputs.land_approved != true' <<<"$paused"
+}
+
+@test "central (#2719): land-approved acts on the label only for a write collaborator; a failed lookup is fatal" {
+  job="$(sed -n '/^  land-approved:/,$p' "$CENTRAL")"
+  grep -q 'name: Guard — trusted actor' <<<"$job"
+  grep -q 'collaborators/${ACTOR}/permission' <<<"$job"
+  grep -qE '^\s+admin\|maintain\|write\)' <<<"$job"
+  grep -q "could not read @\${ACTOR}'s permission" <<<"$job"
+  grep -q 'ACTOR: ${{ github.event.sender.login || github.actor }}' <<<"$job"
+  # The PAT-using land step is gated on the verdict, and the guard runs before it.
+  land_step="$(sed -n '/name: Rebuild the approved brief/,/run: bash scripts\/decision-brief\/land-approved.sh/p' <<<"$job")"
+  grep -q "if: steps.trust.outputs.trusted == 'true'" <<<"$land_step"
+  guard_line="$(grep -n 'name: Guard — trusted actor' <<<"$job" | cut -d: -f1)"
+  land_line="$(grep -n 'name: Rebuild the approved brief' <<<"$job" | cut -d: -f1)"
+  [ "$guard_line" -lt "$land_line" ]
+}
+
+@test "reusable (#2719): idea:approved is forwarded as a land_approved dispatch, behind the same trust guard" {
+  ! grep -qE '^      approved_label:' "$REUSABLE" || false
+  grep -q "github.event.action == 'labeled' && github.event.label.name == 'idea:approved'" "$REUSABLE"
+  disp="$(sed -n '/name: Dispatch central decision-brief for this repo/,$p' "$REUSABLE")"
+  grep -q "if: steps.trust.outputs.trusted == 'true'" <<<"$disp"
+  grep -q -- '-f land_approved=true' <<<"$disp"
+  # The land dispatch carries the Discussion and the caller as the target, at the pinned channel.
+  land="$(sed -n '/-f land_approved=true/,/-f dry_run=false/p' <<<"$disp")"
+  grep -qE -- '-f discussion="\$\{DISCUSSION_NUMBER\}"' <<<"$land"
+  grep -qE -- '-f target_repo="\$\{TARGET_REPO\}"' <<<"$land"
+  grep -B3 -- '-f land_approved=true' <<<"$disp" | grep -q -- '--repo "${CENTRAL_REPO}" --ref "${CENTRAL_REF}"'
+}
+
+@test "stub (#2719): subscribes to every discussion label, so idea:approved reaches the reusable without a stub change" {
+  on="$(sed -n '/^on:/,/^permissions:/p' "$STUB")"
+  grep -qE '^    types: \[labeled\]' <<<"$on"
+  # No label-name filter in the stub: the reusable decides which labels act.
+  ! grep -qE 'label\.name|names:' "$STUB" || false
 }

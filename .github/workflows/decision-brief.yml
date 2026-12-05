@@ -34,6 +34,12 @@
 #   discussion:labeled  `idea:approved` on THIS repo's Discussions — the
 #                       land-approved job runs inline (no model call): the
 #                       approved brief becomes the incubate/<slug> PR.
+#   workflow_dispatch   land_approved=true discussion=N (+ target_repo) — the
+#                       same land-approved job for a fleet repo's Discussion
+#                       (decision-brief-reusable.yml forwards the caller's
+#                       `idea:approved` here, #2719), or a hand-run retry after
+#                       a gate failure, without re-labelling (which would also
+#                       re-fire initiative-planner).
 #
 # Provenance guard (.github-private#1160): every market claim in the package
 # cites a source, is tagged [ASSUMPTION], or says "unknown — needs discovery".
@@ -86,6 +92,11 @@ on:
         required: false
         default: 'opus'
         type: string
+      land_approved:
+        description: 'Land the brief approved on the Discussion (idea:approved) as the ideas/<slug>/ PR; needs discussion (+ target_repo). No model call. Retries a failed land without re-labelling. dry_run=false opens the PR.'
+        required: false
+        default: false
+        type: boolean
   # Ask for a brief by labelling an Ideas Discussion `needs-brief`; that fires here.
   discussion:
     types: [labeled]
@@ -95,7 +106,15 @@ permissions: {}
 concurrency:
   # One brief per (target repo, discussion) at a time; never cancel an in-flight
   # draft. A sweep run has no discussion number and takes the `queue` lane.
-  group: decision-brief-${{ github.event.inputs.target_repo || github.repository }}-${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}
+  # A land run (an `idea:approved` label, or a land_approved dispatch) takes its
+  # own lane, decision-brief-approve-<repo>-<discussion> (#2719): another label
+  # event on the same Discussion never replaces it while it is queued, and it
+  # never waits behind an in-flight re-brief. A land that overlaps a re-brief
+  # finds the completion marker withdrawn and lands nothing (post-discussion.sh).
+  # (Folded below for line length: the fold only adds a space inside ${{ }}.)
+  group: >-
+    decision-brief-${{ (github.event.label.name == 'idea:approved' || inputs.land_approved == true) && 'approve-' || '' }}${{
+    github.event.inputs.target_repo || github.repository }}-${{ github.event.inputs.discussion || github.event.discussion.number || 'queue' }}
   cancel-in-progress: false
 
 jobs:
@@ -144,7 +163,7 @@ jobs:
   # No model call here: it reads the queue issue and dispatches `brief` runs of
   # this same workflow (one per idea, each with its own concurrency lane).
   sweep:
-    if: github.event_name == 'workflow_dispatch' && inputs.from_queue == true
+    if: github.event_name == 'workflow_dispatch' && inputs.from_queue == true && inputs.land_approved != true
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -187,7 +206,7 @@ jobs:
   brief:
     # AGENTS_PAUSED (#1525, #2249): with the fleet paused this job is skipped
     # (neutral, not red) and `fleet-paused` below reports why.
-    if: vars.AGENTS_PAUSED != 'true' && github.event_name == 'workflow_dispatch' && inputs.from_queue != true
+    if: vars.AGENTS_PAUSED != 'true' && github.event_name == 'workflow_dispatch' && inputs.from_queue != true && inputs.land_approved != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # contents: read is also the ceiling of the token the MODEL step gets
@@ -528,7 +547,8 @@ jobs:
   fleet-paused:
     if: >-
       vars.AGENTS_PAUSED == 'true' &&
-      github.event_name == 'workflow_dispatch' && inputs.from_queue != true
+      github.event_name == 'workflow_dispatch' && inputs.from_queue != true &&
+      inputs.land_approved != true
     runs-on: ubuntu-latest
     timeout-minutes: 2
     permissions: {}
@@ -553,12 +573,28 @@ jobs:
   # and is not fleet-paused. It is a separate workflow from initiative-planner.yml,
   # which fires on the same label in its own run: this job neither delays nor
   # changes it. It never applies or removes a label on the Discussion.
+  #
+  # #2719. Two ways in:
+  #   - `idea:approved` on THIS repo's Discussion (the dogfood path);
+  #   - workflow_dispatch land_approved=true discussion=N target_repo=R: a fleet
+  #     repo's `idea:approved`, forwarded by decision-brief-reusable.yml after
+  #     its own trusted-actor check, or a hand-run retry after a gate failure.
+  # On the label path the labeller must be a write collaborator: the land step
+  # writes a branch and a PR with the org PAT, so a triage-only user must not be
+  # able to cause one. A dispatch is trusted by construction (it needs write on
+  # this repo, or came through the reusable's check).
   land-approved:
-    if: github.event_name == 'discussion' && github.event.label.name == 'idea:approved'
+    if: >-
+      (github.event_name == 'discussion' && github.event.label.name == 'idea:approved') ||
+      (github.event_name == 'workflow_dispatch' && inputs.land_approved == true)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read  # checkout of the tooling; every target read and write uses the PAT
+    env:
+      # A hand-run land defaults to a dry run, like every dispatch of this
+      # workflow; the label event and the fleet bridge land for real.
+      DRY_RUN: ${{ inputs.dry_run == true && '1' || '0' }}
     steps:
       - name: Checkout agent repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -574,13 +610,59 @@ jobs:
             exit 1
           fi
 
+      - name: Guard — trusted actor
+        id: trust
+        # The same check decision-brief-reusable.yml applies before it forwards
+        # a fleet label. The discussion `labeled` payload carries no
+        # author_association, so query the collaborator permission API.
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          REPO: ${{ github.repository }}
+          ACTOR: ${{ github.event.sender.login || github.actor }}
+          EVENT: ${{ github.event_name }}
+          DISCUSSION_NUMBER: ${{ github.event.discussion.number }}
+        run: |
+          if [ "$EVENT" != "discussion" ]; then
+            echo "trusted=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A failed lookup is an API error, not an untrusted actor: fail loudly
+          # so the land is visibly retriable (by hand, with land_approved=true).
+          if ! PERM=$(gh api "repos/${REPO}/collaborators/${ACTOR}/permission" --jq '.permission'); then
+            echo "::error::could not read @${ACTOR}'s permission on ${REPO} — not landing; once the API recovers, run decision-brief.yml with land_approved=true discussion=${DISCUSSION_NUMBER} dry_run=false"
+            exit 1
+          fi
+          case "$PERM" in
+            admin|maintain|write)
+              echo "Actor @${ACTOR} has permission ${PERM} — trusted."
+              echo "trusted=true" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::warning::Actor @${ACTOR} has permission ${PERM} — not trusted; not landing the approved brief."
+              echo "trusted=false" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
       - name: Rebuild the approved brief, gate it, open or refresh the PR
+        if: steps.trust.outputs.trusted == 'true'
         env:
           # Reads the Discussion comments and the target package spec, and
           # writes the incubate/<slug> branch + PR. Scoped to this step.
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
-          # Dogfood path: this repo's own Ideas Discussions, so the target is self.
-          REPO: ${{ github.repository }}
-          DISCUSSION_NUMBER: ${{ github.event.discussion.number }}
+          # The TARGET: a fleet repo on the dispatch path; empty target_repo
+          # (and the label path) => this repo's own Discussion.
+          REPO: ${{ github.event.inputs.target_repo || github.repository }}
+          DISCUSSION_NUMBER: ${{ github.event.inputs.discussion || github.event.discussion.number }}
+          # Named in the manual-retry hint land-approved.sh prints on a failure.
+          CENTRAL_REPO: ${{ github.repository }}
+          DRY_RUN_LOG: ${{ runner.temp }}/dry-run.jsonl
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: bash scripts/decision-brief/land-approved.sh
+
+      - name: Upload dry-run PR log
+        if: ${{ env.DRY_RUN == '1' && steps.trust.outputs.trusted == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: decision-brief-land-approved-dry-run
+          path: ${{ runner.temp }}/dry-run.jsonl
+          if-no-files-found: warn
