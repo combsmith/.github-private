@@ -168,6 +168,8 @@ inputs.
   idea-triage ranked **Ripe** in the target's Idea Promotion Queue and that has
   no brief yet (capped per sweep). Manual dispatch defaults `dry_run: true`.
 - Mary fills the **target repo's own** `ideas/_TEMPLATE/{brief,market-research,ost}.md`
+  (or, when the target has none, the stage's bundled copies of combsmith/incubator's,
+  `scripts/decision-brief/templates/`)
   (`prompts/incubation/decision-brief-stage.md` + the per-artifact producers,
   wrapping the vendored BMAD analysis skills by path): problem + JTBD with the
   evidence, cited market context, OST, **ICE by default** (RICE only when a Reach
@@ -179,12 +181,14 @@ inputs.
   URL / `[^n]` footnote / `[ASSUMPTION]` tag / "unknown — needs discovery", a
   missing score or Confidence, an empty assumptions table, a recommendation that
   takes no position, or a leftover template placeholder fails the run — the
-  package stays an artifact and never becomes a PR.
-- `open-pr.sh` (same isolated `land` job, the only one holding the org PAT)
-  lands the package on `incubate/<slug>` in the target (one commit via the Git
-  Data API, author = the business-analyst persona's runtime account),
-  opens or refreshes the PR, and links it from the Discussion. **It never applies
-  `idea:approved`.**
+  package stays an artifact and is never posted.
+- `post-discussion.sh` (same isolated `land` job, the only one holding the org
+  PAT) posts the package **on the source Discussion**, where the human decides
+  (#2698): one comment per file, each headed by
+  `<!-- decision-brief:<slug>:<file> -->`, split into numbered parts when over
+  the comment size limit, and edited in place on a re-brief. No branch, commit
+  or PR is created; the `ideas/<slug>/` package PR comes later, after
+  `idea:approved`. **It never applies `idea:approved`.**
 - Tooling: `scripts/decision-brief/` (tests: `tests/test_decision_brief.bats`,
   `tests/test_decision_brief_workflow.bats`).
 
