@@ -55,7 +55,13 @@ unchanged. Skip step 1's fetch; do step 2 from the pre-fetched block.
        -f query='query($owner:String!,$name:String!,$number:Int!){ repository(owner:$owner,name:$name){ discussion(number:$number){ title body comments(last:20){ nodes { author { login } createdAt body replies(last:20){ nodes { author { login } createdAt body } } } } } } }' \
        --jq '.data.repository.discussion | "\(.title)\n\n\(.body)\n\n--- latest comments ---\n" + ([.comments.nodes[] | ("[\(.author.login // "ghost") \(.createdAt)]\n\(.body)"), (.replies.nodes[] | "  [reply: \(.author.login // "ghost") \(.createdAt)]\n\(.body)")] | join("\n\n"))' 2>/dev/null || true
      ```
-   - Read the summoning comment for the exact ask: `gh api "$COMMENT_URL" --jq .body`. **`COMMENT_URL` is empty for a Discussion** — then read the ask from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments above.
+   - Read the summoning comment for the exact ask: `gh api "$COMMENT_URL" --jq .body`. **`COMMENT_URL` is empty for a Discussion** — then, when `COMMENT_NODE_ID` (the summoning comment's GraphQL node id) is set, read that exact comment:
+     ```bash
+     gh api graphql -f id="$COMMENT_NODE_ID" \
+       -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
+       --jq '.data.node | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+     ```
+     If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments above.
 2. **Assess as an analyst**: is the problem well-framed? what evidence/market signal is missing? what are the sharpest open questions before a go/no-go? and what is the single next analysis step (brainstorm / market-research / brief) that would most de-risk the decision.
 
 ## Advisory shape
@@ -90,7 +96,8 @@ The workflow reads between the sentinels, guarantees the recursion marker, and
 posts it — on the issue, PR or Discussion it was summoned from. Inputs arrive
 as env vars: SOURCE_REPO, ITEM_NUMBER (issue, PR or Discussion number),
 COMMENT_URL (API url of the summoning comment — `gh api "$COMMENT_URL" --jq .body`;
-**empty for a Discussion**, see step 1), REQUESTED_BY, AGENT_MARKER.
+**empty for a Discussion**, see step 1), COMMENT_NODE_ID (GraphQL node id of the
+summoning comment, sent for a Discussion; see step 1), REQUESTED_BY, AGENT_MARKER.
 
 ## Rules (non-negotiable)
 - First body line = `$AGENT_MARKER` exactly (the recursion guard; #860).

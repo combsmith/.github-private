@@ -29,8 +29,12 @@ advisory.
 - `COMMENT_URL` — the **API** URL of the summoning comment (the router sends the
   comment's `.url`, so `gh api "$COMMENT_URL"` returns it directly). It is
   **always empty for a Discussion** (a discussion comment carries no `.url`);
-  then read the ask from the newest comment(s) by `REQUESTED_BY` (step 3). If it
+  then read the comment by `COMMENT_NODE_ID`, falling back to the newest
+  comment(s) by `REQUESTED_BY` (step 3). If it
   is empty otherwise, work from the item's title/body/diff.
+- `COMMENT_NODE_ID` — the GraphQL node id of the summoning comment. The router
+  sends it for a Discussion mention, where `COMMENT_URL` is empty; read the
+  comment with it (step 3). It may be empty.
 - `REQUESTED_BY` — the login of the human who mentioned you.
 - `AGENT_MARKER` — the exact marker string; see "Output".
 
@@ -105,9 +109,17 @@ unchanged. Skip step 3's fetches; do step 4 from the pre-fetched block.
      ```bash
      gh api "$COMMENT_URL" --jq '.body' 2>/dev/null || true
      ```
-     **`COMMENT_URL` is empty for a Discussion** — then read the ask from the
-     newest comment(s) by `REQUESTED_BY` in the Discussion's latest comments
-     above. If neither yields it, proceed from the item title/body/diff alone.
+     **`COMMENT_URL` is empty for a Discussion** — then, when `COMMENT_NODE_ID`
+     is set, read the exact comment that summoned you:
+     ```bash
+     gh api graphql -f id="$COMMENT_NODE_ID" \
+       -f query='query($id:ID!){ node(id:$id){ ... on DiscussionComment { body author { login } } } }' \
+       --jq '.data.node | "[\(.author.login // "ghost")]\n\(.body // "")"' 2>/dev/null || true
+     ```
+     If `COMMENT_NODE_ID` is empty or that read yields nothing, read the ask
+     from the newest comment(s) by `REQUESTED_BY` in the Discussion's latest
+     comments above. If neither yields it, proceed from the item title/body/diff
+     alone.
    Never fetch anything you were not asked about. Never run a write command; you
    have no token that could post, so do not try.
 
