@@ -131,7 +131,7 @@ EOF
 # heading. Everything else passes through unchanged; an unclosed frontmatter
 # block is left as it is.
 _render() {
-  if [[ "$(head -n1 "$1")" == "---" ]] && tail -n +2 "$1" | grep -qx -- '---'; then
+  if [[ "$(head -n1 "$1")" == "---" ]] && tail -n +2 "$1" | grep -x -- '---' >/dev/null; then
     awk 'NR == 1 { print "```yaml"; fm = 1; next }
          fm && $0 == "---" { print "```"; fm = 0; next }
          { print }' "$1"
@@ -163,6 +163,9 @@ _split() {
       while (length(buf) + length(line) > room()) {
         cut = room() - length(buf)
         if (cut < 1) cut = 1
+        # Never cut inside a multibyte UTF-8 character: back off while the next
+        # byte is a continuation byte (0x80-0xBF), at most 3 bytes.
+        for (k = 0; k < 3 && cut > 1 && substr(line, cut + 1, 1) ~ /[\200-\277]/; k++) cut--
         buf = buf substr(line, 1, cut); line = substr(line, cut + 1); emit()
       }
       buf = buf line
