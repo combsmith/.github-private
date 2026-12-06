@@ -19,6 +19,9 @@
 #
 # Env:
 #   NEEDS_HUMAN_REVIEW_LABEL  default hold label (needs-human-review).
+#   HOLD_LABEL_APPLIED_FILE   optional path; touched when a hold label lands, so
+#                             the job-end outcome record (#2709) can tell a held
+#                             run from one that was not. Best-effort, never fails.
 #   DEV_LEAD_DRY_RUN          callers handle dry-run; this library always writes.
 #
 # State (globals):
@@ -78,6 +81,7 @@ apply_hold_label() {
   HOLD_LABEL_NOTE=""
   if add_label_rest "$repo" "$number" "$label"; then
     echo "::notice::applied ${label} to PR #${number} — dev-lead will hold it for a human"
+    [[ -z "${HOLD_LABEL_APPLIED_FILE:-}" ]] || : 2>/dev/null > "$HOLD_LABEL_APPLIED_FILE" || true
     return 0
   fi
   msg="$ADD_LABEL_ERR"

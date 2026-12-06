@@ -165,3 +165,25 @@ workflow runs live only when the Environment variables `OTEL_SHIPPER_ROLE_ARN`,
 `OTEL_AWS_REGION` and `OTEL_S3_BUCKET` are set and the role was assumed. A
 `workflow_dispatch` with `dry_run` forces a dry run. To stop shipping (the budget
 response in [aws/README.md](./aws/README.md)), disable the workflow.
+
+## Run outcome record (story 6, #2709)
+
+Before the flush, "Record dev-lead run outcome" (`if: always()`,
+`continue-on-error: true`, `timeout-minutes: 1`) sends ONE OTLP log record per run
+to the collector. It has `event.name=dev_lead.run_outcome` and the story-4 resource
+attributes, so it joins the session telemetry on `github.run_id`. Its attributes:
+
+| Attribute | Value | Source |
+|---|---|---|
+| `dev_lead.conclusion` | `success`, `failure` or `cancelled` (the job status when the step runs) | `job.status` |
+| `dev_lead.hold_applied` | bool: a hold label landed during the run | `HOLD_LABEL_APPLIED_FILE` (`scripts/lib/hold-label.sh`) |
+| `dev_lead.engines_used` | e.g. `claude,gemini`: every engine the run called | the token ledger `TOKEN_LOG_FILE` |
+| `dev_lead.fallback` | bool: the writer passed over at least one engine | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
+| `dev_lead.fallback_reason` | e.g. `claude:rate-limited`: each engine passed over, and why | the same file |
+
+`scripts/lib/dev-lead-outcome.sh` builds the record (pure). An unknown input is null
+in the record and is left out of the OTLP attributes. The record is sent even when
+no Claude session ran (a full fallback). With no collector running (a skip, or a
+failed start), it is only printed to the job log. Merge or revert is not known at
+job end and is not recorded. `tests/dev_lead_outcome.bats` covers the builder, the
+step, and the record passing through the real collector.
