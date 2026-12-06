@@ -114,6 +114,23 @@ _write_exec() {
   [[ "$output" == *"usage limit"* ]]
 }
 
+@test "report-engine-error gives no usage-limit hint for a 429 whose text names no limit" {
+  EXEC="$TMP/exec-429-overload.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"api_error_status":429,"result":"Overloaded, try again"}'
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"api_error_status=429"* ]]
+  [[ "$output" != *"usage limit"* ]]
+}
+
+@test "report-engine-error tolerates a string errors field" {
+  EXEC="$TMP/exec-errstr.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"errors":"plain boom"}'
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"plain boom"* ]]
+}
+
 @test "report-engine-error reads the path from its first argument" {
   EXEC="$TMP/exec-arg.json"
   _write_exec "$EXEC" '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"api_error_status":404,"result":"There'"'"'s an issue with the selected model"}'

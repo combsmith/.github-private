@@ -25,8 +25,8 @@ max="${MAX_TEXT:-500}"
 [[ "$max" =~ ^[0-9]+$ ]] || max=500
 title="idea-triage engine error"
 
-if [[ -z "$file" || ! -s "$file" ]]; then
-  echo "::error title=${title}::the engine step failed and left no execution file (${file:-unset}), so its own error text is unavailable."
+if [[ -z "$file" || ! -f "$file" || ! -s "$file" ]]; then
+  printf '::error title=%s::the engine step failed and left no execution file (%s), so its own error text is unavailable.\n' "$title" "${file:-unset}"
   exit 0
 fi
 
@@ -42,15 +42,17 @@ msg="$(jq -r --argjson max "$max" '
     else
       ( ($r.result // "") | tostring ) as $res
       | ( if ($res | length) > 0 then $res
-          elif (($r.errors // []) | length) > 0 then ($r.errors | map(tostring) | join("; "))
+          elif (($r.errors | type) == "array") and ($r.errors | length) > 0 then ($r.errors | map(tostring) | join("; "))
+          elif (($r.errors | type) == "string") and ($r.errors | length) > 0 then $r.errors
+          elif (($r.errors | type) == "object") and ($r.errors | length) > 0 then ($r.errors | tostring)
           else "(the engine gave no error text)" end ) as $text
       | ( if ($text | length) > $max then ($text[0:$max] + "…") else $text end ) as $text
       | ( [ ( if $r.api_error_status != null then "api_error_status=\($r.api_error_status)" else empty end ),
             "subtype=\($r.subtype // "?")",
             "num_turns=\($r.num_turns // "?")",
             "duration_ms=\($r.duration_ms // "?")" ] | join(", ") ) as $meta
-      | ( if $r.api_error_status == 429
-          then " This is a usage limit on the Claude credential (CLAUDE_CODE_OAUTH_TOKEN), not a workflow defect; the run succeeds once the limit resets."
+      | ( if $r.api_error_status == 429 and ($text | test("(usage|weekly|monthly|plan|session) limit"; "i"))
+          then " The engine text reports a usage limit on the Claude credential (CLAUDE_CODE_OAUTH_TOKEN)."
           else "" end ) as $hint
       | ("Claude engine returned is_error: \($text) (\($meta)).\($hint)" | esc)
     end
@@ -58,10 +60,10 @@ msg="$(jq -r --argjson max "$max" '
 rc=$?
 
 if [[ $rc -ne 0 ]]; then
-  echo "::error title=${title}::the engine step failed and its execution file (${file}) is not valid JSON, so its own error text is unavailable."
+  printf '::error title=%s::the engine step failed and its execution file (%s) is not valid JSON, so its own error text is unavailable.\n' "$title" "$file"
 elif [[ "$msg" == "NO_RESULT" ]]; then
-  echo "::error title=${title}::the engine step failed and its execution file (${file}) holds no result message; the engine stopped before it answered."
+  printf '::error title=%s::the engine step failed and its execution file (%s) holds no result message; the engine stopped before it answered.\n' "$title" "$file"
 elif [[ -n "$msg" ]]; then
-  echo "::error title=${title}::${msg}"
+  printf '::error title=%s::%s\n' "$title" "$msg"
 fi
 exit 0
