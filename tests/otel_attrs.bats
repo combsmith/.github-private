@@ -25,7 +25,7 @@ setup() {
   source "${REPO_ROOT}/scripts/lib/otel-attrs.sh"
   # Start every test from an empty GitHub env, so a variable set on the runner
   # cannot leak into an expectation.
-  unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_WORKFLOW_REF \
+  unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_REF \
     GITHUB_RUN_ID GITHUB_RUN_ATTEMPT PR_NUMBER ISSUE_NUMBER \
     OTEL_SOURCE OTEL_PERSONA OTEL_JOB_WORKFLOW_REF OTEL_RESOURCE_ATTRIBUTES
 }
@@ -187,6 +187,26 @@ _decode() {
   run otel_resource_attributes
   [ "$status" -eq 0 ]
   [ "$output" = "source=claude-code-ci,persona=dev-lead,ring=ring0,github.repository=combsmith/widget,github.workflow=Dev-Lead,github.run_id=123456789,github.run_attempt=2,github.pr_number=42,github.issue_number=41" ]
+}
+
+@test "resource attributes: github.pr_number falls back to GITHUB_REF when PR_NUMBER is unset" {
+  export GITHUB_REF=refs/pull/7/merge
+  run otel_resource_attributes
+  [ "$status" -eq 0 ]
+  [ "$output" = "source=claude-code-laptop,github.pr_number=7" ]
+}
+
+@test "resource attributes: an explicit PR_NUMBER wins over GITHUB_REF" {
+  export GITHUB_REF=refs/pull/7/merge PR_NUMBER=42
+  run otel_resource_attributes
+  [ "$output" = "source=claude-code-laptop,github.pr_number=42" ]
+}
+
+@test "ring: malformed tags are unknown" {
+  run otel_ring_from_ref "o/r/.github/workflows/x.yml@refs/tags/dev-lead/v1-preview-stable"
+  [ "$output" = "unknown" ]
+  run otel_ring_from_ref "o/r/.github/workflows/x.yml@refs/tags/dev-lead/v1beta.2.3"
+  [ "$output" = "unknown" ]
 }
 
 @test "resource attributes: an empty env yields only the laptop source" {

@@ -39,20 +39,22 @@
 # or modified variables. Sourcing defines functions only; it runs nothing and does
 # not call `set`. Unit-tested in tests/otel_attrs.bats.
 
-# Longest encoded value the OpenTelemetry JS SDK (which Claude Code uses) accepts.
-# A longer value makes it reject the WHOLE attribute list, so values are cut to fit.
-OTEL_ATTR_MAX_VALUE_LEN=255
+# Longest encoded value the OpenTelemetry JS SDK (which Claude Code uses) accepts
+# is 255 characters (otel_attr_escape's local max_len). A longer value makes it
+# reject the WHOLE attribute list, so values are cut to fit. Kept function-local so
+# sourcing this file sets no variable in the caller.
 
 # otel_attr_escape <value>
 #   Percent-encode <value> for OTEL_RESOURCE_ATTRIBUTES. Unreserved characters
 #   [A-Za-z0-9._~-] and '/', ':', '@' pass through; every other byte, including
 #   ',', '=', ';', space, '"', '\', '%', control characters and each byte of a
 #   non-ASCII UTF-8 character, becomes %XX. The result is cut to at most
-#   OTEL_ATTR_MAX_VALUE_LEN characters at a character boundary: a %XX escape or a
+#   255 characters at a character boundary: a %XX escape or a
 #   multi-byte UTF-8 character is never split (a split one fails to decode, and
 #   the SDK then drops every resource attribute).
 otel_attr_escape() {
   local value="${1:-}" out="" char piece code i n
+  local -r max_len=255
   local LC_ALL=C
   n="${#value}"
   i=0
@@ -78,7 +80,7 @@ otel_attr_escape() {
         done
       fi
     fi
-    (( ${#out} + ${#piece} <= OTEL_ATTR_MAX_VALUE_LEN )) || break
+    (( ${#out} + ${#piece} <= max_len )) || break
     out+="$piece"
   done
   printf '%s\n' "$out"
@@ -105,11 +107,16 @@ otel_ring_from_ref() {
   fi
   at="${ref##*@}"
   case "$at" in
-    refs/tags/*/v[0-9]*-*)
-      tier="${at##*-}"
-      [[ "$tier" =~ ^(stable|next|ring0|ring1)$ ]] || tier="unknown" ;;
-    refs/tags/*/v[0-9]*.[0-9]*.[0-9]*) tier="release" ;;
-    refs/tags/*/stable|refs/tags/*/next|refs/tags/*/ring0|refs/tags/*/ring1) tier="${at##*/}" ;;
+    refs/tags/*)
+      if [[ "$at" =~ ^refs/tags/[^/]+/v[0-9]+-(stable|next|ring0|ring1)$ ]]; then
+        tier="${BASH_REMATCH[1]}"
+      elif [[ "$at" =~ ^refs/tags/[^/]+/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        tier="release"
+      elif [[ "$at" =~ ^refs/tags/[^/]+/(stable|next|ring0|ring1)$ ]]; then
+        tier="${BASH_REMATCH[1]}"
+      else
+        tier="unknown"
+      fi ;;
     refs/heads/main) tier="main" ;;
     refs/heads/*) tier="branch" ;;
     refs/pull/*) tier="pr" ;;
@@ -144,7 +151,7 @@ otel_attrs_encode() {
 #   GitHub env described at the top of this file. The caller exports it; this
 #   function does not, and it does not merge with an existing value.
 otel_resource_attributes() {
-  local source="${OTEL_SOURCE:-}" ref="${OTEL_JOB_WORKFLOW_REF:-}" pr_number=""
+  local source="${OTEL_SOURCE:-}" ref="${OTEL_JOB_WORKFLOW_REF:-}" pr_number="${PR_NUMBER:-}"
   if [[ -z "$source" ]]; then
     if [[ "${GITHUB_ACTIONS:-}" = "true" ]]; then
       source="claude-code-ci"
@@ -153,8 +160,9 @@ otel_resource_attributes() {
     fi
   fi
   [[ -n "$ref" ]] || ref="${GITHUB_WORKFLOW_REF:-}"
-  # Extract PR_NUMBER from GITHUB_REF if available (refs/pull/<n>/merge or refs/pull/<n>/head)
-  if [[ "${GITHUB_REF:-}" =~ ^refs/pull/([0-9]+)/ ]]; then
+  # An explicit PR_NUMBER wins (dispatch and comment-triggered runs have no pull
+  # ref). Otherwise take it from GITHUB_REF (refs/pull/<n>/merge or /head).
+  if [[ -z "$pr_number" && "${GITHUB_REF:-}" =~ ^refs/pull/([0-9]+)/ ]]; then
     pr_number="${BASH_REMATCH[1]}"
   fi
   otel_attrs_encode \
