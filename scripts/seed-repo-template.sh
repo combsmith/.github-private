@@ -165,6 +165,7 @@ _emit_reference() {
 readonly -a BASELINE_MANIFEST=(
   "AGENTS.md|gen"
   "CLAUDE.md|gen"
+  ".claude/settings.json|gen"
   ".github/CODEOWNERS|gen"
   ".github/dependabot.yml|fetch"
   ".gitleaks.toml|fetch:standards/gitleaks.toml"
@@ -417,6 +418,13 @@ EOF
       ;;
     CLAUDE.md) cat <<'EOF'
 See [AGENTS.md](./AGENTS.md), which points to the org standards in `combsmith/.github`.
+EOF
+      ;;
+    .claude/settings.json) cat <<'EOF'
+{
+  "autoCompactWindow": 400000,
+  "disableClaudeAiConnectors": true
+}
 EOF
       ;;
     .github/CODEOWNERS) cat <<'EOF'

@@ -63,6 +63,7 @@ setup() {
   [[ "$output" == *".github/workflows/dev-lead.yml"* ]]
   [[ "$output" == *".github/CODEOWNERS"* ]]
   [[ "$output" == *"CLAUDE.md"* ]]
+  [[ "$output" == *".claude/settings.json"* ]]
   [[ "$output" == *".gitleaks.toml"* ]]
 }
 
