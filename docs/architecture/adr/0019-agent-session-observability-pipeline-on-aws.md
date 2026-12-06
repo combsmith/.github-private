@@ -42,8 +42,8 @@ Facts that limit the design:
     run and the fleet's monthly volume are therefore listed under *Open*, not
     quoted here.
   - **Monthly cost ceiling: $50** for the initiative, decided by a maintainer on
-    #2705 (2026-12-05). Story #2706 enforces it with an AWS Budgets alarm at
-    $50/month.
+    #2705 (2026-12-05). Story #2706 alerts on it with an AWS Budgets alarm at
+    $50/month (an alert, not a hard stop; see decision 8).
 
 ## Decision
 
@@ -85,8 +85,12 @@ We will build the agent-session observability pipeline on **AWS**, as follows.
    against it and must agree within ±5%. Retiring `token-metrics.sh` and
    `scripts/token_report.sh` is a later decision, made only after a soak shows
    the two agree.
-8. **The monthly cost ceiling is $50,** enforced by the AWS Budgets alarm from
-   story #2706.
+8. **The monthly cost target is $50.** Story #2706 sets an AWS Budgets alarm at
+   $50/month. That is an alert, not enforcement: Budgets notifies with a delay
+   and does not stop ingestion, conversion or queries, so spend can pass $50
+   before anyone acts. Story #2706 must also define the response (who is
+   notified, and the shutdown step: disable the shipper and CTAS schedules) and
+   leave headroom for billing delay, for example a forecast alert at 80%.
 
 ### Proposed (the maintainer confirms by accepting this ADR)
 
@@ -99,13 +103,25 @@ when this ADR's status moves to `accepted`.
    `file` exporter. The reusable uploads it as an `otel-<run_id>` artifact with
    short retention. A scheduled shipper workflow in this repository holds
    `id-token: write` and the only IAM role that can write telemetry. It sweeps
-   the artifacts across the org and puts them in S3. Before uploading, the
-   shipper validates that each file is well-formed OTLP JSON, enforces a
-   per-artifact size cap and a per-sweep total cap, and skips (and logs)
-   anything that fails. A malformed, oversized or poisoned artifact from any
-   repository therefore cannot pollute S3 or the Athena tables, or burn the $50
-   ceiling. The cross-repo artifact
-   sweep already proven in `scripts/token_report.sh` is the pattern to copy.
+   the artifacts across the org and puts them in S3.
+   - *Identity.* The shipper is the **only** OIDC principal. Its IAM role trust
+     policy pins `sub` to this repository and `job_workflow_ref` to the shipper
+     workflow on `main`, so no other workflow, branch or fork can assume it.
+   - *Cross-repo read.* The artifact read uses the existing org token that
+     `scripts/token_report.sh` already uses (named by secret, never by value),
+     read-only.
+   - *Provenance gate.* Before reading an artifact, the shipper requires an
+     equivalent of `_list_repo_artifacts` and `_artifact_run_trusted` in
+     `scripts/token_report.sh`: Actions API metadata must show the producing run
+     is a trusted one (not a fork pull-request run, and from the expected
+     workflow and branch). It never trusts the artifact name or payload fields
+     for provenance. This is the cross-repo artifact trust boundary in AGENTS.md.
+   - *Validation.* Every artifact must also match the expected name pattern, stay
+     under a per-artifact size cap and a per-sweep total cap, parse as OTLP JSON,
+     and pass the allowlist redaction again (defense in depth against a tampered
+     or older runner). Anything that fails is skipped and logged, never uploaded.
+     A malformed, oversized or poisoned artifact therefore cannot pollute S3 or
+     the Athena tables, or burn the budget.
    - *Why:* it is the only option that satisfies both "OIDC" and "stubs don't
      change". The OIDC token is minted in a job with no model and no untrusted
      input. A prompt-injected agent job never holds a token.
@@ -159,6 +175,12 @@ proposal does not decide them by default.
   Redaction at the collector is now a security boundary. A redaction bug ships
   Bash commands or file paths to S3. Story #2707 must prove the stripping with
   tests, and the allowlist must fail closed.
+- **The redacted artifact is public while it exists.** With option b, the
+  `otel-<run_id>` artifact is downloadable by any signed-in GitHub user, because
+  the fleet repos are public. The allowlist (decision 2) is what makes that
+  acceptable. Keep artifact retention at 1 day. The published fields (skill and
+  tool names, session IDs, token counts, cost, timings) are considered public.
+  Anything that should not be public must stay off the allowlist.
 - **The proposed transport delivers data hours late,** not in near real time.
   Stall diagnosis is retrospective. In exchange, no agent job gains
   `id-token: write`, no stub changes, and nothing on the hot path depends on the
