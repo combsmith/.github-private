@@ -314,6 +314,19 @@ EOF
   grep -q '<redacted:28 bytes>' "$red"
 }
 
+@test "redact: fails closed on an unknown attribute key; names survive" {
+  local in="$BATS_TEST_TMPDIR/unk.jsonl" red="$BATS_TEST_TMPDIR/unk.redacted.jsonl"
+  printf '%s\n' '{"signal":"logs","bytes":10,"payload":{"resourceLogs":[{"scopeLogs":[{"logRecords":[{"body":{"stringValue":"BODY-SECRET"},"attributes":[{"key":"event.name","value":{"stringValue":"tool_result"}},{"key":"tool_name","value":{"stringValue":"Bash"}},{"key":"skill.name","value":{"stringValue":"my-skill"}},{"key":"brand_new_attr","value":{"stringValue":"ghp_UNKNOWN-SECRET-TOKEN"}},{"key":"duration_ms","value":{"intValue":"42"}}]}]}]}]}}' > "$in"
+  run bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$in" "$red"
+  [ "$status" -eq 0 ]
+  run ! grep -E "UNKNOWN-SECRET|BODY-SECRET" "$red"
+  grep -q '"brand_new_attr"' "$red"
+  grep -q '<redacted:24 bytes>' "$red"
+  grep -q 'Bash' "$red"
+  grep -q 'my-skill' "$red"
+  grep -q '"intValue":"42"' "$red"
+}
+
 @test "redact: usage and missing-input errors" {
   run bash "$REPO_ROOT/scripts/otel-probe-redact.sh"
   [ "$status" -eq 2 ]
