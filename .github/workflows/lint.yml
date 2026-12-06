@@ -23,6 +23,9 @@ on:
       # the parity suite in `bats` check them, and the engine libs read the file
       # (#2630, test_ai_engines_config in `bats`).
       - 'config/**'
+      # The collector config (#2707): tests/otel_collector.bats runs it through
+      # the real pinned binary.
+      - 'otel/**'
   # Post-merge coverage parity with `unit` (#1486, epic #1402): re-run the bats
   # suite against actual trunk state after every merge so shell-script behavioral
   # regressions surface on `main`, not just on PRs. Paths are scoped to the
@@ -38,6 +41,7 @@ on:
       - '.github/workflows/**'
       - '.github/**'  # check-model-pins scans all of .github
       - 'config/**'  # read by the engine libs and test_ai_engines_{parity,config}.bats, test_validate_ai_engines.bats
+      - 'otel/**'  # the collector config, exercised by tests/otel_collector.bats (#2707)
   workflow_dispatch:
 
 permissions:
@@ -328,6 +332,25 @@ jobs:
             tests/test_review_one_pr_draft_gate.bats \
             tests/test_post_pr_review_skip_verdict.bats \
             tests/otel_probe.bats
+
+  # The OTel suites run in their own job so they are not starved by the length of
+  # the big `bats` job above (which was cancelled at its timeout before reaching
+  # them, #2707). otel_collector.bats installs the pinned collector itself via
+  # scripts/otelcol-install.sh and FAILS (never skips) in CI if it cannot.
+  otel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install bats
+        run: sudo apt-get install -y bats
+
+      - name: Run OTel suites
+        run: |
+          scripts/run-bats.sh \
+            tests/otel_attrs.bats \
+            tests/otel_collector.bats
 
   actionlint:
     # General workflow linting (#1256, epic #1052 Part D): actionlint validates
