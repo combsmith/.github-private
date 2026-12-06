@@ -1,0 +1,80 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github-private/.github/workflows/otel-shipper.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • Central OTel shipper (#2728, epic #2703, ADR-0019 decision 9, option b).
+#     Sweeps the redacted `otel-<run_id>-<run_attempt>` artifacts dev-lead runs
+#     upload across the org and writes them to S3 under raw/source=ci/. Logic:
+#     scripts/otel-shipper.sh + scripts/otel-ship-validate.py (tests:
+#     tests/otel_shipper.bats).
+#   • This is the ONLY OIDC principal of the pipeline. `id-token: write` is on
+#     the `ship` job only, and the job declares the `otel-shipper` Environment
+#     (deployment rule: main only). The shipper IAM role trusts
+#     `sub = <repo subject prefix>:environment:otel-shipper` and
+#     `aud = sts.amazonaws.com` (otel/aws/README.md). No agent job holds
+#     `id-token: write`.
+#   • Bucket, role and region are the Environment's variables OTEL_S3_BUCKET,
+#     OTEL_SHIPPER_ROLE_ARN and OTEL_AWS_REGION. This repository is public: never
+#     write their values here.
+#   • The artifact read uses the read-only org token token-report.yml uses
+#     (named by secret). The job runs no model and no artifact content as code.
+#   • Without the role variables, or with dry_run, it runs DRY-RUN: no AWS call.
+#   • Budget response (otel/aws/README.md): disable this workflow.
+# ─────────────────────────────────────────────────────────────────────────────
+name: OTel Shipper
+
+on:
+  schedule:
+    # Every 3 hours at :17 (off-peak minute). Artifacts are kept 1 day, so each
+    # one gets several chances even when GitHub drops a scheduled run.
+    - cron: '17 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "List, validate and log only; make no AWS call"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+# One sweep at a time; a queued sweep waits instead of cancelling a running one
+# (a cancelled upload is safe, but it wastes the downloads).
+concurrency:
+  group: otel-shipper
+  cancel-in-progress: false
+
+jobs:
+  ship:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: otel-shipper
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python deps (validator)
+        run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/pyyaml.txt
+
+      - name: Assume the shipper role (live only)
+        id: aws
+        if: ${{ !inputs.dry_run && vars.OTEL_SHIPPER_ROLE_ARN != '' && vars.OTEL_AWS_REGION != '' && vars.OTEL_S3_BUCKET != '' }}
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ vars.OTEL_SHIPPER_ROLE_ARN }}
+          aws-region: ${{ vars.OTEL_AWS_REGION }}
+          role-session-name: otel-shipper-${{ github.run_id }}
+          role-duration-seconds: 3600
+
+      - name: Sweep and ship
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          ORG: ${{ github.repository_owner }}
+          SHIP_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
+          OTEL_S3_BUCKET: ${{ vars.OTEL_S3_BUCKET }}
+        run: bash scripts/otel-shipper.sh >> "$GITHUB_STEP_SUMMARY"
