@@ -52,19 +52,26 @@ import os
 import re
 import sys
 import zipfile
+import zlib
 
 ALLOWED_FILES = {"otel-logs.jsonl": "logs", "otel-metrics.jsonl": "metrics"}
 DEFAULT_MAX_BYTES = 16 * 1024 * 1024
 MASK = "****"  # what the redaction processor writes for a blocked value
 
 
-def _safe(name):
-    """A key name from the artifact, fit for a log line: it is untrusted text."""
-    return re.sub(r"[^A-Za-z0-9._-]", "?", str(name))[:64]
+def _safe(_name):
+    """Stand-in for a key or file name from the artifact. The name is untrusted
+    text and the log and the Actions summary are public, so it is never copied:
+    messages carry the location and the kind of problem only."""
+    return "<withheld>"
 
 
 class Reject(Exception):
     """The artifact is not shipped."""
+
+
+class Transient(Exception):
+    """A local failure that says nothing about the artifact: retried later."""
 
 
 class ConfigError(Exception):
@@ -99,11 +106,37 @@ def _ottl_string(lit):
     return value
 
 
+def _go_regex(pattern):
+    r"""Compile a Go RE2 pattern the way Go reads it. Go's \s is [\t\n\f\r ]
+    only; Python's also matches \v and Unicode spaces, and re.ASCII still
+    matches \v. So \s is rewritten; re.ASCII makes \d, \w, \b ASCII as in Go."""
+    out, i, in_class = [], 0, False
+    while i < len(pattern):
+        c = pattern[i]
+        if c == "\\" and i + 1 < len(pattern):
+            n = pattern[i + 1]
+            if n == "s":
+                out.append("\\t\\n\\f\\r " if in_class else "[\\t\\n\\f\\r ]")
+            elif n == "S" and not in_class:
+                out.append("[^\\t\\n\\f\\r ]")
+            else:
+                out.append(c + n)
+            i += 2
+            continue
+        if c == "[" and not in_class:
+            in_class = True
+        elif c == "]" and in_class:
+            in_class = False
+        out.append(c)
+        i += 1
+    return re.compile("".join(out), re.ASCII)
+
+
 def _anchored(pattern, where):
     if not (pattern.startswith("^") and pattern.endswith("$")):
         raise ConfigError("%s: pattern %r is not anchored with ^...$" % (where, pattern))
     try:
-        return re.compile(pattern)
+        return _go_regex(pattern)
     except re.error as exc:
         raise ConfigError("%s: pattern %r: %s" % (where, pattern, exc)) from exc
 
@@ -181,13 +214,16 @@ def load_rules(path):
                           % sorted(unknown_red))
     if red.get("allow_all_keys") is not False:
         raise ConfigError("redaction.allow_all_keys must be false")
-    allowed = red.get("allowed_keys") or []
-    if not allowed or not all(isinstance(k, str) for k in allowed):
+    allowed = red.get("allowed_keys")
+    if not isinstance(allowed, list) or not allowed or not all(isinstance(k, str) for k in allowed):
         raise ConfigError("redaction.allowed_keys is empty or not a list of strings")
     blocked = []
-    for p in red.get("blocked_values") or []:
+    blocked_cfg = red.get("blocked_values") or []
+    if not isinstance(blocked_cfg, list):
+        raise ConfigError("redaction.blocked_values is not a list")
+    for p in blocked_cfg:
         try:
-            blocked.append(re.compile(p))
+            blocked.append(_go_regex(p))
         except (re.error, TypeError) as exc:
             raise ConfigError("blocked_values %r: %s" % (p, exc)) from exc
     unknown = set(san) - {"error_mode", "log_statements", "metric_statements"}
@@ -257,17 +293,40 @@ RE_SPAN = re.compile(r"([0-9a-fA-F]{16})?")
 MAX_FREE_TEXT = 256
 
 
-def _int(v, where):
-    """A JSON integer, or a string of digits (OTLP/JSON writes int64 as one)."""
-    if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and RE_INT_STR.fullmatch(v))):
+INT64 = (-2 ** 63, 2 ** 63 - 1)
+UINT64 = (0, 2 ** 64 - 1)
+UINT32 = (0, 2 ** 32 - 1)
+INT32 = (-2 ** 31, 2 ** 31 - 1)
+
+
+def _int(v, where, bounds=INT64):
+    """A JSON integer, or a string of digits (OTLP/JSON writes int64 as one),
+    inside the range of the field's protobuf type."""
+    if isinstance(v, bool):
         raise Reject("%s is not an integer" % where)
+    if isinstance(v, str):
+        if len(v) > 24 or not RE_INT_STR.fullmatch(v):
+            raise Reject("%s is not an integer" % where)
+        n = int(v)
+    elif isinstance(v, int):
+        n = v
+    else:
+        raise Reject("%s is not an integer" % where)
+    if not bounds[0] <= n <= bounds[1]:
+        raise Reject("%s is out of range" % where)
 
 
 def _double(v, where):
-    """A JSON number. A string is refused: it would pass for a double in the
-    key's rule and be written verbatim."""
+    """A JSON number inside the finite double range. A string is refused: it
+    would pass for a double in the key's rule and be written verbatim."""
     if isinstance(v, bool) or not isinstance(v, (int, float)):
         raise Reject("%s is not a number" % where)
+    try:
+        f = float(v)
+    except OverflowError as exc:
+        raise Reject("%s is not a finite double" % where) from exc
+    if f != f or f in (float("inf"), float("-inf")):
+        raise Reject("%s is not a finite double" % where)
 
 
 def _num(obj, key, where):
@@ -275,9 +334,9 @@ def _num(obj, key, where):
         _double(obj[key], "%s.%s" % (where, key))
 
 
-def _inum(obj, key, where):
+def _inum(obj, key, where, bounds=INT64):
     if key in obj:
-        _int(obj[key], "%s.%s" % (where, key))
+        _int(obj[key], "%s.%s" % (where, key), bounds)
 
 
 def _timestamp(obj, key, where):
@@ -348,7 +407,7 @@ def _check_resource(res, where):
     _keys(res, RESOURCE, where)
     if res.get("entityRefs"):
         raise Reject("%s.entityRefs is not expected" % where)
-    _inum(res, "droppedAttributesCount", where)
+    _inum(res, "droppedAttributesCount", where, UINT32)
     _check_attrs(res.get("attributes"), where + ".attributes")
 
 
@@ -356,7 +415,7 @@ def _check_scope(scope, where, rules):
     _keys(scope, SCOPE, where)
     _text(scope, "name", where, rules, RE_IDENT)
     _text(scope, "version", where, rules, RE_VERSION)
-    _inum(scope, "droppedAttributesCount", where)
+    _inum(scope, "droppedAttributesCount", where, UINT32)
     _check_attrs(scope.get("attributes"), where + ".attributes")
 
 
@@ -379,8 +438,9 @@ def check_logs(doc, rules):
                 _keys(rec, LOG_RECORD, wr)
                 _timestamp(rec, "timeUnixNano", wr)
                 _timestamp(rec, "observedTimeUnixNano", wr)
-                for f in ("severityNumber", "droppedAttributesCount", "flags"):
-                    _inum(rec, f, wr)
+                _inum(rec, "severityNumber", wr, INT32)
+                _inum(rec, "droppedAttributesCount", wr, UINT32)
+                _inum(rec, "flags", wr, UINT32)
                 _text(rec, "severityText", wr, rules, RE_SEVERITY)
                 _text(rec, "traceId", wr, rules, RE_TRACE)
                 _text(rec, "spanId", wr, rules, RE_SPAN)
@@ -419,7 +479,10 @@ def check_metrics(doc, rules):
                 data = m[kind]
                 wd = "%s.%s" % (wm, kind)
                 _keys(data, METRIC_DATA[kind], wd)
-                _inum(data, "aggregationTemporality", wd)
+                if "aggregationTemporality" in data:
+                    at = data["aggregationTemporality"]
+                    if isinstance(at, bool) or not isinstance(at, int) or not 0 <= at <= 2:
+                        raise Reject("%s.aggregationTemporality is not a known enum number" % wd)
                 if "isMonotonic" in data and not isinstance(data["isMonotonic"], bool):
                     raise Reject("%s.isMonotonic is not a bool" % wd)
                 if kind == "sum" and data.get("aggregationTemporality") == CUMULATIVE and data.get("isMonotonic"):
@@ -431,22 +494,24 @@ def check_metrics(doc, rules):
                         raise Reject("%s carries exemplars (the collector drops these datapoints)" % wp)
                     _timestamp(p, "startTimeUnixNano", wp)
                     _timestamp(p, "timeUnixNano", wp)
-                    _inum(p, "flags", wp)
-                    for f in ("asInt", "count", "scale", "zeroCount"):
-                        _inum(p, f, wp)
+                    _inum(p, "flags", wp, UINT32)
+                    _inum(p, "asInt", wp)
+                    _inum(p, "scale", wp, INT32)
+                    for f in ("count", "zeroCount"):
+                        _inum(p, f, wp, UINT64)
                     for f in ("asDouble", "sum", "min", "max", "zeroThreshold"):
                         _num(p, f, wp)
                     for f in ("bucketCounts",):
                         for x in _list(p.get(f), wp + "." + f):
-                            _int(x, "%s.%s item" % (wp, f))
+                            _int(x, "%s.%s item" % (wp, f), UINT64)
                     for x in _list(p.get("explicitBounds"), wp + ".explicitBounds"):
                         _double(x, wp + ".explicitBounds item")
                     for f in ("positive", "negative"):
                         if f in p:
                             _keys(p[f], ("offset", "bucketCounts"), wp + "." + f)
-                            _inum(p[f], "offset", wp + "." + f)
+                            _inum(p[f], "offset", wp + "." + f, INT32)
                             for x in _list(p[f].get("bucketCounts"), wp + "." + f + ".bucketCounts"):
-                                _int(x, "%s.%s.bucketCounts item" % (wp, f))
+                                _int(x, "%s.%s.bucketCounts item" % (wp, f), UINT64)
                     for q in _list(p.get("quantileValues"), wp + ".quantileValues"):
                         _keys(q, ("quantile", "value"), wp + ".quantileValues")
                         _num(q, "quantile", wp + ".quantileValues")
@@ -555,8 +620,10 @@ def redact_metrics(doc, rules):
 def read_artifact(path, max_bytes):
     try:
         zf = zipfile.ZipFile(path)
-    except (zipfile.BadZipFile, OSError) as exc:
-        raise Reject("not a readable zip: %s" % exc) from exc
+    except zipfile.BadZipFile as exc:
+        raise Reject("not a readable zip") from exc
+    except OSError as exc:
+        raise Transient("cannot open the artifact: %s" % type(exc).__name__) from exc
     with zf:
         infos = zf.infolist()
         if not infos:
@@ -573,8 +640,13 @@ def read_artifact(path, max_bytes):
         for info in infos:
             if info.flag_bits & 0x1:
                 raise Reject("%s is encrypted" % info.filename)
-            with zf.open(info) as fh:
-                data = fh.read(max_bytes - total + 1)
+            try:
+                with zf.open(info) as fh:
+                    data = fh.read(max_bytes - total + 1)
+            except (zipfile.BadZipFile, zlib.error, EOFError, NotImplementedError) as exc:
+                raise Reject("an entry is corrupt or uses an unsupported method") from exc
+            except OSError as exc:
+                raise Transient("cannot read the artifact: %s" % type(exc).__name__) from exc
             total += len(data)
             if total > max_bytes:
                 raise Reject("uncompressed size over the cap of %d bytes" % max_bytes)
@@ -702,6 +774,9 @@ def main(argv):
     except Reject as exc:
         print("REJECT: %s" % exc, file=sys.stderr)
         return 1
+    except Transient as exc:
+        print("ERROR: %s" % exc, file=sys.stderr)
+        return 3
 
     os.makedirs(args.out_dir, exist_ok=True)
     summary = {}

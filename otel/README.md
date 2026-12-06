@@ -137,7 +137,7 @@ The rules are read from `collector.yaml`, not copied: `allowed_keys`,
 a fixed point of those rules, so any change means the artifact carries something the
 collector removes, and it is rejected. A sanitize statement shape the validator does
 not know is a config error, so the shipper ships nothing until the validator learns
-it. **When you add a statement here, run `tests/otel_shipper.bats`.**
+it. **When you add a statement here, run `scripts/test-local.sh tests/otel_shipper.bats`.**
 
 S3 layout (the shipper role can write nothing else):
 
@@ -151,8 +151,12 @@ The marker is written after the data, so an attempt with a marker is never
 downloaded again. A failed upload leaves no marker, and the next sweep overwrites
 the same keys. Some rejects are marked (provenance and validation), so the artifact
 is not downloaded again. Cheap rejects (name, fork, run id, listed size) are not
-marked: before the run is verified, a marker could pre-empt a real run. Transient
-failures (listing, run look-up, download) are retried on the next sweep. Each sweep
+marked: before the run is verified, a marker could pre-empt a real run. A marker is
+final for that attempt: a reject for the uncompressed size is marked too, so raising
+`SHIP_MAX_ARTIFACT_BYTES` later does not reach an attempt already marked `rejected`.
+Transient failures (listing, run look-up, download, a local read error) are retried
+on the next sweep, but only while the artifact is unexpired and inside the lookback
+window; once it expires it is not listed and is never shipped. Each sweep
 is capped at `SHIP_MAX_ARTIFACTS` downloads and `SHIP_MAX_SWEEP_BYTES`, and anything
 over the cap is deferred.
 

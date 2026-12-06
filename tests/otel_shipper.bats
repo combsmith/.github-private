@@ -260,7 +260,9 @@ PY
     '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes += [{"key":"user.email","value":{"stringValue":"x"}}]'
   run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"REJECT"*"user.email"* ]]
+  [[ "$output" == *"REJECT"*"re-redaction changes it"* ]]
+  # the untrusted key name is never copied into the log
+  [[ "$output" != *"user.email"* ]]
 }
 
 @test "validate: rejects a resource attribute outside the allowlist" {
@@ -369,7 +371,48 @@ PY
   _bad_logs_zip "${T}/a.zip" '.resourceLogs[0].scopeLogs[0].logRecords[0].command = "make deploy"'
   run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"command"* ]]
+  [[ "$output" == *"fields OTLP does not define"* ]]
+  [[ "$output" != *"command"* ]]
+}
+
+@test "validate: a scalar allowed_keys is a config error" {
+  python3 - "$CONFIG" "${T}/collector.yaml" <<'PY'
+import sys, yaml
+c = yaml.safe_load(open(sys.argv[1]))
+c["processors"]["redaction"]["allowed_keys"] = "session.id"
+yaml.safe_dump(c, open(sys.argv[2], "w"))
+PY
+  run python3 "$VALIDATE" --config "${T}/collector.yaml" --check-config
+  [ "$status" -eq 2 ]
+}
+
+@test "validate: rejects out-of-range integers and string or overflowing numbers" {
+  m='.resourceMetrics[0].scopeMetrics[0].metrics[0].sum'
+  for f in "${m}.dataPoints[0].asInt = \"9223372036854775808\"" \
+           "${m}.dataPoints[0].asDouble = ($(printf '9%.0s' {1..400}))" \
+           "${m}.aggregationTemporality = \"2\"" \
+           "${m}.dataPoints[0].timeUnixNano = \"18446744073709551616\""; do
+    jq -c "$f" "${FIX}/otel-metrics.jsonl" > "${T}/m.jsonl"
+    _zip "${T}/a.zip" "otel-metrics.jsonl=${T}/m.jsonl"
+    run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "validate: the path rule uses Go's \\s (a no-break space or VT does not split segments)" {
+  for sep in $'\xc2\xa0' $'\v'; do
+    jq -c --arg v "a/b${sep}c/d" '(.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[] | select(.key == "event.name") | .value.stringValue) = $v' \
+      "${FIX}/otel-logs.jsonl" > "${T}/l.jsonl"
+    _zip "${T}/a.zip" "otel-logs.jsonl=${T}/l.jsonl"
+    run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+    [ "$status" -eq 1 ]
+  done
+  # owner/repo stays accepted
+  jq -c '(.resourceLogs[0].scopeLogs[0].logRecords[0].attributes[] | select(.key == "event.name") | .value.stringValue) = "owner/repo"' \
+    "${FIX}/otel-logs.jsonl" > "${T}/l.jsonl"
+  _zip "${T}/a.zip" "otel-logs.jsonl=${T}/l.jsonl"
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+  [ "$status" -eq 0 ]
 }
 
 @test "validate: rejects a datapoint carrying exemplars" {
@@ -393,7 +436,8 @@ PY
   _zip "${T}/a.zip" "otel-logs.jsonl=${FIX}/otel-logs.jsonl" "collector.log=${T}/collector.log"
   run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
   [ "$status" -eq 1 ]
-  [[ "$output" == *"collector.log"* ]]
+  [[ "$output" == *"unexpected file"* ]]
+  [[ "$output" != *"collector.log"* ]]
 }
 
 @test "validate: rejects a collector file name under a directory" {
@@ -452,7 +496,11 @@ PY
   [[ "$output" != *"otel-probe"* ]]
   [[ "$output" != *" otel-102-1 "* ]]
   [[ "$output" != *" otel-104-1 "* ]]
-  run ! grep -q 'acme/old' "$GH_LOG"
+  # a full sweep never lists the archived repository
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q 'repos/acme/widget/actions/artifacts' "$GH_LOG"
+  run ! grep -q 'repos/acme/old' "$GH_LOG"
 }
 
 # ---------------------------------------------------------------------------
@@ -595,7 +643,7 @@ PY
 
 @test "sweep: the expected reusable from another repository is rejected" {
   _page acme/widget 1 "$(_artifact 7 otel-201-1 201)"
-  _run 201 "evil/.github-private/.github/workflows/dev-lead-reusable.yml@main"
+  _run 201 "evil/.github-private/.github/workflows/dev-lead-reusable.yml@dev-lead/v1-stable"
   _good_zip "${GH_FIX}/zip.7"
   export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
   run bash "$SCRIPT"

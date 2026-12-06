@@ -173,7 +173,7 @@ ship_run_verdict() {
     elif ((.actor.login | type) != "string") or .actor.login == "" then "no-actor"
     elif ([.actor.login, .triggering_actor.login] | map(strings | ascii_downcase) | any(. == "dependabot[bot]")) then "dependabot"
     elif ((.path | type) != "string")
-         or (([.path | split("@")[0]] | inside($callers)) | not) then "unknown-caller"
+         or (((.path | split("@")[0]) as $p | $callers | any(. == $p)) | not) then "unknown-caller"
     elif ([(.referenced_workflows // [])[] | select((.path | type) == "string" and (.path | startswith($reusable)))
            | (.ref // (.path | sub("^[^@]*@"; ""))) | strings
            | select(test("^(refs/tags/)?dev-lead/v[0-9]+-[a-z0-9]+$"))] | length) == 0 then "not-dev-lead-run"
@@ -209,12 +209,15 @@ ship_put() {
 ship_write_marker() {
   local key="$1" file="$2" repo="$3" run_id="$4" attempt="$5" id="$6" outcome="$7" reason="$8"
   shift 8
+  # Not `jq ... > file` alone: callers use this in a condition, where errexit is
+  # off, so a failed jq would still upload an empty marker.
   jq -n --arg repo "$repo" --argjson run "$run_id" --argjson attempt "$attempt" \
     --argjson artifact "$id" --arg outcome "$outcome" --arg reason "$reason" \
     --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg sweep "${GITHUB_RUN_ID:-local}" \
     '{repo: $repo, run_id: $run, run_attempt: $attempt, artifact_id: $artifact,
       outcome: $outcome, reason: $reason, at: $at, sweep_run_id: $sweep,
-      keys: $ARGS.positional}' --args "$@" > "$file"
+      keys: $ARGS.positional}' --args "$@" > "$file" || return 1
+  [[ -s "$file" ]] || return 1
   ship_put "$key" "$file" application/json
 }
 
