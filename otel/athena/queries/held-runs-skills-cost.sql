@@ -15,6 +15,9 @@
 --
 -- "Held" means the outcome record's hold_applied is true. A run that handed off
 -- to the push job has hold_applied NULL (story #2709) and is not counted here.
+-- settled           false while the outcome's partition is inside the 7-day
+--                     rewrite window (ADR-0019 decision 10): those partitions can
+--                     still change. Cost checks use settled rows only.
 -- Joined on run_id and run_attempt: a re-run attempt is its own row.
 -- Skill names are real only because OTEL_LOG_TOOL_DETAILS=1 is set. Otherwise
 -- they read custom_skill. A name the collector redacted reads (redacted).
@@ -28,7 +31,7 @@ WITH held AS (
   SELECT
     o.repository, o.run_id, o.run_attempt, o.pr_number, o.issue_number,
     o.conclusion, o.engines_used, o.fallback, o.fallback_reason,
-    o.event_ts AS outcome_ts
+    o.event_ts AS outcome_ts, o.event_date AS outcome_date
   FROM otel_agent.run_outcomes o
   WHERE o.event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar)
     AND o.persona = 'dev-lead'
@@ -76,7 +79,8 @@ SELECT
   coalesce(so.skills_in_order, CAST(ARRAY[] AS array(varchar))) AS skills_in_order,
   coalesce(cardinality(so.skills_in_order), 0) AS skill_count,
   round(c.cost_usd, 2) AS cost_usd,
-  h.outcome_ts
+  h.outcome_ts,
+  h.outcome_date < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
 FROM held h
 LEFT JOIN skill_order so ON so.run_id = h.run_id AND so.run_attempt = h.run_attempt
 LEFT JOIN run_cost c ON c.run_id = h.run_id AND c.run_attempt = h.run_attempt

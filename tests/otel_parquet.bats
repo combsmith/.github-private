@@ -60,7 +60,7 @@ case "$1 $2" in
     q="$(cat "${AWS_Q}/${id#q}.sql")"
     state=SUCCEEDED reason=""
     if [[ -n "${AWS_FAIL_MATCH:-}" && "$q" == *"$AWS_FAIL_MATCH"* ]]; then
-      state=FAILED reason="SYNTAX_ERROR: line 1"
+      state=FAILED reason="${AWS_REASON:-SYNTAX_ERROR: line 1}"
     fi
     if [[ -n "${AWS_HANG_MATCH:-}" && "$q" == *"$AWS_HANG_MATCH"* ]]; then
       state=RUNNING
@@ -322,6 +322,19 @@ PY
   [[ "$output" == *"metrics: FAILED"*"SYNTAX_ERROR"* ]]
   [ "$(find "$AWS_Q" -name '*.sql' | wc -l)" -eq 6 ]
   grep -q 'INSERT INTO otel_agent.run_outcomes' "${AWS_Q}/6.sql"
+}
+
+@test "script: a denial message is printed scrubbed of account IDs, ARNs and S3 URIs" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  export AWS_FAIL_MATCH="INSERT INTO otel_agent.metrics"
+  export AWS_REASON="AccessDenied: arn:aws:sts::123456789012:assumed-role/otel-parquet/x cannot read s3://secret-bucket/raw/a"
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"metrics: FAILED"*"AccessDenied"* ]]
+  [[ "$output" == *"<arn>"* ]]
+  [[ "$output" == *"s3://<bucket>/..."* ]]
+  [[ "$output" != *"123456789012"* ]]
+  [[ "$output" != *"secret-bucket"* ]]
 }
 
 @test "script: a failed drop skips that table's delete and insert" {

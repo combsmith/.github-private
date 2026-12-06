@@ -41,20 +41,20 @@ parsed AS (
     raw_dt,
     -- OTLP attributes [{key, value: {stringValue|intValue|doubleValue|boolValue}}]
     -- as map(varchar, varchar)
-    try(map_from_entries(transform(
+    try(transform_values(multimap_from_entries(transform(
       filter(try_cast(json_extract(rl, '$.resource.attributes') AS array(json)),
              a -> json_extract_scalar(a, '$.key') IS NOT NULL),
       a -> ROW(json_extract_scalar(a, '$.key'), coalesce(
         json_extract_scalar(a, '$.value.stringValue'), json_extract_scalar(a, '$.value.intValue'),
         json_extract_scalar(a, '$.value.doubleValue'), json_extract_scalar(a, '$.value.boolValue')))
-    ))) AS res,
-    try(map_from_entries(transform(
+    )), (k, v) -> element_at(v, 1))) AS res,
+    try(transform_values(multimap_from_entries(transform(
       filter(try_cast(json_extract(lr, '$.attributes') AS array(json)),
              a -> json_extract_scalar(a, '$.key') IS NOT NULL),
       a -> ROW(json_extract_scalar(a, '$.key'), coalesce(
         json_extract_scalar(a, '$.value.stringValue'), json_extract_scalar(a, '$.value.intValue'),
         json_extract_scalar(a, '$.value.doubleValue'), json_extract_scalar(a, '$.value.boolValue')))
-    ))) AS att,
+    )), (k, v) -> element_at(v, 1))) AS att,
     nullif(json_extract_scalar(lr, '$.body.stringValue'), '') AS body,
     coalesce(
       nullif(try_cast(json_extract_scalar(lr, '$.timeUnixNano') AS bigint), 0),

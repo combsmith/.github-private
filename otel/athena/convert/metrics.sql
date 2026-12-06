@@ -31,20 +31,20 @@ parsed AS (
   SELECT
     raw_source,
     raw_dt,
-    try(map_from_entries(transform(
+    try(transform_values(multimap_from_entries(transform(
       filter(try_cast(json_extract(rm, '$.resource.attributes') AS array(json)),
              a -> json_extract_scalar(a, '$.key') IS NOT NULL),
       a -> ROW(json_extract_scalar(a, '$.key'), coalesce(
         json_extract_scalar(a, '$.value.stringValue'), json_extract_scalar(a, '$.value.intValue'),
         json_extract_scalar(a, '$.value.doubleValue'), json_extract_scalar(a, '$.value.boolValue')))
-    ))) AS res,
-    try(map_from_entries(transform(
+    )), (k, v) -> element_at(v, 1))) AS res,
+    try(transform_values(multimap_from_entries(transform(
       filter(try_cast(json_extract(dp, '$.attributes') AS array(json)),
              a -> json_extract_scalar(a, '$.key') IS NOT NULL),
       a -> ROW(json_extract_scalar(a, '$.key'), coalesce(
         json_extract_scalar(a, '$.value.stringValue'), json_extract_scalar(a, '$.value.intValue'),
         json_extract_scalar(a, '$.value.doubleValue'), json_extract_scalar(a, '$.value.boolValue')))
-    ))) AS att,
+    )), (k, v) -> element_at(v, 1))) AS att,
     json_extract_scalar(m, '$.name') AS metric_name,
     json_extract_scalar(m, '$.unit') AS unit,
     CASE

@@ -70,6 +70,12 @@ too.
 dev-lead has no AWS access. A maintainer applies the definitions and posts
 confirmation on #2710:
 
+0. Prerequisite: the `desk-otel-boundary` permissions boundary, which lives in
+   the admin-only bootstrap stack outside this repo, must allow what the
+   conversion needs: Athena query actions on workgroup `otel*`; Glue `Get*` plus
+   `CreatePartition`, `BatchCreatePartition`, `UpdatePartition`,
+   `DeletePartition` and `BatchDeletePartition` on the otel catalog objects; S3
+   `Get`/`Put`/`List` on the bucket, and `s3:DeleteObject` on `parquet/*` only.
 1. Redeploy the foundation stack
    ([`../aws/README.md`](../aws/README.md#deploy)). It adds `ParquetRole`,
    `GlueDatabase` and `AthenaWorkGroup` (`otel`). The `desk-otel-boundary`
@@ -91,6 +97,9 @@ confirmation on #2710:
      --description "Held dev-lead runs: skills in order and cost (#2710)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/held-runs-skills-cost.sql)"
    ```
+
+   The query's `settled` column is false for rows in the 7-day rewrite window,
+   whose partitions can still change. Cost checks use settled rows only.
 
 4. On the `otel-shipper` Environment, add the secret `OTEL_PARQUET_ROLE_ARN` (the
    stack output `ParquetRoleArn`). `OTEL_S3_BUCKET` and `OTEL_AWS_REGION` are

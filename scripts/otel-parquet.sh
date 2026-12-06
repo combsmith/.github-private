@@ -174,6 +174,12 @@ drop_sql() {
 # Athena
 # ---------------------------------------------------------------------------
 
+# scrub_aws <text>: the job summary is public, and an AWS error can carry an
+# account ID, an ARN or an S3 URI. Print the text with those replaced.
+scrub_aws() {
+  sed -E 's/[0-9]{12}/<acct>/g; s#arn:aws[a-z-]*:[^ "]+#<arn>#g; s#s3://[^ "]+#s3://<bucket>/...#g' <<< "$1"
+}
+
 # run_query <sql>: start it in the workgroup and wait. Sets Q_BYTES (bytes
 # scanned) on success and Q_ERR on failure. Returns 0 or 1. A query still running
 # after MAX_POLLS polls is stopped.
@@ -186,7 +192,7 @@ run_query() {
   if ! id="$(aws athena start-query-execution --work-group "$WORKGROUP" \
       --query-string "$sql" --query QueryExecutionId --output text 2>&1)" \
       || [[ ! "$id" =~ ^[A-Za-z0-9-]{1,128}$ ]]; then
-    Q_ERR="could not start the query: ${id:0:300}"
+    Q_ERR="could not start the query: $(scrub_aws "${id:0:300}")"
     return 1
   fi
   while :; do
@@ -198,7 +204,7 @@ run_query() {
         [[ "$Q_BYTES" =~ ^[0-9]+$ ]] || Q_BYTES=0
         return 0 ;;
       FAILED|CANCELLED)
-        Q_ERR="${state}: $(jq -r '.QueryExecution.Status.StateChangeReason // "no reason given"' <<< "$out" | head -c 500)"
+        Q_ERR="${state}: $(scrub_aws "$(jq -r '.QueryExecution.Status.StateChangeReason // "no reason given"' <<< "$out" | head -c 500)")"
         return 1 ;;
     esac
     polls=$((polls + 1))
