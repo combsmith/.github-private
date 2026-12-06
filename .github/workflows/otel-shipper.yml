@@ -16,8 +16,9 @@
 #   • Bucket, role and region are the Environment's variables OTEL_S3_BUCKET,
 #     OTEL_SHIPPER_ROLE_ARN and OTEL_AWS_REGION. This repository is public: never
 #     write their values here.
-#   • The artifact read uses the read-only org token token-report.yml uses
-#     (named by secret). The job runs no model and no artifact content as code.
+#   • The artifact read uses the org PAT token-report.yml uses (named by secret).
+#     It is a broad token, used here only for Actions reads; a fine-grained
+#     Actions-read token is a follow-up. The job runs no model and no artifact content as code.
 #   • Without the role variables, or with dry_run, it runs DRY-RUN: no AWS call.
 #   • Budget response (otel/aws/README.md): disable this workflow.
 # ─────────────────────────────────────────────────────────────────────────────

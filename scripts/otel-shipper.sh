@@ -21,7 +21,9 @@ set -euo pipefail
 #   6. caps       at most SHIP_MAX_ARTIFACTS downloads and SHIP_MAX_SWEEP_BYTES per
 #                 sweep; the rest is deferred to the next sweep, never marked
 #   7. provenance the Actions API must show a run of the expected reusable
-#                 (`referenced_workflows` holds SHIP_EXPECTED_REUSABLE), from the
+#                 (`referenced_workflows` holds SHIP_EXPECTED_REUSABLE at a channel
+#                 tag dev-lead/v<N>-<channel>; the run's own path is one of
+#                 SHIP_EXPECTED_CALLERS: unknown-caller), from the
 #                 repository itself, not by Dependabot, with an attempt at least
 #                 the one named (not-dev-lead-run, fork, ...). Never the artifact's
 #                 name or content.
@@ -49,11 +51,12 @@ set -euo pipefail
 #                           stderr: the per-artifact log)
 #
 # Environment (names only; this repository is public):
-#   GH_TOKEN                 read-only org token (the one scripts/token_report.sh uses)
+#   GH_TOKEN                 org token used only for Actions reads (the PAT scripts/token_report.sh uses)
 #   ORG                      org to sweep (default combsmith)
 #   SHIP_DRY_RUN             "false" for live; anything else is dry-run (default true)
 #   OTEL_S3_BUCKET           target bucket (an Actions variable on otel-shipper)
 #   SHIP_EXPECTED_REUSABLE   default combsmith/.github-private/.github/workflows/dev-lead-reusable.yml
+#   SHIP_EXPECTED_CALLERS    JSON array, default the dev-lead.yml and agent-ingress.yml caller paths
 #   SHIP_COLLECTOR_CONFIG    default otel/collector.yaml next to this script
 #   SHIP_LOOKBACK_HOURS      artifacts created within this window (default 48;
 #                            they are kept 1 day)
@@ -72,6 +75,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ORG="${ORG:-combsmith}"
 SHIP_EXPECTED_REUSABLE="${SHIP_EXPECTED_REUSABLE:-combsmith/.github-private/.github/workflows/dev-lead-reusable.yml}"
+# JSON array of the caller workflow files a trusted run may come from.
+SHIP_EXPECTED_CALLERS="${SHIP_EXPECTED_CALLERS:-[\".github/workflows/dev-lead.yml\",\".github/workflows/agent-ingress.yml\"]}"
 SHIP_COLLECTOR_CONFIG="${SHIP_COLLECTOR_CONFIG:-${SCRIPT_DIR}/../otel/collector.yaml}"
 SHIP_LOOKBACK_HOURS="${SHIP_LOOKBACK_HOURS:-48}"
 SHIP_MAX_PAGES="${SHIP_MAX_PAGES:-10}"
@@ -160,13 +165,18 @@ ship_run_verdict() {
   run="$(_ship_gh api "repos/${repo}/actions/runs/${run_id}" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
   jq -e 'type == "object" and (.id | type) == "number"' <<< "$run" >/dev/null 2>&1 || { echo "run-lookup-failed"; return 2; }
   # shellcheck disable=SC2016 # jq program
-  verdict="$(jq -r --arg id "$run_id" --argjson attempt "$attempt" --arg reusable "${SHIP_EXPECTED_REUSABLE}@" '
+  verdict="$(jq -r --arg id "$run_id" --argjson attempt "$attempt" --arg reusable "${SHIP_EXPECTED_REUSABLE}@" \
+    --argjson callers "$SHIP_EXPECTED_CALLERS" '
     if (.id | tostring) != $id then "run-id-mismatch"
     elif ((.repository.id | type) != "number") or ((.head_repository.id | type) != "number")
          or (.head_repository.id != .repository.id) then "fork"
     elif ((.actor.login | type) != "string") or .actor.login == "" then "no-actor"
     elif ([.actor.login, .triggering_actor.login] | map(strings | ascii_downcase) | any(. == "dependabot[bot]")) then "dependabot"
-    elif ([(.referenced_workflows // [])[] | .path | strings | select(startswith($reusable))] | length) == 0 then "not-dev-lead-run"
+    elif ((.path | type) != "string")
+         or (([.path | split("@")[0]] | inside($callers)) | not) then "unknown-caller"
+    elif ([(.referenced_workflows // [])[] | select((.path | type) == "string" and (.path | startswith($reusable)))
+           | (.ref // (.path | sub("^[^@]*@"; ""))) | strings
+           | select(test("^(refs/tags/)?dev-lead/v[0-9]+-[a-z0-9]+$"))] | length) == 0 then "not-dev-lead-run"
     elif ((.run_attempt | type) != "number") or (.run_attempt < $attempt) then "attempt-mismatch"
     else "trusted" end' <<< "$run" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
   echo "$verdict"

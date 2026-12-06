@@ -175,6 +175,10 @@ def load_rules(path):
         san = procs["transform/sanitize"]
     except (KeyError, TypeError) as exc:
         raise ConfigError("missing processor in %s: %s" % (path, exc)) from exc
+    unknown_red = set(red) - {"allow_all_keys", "allowed_keys", "blocked_values", "summary"}
+    if unknown_red:
+        raise ConfigError("redaction: unrecognised settings %s (teach otel-ship-validate.py first)"
+                          % sorted(unknown_red))
     if red.get("allow_all_keys") is not False:
         raise ConfigError("redaction.allow_all_keys must be false")
     allowed = red.get("allowed_keys") or []
@@ -224,11 +228,6 @@ def _list(obj, where):
     return obj
 
 
-def _scalar(obj, key, where):
-    if key in obj and isinstance(obj[key], (dict, list)):
-        raise Reject("%s.%s is not a scalar" % (where, key))
-
-
 ANY_VALUE_KINDS = ("stringValue", "intValue", "doubleValue", "boolValue",
                    "arrayValue", "kvlistValue", "bytesValue")
 
@@ -242,13 +241,67 @@ def _check_value(v, where):
     if "boolValue" in v and not isinstance(v["boolValue"], bool):
         raise Reject("%s.boolValue is not a bool" % where)
     if "intValue" in v:
-        iv = v["intValue"]
-        if isinstance(iv, bool) or not (isinstance(iv, int) or (isinstance(iv, str) and re.fullmatch(r"-?[0-9]+", iv))):
-            raise Reject("%s.intValue is not an integer" % where)
+        _int(v["intValue"], where + ".intValue")
     if "doubleValue" in v:
-        dv = v["doubleValue"]
-        if isinstance(dv, bool) or not isinstance(dv, (int, float, str)):
-            raise Reject("%s.doubleValue is not a number" % where)
+        _double(v["doubleValue"], where + ".doubleValue")
+
+
+RE_INT_STR = re.compile(r"-?[0-9]+")
+RE_UINT_STR = re.compile(r"[0-9]{1,20}")
+RE_IDENT = re.compile(r"[A-Za-z0-9_.:/-]{0,128}")
+RE_VERSION = re.compile(r"[A-Za-z0-9_.+-]{0,64}")
+RE_SEVERITY = re.compile(r"[A-Za-z0-9_]{0,32}")
+RE_URL = re.compile(r"[A-Za-z0-9:/._#-]{0,256}")
+RE_TRACE = re.compile(r"([0-9a-fA-F]{32})?")
+RE_SPAN = re.compile(r"([0-9a-fA-F]{16})?")
+MAX_FREE_TEXT = 256
+
+
+def _int(v, where):
+    """A JSON integer, or a string of digits (OTLP/JSON writes int64 as one)."""
+    if isinstance(v, bool) or not (isinstance(v, int) or (isinstance(v, str) and RE_INT_STR.fullmatch(v))):
+        raise Reject("%s is not an integer" % where)
+
+
+def _double(v, where):
+    """A JSON number. A string is refused: it would pass for a double in the
+    key's rule and be written verbatim."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise Reject("%s is not a number" % where)
+
+
+def _num(obj, key, where):
+    if key in obj:
+        _double(obj[key], "%s.%s" % (where, key))
+
+
+def _inum(obj, key, where):
+    if key in obj:
+        _int(obj[key], "%s.%s" % (where, key))
+
+
+def _timestamp(obj, key, where):
+    if key in obj:
+        v = obj[key]
+        if isinstance(v, bool) or not ((isinstance(v, int) and v >= 0) or (isinstance(v, str) and RE_UINT_STR.fullmatch(v))):
+            raise Reject("%s.%s is not a timestamp" % (where, key))
+
+
+def _text(obj, key, where, rules, pattern=None):
+    """A free-text field outside attributes: a type, a length cap, the pattern
+    for its kind when it has one, and the collector's blocked values."""
+    if key not in obj:
+        return
+    v = obj[key]
+    if not isinstance(v, str):
+        raise Reject("%s.%s is not a string" % (where, key))
+    if len(v) > MAX_FREE_TEXT:
+        raise Reject("%s.%s is over %d characters" % (where, key, MAX_FREE_TEXT))
+    if pattern is not None and not pattern.fullmatch(v):
+        raise Reject("%s.%s is not of the expected form" % (where, key))
+    for rx in rules["blocked"]:
+        if rx.search(v):
+            raise Reject("%s.%s holds a blocked value" % (where, key))
 
 
 def _check_attrs(attrs, where):
@@ -295,61 +348,68 @@ def _check_resource(res, where):
     _keys(res, RESOURCE, where)
     if res.get("entityRefs"):
         raise Reject("%s.entityRefs is not expected" % where)
-    _scalar(res, "droppedAttributesCount", where)
+    _inum(res, "droppedAttributesCount", where)
     _check_attrs(res.get("attributes"), where + ".attributes")
 
 
-def _check_scope(scope, where):
+def _check_scope(scope, where, rules):
     _keys(scope, SCOPE, where)
-    for k in ("name", "version", "droppedAttributesCount"):
-        _scalar(scope, k, where)
+    _text(scope, "name", where, rules, RE_IDENT)
+    _text(scope, "version", where, rules, RE_VERSION)
+    _inum(scope, "droppedAttributesCount", where)
     _check_attrs(scope.get("attributes"), where + ".attributes")
 
 
-def check_logs(doc):
+def check_logs(doc, rules):
     _keys(doc, ("resourceLogs",), "request")
     if "resourceLogs" not in doc:
         raise Reject("not an OTLP logs request (no resourceLogs)")
     for i, rl in enumerate(_list(doc["resourceLogs"], "resourceLogs")):
         w = "resourceLogs[%d]" % i
         _keys(rl, ("resource", "scopeLogs", "schemaUrl"), w)
-        _scalar(rl, "schemaUrl", w)
+        _text(rl, "schemaUrl", w, rules, RE_URL)
         _check_resource(rl.get("resource", {}), w + ".resource")
         for j, sl in enumerate(_list(rl.get("scopeLogs"), w + ".scopeLogs")):
             ws = "%s.scopeLogs[%d]" % (w, j)
             _keys(sl, ("scope", "logRecords", "schemaUrl"), ws)
-            _scalar(sl, "schemaUrl", ws)
-            _check_scope(sl.get("scope", {}), ws + ".scope")
+            _text(sl, "schemaUrl", ws, rules, RE_URL)
+            _check_scope(sl.get("scope", {}), ws + ".scope", rules)
             for k, rec in enumerate(_list(sl.get("logRecords"), ws + ".logRecords")):
                 wr = "%s.logRecords[%d]" % (ws, k)
                 _keys(rec, LOG_RECORD, wr)
-                for f in LOG_RECORD:
-                    if f not in ("body", "attributes"):
-                        _scalar(rec, f, wr)
+                _timestamp(rec, "timeUnixNano", wr)
+                _timestamp(rec, "observedTimeUnixNano", wr)
+                for f in ("severityNumber", "droppedAttributesCount", "flags"):
+                    _inum(rec, f, wr)
+                _text(rec, "severityText", wr, rules, RE_SEVERITY)
+                _text(rec, "traceId", wr, rules, RE_TRACE)
+                _text(rec, "spanId", wr, rules, RE_SPAN)
+                _text(rec, "eventName", wr, rules, RE_IDENT)
                 if "body" in rec:
                     _check_value(rec["body"], wr + ".body")
                 _check_attrs(rec.get("attributes"), wr + ".attributes")
 
 
-def check_metrics(doc):
+def check_metrics(doc, rules):
     _keys(doc, ("resourceMetrics",), "request")
     if "resourceMetrics" not in doc:
         raise Reject("not an OTLP metrics request (no resourceMetrics)")
     for i, rm in enumerate(_list(doc["resourceMetrics"], "resourceMetrics")):
         w = "resourceMetrics[%d]" % i
         _keys(rm, ("resource", "scopeMetrics", "schemaUrl"), w)
-        _scalar(rm, "schemaUrl", w)
+        _text(rm, "schemaUrl", w, rules, RE_URL)
         _check_resource(rm.get("resource", {}), w + ".resource")
         for j, sm in enumerate(_list(rm.get("scopeMetrics"), w + ".scopeMetrics")):
             ws = "%s.scopeMetrics[%d]" % (w, j)
             _keys(sm, ("scope", "metrics", "schemaUrl"), ws)
-            _scalar(sm, "schemaUrl", ws)
-            _check_scope(sm.get("scope", {}), ws + ".scope")
+            _text(sm, "schemaUrl", ws, rules, RE_URL)
+            _check_scope(sm.get("scope", {}), ws + ".scope", rules)
             for k, m in enumerate(_list(sm.get("metrics"), ws + ".metrics")):
                 wm = "%s.metrics[%d]" % (ws, k)
                 _keys(m, METRIC, wm)
-                for f in ("name", "description", "unit"):
-                    _scalar(m, f, wm)
+                _text(m, "name", wm, rules, RE_IDENT)
+                _text(m, "unit", wm, rules, RE_IDENT)
+                _text(m, "description", wm, rules)
                 if m.get("metadata"):
                     raise Reject("%s.metadata: metric metadata bypasses the allowlist" % wm)
                 kinds = [t for t in METRIC_DATA if t in m]
@@ -359,8 +419,9 @@ def check_metrics(doc):
                 data = m[kind]
                 wd = "%s.%s" % (wm, kind)
                 _keys(data, METRIC_DATA[kind], wd)
-                _scalar(data, "aggregationTemporality", wd)
-                _scalar(data, "isMonotonic", wd)
+                _inum(data, "aggregationTemporality", wd)
+                if "isMonotonic" in data and not isinstance(data["isMonotonic"], bool):
+                    raise Reject("%s.isMonotonic is not a bool" % wd)
                 if kind == "sum" and data.get("aggregationTemporality") == CUMULATIVE and data.get("isMonotonic"):
                     raise Reject("%s: cumulative monotonic sum (the collector converts these to delta)" % wd)
                 for n, p in enumerate(_list(data.get("dataPoints"), wd + ".dataPoints")):
@@ -368,20 +429,28 @@ def check_metrics(doc):
                     _keys(p, POINT[kind], wp)
                     if p.get("exemplars"):
                         raise Reject("%s carries exemplars (the collector drops these datapoints)" % wp)
-                    for f in POINT[kind]:
-                        if f in ("attributes", "exemplars"):
-                            continue
-                        if f in ("bucketCounts", "explicitBounds"):
-                            if not all(not isinstance(x, (dict, list)) for x in _list(p.get(f), wp + "." + f)):
-                                raise Reject("%s.%s holds a non-scalar" % (wp, f))
-                        elif f in ("positive", "negative"):
-                            if f in p:
-                                _keys(p[f], ("offset", "bucketCounts"), wp + "." + f)
-                        elif f == "quantileValues":
-                            for q in _list(p.get(f), wp + "." + f):
-                                _keys(q, ("quantile", "value"), wp + "." + f)
-                        else:
-                            _scalar(p, f, wp)
+                    _timestamp(p, "startTimeUnixNano", wp)
+                    _timestamp(p, "timeUnixNano", wp)
+                    _inum(p, "flags", wp)
+                    for f in ("asInt", "count", "scale", "zeroCount"):
+                        _inum(p, f, wp)
+                    for f in ("asDouble", "sum", "min", "max", "zeroThreshold"):
+                        _num(p, f, wp)
+                    for f in ("bucketCounts",):
+                        for x in _list(p.get(f), wp + "." + f):
+                            _int(x, "%s.%s item" % (wp, f))
+                    for x in _list(p.get("explicitBounds"), wp + ".explicitBounds"):
+                        _double(x, wp + ".explicitBounds item")
+                    for f in ("positive", "negative"):
+                        if f in p:
+                            _keys(p[f], ("offset", "bucketCounts"), wp + "." + f)
+                            _inum(p[f], "offset", wp + "." + f)
+                            for x in _list(p[f].get("bucketCounts"), wp + "." + f + ".bucketCounts"):
+                                _int(x, "%s.%s.bucketCounts item" % (wp, f))
+                    for q in _list(p.get("quantileValues"), wp + ".quantileValues"):
+                        _keys(q, ("quantile", "value"), wp + ".quantileValues")
+                        _num(q, "quantile", wp + ".quantileValues")
+                        _num(q, "value", wp + ".quantileValues")
                     _check_attrs(p.get("attributes"), wp + ".attributes")
 
 
@@ -559,9 +628,9 @@ def validate_file(name, data, rules):
             raise Reject("%s is not JSON" % where) from exc
         try:
             if signal == "logs":
-                check_logs(doc)
+                check_logs(doc, rules)
             else:
-                check_metrics(doc)
+                check_metrics(doc, rules)
         except Reject as exc:
             raise Reject("%s: %s" % (where, exc)) from exc
         before = json.dumps(doc, sort_keys=True)

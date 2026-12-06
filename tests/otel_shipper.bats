@@ -147,11 +147,12 @@ _page() {
     > "${GH_FIX}/artifacts.${repo//\//_}.${page}.json"
 }
 
-# _run <run_id> [<reusable path>] [<head repo id>] [<attempt>] — a run object.
+# _run <run_id> [<reusable path>] [<head repo id>] [<attempt>] [<caller path>] — a run object.
 _run() {
   jq -nc --argjson id "$1" --arg path "${2:-${SHIP_EXPECTED_REUSABLE}@dev-lead/v1-stable}" \
     --argjson head "${3:-10}" --argjson attempt "${4:-1}" \
-    '{id: $id, run_attempt: $attempt, event: "issues", repository: {id: 10}, head_repository: {id: $head},
+    --arg caller "${5:-.github/workflows/dev-lead.yml}" \
+    '{id: $id, path: $caller, run_attempt: $attempt, event: "issues", repository: {id: 10}, head_repository: {id: $head},
       actor: {login: "someone"}, triggering_actor: {login: "someone"},
       referenced_workflows: [{path: $path, sha: "abc"}]}' > "${GH_FIX}/run.$1.json"
 }
@@ -296,6 +297,58 @@ PY
     '.resourceLogs[0].scopeLogs[0].logRecords[0].body = {"stringValue":"git push --force"}'
   run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
   [ "$status" -eq 1 ]
+}
+
+@test "validate: rejects a token-shaped string doubleValue on an allowlisted key" {
+  tok="ghp_$(printf 'a%.0s' {1..36})"
+  jq -c --arg t "$tok" '.resourceMetrics[0].scopeMetrics[0].metrics[0].sum.dataPoints[0].attributes += [{"key":"cost_usd","value":{"doubleValue":$t}}]' \
+    "${FIX}/otel-metrics.jsonl" > "${T}/m.jsonl"
+  _zip "${T}/a.zip" "otel-metrics.jsonl=${T}/m.jsonl"
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"$tok"* ]]
+}
+
+@test "validate: rejects a token-shaped string asDouble" {
+  tok="ghp_$(printf 'a%.0s' {1..36})"
+  jq -c --arg t "$tok" '.resourceMetrics[0].scopeMetrics[0].metrics[0].sum.dataPoints[0].asDouble = $t' \
+    "${FIX}/otel-metrics.jsonl" > "${T}/m.jsonl"
+  _zip "${T}/a.zip" "otel-metrics.jsonl=${T}/m.jsonl"
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+  [ "$status" -eq 1 ]
+}
+
+@test "validate: rejects free text in a log severityText and a metric description" {
+  tok="ghp_$(printf 'a%.0s' {1..36})"
+  _bad_logs_zip "${T}/a.zip" \
+    ".resourceLogs[0].scopeLogs[0].logRecords[0].severityText = \"${tok}\""
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+  [ "$status" -eq 1 ]
+  jq -c --arg t "$tok" '.resourceMetrics[0].scopeMetrics[0].metrics[0].description = $t' \
+    "${FIX}/otel-metrics.jsonl" > "${T}/m.jsonl"
+  _zip "${T}/b.zip" "otel-metrics.jsonl=${T}/m.jsonl"
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/b.zip"
+  [ "$status" -eq 1 ]
+}
+
+@test "validate: rejects a non-hex traceId and non-digit timestamp" {
+  _bad_logs_zip "${T}/a.zip" '.resourceLogs[0].scopeLogs[0].logRecords[0].traceId = "not-hex-secret"'
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/a.zip"
+  [ "$status" -eq 1 ]
+  _bad_logs_zip "${T}/b.zip" '.resourceLogs[0].scopeLogs[0].logRecords[0].timeUnixNano = "12ab"'
+  run python3 "$VALIDATE" --config "$CONFIG" --out-dir "${T}/out" "${T}/b.zip"
+  [ "$status" -eq 1 ]
+}
+
+@test "validate: an unknown redaction setting is a config error" {
+  python3 - "$CONFIG" "${T}/collector.yaml" <<'PY'
+import sys, yaml
+c = yaml.safe_load(open(sys.argv[1]))
+c["processors"]["redaction"]["allowed_values"] = ["x"]
+yaml.safe_dump(c, open(sys.argv[2], "w"))
+PY
+  run python3 "$VALIDATE" --config "${T}/collector.yaml" --check-config
+  [ "$status" -eq 2 ]
 }
 
 @test "validate: rejects scope attributes" {
@@ -516,6 +569,28 @@ PY
   run ! grep -q 'artifacts/7/zip' "$GH_LOG"
   run ! grep -q 'raw/source=ci' "$AWS_LOG"
   [ "$(jq -r .outcome "${AWS_OBJ}/state/shipper/acme/widget/201-1.json")" = "rejected" ]
+}
+
+@test "sweep: the reusable at a non-channel ref is rejected" {
+  _page acme/widget 1 "$(_artifact 7 otel-201-1 201)"
+  _run 201 "${SHIP_EXPECTED_REUSABLE}@refs/heads/evil"
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not-dev-lead-run"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: a run of an unknown caller workflow is rejected" {
+  _page acme/widget 1 "$(_artifact 7 otel-201-1 201)"
+  _run 201 "" 10 1 ".github/workflows/evil.yml"
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"unknown-caller"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
 }
 
 @test "sweep: the expected reusable from another repository is rejected" {

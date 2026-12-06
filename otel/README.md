@@ -104,7 +104,9 @@ stall a run (ADR-0019 decision 6), so the steps use these values:
 (ADR-0019 decision 9, option b). Every 3 hours (at :17), its `ship` job sweeps the
 `otel-<run_id>-<attempt>` artifacts across the org and writes them to S3. The job
 declares the `otel-shipper` Environment and is the only job with `id-token: write`.
-To read the artifacts it uses the read-only org token that `token-report.yml` uses.
+To read the artifacts it uses the org PAT that `token-report.yml` uses. That token is broad, not
+read-only; the shipper uses it only for Actions reads (a fine-grained Actions-read
+token is a follow-up).
 The logic is in [`scripts/otel-shipper.sh`](../scripts/otel-shipper.sh) and
 [`scripts/otel-ship-validate.py`](../scripts/otel-ship-validate.py), tested by
 `tests/otel_shipper.bats`.
@@ -116,7 +118,13 @@ Every artifact is untrusted. One is shipped only when all of these hold:
 2. The run comes from the repository itself, not a fork.
 3. The listed size is under `SHIP_MAX_ARTIFACT_BYTES`.
 4. The Actions API shows a run of `dev-lead-reusable.yml` from this repository
-   (in `referenced_workflows`), not started by Dependabot.
+   (in `referenced_workflows`) at a channel tag (`dev-lead/v<N>-<channel>`), whose
+   own workflow path is `.github/workflows/dev-lead.yml` or
+   `.github/workflows/agent-ingress.yml`, not started by Dependabot. The API cannot
+   say which job of a run uploaded an artifact, and callers also run on
+   `pull_request` from the PR branch, so a branch could add a job that uploads
+   an `otel-<id>-<attempt>` artifact next to a legitimate call. This check is not
+   a proof of origin; the payload re-validation in step 5 is the backstop.
 5. The validator accepts it:
    - the entries are only `otel-logs.jsonl` and/or `otel-metrics.jsonl`;
    - the uncompressed size is under the cap;

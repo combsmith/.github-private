@@ -248,7 +248,7 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   workflow with no org template. It is the central OTel shipper, and the **only** OIDC principal of the
   observability pipeline. Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
   only job with `id-token: write`. Every 3 hours it sweeps the redacted `otel-<run_id>-<attempt>` artifacts
-  across the org, using the read-only org token `token-report.yml` uses, and writes them to S3 under
+  across the org, using the org PAT `token-report.yml` uses (a broad token, used here only for Actions reads), and writes them to S3 under
   `raw/source=ci/`. It accepts an artifact only when the Actions API shows a same-repo `dev-lead-reusable`
   run and re-redaction with the rules read from `otel/collector.yaml` changes nothing
   (`scripts/otel-shipper.sh`, `scripts/otel-ship-validate.py`, tests: `tests/otel_shipper.bats`, details in
