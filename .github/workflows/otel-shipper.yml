@@ -62,13 +62,32 @@ jobs:
       - name: Install Python deps (validator)
         run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/pyyaml.txt
 
+      # The role ARN and bucket carry the AWS account ID. This repository and its
+      # Actions logs are public, so they are Environment SECRETS (masked in logs),
+      # never variables: a variable is printed in the step's env listing.
+      # Secrets cannot be read in `if:`, so this step exposes only whether they
+      # are set.
+      - name: Check the live configuration
+        id: cfg
+        env:
+          HAS_ROLE: ${{ secrets.OTEL_SHIPPER_ROLE_ARN != '' }}
+          HAS_BUCKET: ${{ secrets.OTEL_S3_BUCKET != '' }}
+          HAS_REGION: ${{ vars.OTEL_AWS_REGION != '' }}
+        run: |
+          if [ "$HAS_ROLE" = true ] && [ "$HAS_BUCKET" = true ] && [ "$HAS_REGION" = true ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Assume the shipper role (live only)
         id: aws
-        if: ${{ !inputs.dry_run && vars.OTEL_SHIPPER_ROLE_ARN != '' && vars.OTEL_AWS_REGION != '' && vars.OTEL_S3_BUCKET != '' }}
+        if: ${{ !inputs.dry_run && steps.cfg.outputs.live == 'true' }}
         uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
-          role-to-assume: ${{ vars.OTEL_SHIPPER_ROLE_ARN }}
+          role-to-assume: ${{ secrets.OTEL_SHIPPER_ROLE_ARN }}
           aws-region: ${{ vars.OTEL_AWS_REGION }}
+          mask-aws-account-id: true
           role-session-name: otel-shipper-${{ github.run_id }}
           role-duration-seconds: 3600
 
@@ -77,5 +96,5 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           ORG: ${{ github.repository_owner }}
           SHIP_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
-          OTEL_S3_BUCKET: ${{ vars.OTEL_S3_BUCKET }}
+          OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}
         run: bash scripts/otel-shipper.sh >> "$GITHUB_STEP_SUMMARY"
