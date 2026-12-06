@@ -161,8 +161,8 @@ is capped at `SHIP_MAX_ARTIFACTS` downloads and `SHIP_MAX_SWEEP_BYTES`, and anyt
 over the cap is deferred.
 
 **Dry-run** is the default. It makes no AWS call: no marker read and no write. The
-workflow runs live only when the Environment variables `OTEL_SHIPPER_ROLE_ARN`,
-`OTEL_AWS_REGION` and `OTEL_S3_BUCKET` are set and the role was assumed. A
+workflow runs live only when the Environment secrets `OTEL_SHIPPER_ROLE_ARN` and
+`OTEL_S3_BUCKET` and the variable `OTEL_AWS_REGION` are set and the role was assumed. A
 `workflow_dispatch` with `dry_run` forces a dry run. To stop shipping (the budget
 response in [aws/README.md](./aws/README.md)), disable the workflow.
 
