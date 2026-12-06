@@ -782,11 +782,15 @@ PY
   [ "$status" -eq 0 ]
 }
 
-@test "workflow: configure-aws-credentials is pinned by SHA and reads the role by variable name" {
+@test "workflow: configure-aws-credentials is pinned by SHA and reads the role and bucket as secrets" {
   grep -Eq 'uses: aws-actions/configure-aws-credentials@[0-9a-f]{40}( |$)' "$WORKFLOW"
-  grep -q 'vars.OTEL_SHIPPER_ROLE_ARN' "$WORKFLOW"
+  grep -q 'role-to-assume: ${{ secrets.OTEL_SHIPPER_ROLE_ARN }}' "$WORKFLOW"
+  grep -q 'OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}' "$WORKFLOW"
   grep -q 'vars.OTEL_AWS_REGION' "$WORKFLOW"
-  grep -q 'vars.OTEL_S3_BUCKET' "$WORKFLOW"
+  grep -q 'mask-aws-account-id: true' "$WORKFLOW"
+  # The ARN and bucket carry the account ID; a variable would be printed in the
+  # public Actions log, so neither may be read as a variable.
+  run ! grep -Eq 'vars\.OTEL_SHIPPER_ROLE_ARN|vars\.OTEL_S3_BUCKET' "$WORKFLOW"
   run ! grep -Eq 'arn:aws:|[0-9]{12}' "$WORKFLOW"
 }
 
