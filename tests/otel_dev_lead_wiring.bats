@@ -374,7 +374,7 @@ _spawn() {
 @test "flush: a collector that ignores SIGTERM is killed after the drain bound" {
   _workdir
   export OTEL_DRAIN_SEC=1
-  _spawn "$OTEL_DIR/collector.pid" bash -c 'trap "" TERM; sleep 300 & wait; sleep 300'
+  _spawn "$OTEL_DIR/collector.pid" bash -c 'trap "" TERM; sleep 10'
   cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
   sleep 0.2
   _run_step "$FLUSH"
