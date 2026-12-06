@@ -550,3 +550,35 @@ _agent_env() {
   run ! grep -En '[0-9]{12}|arn:aws:iam::[0-9]|awsapps\.com' \
     "$SCRIPT" "${REPO_ROOT}/docs/otel-laptop-setup.md"
 }
+
+@test "write-settings: an invalid port leaves the existing file untouched" {
+  mkdir -p "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")"
+  echo '{"env":{"MINE":"x"}}' > "$CLAUDE_MANAGED_SETTINGS_FILE"
+  OTELCOL_OTLP_PORT=70000 run bash "$SCRIPT" write-settings
+  [ "$status" -ne 0 ]
+  [ "$(jq -c . "$CLAUDE_MANAGED_SETTINGS_FILE")" = '{"env":{"MINE":"x"}}' ]
+}
+
+@test "write-settings: overwrites a per-signal protocol with http/protobuf" {
+  mkdir -p "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")"
+  echo '{"env":{"OTEL_EXPORTER_OTLP_LOGS_PROTOCOL":"grpc"}}' > "$CLAUDE_MANAGED_SETTINGS_FILE"
+  run bash "$SCRIPT" write-settings
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.env.OTEL_EXPORTER_OTLP_LOGS_PROTOCOL' "$CLAUDE_MANAGED_SETTINGS_FILE")" = "http/protobuf" ]
+}
+
+@test "check: a non-http/protobuf protocol in the managed file fails" {
+  _managed '.env.OTEL_EXPORTER_OTLP_METRICS_PROTOCOL = "grpc"'
+  run bash "$SCRIPT" check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL"* ]]
+}
+
+@test "check: a managed endpoint port that differs from the collector port fails" {
+  OTELCOL_OTLP_PORT=14318 _managed
+  run bash "$SCRIPT" check
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"collector port 4318"* ]]
+  OTELCOL_OTLP_PORT=14318 run bash "$SCRIPT" check
+  [ "$status" -eq 0 ]
+}

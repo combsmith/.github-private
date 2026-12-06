@@ -118,7 +118,7 @@ managed_settings_path() {
 # Code emits it and the collector allowlist drops it.
 settings_json() {
   local port base attrs
-  port="$(otlp_port)"
+  port="$(otlp_port)" || return $?
   base="http://127.0.0.1:${port}"
   # Only the laptop source, never the GitHub env of the maintainer's shell.
   attrs="$(otel_attrs_encode source "$LAPTOP_SOURCE")"
@@ -130,6 +130,9 @@ settings_json() {
       OTEL_LOGS_EXPORTER: "otlp",
       OTEL_TRACES_EXPORTER: "none",
       OTEL_EXPORTER_OTLP_PROTOCOL: "http/protobuf",
+      OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: "http/protobuf",
+      OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: "http/protobuf",
+      OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: "http/protobuf",
       OTEL_EXPORTER_OTLP_ENDPOINT: $base,
       OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: ($base + "/v1/logs"),
       OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: ($base + "/v1/metrics"),
@@ -186,7 +189,7 @@ check_entries() {
 # go somewhere other than the local collector, skipping redaction.
 cmd_check() {
   require_jq
-  local managed lines file var value fail=0
+  local managed lines file var value key want_port got_port fail=0
   local -a files=()
   managed="$(managed_settings_path)"
 
@@ -195,6 +198,28 @@ cmd_check() {
     fail=1
   else
     check_entries "$managed" "$lines" || fail=1
+    # Every protocol key must be http/protobuf: the collector speaks only OTLP/HTTP,
+    # and a per-signal protocol overrides the base one.
+    while IFS=$'\t' read -r key value; do
+      if [[ "$key" =~ ^OTEL_EXPORTER_OTLP_.*PROTOCOL$ && "$value" != "http/protobuf" ]]; then
+        echo "  ${managed}: ${key} must be 'http/protobuf', got '${value}'" >&2
+        fail=1
+      fi
+    done <<<"$lines"
+    # Every managed endpoint must use the port the collector listens on.
+    want_port="$(otlp_port)" || return 2
+    while IFS=$'\t' read -r key value; do
+      for var in "${ENDPOINT_VARS[@]}"; do
+        if [[ "$key" = "$var" ]] && endpoint_is_loopback "$value"; then
+          got_port=""
+          [[ "$value" =~ ^https?://(127\.0\.0\.1|\[::1\]):([0-9]{1,5}) ]] && got_port="$(( 10#${BASH_REMATCH[2]} ))"
+          if [[ "$got_port" != "$want_port" ]]; then
+            echo "  ${managed}: ${key}='${value}' is not on collector port ${want_port} (set OTELCOL_OTLP_PORT to match, or rerun write-settings)" >&2
+            fail=1
+          fi
+        fi
+      done
+    done <<<"$lines"
     # The managed file must pin the base endpoint and the selectors itself, or a
     # developer-set value would apply.
     value="$(awk -F'\t' '$1 == "OTEL_EXPORTER_OTLP_ENDPOINT" { print $2 }' <<<"$lines")"
@@ -244,7 +269,7 @@ cmd_check() {
 #   env entries, plus the generated env block.
 merged_settings() {
   local managed="$1" generated
-  generated="$(settings_json)"
+  generated="$(settings_json)" || return $?
   if [[ -e "$managed" ]]; then
     jq --argjson gen "$generated" '.env = ((.env // {}) + $gen.env)' "$managed"
   else
@@ -280,6 +305,7 @@ cmd_write_settings() {
   local dry=0 managed
   [[ "${1:-}" != "--dry-run" ]] || dry=1
   require_jq
+  otlp_port >/dev/null || exit 2
   managed="$(managed_settings_path)"
   if [[ -e "$managed" ]] && ! jq -e 'type == "object"' "$managed" >/dev/null 2>&1; then
     die 3 "${managed} exists but is not a JSON object; fix or move it, then rerun"
@@ -431,7 +457,7 @@ cmd_run() {
   # laptop prefix, so anything else would only fail later, silently.
   if command -v aws >/dev/null 2>&1; then
     if ! arn="$(aws sts get-caller-identity --profile "$profile" --query Arn --output text 2>/dev/null)"; then
-      die 3 "no credentials for AWS profile '${profile}' (check the source profile's credentials; run aws sso login only if it is an Identity Center profile); it must assume ${INGEST_ROLE}"
+      die 3 "no credentials for AWS profile '${profile}' (check the source profile's IAM user credentials); it must assume ${INGEST_ROLE}"
     fi
     if [[ "$arn" != *":assumed-role/${INGEST_ROLE}/"* ]]; then
       die 3 "AWS profile '${profile}' is '${arn}', not the ${INGEST_ROLE} role (set role_arn and source_profile, see docs/otel-laptop-setup.md)"

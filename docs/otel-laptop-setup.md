@@ -58,6 +58,7 @@ On Pro/Max there are no claude.ai server-managed settings, so the system-level
 | `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` | Managed **selectors**: without them a developer could still turn a signal off or switch it to the console exporter |
 | `OTEL_TRACES_EXPORTER` | `none` | The collector has no traces pipeline |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` | The collector listens on OTLP/HTTP only |
+| `OTEL_EXPORTER_OTLP_{LOGS,METRICS,TRACES}_PROTOCOL` | `http/protobuf` | A per-signal protocol overrides the base one, so all are pinned; `check` fails on any other value |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://127.0.0.1:4318` | The local collector |
 | `OTEL_EXPORTER_OTLP_{LOGS,METRICS,TRACES}_ENDPOINT` | `http://127.0.0.1:4318/v1/<signal>` | A per-signal endpoint overrides the base one, so all of them are pinned |
 | `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE` | `delta` | Matches CI |
@@ -95,10 +96,9 @@ any running sessions after `write-settings`.
 
    `<desk-profile>` holds the desk IAM user's credentials (the
    `LaptopPrincipalUserName` parameter, default `sf-desk`, an IAM user). Keep
-   them current. Only if that profile gets its credentials from IAM Identity
-   Center (AWS SSO), run `aws sso login --profile <desk-profile>` when its
-   session expires. Do not use
-   a root session: root cannot assume roles. To use another profile name, set
+   them current. The role trusts only that IAM user, so an IAM Identity Center
+   (AWS SSO) session cannot assume it. Do not use a root session either: root
+   cannot assume roles. To use another profile name, set
    `OTEL_LAPTOP_AWS_PROFILE`.
 
 3. **Bucket and region** go in your shell profile, names only in this repo:
