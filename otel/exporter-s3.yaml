@@ -1,0 +1,50 @@
+# otel/exporter-s3.yaml — overlay that ships redacted telemetry straight to S3
+# (#2707, ADR-0019 decision 3; transport option a).
+#
+# Use it as a SECOND config file; the collector merges the two:
+#   otelcol-contrib --config otel/collector.yaml --config otel/exporter-s3.yaml
+#
+# It only defines the `awss3/*` exporters and replaces each pipeline's `exporters`
+# list (lists are replaced on merge, maps are merged). Receivers and the whole
+# redaction chain come unchanged from collector.yaml, so the overlay can never
+# weaken redaction (tests/otel_collector.bats checks it touches no processor).
+#
+# Environment (NAMES only; this repository is public, so no bucket name, region
+# of record, account ID or role ARN is ever written here):
+#   OTELCOL_S3_BUCKET   target bucket (required; validation fails when empty)
+#   OTELCOL_S3_REGION   bucket region (required)
+#   OTELCOL_S3_PREFIX   key prefix (default "raw")
+# AWS credentials come from the standard AWS SDK chain (e.g. the env written by an
+# OIDC role-assumption step). The role is the only one allowed to write the ingest
+# path (ADR-0019, Consequences); it is referenced by an Actions secret/variable
+# name in the workflow, never here.
+#
+# Drain deadline: an upload attempt times out after 30s and retries stop after 60s,
+# so a collector stopped with SIGTERM finishes (or gives up) well inside the 2-minute
+# flush-step limit ADR-0019 decision 6 sets.
+
+exporters:
+  # One exporter per signal, for the same shutdown-drain reason as file/logs and
+  # file/metrics in collector.yaml. The anchor keeps the two identical.
+  awss3/logs: &awss3
+    s3uploader:
+      region: ${env:OTELCOL_S3_REGION}
+      s3_bucket: ${env:OTELCOL_S3_BUCKET}
+      s3_prefix: ${env:OTELCOL_S3_PREFIX:-raw}
+      # partitioned by upload date (ADR-0019 decision 3); the Parquet job
+      # re-partitions by event date
+      s3_partition_format: 'dt=%Y-%m-%d/hour=%H'
+      compression: gzip
+    marshaler: otlp_json
+    timeout: 30s
+    retry_on_failure:
+      enabled: true
+      max_elapsed_time: 60s
+  awss3/metrics: *awss3
+
+service:
+  pipelines:
+    logs:
+      exporters: [awss3/logs]
+    metrics:
+      exporters: [awss3/metrics]
