@@ -1,0 +1,200 @@
+# otel/collector.yaml — the one OpenTelemetry Collector config every machine runs
+# (#2707, epic #2703, ADR-0019 decisions 1, 2, 5 and 9).
+#
+# Claude Code exports ONLY to this collector, on loopback. Tool details are on
+# (OTEL_LOG_TOOL_DETAILS=1, so skill names are recovered), which means Claude Code
+# also emits Bash commands, tool parameters and inputs, file paths, prompts and
+# user emails. The processors below are the security boundary that removes them
+# before anything leaves the machine (ADR-0019, Consequences). Redaction is an
+# ALLOWLIST and fails closed: an attribute a future CLI version adds is dropped
+# until someone adds it to `allowed_keys` here.
+#
+# Binary: otelcol-contrib, pinned by version and sha256 in scripts/otelcol-install.sh.
+# Proof: tests/otel_collector.bats pushes fixture telemetry carrying every
+# sensitive field through the real binary and checks the output.
+#
+# Transport is chosen by config, not code:
+#   default (ADR-0019 option b, proposed):   --config otel/collector.yaml
+#     redacted OTLP-JSON lines go to otel-logs.jsonl and otel-metrics.jsonl in
+#     OTELCOL_FILE_DIR, which the reusable uploads as a short-lived artifact for
+#     the central shipper.
+#   direct to S3 (option a):                 --config otel/collector.yaml --config otel/exporter-s3.yaml
+#     the overlay swaps the pipelines' exporters for `awss3/logs` and
+#     `awss3/metrics`; the redaction chain
+#     is identical. See otel/README.md.
+#
+# Environment (names only; this repository is public):
+#   OTELCOL_OTLP_PORT   receiver port on 127.0.0.1 (default 4318). The HOST is
+#                       fixed to loopback; only the port can move (tests use a free one).
+#   OTELCOL_FILE_DIR    directory for the file exporters' output (default: the cwd).
+#
+# Names are stored as Claude Code emits them (claude_code.*, skill.name, tool_name,
+# ...). Nothing is mapped to gen_ai.*: the OTel GenAI conventions are still
+# Development status.
+
+receivers:
+  otlp:
+    protocols:
+      # OTLP/HTTP only (Claude Code: OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf or
+      # http/json). No gRPC listener. Loopback only: never 0.0.0.0.
+      http:
+        endpoint: 127.0.0.1:${env:OTELCOL_OTLP_PORT:-4318}
+
+processors:
+  # Runs BEFORE the allowlist. tool_parameters is dropped by the allowlist because
+  # it holds full Bash commands, but it is also where Claude Code puts the skill
+  # and MCP names. Copy those three fields out first, under the names Claude Code
+  # uses inside tool_parameters, and only when the value is a plain identifier (a
+  # path or free text there is not lifted). error_mode: ignore skips a statement
+  # whose input is not JSON or not a string; whatever is skipped is still removed
+  # by the allowlist.
+  transform/extract:
+    error_mode: ignore
+    log_statements:
+      - set(log.cache["tp"], ParseJSON(log.attributes["tool_parameters"])) where log.attributes["tool_parameters"] != nil
+      - set(log.attributes["skill_name"], log.cache["tp"]["skill_name"]) where log.cache["tp"]["skill_name"] != nil and IsMatch(log.cache["tp"]["skill_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.attributes["mcp_server_name"], log.cache["tp"]["mcp_server_name"]) where log.cache["tp"]["mcp_server_name"] != nil and IsMatch(log.cache["tp"]["mcp_server_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.attributes["mcp_tool_name"], log.cache["tp"]["mcp_tool_name"]) where log.cache["tp"]["mcp_tool_name"] != nil and IsMatch(log.cache["tp"]["mcp_tool_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+
+  # The allowlist. Applies to resource, record (log) and datapoint (metric)
+  # attributes alike: every key not listed is DELETED. Keep this list to fields
+  # that are safe to publish (ADR-0019: the redacted artifact is public while it
+  # exists). Never add: full_command, bash_command, tool_parameters, tool_input,
+  # file_path, prompt, user.email, user.id, user.account_uuid, organization.id,
+  # host.name.
+  redaction:
+    allow_all_keys: false
+    allowed_keys:
+      # resource: what emitted the record (Claude Code SDK defaults)
+      - service.name
+      - service.version
+      - os.type
+      - os.version
+      - host.arch
+      # resource: set by scripts/lib/otel-attrs.sh (ADR-0019 decision 4); the
+      # analytics join on these
+      - source
+      - persona
+      - ring
+      - github.repository
+      - github.workflow
+      - github.run_id
+      - github.run_attempt
+      - github.pr_number
+      - github.issue_number
+      # session order (ADR-0019 decision 5: rebuilt from events, not traces)
+      - event.name
+      - event.timestamp
+      - event.sequence
+      - session.id
+      - prompt.id
+      - app.version
+      - terminal.type
+      # skills, agents, tools, MCP
+      - skill.name
+      - skill_name
+      - agent.name
+      - agent_name
+      - plugin.name
+      - plugin_name
+      - tool_name
+      - mcp_server.name
+      - mcp_server_name
+      - mcp_tool_name
+      - decision
+      # (`source` is listed once, above; tool_decision events reuse the key)
+      - model
+      - type
+      - language
+      # sizes, durations, tokens, cost
+      - duration_ms
+      - tool_result_size_bytes
+      - prompt_length
+      - input_tokens
+      - output_tokens
+      - cache_read_tokens
+      - cache_creation_tokens
+      - cost_usd
+      # success / error (error's free text is replaced in transform/sanitize)
+      - success
+      - error
+      - status_code
+      - attempt
+    # Defense in depth for the values of allowlisted keys: mask anything shaped
+    # like an email, a credential (same token formats as scripts/lib/redact.sh)
+    # or a file path. The path pattern masks the WHOLE token holding two or more
+    # slashes (a pattern matching one segment would leave the rest of the path);
+    # no allowlisted value has two (github.repository, owner/repo, has one).
+    blocked_values:
+      - '[^\s"'']*/[^\s"'']*/[^\s"'']*'
+      - '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+      - '(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}'
+      - 'github_pat_[A-Za-z0-9_]{20,}'
+      - 'sk-(ant-)?[A-Za-z0-9_-]{20,}'
+      - 'AKIA[A-Z0-9]{16}'
+    # No redaction.* summary attributes: they would list the dropped key names.
+    summary: silent
+
+  # Runs AFTER the allowlist, on what it kept.
+  #  - `error` holds free text (paths, command output). Keep the field, so failed
+  #    tools and API errors stay countable, but replace its value with a marker.
+  #  - A log body is kept only when it is the claude_code.<event> name Claude Code
+  #    puts there; any other body (a map, a prompt, a path) is blanked. Two
+  #    statements so a non-string body never reaches IsMatch.
+  #  - Scope attributes are not on any allowlist above: clear them.
+  transform/sanitize:
+    error_mode: ignore
+    log_statements:
+      - set(log.attributes["error"], "redacted") where log.attributes["error"] != nil
+      - set(log.body, "") where not IsString(log.body)
+      - set(log.body, "") where not IsMatch(log.body, "^claude_code\\.[a-z_.]+$")
+      - delete_matching_keys(scope.attributes, ".*")
+    metric_statements:
+      - delete_matching_keys(scope.attributes, ".*")
+
+  # Metric temporality: DELTA. Claude Code exports delta by default, and the
+  # ADR-0019 store (S3 -> Parquet -> Athena) aggregates with plain SUM() over
+  # records; cumulative points would need per-series differencing and reset
+  # handling in every query. This processor turns any cumulative monotonic sum
+  # (e.g. a client run with OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative)
+  # into delta and passes delta through unchanged. The first point of a new
+  # cumulative series only seeds its state and is not exported.
+  cumulative_to_delta: {}
+
+  batch:
+    timeout: 5s
+    send_batch_size: 8192
+
+exporters:
+  # ADR-0019 option b (proposed): redacted OTLP-JSON, one export per line, for the
+  # reusable to upload (the whole OTELCOL_FILE_DIR) as the `otel-<run_id>` artifact.
+  # ONE EXPORTER PER SIGNAL, on purpose: with a single `file` exporter shared by
+  # both pipelines, SIGTERM closed it before the logs batch drained and the logs
+  # were lost ("io: read/write on closed pipe", 7 of 8 shutdowns in testing with
+  # v0.166.0). tests/otel_collector.bats stops the collector right after sending
+  # and checks both files.
+  file/logs:
+    path: ${env:OTELCOL_FILE_DIR:-.}/otel-logs.jsonl
+    format: json
+  file/metrics:
+    path: ${env:OTELCOL_FILE_DIR:-.}/otel-metrics.jsonl
+    format: json
+
+service:
+  # The collector's own metrics would listen on :8888; turn them off so the only
+  # listener is the loopback receiver above.
+  telemetry:
+    metrics:
+      level: none
+  # No traces pipeline: v1 rebuilds session order from events (ADR-0019 decision
+  # 5), and beta spans could carry prompt content. Without a pipeline the receiver
+  # refuses spans (HTTP 404), which fails closed.
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [transform/extract, redaction, transform/sanitize, batch]
+      exporters: [file/logs]
+    metrics:
+      receivers: [otlp]
+      processors: [redaction, transform/sanitize, cumulative_to_delta, batch]
+      exporters: [file/metrics]
