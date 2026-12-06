@@ -40,8 +40,10 @@ and `main`'s protection is the workflow control. Any job on `main` in this
 repository that declares `otel-shipper` receives the subject; no other branch,
 fork or repository does.
 
-Environment variables on `otel-shipper` (names only): `OTEL_S3_BUCKET`,
-`OTEL_SHIPPER_ROLE_ARN`, `OTEL_AWS_REGION`.
+On the `otel-shipper` Environment (names only): the **secrets**
+`OTEL_SHIPPER_ROLE_ARN` and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
+The ARN and bucket name carry the account ID, so they are secrets (masked in the
+public Actions logs), never variables (printed in a step's env listing).
 
 ## How laptops are trusted
 
