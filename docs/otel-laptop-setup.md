@@ -27,13 +27,16 @@ of the decision record). There are two defences:
    `~/.claude/settings.json`, any settings file you pass it, and your shell
    environment. `run` runs the guard and refuses to start the collector when it
    fails.
-2. **No direct ingest in IAM** (story #2706). The role `otel-laptop-ingest` is
-   the **only** laptop ingest path. It is the only principal that can write
-   `raw/source=laptop/*`, it can only be assumed from the desk IAM user, and it
-   cannot read anything. Claude Code itself holds no AWS credential. So telemetry
-   that does not go through the collector has nowhere to land. (The story's
-   original "SSO permission set" became this role, because the root user cannot
-   assume roles. See `otel/aws/README.md`.)
+2. **No cloud OTLP receiver exists.** This is the real guard against bypassing
+   the collector: Claude Code speaks OTLP, and the only OTLP receiver anywhere is
+   the local collector, so it cannot export anywhere else. IAM is a narrower
+   backstop, not a barrier. The template (story #2706) grants laptop writes to
+   `raw/source=laptop/*` only through the write-only role `otel-laptop-ingest`,
+   which cannot read anything. It does **not** stop a local process that holds
+   the desk credentials: that process can assume the role and write directly,
+   and the bucket has no Deny for other principals. (The story's original "SSO
+   permission set" became this role, because the root user cannot assume roles.
+   See `otel/aws/README.md`.)
 
 ## What the managed settings contain
 
@@ -62,7 +65,8 @@ On Pro/Max there are no claude.ai server-managed settings, so the system-level
 
 Managed `OTEL_EXPORTER_OTLP_*` values replace conflicting variables a developer
 sets, at Claude Code startup. `write-settings` merges the block into an existing
-file and keeps its other keys and other `env` entries.
+file and keeps its other keys and other `env` entries. It first copies an
+existing file to `managed-settings.json.bak.<timestamp>`.
 
 **`user.email` is left alone on purpose.** Claude Code emits it, and the shared
 collector's allowlist drops it (`user.email` is not in `allowed_keys`, and
@@ -90,9 +94,10 @@ any running sessions after `write-settings`.
    ```
 
    `<desk-profile>` holds the desk IAM user's credentials (the
-   `LaptopPrincipalUserName` parameter, default `sf-desk`). If that profile gets
-   its credentials from IAM Identity Center (AWS SSO), run
-   `aws sso login --profile <desk-profile>` when its session expires. Do not use
+   `LaptopPrincipalUserName` parameter, default `sf-desk`, an IAM user). Keep
+   them current. Only if that profile gets its credentials from IAM Identity
+   Center (AWS SSO), run `aws sso login --profile <desk-profile>` when its
+   session expires. Do not use
    a root session: root cannot assume roles. To use another profile name, set
    `OTEL_LAPTOP_AWS_PROFILE`.
 
@@ -104,13 +109,18 @@ any running sessions after `write-settings`.
    ```
 
 4. **Install the collector and write the managed settings.** Install the
-   collector as yourself. Only the managed-settings file needs root, and `-E`
-   keeps `OTELCOL_OTLP_PORT` if you set one:
+   collector as yourself. Only the managed-settings file needs root. Pass just
+   the variable it needs (not `sudo -E`, which carries your whole environment
+   and `PATH` into a root run):
 
    ```sh
    scripts/otelcol-install.sh >/dev/null
-   sudo -E scripts/otel-laptop-setup.sh write-settings
+   sudo OTELCOL_OTLP_PORT="${OTELCOL_OTLP_PORT:-4318}" scripts/otel-laptop-setup.sh write-settings
    ```
+
+   Add `--dry-run` to `write-settings`, `install-agent` or `install` to print
+   the target path, the merged document and the LaunchAgent plist without
+   writing anything.
 
    The first command installs the pinned `otelcol-contrib`, checked by version
    and sha256. The second merges the `env` block into `managed-settings.json`
@@ -137,9 +147,34 @@ scripts/otel-laptop-setup.sh run
 5. Runs `otelcol-contrib --config otel/collector.yaml --config otel/exporter-s3.yaml`
    in the foreground.
 
-Stop it with Ctrl-C or `SIGTERM`, which flushes the batch. To keep it running,
-wrap the same command in a launchd agent (macOS) or a systemd user unit (Linux)
-that exports `OTELCOL_S3_BUCKET` and `OTELCOL_S3_REGION`.
+Stop it with Ctrl-C or `SIGTERM`, which flushes the batch.
+
+### Keep it running (macOS LaunchAgent)
+
+Sessions outside an open terminal are lost unless the collector runs on its own.
+`install-agent` writes `~/Library/LaunchAgents/dev.combsmith.otel-laptop-collector.plist`
+for your user (never root; it refuses to run as root) with `RunAtLoad`,
+`KeepAlive`, `ProgramArguments` `[scripts/otel-laptop-setup.sh, run]`, logs under
+`~/Library/Logs`, and an `EnvironmentVariables` block holding the bucket, region,
+profile and port, because launchd does not read your shell profile. It then
+loads it with `launchctl bootstrap gui/$UID`:
+
+```sh
+export OTELCOL_S3_BUCKET=<bucket> OTELCOL_S3_REGION=<region>   # read now, written to the plist
+scripts/otel-laptop-setup.sh install-agent --dry-run            # review first
+scripts/otel-laptop-setup.sh install-agent
+```
+
+The plist lives in your home directory, not in this repository. To stop it and
+remove the plist, run `scripts/otel-laptop-setup.sh uninstall-agent`
+(`launchctl bootout`). On Linux, wrap `run` in a systemd user unit that exports
+the same variables.
+
+### Uninstall the managed settings
+
+`sudo OTELCOL_OTLP_PORT="${OTELCOL_OTLP_PORT:-4318}" scripts/otel-laptop-setup.sh uninstall-settings`
+removes only the generated keys from the managed file's `env` block (after
+backing it up) and leaves every other key and entry.
 
 If the collector is not running, Claude Code's exports fail quietly and the
 session is simply not recorded. Nothing is sent anywhere else.
@@ -151,7 +186,7 @@ them:
 scripts/otel-laptop-setup.sh check .claude/settings.json .claude/settings.local.json
 ```
 
-The guard accepts `http(s)://` with host `127.0.0.1`, `localhost` or `[::1]`, an
+The guard accepts `http(s)://` with host `127.0.0.1` or `[::1]` (not `localhost`, which an `/etc/hosts` entry can remap), an
 optional port and an optional path. It refuses everything else, including
 look-alike hosts (`127.0.0.1.example.com`), userinfo (`http://127.0.0.1@host`),
 queries, fragments and `0.0.0.0`.

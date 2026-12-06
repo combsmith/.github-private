@@ -251,8 +251,8 @@ EOF
 
 @test "check: loopback forms are accepted" {
   local ep
-  for ep in http://127.0.0.1:4318 http://localhost:4318 'http://[::1]:4318' \
-    http://127.0.0.1:4318/ http://127.0.0.1:4318/v1/logs http://localhost https://127.0.0.1:4318; do
+  for ep in http://127.0.0.1:4318 'http://[::1]:4318' \
+    http://127.0.0.1:4318/ http://127.0.0.1:4318/v1/logs https://127.0.0.1:4318; do
     _managed ".env.OTEL_EXPORTER_OTLP_ENDPOINT = \"${ep}\""
     run bash "$SCRIPT" check
     [ "$status" -eq 0 ] || { echo "rejected loopback: $ep"; false; }
@@ -265,6 +265,8 @@ EOF
     https://otlp.example.com:4318 \
     http://127.0.0.1.example.com:4318 \
     http://localhost.example.com \
+    http://localhost:4318 \
+    http://localhost \
     'http://127.0.0.1@otlp.example.com' \
     'http://user:pw@127.0.0.1:4318' \
     'http://127.0.0.1:4318@otlp.example.com' \
@@ -301,7 +303,7 @@ EOF
 
 @test "check: a loopback endpoint in the process env is fine" {
   _managed
-  OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318 run bash "$SCRIPT" check
+  OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318 run bash "$SCRIPT" check
   [ "$status" -eq 0 ]
 }
 
@@ -425,6 +427,119 @@ EOF
   OTELCOL_OTLP_PORT=14318 run bash "$SCRIPT" run
   [ "$status" -eq 0 ]
   grep -qx 'OTELCOL_OTLP_PORT=14318' "$STUB_LOG"
+}
+
+# ---------------------------------------------------------------------------
+# backup, dry run, uninstall-settings, LaunchAgent (#2736 review)
+# ---------------------------------------------------------------------------
+
+@test "write-settings: backs up an existing managed file before replacing it" {
+  mkdir -p "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")"
+  echo '{"keep":1,"env":{"MINE":"x"}}' > "$CLAUDE_MANAGED_SETTINGS_FILE"
+  run bash "$SCRIPT" write-settings
+  [ "$status" -eq 0 ]
+  local bak
+  bak="$(ls "${CLAUDE_MANAGED_SETTINGS_FILE}".bak.* | head -n1)"
+  [ "$(jq -c . "$bak")" = '{"keep":1,"env":{"MINE":"x"}}' ]
+  [ "$(jq -r .keep "$CLAUDE_MANAGED_SETTINGS_FILE")" = 1 ]
+}
+
+@test "write-settings: no backup when there was no file" {
+  run bash "$SCRIPT" write-settings
+  [ "$status" -eq 0 ]
+  run ls "${CLAUDE_MANAGED_SETTINGS_FILE}".bak.*
+  [ "$status" -ne 0 ]
+}
+
+@test "write-settings --dry-run: prints target and merged document, writes nothing" {
+  mkdir -p "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")"
+  echo '{"keep":1}' > "$CLAUDE_MANAGED_SETTINGS_FILE"
+  before="$(cat "$CLAUDE_MANAGED_SETTINGS_FILE")"
+  run --separate-stderr bash "$SCRIPT" write-settings --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"# target: ${CLAUDE_MANAGED_SETTINGS_FILE}"* ]]
+  [[ "$output" == *OTEL_EXPORTER_OTLP_ENDPOINT* ]]
+  [[ "$output" == *'"keep": 1'* ]]
+  [ "$(cat "$CLAUDE_MANAGED_SETTINGS_FILE")" = "$before" ]
+  run ls "${CLAUDE_MANAGED_SETTINGS_FILE}".bak.*
+  [ "$status" -ne 0 ]
+}
+
+@test "write-settings --dry-run: creates no file or directory" {
+  run bash "$SCRIPT" write-settings --dry-run
+  [ "$status" -eq 0 ]
+  [ ! -e "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")" ]
+}
+
+@test "uninstall-settings: removes only the generated keys, backs up first" {
+  mkdir -p "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")"
+  bash "$SCRIPT" settings | jq '.keep = 1 | .env.MINE = "x"' > "$CLAUDE_MANAGED_SETTINGS_FILE"
+  run bash "$SCRIPT" uninstall-settings
+  [ "$status" -eq 0 ]
+  [ "$(jq -c . "$CLAUDE_MANAGED_SETTINGS_FILE")" = '{"env":{"MINE":"x"},"keep":1}' ]
+  ls "${CLAUDE_MANAGED_SETTINGS_FILE}".bak.* >/dev/null
+}
+
+@test "uninstall-settings: a missing file is a no-op" {
+  run bash "$SCRIPT" uninstall-settings
+  [ "$status" -eq 0 ]
+  [ ! -e "$CLAUDE_MANAGED_SETTINGS_FILE" ]
+}
+
+_agent_env() {
+  export OTEL_LAPTOP_LAUNCHAGENT_DIR="${BATS_TEST_TMPDIR}/agents"
+  export OTELCOL_S3_BUCKET=test-bucket OTELCOL_S3_REGION=eu-test-1
+  LABEL=dev.combsmith.otel-laptop-collector
+  PLIST="${OTEL_LAPTOP_LAUNCHAGENT_DIR}/${LABEL}.plist"
+}
+
+@test "install-agent --dry-run: prints the plist and writes nothing" {
+  _agent_env
+  run --separate-stderr bash "$SCRIPT" install-agent --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"# target: ${PLIST}"* ]]
+  [[ "$output" == *"<key>RunAtLoad</key>"* ]]
+  [[ "$output" == *"<key>KeepAlive</key>"* ]]
+  [[ "$output" == *"<string>test-bucket</string>"* ]]
+  [ ! -e "$OTEL_LAPTOP_LAUNCHAGENT_DIR" ]
+}
+
+@test "install-agent: plist is valid and carries args, logs and env" {
+  _agent_env
+  mkdir -p "${BATS_TEST_TMPDIR}/bin"
+  printf '#!/bin/sh\necho "$@" >> "%s/launchctl.log"\n' "$BATS_TEST_TMPDIR" > "${BATS_TEST_TMPDIR}/bin/launchctl"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/launchctl"
+  PATH="${BATS_TEST_TMPDIR}/bin:$PATH" OTELCOL_OTLP_PORT=14318 OTEL_LAPTOP_AWS_PROFILE=p1 \
+    run bash "$SCRIPT" install-agent
+  [ "$status" -eq 0 ]
+  [ -f "$PLIST" ]
+  if command -v xmllint >/dev/null 2>&1; then xmllint --noout "$PLIST"; fi
+  grep -q "<string>${REPO_ROOT}/scripts/otel-laptop-setup.sh</string>" "$PLIST"
+  grep -q '<string>run</string>' "$PLIST"
+  grep -q "<string>${HOME}/Library/Logs/otel-laptop-collector.log</string>" "$PLIST"
+  grep -q '<string>eu-test-1</string>' "$PLIST"
+  grep -q '<string>p1</string>' "$PLIST"
+  grep -q '<string>14318</string>' "$PLIST"
+  grep -q "^bootstrap gui/$(id -u) ${PLIST}\$" "${BATS_TEST_TMPDIR}/launchctl.log"
+}
+
+@test "install-agent: missing bucket is a usage error" {
+  _agent_env
+  unset OTELCOL_S3_BUCKET
+  run bash "$SCRIPT" install-agent --dry-run
+  [ "$status" -eq 3 ]
+}
+
+@test "uninstall-agent: boots out the agent and removes the plist" {
+  _agent_env
+  mkdir -p "$OTEL_LAPTOP_LAUNCHAGENT_DIR" "${BATS_TEST_TMPDIR}/bin"
+  : > "$PLIST"
+  printf '#!/bin/sh\necho "$@" >> "%s/launchctl.log"\n' "$BATS_TEST_TMPDIR" > "${BATS_TEST_TMPDIR}/bin/launchctl"
+  chmod +x "${BATS_TEST_TMPDIR}/bin/launchctl"
+  PATH="${BATS_TEST_TMPDIR}/bin:$PATH" run bash "$SCRIPT" uninstall-agent
+  [ "$status" -eq 0 ]
+  [ ! -e "$PLIST" ]
+  grep -q "^bootout gui/$(id -u)/${LABEL}\$" "${BATS_TEST_TMPDIR}/launchctl.log"
 }
 
 # ---------------------------------------------------------------------------
