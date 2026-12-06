@@ -39,18 +39,29 @@ Each partition is **replaced** from `raw/`, never appended to, so a re-run is
 idempotent. The window follows ADR-0019 decision 10:
 
 - **Daily:** the previous 7 event dates (`TODAY-7 .. TODAY-1`). A record that
-  arrives up to 7 days late is picked up by a later run in the window. A
-  record that arrives later than that is not, unless someone rewrites its date
-  by hand.
+  arrives up to 7 days late is picked up by a later run in the window. The last
+  automatic pickup for event date E is the 04:41 UTC run on E+7, which reads
+  `raw/` up to that day's `dt`. A record that reaches S3 after that run (even
+  less than 7 days after the event) is not picked up, unless someone rewrites its
+  date by hand with a larger `late_days`.
 - **Raw read:** `dt` from one day before the first event date to 7 days after the
   last. That is about 9 days of `raw/` for a daily run. The projection stops at
   today.
 - **By hand:** dispatch with `event_date=YYYY-MM-DD` to rewrite that one partition.
+  The raw read stops 7 days after that date; to pick up a record that arrived
+  later, also set `late_days` (0..31, the `PARQUET_LATE_DAYS` of the script).
 
 If a step fails, the table's later steps are skipped, so a partition is
 never doubled. The other tables still run, and the job fails. A failed `INSERT`
-leaves its window empty until the next run, or a manual re-run, refills it
-from `raw/`.
+leaves its window empty. The next daily run refills only the dates still in its
+window, so the oldest date of the failed window is not refilled by it. Replay
+every failed date by hand (dispatch with `event_date`), the oldest first in
+line to age out; waiting for the next scheduled run does not restore the
+complete window.
+
+A cancelled or timed-out job stops the statement it was waiting on and waits for
+it to end before exiting, so the next run never overlaps a statement still
+writing.
 
 The job declares the `otel-shipper` Environment, so its OIDC subject is the
 shipper's: there is no new subject and no trust customization. It assumes its

@@ -185,6 +185,27 @@ scrub_aws() {
 # after MAX_POLLS polls is stopped.
 Q_BYTES=0
 Q_ERR=""
+Q_ID=""
+
+# stop_inflight: stop the statement still running, if any, and wait briefly for
+# it to reach a terminal state, so the next run never starts while this run's
+# statement can still write. Runs on exit and on SIGINT/SIGTERM (job cancel or
+# timeout).
+stop_inflight() {
+  local id="$Q_ID" state
+  [[ -n "$id" ]] || return 0
+  Q_ID=""
+  aws athena stop-query-execution --query-execution-id "$id" >/dev/null 2>&1 || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    state="$(aws athena get-query-execution --query-execution-id "$id" \
+      --query QueryExecution.Status.State --output text 2>/dev/null || true)"
+    case "$state" in SUCCEEDED|FAILED|CANCELLED|"") return 0 ;; esac
+    sleep 2
+  done
+}
+trap stop_inflight EXIT
+trap 'stop_inflight; exit 143' INT TERM
+
 run_query() {
   local sql="$1" id out state polls=0
   Q_BYTES=0
@@ -195,6 +216,7 @@ run_query() {
     Q_ERR="could not start the query: $(scrub_aws "${id:0:300}")"
     return 1
   fi
+  Q_ID="$id"
   while :; do
     out="$(aws athena get-query-execution --query-execution-id "$id" --output json 2>/dev/null)" || out=""
     state="$(jq -r '.QueryExecution.Status.State // empty' <<< "$out" 2>/dev/null || true)"
@@ -202,14 +224,16 @@ run_query() {
       SUCCEEDED)
         Q_BYTES="$(jq -r '.QueryExecution.Statistics.DataScannedInBytes // 0' <<< "$out")"
         [[ "$Q_BYTES" =~ ^[0-9]+$ ]] || Q_BYTES=0
+        Q_ID=""
         return 0 ;;
       FAILED|CANCELLED)
+        Q_ID=""
         Q_ERR="${state}: $(scrub_aws "$(jq -r '.QueryExecution.Status.StateChangeReason // "no reason given"' <<< "$out" | head -c 500)")"
         return 1 ;;
     esac
     polls=$((polls + 1))
     if (( polls >= MAX_POLLS )); then
-      aws athena stop-query-execution --query-execution-id "$id" >/dev/null 2>&1 || true
+      stop_inflight
       Q_ERR="timed out after ${polls} polls (query ${id} stopped)"
       return 1
     fi

@@ -42,6 +42,11 @@ on:
         required: false
         default: ""
         type: string
+      late_days:
+        description: "Raw days read after each event date (0..31, default 7). Raise it to backfill a record that arrived later"
+        required: false
+        default: ""
+        type: string
 
 permissions: {}
 
@@ -94,5 +99,6 @@ jobs:
         env:
           PARQUET_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
           PARQUET_EVENT_DATE: ${{ inputs.event_date }}
+          PARQUET_LATE_DAYS: ${{ inputs.late_days }}
           OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}
         run: bash scripts/otel-parquet.sh convert >> "$GITHUB_STEP_SUMMARY"

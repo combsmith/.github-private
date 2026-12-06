@@ -56,6 +56,7 @@ parsed AS (
         json_extract_scalar(a, '$.value.doubleValue'), json_extract_scalar(a, '$.value.boolValue')))
     )), (k, v) -> element_at(v, 1))) AS att,
     nullif(json_extract_scalar(lr, '$.body.stringValue'), '') AS body,
+    nullif(json_extract_scalar(lr, '$.eventName'), '') AS record_event_name,
     coalesce(
       nullif(try_cast(json_extract_scalar(lr, '$.timeUnixNano') AS bigint), 0),
       nullif(try_cast(json_extract_scalar(lr, '$.observedTimeUnixNano') AS bigint), 0)
@@ -65,7 +66,7 @@ parsed AS (
 timed AS (
   SELECT
     p.*,
-    coalesce(element_at(att, 'event.name'), body) AS ev,
+    coalesce(element_at(att, 'event.name'), record_event_name, body) AS ev,
     coalesce(
       CAST(from_unixtime_nanos(ns) AS timestamp(3)),
       CAST(try(from_iso8601_timestamp(element_at(att, 'event.timestamp'))) AS timestamp(3))
@@ -86,7 +87,7 @@ events AS (
     try_cast(element_at(res, 'github.run_attempt') AS integer) AS run_attempt,
     try_cast(element_at(res, 'github.pr_number') AS bigint) AS pr_number,
     try_cast(element_at(res, 'github.issue_number') AS bigint) AS issue_number,
-    element_at(att, 'session.id') AS session_id,
+    coalesce(element_at(att, 'session.id'), element_at(res, 'session.id')) AS session_id,
     element_at(att, 'prompt.id') AS prompt_id,
     CASE WHEN starts_with(ev, 'claude_code.') THEN ev ELSE concat('claude_code.', ev) END AS event_name,
     try_cast(try_cast(element_at(att, 'event.sequence') AS double) AS bigint) AS event_sequence,
