@@ -238,3 +238,30 @@ EOF2
   [ "$(cat "$PROBE_OUT.mode")" = "700" ]
   [ ! -e "$(cat "$PROBE_OUT.dir")" ]
 }
+
+# ── HOLD_LABEL_APPLIED_FILE: the job-end outcome record (#2709) ───────────────
+
+@test "apply_hold_label: a landed label touches HOLD_LABEL_APPLIED_FILE" {
+  export HOLD_LABEL_APPLIED_FILE="$STUB_BIN_DIR/hold-applied"
+  source "$LIB"
+  run apply_hold_label owner/repo 77
+  [ "$status" -eq 0 ]
+  [ -e "$HOLD_LABEL_APPLIED_FILE" ]
+}
+
+@test "apply_hold_label: a refused label does not touch HOLD_LABEL_APPLIED_FILE" {
+  export HOLD_LABEL_APPLIED_FILE="$STUB_BIN_DIR/hold-applied"
+  source "$LIB"
+  LABEL_RC=1
+  run apply_hold_label owner/repo 77
+  [ "$status" -ne 0 ]
+  [ ! -e "$HOLD_LABEL_APPLIED_FILE" ]
+}
+
+@test "apply_hold_label: an unwritable HOLD_LABEL_APPLIED_FILE never fails the hold" {
+  export HOLD_LABEL_APPLIED_FILE="$STUB_BIN_DIR/no-such-dir/hold-applied"
+  source "$LIB"
+  run apply_hold_label owner/repo 77
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"No such file"* ]]
+}
