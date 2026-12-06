@@ -1,0 +1,1 @@
+{"signal":"logs","bytes":250,"payload":{"resourceLogs":[{"resource":{"attributes":[]},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1764936000100000000","body":{"stringValue":"claude_code.api_request"},"attributes":[{"key":"session.id","value":{"stringValue":"sess-n"}}]}]}]}]}}
