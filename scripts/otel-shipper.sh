@@ -54,7 +54,7 @@ set -euo pipefail
 #   GH_TOKEN                 org token used only for Actions reads (the PAT scripts/token_report.sh uses)
 #   ORG                      org to sweep (default combsmith)
 #   SHIP_DRY_RUN             "false" for live; anything else is dry-run (default true)
-#   OTEL_S3_BUCKET           target bucket (an Actions variable on otel-shipper)
+#   OTEL_S3_BUCKET           target bucket (an Environment secret on otel-shipper, masked in logs)
 #   SHIP_EXPECTED_REUSABLE   default combsmith/.github-private/.github/workflows/dev-lead-reusable.yml
 #   SHIP_EXPECTED_CALLERS    JSON array, default the dev-lead.yml and agent-ingress.yml caller paths
 #   SHIP_COLLECTOR_CONFIG    default otel/collector.yaml next to this script
