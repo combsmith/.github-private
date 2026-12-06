@@ -98,6 +98,13 @@ stall a run (ADR-0019 decision 6), so the steps use these values:
 - The shutdown drain is bounded in config. The batch processor flushes at most 5 s
   of data. An S3 upload times out after 30 s and stops retrying after 60 s.
 
+The `run` job of `.github/workflows/persona-runner-reusable.yml` (#2711) has the same
+steps, with `persona` set from its `persona` input, plus "Record persona run outcome"
+(`if: always()`), the #2709 outcome record with the dev-lead-only fields
+(`hold_applied`, `fallback`, `fallback_reason`) null. The same test file checks them.
+The central shipper below accepts only dev-lead runs for now, so it rejects the
+persona artifacts until it learns the persona runner.
+
 ## Central shipper (story #2728)
 
 `.github/workflows/otel-shipper.yml` is the only OIDC principal of the pipeline

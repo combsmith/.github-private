@@ -382,6 +382,44 @@ jobs:
           fetch-depth: 1
           persist-credentials: false
 
+      # ── OTel collector (#2711, epic #2703, ADR-0019 option b) ─────────────
+      # The same steps, in the same shape, as dev-lead-reusable.yml's dispatch
+      # job (#2708, #2709). Paths have no .dev-lead/ prefix, because this job
+      # checks this repo out at its root. Claude Code exports only to the story-4
+      # collector (otel/collector.yaml) on 127.0.0.1:4318. The collector redacts
+      # with its allowlist, then writes OTLP-JSON with its `file` exporter into
+      # runner.temp. The upload step below keeps that output as the 1-day
+      # artifact otel-<run_id>-<attempt> for the central shipper (#2728). This job
+      # pushes nothing and holds no OIDC token or AWS credentials, so the caller
+      # stub (persona-runner.yml) and its permissions are unchanged.
+      #
+      # Advisory (ADR-0005, ADR-0019 decision 6). Every telemetry step is
+      # continue-on-error and has a timeout-minutes, so a collector failure leaves
+      # the run's conclusion unchanged. Install and start run in ONE background
+      # job, overlapping the Claude Code install below. Each step needs the gate's
+      # verdict: with no model session there is nothing to collect.
+      - name: Start OTel collector (advisory)
+        if: needs.gate.outputs.proceed == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+        run: |
+          mkdir -p "$OTEL_DIR/out"
+          chmod 700 "$OTEL_DIR"
+          # otelcol-install.sh checks the pinned sha256 before it prints the path.
+          # `exec`: once the collector starts, the recorded pid is the collector
+          # itself, which the flush step stops with SIGTERM. SIGHUP is ignored so
+          # the end of this step cannot stop it.
+          (
+            trap '' HUP
+            bin="$(bash scripts/otelcol-install.sh)" &&
+              OTELCOL_FILE_DIR="$OTEL_DIR/out" exec "$bin" --config otel/collector.yaml
+          ) > "$OTEL_DIR/collector.log" 2>&1 < /dev/null &
+          echo "$!" > "$OTEL_DIR/collector.pid"
+          echo "OTel collector install and start running in the background"
+
       - name: Install Claude Code
         if: needs.gate.outputs.proceed == 'true'
         env:
@@ -392,6 +430,80 @@ jobs:
           npm config set prefix "$HOME/.npm-global"
           echo "$HOME/.npm-global/bin" >> "$GITHUB_PATH"
           npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
+
+      # OTel collector (#2711): point Claude Code at the collector started above.
+      # The env goes to $GITHUB_ENV, so it holds for the later steps of this job
+      # only, and it is written only once the collector answers on its port, so
+      # Claude never exports to a dead port. The advisory step runs `claude`
+      # directly and resets no env (scripts/lib/persona-runner.sh has no env
+      # reset either), so OTEL_* reaches the CLI.
+      #
+      # Resource attributes come from scripts/lib/otel-attrs.sh, with persona set
+      # from the input. ring: the caller stub calls this reusable by a local `./`
+      # path, so the reusable runs at the caller's own ref, and
+      # github.workflow_ref (persona-runner.yml@<ref>) already names it.
+      # OTEL_JOB_WORKFLOW_REF stays unset and the lib uses that fallback.
+      # PR/issue number: the item lives in source_repo, while github.repository
+      # (the run's repository) is this repo. A number is set only when the two
+      # are the same repository, so it is never joined to the wrong one; a
+      # discussion or an unknown item_kind leaves both unset.
+      - name: Enable Claude Code telemetry (advisory)
+        if: needs.gate.outputs.proceed == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+          OTEL_WAIT_SEC: '30'
+          OTEL_PERSONA: ${{ inputs.persona }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          ITEM_NUMBER: ${{ inputs.item_number }}
+          ITEM_KIND: ${{ inputs.item_kind }}
+        run: |
+          endpoint="http://127.0.0.1:${OTELCOL_OTLP_PORT}"
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          ready=false
+          if [[ "$pid" =~ ^[0-9]+$ ]]; then
+            deadline=$(( SECONDS + OTEL_WAIT_SEC ))
+            # Any HTTP answer (the receiver returns 404 on /) means it listens.
+            while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do
+              if curl -s -o /dev/null --max-time 1 "$endpoint/"; then
+                ready=true
+                break
+              fi
+              sleep 0.5
+            done
+          fi
+          if [ "$ready" != true ]; then
+            echo "::warning::OTel collector is not listening; Claude Code telemetry stays off for this run (advisory, #2711)"
+            # Install and startup output only: no telemetry has reached it yet.
+            tail -n 20 "$OTEL_DIR/collector.log" 2>/dev/null || true
+            exit 0
+          fi
+          PR_NUMBER="" ISSUE_NUMBER=""
+          if [ "${SOURCE_REPO:-}" = "${GITHUB_REPOSITORY:-}" ]; then
+            case "${ITEM_KIND:-}" in
+              pull_request) PR_NUMBER="${ITEM_NUMBER:-}" ;;
+              issue) ISSUE_NUMBER="${ITEM_NUMBER:-}" ;;
+            esac
+          fi
+          export PR_NUMBER ISSUE_NUMBER
+          # shellcheck source=/dev/null
+          source scripts/lib/otel-attrs.sh
+          attrs="$(otel_resource_attributes)"
+          {
+            echo "CLAUDE_CODE_ENABLE_TELEMETRY=1"
+            echo "OTEL_LOG_TOOL_DETAILS=1"
+            echo "OTEL_LOGS_EXPORTER=otlp"
+            echo "OTEL_METRICS_EXPORTER=otlp"
+            echo "OTEL_TRACES_EXPORTER=none"
+            echo "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
+            echo "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta"
+            echo "OTEL_METRIC_EXPORT_INTERVAL=10000"
+            echo "OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint"
+            echo "OTEL_RESOURCE_ATTRIBUTES=$attrs"
+          } >> "$GITHUB_ENV"
+          echo "Claude Code telemetry on: exporting to the collector at $endpoint"
 
       - name: Produce the advisory (agent — read only, no post)
         if: needs.gate.outputs.proceed == 'true'
@@ -482,6 +594,120 @@ jobs:
           path: ${{ runner.temp }}/persona-handoff/advisory.txt
           if-no-files-found: error
           overwrite: true
+          retention-days: 1
+
+      # Outcome record (#2711, the #2709 record): ONE record per run, keyed by
+      # run_id, built by scripts/lib/dev-lead-outcome.sh and sent to the collector
+      # as the same OTLP log record (event.name dev_lead.run_outcome), with the
+      # same resource attributes as the session, so persona=<id> tells it apart
+      # from a dev-lead run and no collector allowlist change is needed. Fields:
+      #   conclusion    this job's status (the post job, a separate runner, is
+      #                 not seen here)
+      #   engines_used  "claude" when the advisory step succeeded (the persona
+      #                 runs only Claude); unknown (null) when it failed
+      #   pr/issue      as in "Enable Claude Code telemetry"
+      #   hold_applied, fallback, fallback_reason  null: personas apply no hold
+      #                 label and have no cross-engine fallback
+      # It must run before the flush. When no collector runs, the record is only
+      # printed to the log. Advisory: continue-on-error, bounded, warnings only.
+      - name: Record persona run outcome (advisory)
+        if: always() && needs.gate.outputs.proceed == 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+          OTEL_PERSONA: ${{ inputs.persona }}
+          SOURCE_REPO: ${{ inputs.source_repo }}
+          ITEM_NUMBER: ${{ inputs.item_number }}
+          ITEM_KIND: ${{ inputs.item_kind }}
+          JOB_STATUS: ${{ job.status }}
+          ADVISE_OUTCOME: ${{ steps.advise.outcome }}
+        run: |
+          # shellcheck source=/dev/null
+          source scripts/lib/otel-attrs.sh
+          # shellcheck source=/dev/null
+          source scripts/lib/dev-lead-outcome.sh
+          PR_NUMBER="" ISSUE_NUMBER=""
+          if [ "${SOURCE_REPO:-}" = "${GITHUB_REPOSITORY:-}" ]; then
+            case "${ITEM_KIND:-}" in
+              pull_request) PR_NUMBER="${ITEM_NUMBER:-}" ;;
+              issue) ISSUE_NUMBER="${ITEM_NUMBER:-}" ;;
+            esac
+          fi
+          export PR_NUMBER ISSUE_NUMBER
+          engines=""
+          if [ "${ADVISE_OUTCOME:-}" = "success" ]; then engines=claude; fi
+          record="$(dev_lead_outcome_record \
+            run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
+            repository="${GITHUB_REPOSITORY:-}" pr_number="$PR_NUMBER" \
+            issue_number="$ISSUE_NUMBER" conclusion="${JOB_STATUS:-}" \
+            engines_used="$engines")"
+          echo "persona outcome: $record"
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+            echo "no OTel collector is running; the outcome record is not shipped (advisory, #2711)"
+            exit 0
+          fi
+          payload="$(dev_lead_outcome_otlp "$record" "$(otel_resource_attributes)" "$(date +%s%N)")"
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+            -H 'Content-Type: application/json' --data-binary @- \
+            "http://127.0.0.1:${OTELCOL_OTLP_PORT}/v1/logs" <<< "$payload" || true)"
+          if [ "$code" = "200" ]; then
+            echo "outcome record sent to the collector"
+          else
+            echo "::warning::the OTel collector refused the outcome record (HTTP ${code:-none}); it is not shipped (advisory, #2711)"
+          fi
+
+      # OTel collector (#2711): SIGTERM makes the collector flush its batch and
+      # close its files (otel/README.md). The drain is bounded twice: OTEL_DRAIN_SEC
+      # here, then SIGKILL, and timeout-minutes above that. always(): a failed
+      # advisory still flushes what its session sent. Empty output files are
+      # removed. The log is never printed here: the collector has handled
+      # telemetry by now.
+      - name: Flush OTel collector (advisory)
+        if: always() && needs.gate.outputs.proceed == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTEL_DRAIN_SEC: '60'
+        run: |
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+            echo "no OTel collector was started"
+            exit 0
+          fi
+          if kill -TERM "$pid" 2>/dev/null; then
+            deadline=$(( SECONDS + OTEL_DRAIN_SEC ))
+            while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
+              sleep 0.2
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "::warning::OTel collector did not drain in ${OTEL_DRAIN_SEC}s; stopping it (advisory, #2711)"
+              kill -KILL "$pid" 2>/dev/null || true
+            fi
+          else
+            echo "::warning::OTel collector had already exited (advisory, #2711)"
+          fi
+          find "$OTEL_DIR/out" -type f -size 0 -delete 2>/dev/null || true
+          ls -l "$OTEL_DIR/out" 2>/dev/null || true
+
+      # OTel collector (#2711, ADR-0019 option b): the redacted collector output,
+      # under the same artifact name and 1-day retention as dev-lead's, for the
+      # central shipper (#2728). Only the collector's two output files are
+      # uploaded, never collector.log.
+      - name: Upload OTel telemetry (advisory)
+        if: always() && needs.gate.outputs.proceed == 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: otel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/otel-${{ github.run_id }}/out/otel-logs.jsonl
+            ${{ runner.temp }}/otel-${{ github.run_id }}/out/otel-metrics.jsonl
+          if-no-files-found: ignore
           retention-days: 1
 
   post:
