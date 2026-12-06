@@ -244,6 +244,16 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   workflow with no corresponding org template in `standards/workflows/`. It must not be removed by template
   syncs. If the org template gains a token-report equivalent, remove this exception and defer to the
   template instead.
+- **Exception:** `otel-shipper.yml` (#2728, ADR-0019 decision 9, option b) is a documented repo-specific
+  workflow with no org template. It is the central OTel shipper, and the **only** OIDC principal of the
+  observability pipeline. Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
+  only job with `id-token: write`. Every 3 hours it sweeps the redacted `otel-<run_id>-<attempt>` artifacts
+  across the org, using the org PAT `token-report.yml` uses (a broad token, used here only for Actions reads), and writes them to S3 under
+  `raw/source=ci/`. It accepts an artifact only when the Actions API shows a same-repo `dev-lead-reusable`
+  run and re-redaction with the rules read from `otel/collector.yaml` changes nothing
+  (`scripts/otel-shipper.sh`, `scripts/otel-ship-validate.py`, tests: `tests/otel_shipper.bats`, details in
+  `otel/README.md`). Without the Environment's role variables it runs dry-run and makes no AWS call. It makes
+  no model call. It must not be removed by template syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.
   It is one half of the #655 **stale-base / semantic-revert** guard: it fails a PR that deletes any file under
   `tests/` unless a maintainer adds the `ack-test-deletion` label, so a silent test removal becomes a deliberate,

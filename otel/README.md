@@ -97,3 +97,71 @@ stall a run (ADR-0019 decision 6), so the steps use these values:
   `timeout-minutes: 2`.
 - The shutdown drain is bounded in config. The batch processor flushes at most 5 s
   of data. An S3 upload times out after 30 s and stops retrying after 60 s.
+
+## Central shipper (story #2728)
+
+`.github/workflows/otel-shipper.yml` is the only OIDC principal of the pipeline
+(ADR-0019 decision 9, option b). Every 3 hours (at :17), its `ship` job sweeps the
+`otel-<run_id>-<attempt>` artifacts across the org and writes them to S3. The job
+declares the `otel-shipper` Environment and is the only job with `id-token: write`.
+To read the artifacts it uses the org PAT that `token-report.yml` uses. That token is broad, not
+read-only; the shipper uses it only for Actions reads (a fine-grained Actions-read
+token is a follow-up).
+The logic is in [`scripts/otel-shipper.sh`](../scripts/otel-shipper.sh) and
+[`scripts/otel-ship-validate.py`](../scripts/otel-ship-validate.py), tested by
+`tests/otel_shipper.bats`.
+
+Every artifact is untrusted. One is shipped only when all of these hold:
+
+1. The name is `otel-<run_id>-<attempt>`, and the run id in the name matches the
+   listing's `workflow_run.id`.
+2. The run comes from the repository itself, not a fork.
+3. The listed size is under `SHIP_MAX_ARTIFACT_BYTES`.
+4. The Actions API shows a run of `dev-lead-reusable.yml` from this repository
+   (in `referenced_workflows`) at a channel tag (`dev-lead/v<N>-<channel>`), whose
+   own workflow path is `.github/workflows/dev-lead.yml` or
+   `.github/workflows/agent-ingress.yml`, not started by Dependabot. The API cannot
+   say which job of a run uploaded an artifact, and callers also run on
+   `pull_request` from the PR branch, so a branch could add a job that uploads
+   an `otel-<id>-<attempt>` artifact next to a legitimate call. This check is not
+   a proof of origin; the payload re-validation in step 5 is the backstop.
+5. The validator accepts it:
+   - the entries are only `otel-logs.jsonl` and/or `otel-metrics.jsonl`;
+   - the uncompressed size is under the cap;
+   - every line is an OTLP/JSON request with no unknown field;
+   - **re-redacting it with the rules read from `collector.yaml` changes
+     nothing.**
+
+The rules are read from `collector.yaml`, not copied: `allowed_keys`,
+`blocked_values` and every `transform/sanitize` statement. Real collector output is
+a fixed point of those rules, so any change means the artifact carries something the
+collector removes, and it is rejected. A sanitize statement shape the validator does
+not know is a config error, so the shipper ships nothing until the validator learns
+it. **When you add a statement here, run `scripts/test-local.sh tests/otel_shipper.bats`.**
+
+S3 layout (the shipper role can write nothing else):
+
+```
+raw/source=ci/dt=<artifact created date>/signal=logs/<owner>.<repo>.<run_id>-<attempt>.jsonl
+raw/source=ci/dt=<artifact created date>/signal=metrics/<owner>.<repo>.<run_id>-<attempt>.jsonl
+state/shipper/<owner>/<repo>/<run_id>-<attempt>.json    marker: outcome shipped | rejected
+```
+
+The marker is written after the data, so an attempt with a marker is never
+downloaded again. A failed upload leaves no marker, and the next sweep overwrites
+the same keys. Some rejects are marked (provenance and validation), so the artifact
+is not downloaded again. Cheap rejects (name, fork, run id, listed size) are not
+marked: before the run is verified, a marker could pre-empt a real run. A marker is
+final for that attempt: a reject for the uncompressed size is marked too, so raising
+`SHIP_MAX_ARTIFACT_BYTES` later does not reach an attempt already marked `rejected`.
+Transient failures (listing, run look-up, download, a local read error) are retried
+on the next sweep, but only while the artifact is unexpired and inside the lookback
+window; once it expires it is not listed and is never shipped. Each sweep
+is capped at `SHIP_MAX_ARTIFACTS` downloads and `SHIP_MAX_SWEEP_BYTES`, and anything
+over the cap is deferred.
+
+**Dry-run** is the default. It makes no AWS call: no marker read and no write. The
+workflow runs live only when the Environment variables `OTEL_SHIPPER_ROLE_ARN`,
+`OTEL_AWS_REGION` and `OTEL_S3_BUCKET` are set and the role was assumed. A
+`workflow_dispatch` with `dry_run` forces a dry run. To stop shipping (the budget
+response in [aws/README.md](./aws/README.md)), disable the workflow.
