@@ -51,8 +51,8 @@ msg="$(jq -r --argjson max "$max" '
             "subtype=\($r.subtype // "?")",
             "num_turns=\($r.num_turns // "?")",
             "duration_ms=\($r.duration_ms // "?")" ] | join(", ") ) as $meta
-      | ( if $r.api_error_status == 429 and ($text | test("(usage|weekly|monthly|plan|session) limit"; "i"))
-          then " The engine text reports a usage limit on the Claude credential (CLAUDE_CODE_OAUTH_TOKEN)."
+      | ( if $r.api_error_status == 429 and ($text | test("(usage|weekly|monthly|plan|session|rate) limit"; "i"))
+          then " The engine reports a usage or rate limit; check account usage at https://claude.com/settings/account."
           else "" end ) as $hint
       | ("Claude engine returned is_error: \($text) (\($meta)).\($hint)" | esc)
     end
