@@ -214,6 +214,41 @@ _tok() {
   [ "$(_field "$output" '.resourceLogs[0].resource.attributes[] | select(.key == "github.workflow") | .value.stringValue')" = '"Dev Lead, v2"' ]
 }
 
+@test "otlp: a percent sign not followed by two hex digits stays literal" {
+  run dev_lead_outcome_otlp "$(dev_lead_outcome_record)" "github.workflow=test%g%s%4,source=a%2Fb"
+  [ "$status" -eq 0 ]
+  [ "$(_field "$output" '.resourceLogs[0].resource.attributes[] | select(.key == "github.workflow") | .value.stringValue')" = '"test%g%s%4"' ]
+  [ "$(_field "$output" '.resourceLogs[0].resource.attributes[] | select(.key == "source") | .value.stringValue')" = '"a/b"' ]
+}
+
+@test "hold: mark_hold_applied touches the sidecar, and fix-issue escalation uses it" {
+  source "${REPO_ROOT}/scripts/lib/hold-label.sh"
+  export HOLD_LABEL_APPLIED_FILE="${BATS_TEST_TMPDIR}/hold-applied"
+  mark_hold_applied
+  [ -e "$HOLD_LABEL_APPLIED_FILE" ]
+  rm -f "$HOLD_LABEL_APPLIED_FILE"
+  gh() { return 0; }
+  add_label_rest() { return 0; }
+  # shellcheck disable=SC1090
+  eval "$(sed -n '/^ensure_needs_human_label()/,/^}/p' "${REPO_ROOT}/scripts/dev-lead-fix-issue.sh")"
+  REPO=o/r ISSUE_NUMBER=1 NEEDS_HUMAN_LABEL=dev-lead:needs-human ensure_needs_human_label
+  [ -e "$HOLD_LABEL_APPLIED_FILE" ]
+  rm -f "$HOLD_LABEL_APPLIED_FILE"
+  add_label_rest() { return 1; }
+  REPO=o/r ISSUE_NUMBER=1 NEEDS_HUMAN_LABEL=dev-lead:needs-human ensure_needs_human_label
+  [ ! -e "$HOLD_LABEL_APPLIED_FILE" ]
+}
+
+@test "wiring: a handoff makes hold_applied null (the push job may still hold)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export OTELCOL_OTLP_PORT=1 HANDOFF=true
+  _run_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"hold_applied":null'* ]]
+  [ "$(_step "$STEP" '.env.HANDOFF')" = '${{ steps.handoff.outputs.handoff }}' ]
+}
+
 @test "otlp: every record attribute key is on the collector allowlist" {
   local allowed key
   allowed="$(yq -r '.processors.redaction.allowed_keys[]' "$CONFIG")"
@@ -408,4 +443,59 @@ _free_port() {
   [ "$(_field "$res" '."github.run_id"')" = '"987654"' ]
   [ "$(_field "$res" '."github.run_attempt"')" = '"2"' ]
   [ "$(_field "$res" '."github.issue_number"')" = '"17"' ]
+}
+
+@test "collector: hostile values on every dev_lead.* key are dropped, on the record and the resource" {
+  local bin rc=0
+  bin="$(bash "$REPO_ROOT/scripts/otelcol-install.sh" 2>/dev/null)" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    if [ "${GITHUB_ACTIONS:-}" = "true" ] || [ "${CI:-}" = "true" ]; then
+      echo "collector install failed ($rc) in CI"; return 1
+    fi
+    skip "otelcol-contrib not available (install exit $rc)"
+  fi
+  local port out pid i code
+  port="$(_free_port)"
+  out="${BATS_TEST_TMPDIR}/out"
+  mkdir -p "$out"
+  ( OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$out" "$bin" --config "$CONFIG" \
+      > "${BATS_TEST_TMPDIR}/collector.log" 2>&1 < /dev/null 3>&- & echo "$!" > "${BATS_TEST_TMPDIR}/collector.pid" )
+  pid="$(cat "${BATS_TEST_TMPDIR}/collector.pid")"
+  for i in $(seq 1 60); do
+    code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/logs" || true)"
+    [ "$code" = "200" ] && break
+    sleep 0.5
+  done
+  [ "$code" = "200" ]
+
+  local tok="ghp_""abcdefghijklmnopqrstuvwxyz0123456789"
+  local keys='["dev_lead.conclusion","dev_lead.hold_applied","dev_lead.engines_used","dev_lead.fallback","dev_lead.fallback_reason"]'
+  local payload
+  payload="$(jq -cn --arg tok "$tok" --argjson keys "$keys" '
+    def hostile: [
+      {stringValue: "free text at /home/runner/work/secret.txt"},
+      {stringValue: $tok},
+      {kvlistValue: {values: [{key: "k", value: {stringValue: "v"}}]}},
+      {arrayValue: {values: [{stringValue: "x"}]}},
+      {stringValue: "yes"},
+      {intValue: "7"}
+    ];
+    [hostile[] as $v | [$keys[] | {key: ., value: $v}] as $attrs
+      | {resource: {attributes: $attrs},
+         scopeLogs: [{logRecords: [{timeUnixNano: "1765000000000000000",
+           attributes: ($attrs + [{key: "event.name", value: {stringValue: "dev_lead.hostile_probe"}}])}]}]}]
+    | {resourceLogs: .}')"
+  code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+    --data-binary @- "http://127.0.0.1:${port}/v1/logs" <<< "$payload")"
+  [ "$code" = "200" ]
+  kill -TERM "$pid"
+  for i in $(seq 1 100); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+
+  [ -s "$out/otel-logs.jsonl" ]
+  # The probe record arrived, and no dev_lead.* attribute survived on it or its resource.
+  [ "$(jq -s '[.[].resourceLogs[].scopeLogs[].logRecords[] | select(any(.attributes[]; .value.stringValue == "dev_lead.hostile_probe"))] | length' "$out/otel-logs.jsonl")" -ge 1 ]
+  # "yes" fits the string keys' pattern (^[a-z0-9_:,-]+$), so it may stay there; it must not on the bool keys.
+  [ "$(jq -s '[.[].resourceLogs[] | (.resource.attributes[]?, (.scopeLogs[].logRecords[].attributes[]?)) | select(.key | startswith("dev_lead.") and . != "dev_lead.hostile_probe") | select(.value.stringValue != "yes" or .key == "dev_lead.hold_applied" or .key == "dev_lead.fallback")] | length' "$out/otel-logs.jsonl")" = "0" ]
+  ! grep -qF "$tok" "$out/otel-logs.jsonl"
+  ! grep -qF "/home/runner" "$out/otel-logs.jsonl"
 }

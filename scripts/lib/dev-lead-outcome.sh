@@ -121,6 +121,28 @@ dev_lead_outcome_record() {
     }'
 }
 
+# _outcome_pct_decode <value>
+#   Decode %HH escapes only. A "%" not followed by two hex digits stays literal,
+#   so malformed or unencoded input is never mangled.
+_outcome_pct_decode() {
+  local rest="$1" out="" hex
+  while [[ "$rest" == *%* ]]; do
+    out+="${rest%%%*}"
+    rest="${rest#*%}"
+    if [[ "$rest" =~ ^([0-9A-Fa-f]{2}) ]]; then
+      hex="${BASH_REMATCH[1]}"
+      printf -v hex '\\x%s' "$hex"
+      # shellcheck disable=SC2059
+      printf -v hex "$hex"
+      out+="$hex"
+      rest="${rest:2}"
+    else
+      out+="%"
+    fi
+  done
+  printf '%s' "${out}${rest}"
+}
+
 # _outcome_resource_json <encoded OTEL_RESOURCE_ATTRIBUTES value>
 #   Decode the `key=value,...` list otel_resource_attributes prints (values
 #   percent-encoded) into a JSON array of OTLP string attributes.
@@ -132,9 +154,7 @@ _outcome_resource_json() {
     [[ "$pair" == *=* ]] || continue
     key="${pair%%=*}" value="${pair#*=}"
     [[ -n "$key" ]] || continue
-    # otel_attr_escape leaves no raw backslash, so %b only sees the \xHH escapes.
-    value="${value//\\/%5C}"
-    printf -v value '%b' "${value//%/\\x}"
+    value="$(_outcome_pct_decode "$value")"
     out="$(jq -c --arg k "$key" --arg v "$value" '. + [{key: $k, value: {stringValue: $v}}]' <<< "$out")"
   done
   printf '%s\n' "$out"

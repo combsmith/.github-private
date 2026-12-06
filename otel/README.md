@@ -176,14 +176,16 @@ attributes, so it joins the session telemetry on `github.run_id`. Its attributes
 | Attribute | Value | Source |
 |---|---|---|
 | `dev_lead.conclusion` | `success`, `failure` or `cancelled` (the job status when the step runs) | `job.status` |
-| `dev_lead.hold_applied` | bool: a hold label landed during the run | `HOLD_LABEL_APPLIED_FILE` (`scripts/lib/hold-label.sh`) |
+| `dev_lead.hold_applied` | bool: a hold label landed in the dispatch job, by a PR escalation or an issue-run escalation. Null when the run handed off to the push job, which can still apply a hold after this record is sent | `HOLD_LABEL_APPLIED_FILE` (`scripts/lib/hold-label.sh`) |
 | `dev_lead.engines_used` | e.g. `claude,gemini`: every engine the run called | the token ledger `TOKEN_LOG_FILE` |
-| `dev_lead.fallback` | bool: the writer passed over at least one engine | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
+| `dev_lead.fallback` | bool: the writer passed over at least one engine. It does not mean another engine served the run: read `dev_lead.engines_used` to tell those apart | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
 | `dev_lead.fallback_reason` | e.g. `claude:rate-limited`: each engine passed over, and why | the same file |
 
-`scripts/lib/dev-lead-outcome.sh` builds the record (pure). An unknown input is null
-in the record and is left out of the OTLP attributes. The record is sent even when
-no Claude session ran (a full fallback). With no collector running (a skip, or a
-failed start), it is only printed to the job log. Merge or revert is not known at
+`scripts/lib/dev-lead-outcome.sh` builds the record (pure). An input the step
+cannot know (a missing or malformed value, or the hold of a run that handed off to
+the push job) is null in the record and is left out of the OTLP attributes. A
+sidecar that is configured but absent means nothing happened, so it is `false`. The record is sent even when
+no Claude session ran (a full fallback). With no collector running (a failed start), it is only printed to the job log.
+Skip runs and enable-auto-merge runs start no collector, so they ship no record. Merge or revert is not known at
 job end and is not recorded. `tests/dev_lead_outcome.bats` covers the builder, the
 step, and the record passing through the real collector.
