@@ -508,3 +508,86 @@ _resource_attr() {
   [ "$(jq -r '.. | objects | select(.key == "mcp_tool.name") | .value.stringValue' "$dir/otel-metrics.jsonl")" = "get_issue" ]
   [ "$(jq -r '[.. | objects | select(.key == "error") | .value.stringValue] | unique | join(",")' "$dir/otel-metrics.jsonl")" = "redacted" ]
 }
+
+# ---------------------------------------------------------------------------
+# Free-text allowlisted keys (model, type, language, decision, source, persona,
+# ring, github.workflow, service.*, os.*, host.arch, terminal.type, app.version,
+# session.id, prompt.id): a value survives only as a string of at most 128
+# characters with no `/` or backslash. github.repository must be owner/repo.
+# One test per rule; each sends the bad value on the resource, a log record and
+# a datapoint, and a good value that must stay.
+# ---------------------------------------------------------------------------
+
+# _free_text_case <marker> <value-json-fragment, e.g. {"stringValue":"x"}>
+# Sends <value> as `model`, `persona` and `github.workflow` everywhere, plus a
+# good `ring` value, and leaves the collector output in $dir.
+_free_text_case() {
+  local marker="$1" valjson="$2" port pid i dir attrs
+  port="$(_free_port)"
+  dir="${BATS_TEST_TMPDIR}/freetext"
+  mkdir -p "$dir"
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$dir" "$OTELCOL_BIN" --config "$CONFIG" > "$dir/log" 2>&1 3>&- &
+  pid=$!
+  for i in $(seq 1 60); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/metrics" || true)" = "200" ]] && break
+    sleep 0.5
+  done
+  attrs='[{"key":"model","value":'"$valjson"'},{"key":"persona","value":'"$valjson"'},{"key":"github.workflow","value":'"$valjson"'},{"key":"ring","value":{"stringValue":"ring0"}}]'
+  curl -sf -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/logs" --data '{"resourceLogs":[{"resource":{"attributes":'"$attrs"'},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","body":{"stringValue":"claude_code.api_request"},"attributes":'"$attrs"'}]}]}]}' \
+    || { kill -TERM "$pid"; wait "$pid" || true; false; }
+  curl -sf -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/metrics" --data '{"resourceMetrics":[{"resource":{"attributes":'"$attrs"'},"scopeMetrics":[{"metrics":[{"name":"keep","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","attributes":'"$attrs"'}]}}]}]}]}' \
+    || { kill -TERM "$pid"; wait "$pid" || true; false; }
+  kill -TERM "$pid"
+  wait "$pid" || true
+  FREETEXT_DIR="$dir"
+  # the good value is kept in all three places (logs: resource + record; metrics: resource + datapoint)
+  [ "$(jq -n '[inputs | .. | objects | select(.key == "ring")] | length' "$dir/otel-logs.jsonl" "$dir/otel-metrics.jsonl")" = "4" ]
+  # the bad value is gone for every checked key
+  run jq -r '.. | objects | select(.key == "model" or .key == "persona" or .key == "github.workflow") | .key' \
+    "$dir/otel-logs.jsonl" "$dir/otel-metrics.jsonl"
+  [ -z "$output" ]
+  run grep -F "$marker" "$dir/otel-logs.jsonl" "$dir/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+}
+
+@test "collector: a map value on a free-text allowlisted key is deleted" {
+  _require_collector
+  _free_text_case MAPSECRET '{"kvlistValue":{"values":[{"key":"k","value":{"stringValue":"MAPSECRET"}}]}}'
+}
+
+@test "collector: a one-slash path on a free-text allowlisted key is deleted" {
+  _require_collector
+  _free_text_case ONESLASHFT '{"stringValue":"ONESLASHFT/leaf"}'
+}
+
+@test "collector: a backslash path on a free-text allowlisted key is deleted" {
+  _require_collector
+  _free_text_case BSLASHFT '{"stringValue":"C:\\BSLASHFT"}'
+}
+
+@test "collector: an over-long value on a free-text allowlisted key is deleted" {
+  _require_collector
+  _free_text_case LONGFTAAAA "{\"stringValue\":\"LONGFTAAAA$(printf 'a%.0s' $(seq 1 130))\"}"
+}
+
+@test "collector: github.repository must be owner/repo, and a free-text key with a space survives" {
+  _require_collector
+  local port pid i dir
+  port="$(_free_port)"
+  dir="${BATS_TEST_TMPDIR}/repo"
+  mkdir -p "$dir"
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$dir" "$OTELCOL_BIN" --config "$CONFIG" > "$dir/log" 2>&1 3>&- &
+  pid=$!
+  for i in $(seq 1 60); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/logs" || true)" = "200" ]] && break
+    sleep 0.5
+  done
+  curl -sf -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/logs" --data '{"resourceLogs":[
+    {"resource":{"attributes":[{"key":"github.repository","value":{"stringValue":"a/b/c"}},{"key":"github.workflow","value":{"stringValue":"Dev Lead"}}]},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","body":{"stringValue":"claude_code.x"}}]}]},
+    {"resource":{"attributes":[{"key":"github.repository","value":{"stringValue":"combsmith/widget"}}]},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","body":{"stringValue":"claude_code.x"}}]}]}]}' \
+    || { kill -TERM "$pid"; wait "$pid" || true; false; }
+  kill -TERM "$pid"
+  wait "$pid" || true
+  [ "$(jq -r '[.. | objects | select(.key == "github.repository") | .value.stringValue] | join(",")' "$dir/otel-logs.jsonl")" = "combsmith/widget" ]
+  [ "$(jq -r '[.. | objects | select(.key == "github.workflow") | .value.stringValue] | join(",")' "$dir/otel-logs.jsonl")" = "Dev Lead" ]
+}

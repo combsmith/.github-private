@@ -331,7 +331,24 @@ jobs:
             tests/test_fleet_pause_coverage.bats \
             tests/test_review_one_pr_draft_gate.bats \
             tests/test_post_pr_review_skip_verdict.bats \
-            tests/otel_probe.bats \
+            tests/otel_probe.bats
+
+  # The OTel suites run in their own job so they are not starved by the length of
+  # the big `bats` job above (which was cancelled at its timeout before reaching
+  # them, #2707). otel_collector.bats installs the pinned collector itself via
+  # scripts/otelcol-install.sh and FAILS (never skips) in CI if it cannot.
+  otel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      - name: Install bats
+        run: sudo apt-get install -y bats
+
+      - name: Run OTel suites
+        run: |
+          scripts/run-bats.sh \
             tests/otel_attrs.bats \
             tests/otel_collector.bats
 
