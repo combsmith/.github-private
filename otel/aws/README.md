@@ -21,9 +21,9 @@ at the pipeline's data path.
 ## Key layout
 
 ```
-raw/source=ci/dt=YYYY-MM-DD/...       central shipper (#2728)
+raw/source=ci/dt=YYYY-MM-DD/signal=logs|metrics/...   central shipper (#2728, otel/README.md)
 raw/source=laptop/dt=YYYY-MM-DD/...   laptop collectors (#2712), OTELCOL_S3_PREFIX=raw/source=laptop
-state/shipper/...                     shipper idempotency markers
+state/shipper/<owner>/<repo>/<run_id>-<attempt>.json   shipper idempotency markers
 athena-results/                       Athena query results (7-day expiry)
 ```
 
