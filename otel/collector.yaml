@@ -51,10 +51,10 @@ processors:
   transform/extract:
     error_mode: ignore
     log_statements:
-      - set(log.cache["tp"], ParseJSON(log.attributes["tool_parameters"])) where log.attributes["tool_parameters"] != nil
-      - set(log.attributes["skill_name"], log.cache["tp"]["skill_name"]) where log.cache["tp"]["skill_name"] != nil and IsMatch(log.cache["tp"]["skill_name"], "^[A-Za-z0-9_.:-]{1,128}$")
-      - set(log.attributes["mcp_server_name"], log.cache["tp"]["mcp_server_name"]) where log.cache["tp"]["mcp_server_name"] != nil and IsMatch(log.cache["tp"]["mcp_server_name"], "^[A-Za-z0-9_.:-]{1,128}$")
-      - set(log.attributes["mcp_tool_name"], log.cache["tp"]["mcp_tool_name"]) where log.cache["tp"]["mcp_tool_name"] != nil and IsMatch(log.cache["tp"]["mcp_tool_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.cache["tp"], ParseJSON(log.attributes["tool_parameters"])) where log.attributes["tool_parameters"] != nil and IsString(log.attributes["tool_parameters"])
+      - set(log.attributes["skill_name"], log.cache["tp"]["skill_name"]) where log.cache["tp"] != nil and log.cache["tp"]["skill_name"] != nil and IsString(log.cache["tp"]["skill_name"]) and IsMatch(log.cache["tp"]["skill_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.attributes["mcp_server_name"], log.cache["tp"]["mcp_server_name"]) where log.cache["tp"] != nil and log.cache["tp"]["mcp_server_name"] != nil and IsString(log.cache["tp"]["mcp_server_name"]) and IsMatch(log.cache["tp"]["mcp_server_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.attributes["mcp_tool_name"], log.cache["tp"]["mcp_tool_name"]) where log.cache["tp"] != nil and log.cache["tp"]["mcp_tool_name"] != nil and IsString(log.cache["tp"]["mcp_tool_name"]) and IsMatch(log.cache["tp"]["mcp_tool_name"], "^[A-Za-z0-9_.:-]{1,128}$")
 
   # The allowlist. Applies to resource, record (log) and datapoint (metric)
   # attributes alike: every key not listed is DELETED. Keep this list to fields

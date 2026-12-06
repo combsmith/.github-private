@@ -16,7 +16,7 @@
 #   github.workflow     GITHUB_WORKFLOW (the workflow NAME, not its ref)
 #   github.run_id       GITHUB_RUN_ID
 #   github.run_attempt  GITHUB_RUN_ATTEMPT
-#   github.pr_number    PR_NUMBER
+#   github.pr_number    extracted from GITHUB_REF (refs/pull/<n>/merge)
 #   github.issue_number ISSUE_NUMBER
 #
 # Ring source. The decision record takes the ring from the OIDC `job_workflow_ref`
@@ -144,7 +144,7 @@ otel_attrs_encode() {
 #   GitHub env described at the top of this file. The caller exports it; this
 #   function does not, and it does not merge with an existing value.
 otel_resource_attributes() {
-  local source="${OTEL_SOURCE:-}" ref="${OTEL_JOB_WORKFLOW_REF:-}"
+  local source="${OTEL_SOURCE:-}" ref="${OTEL_JOB_WORKFLOW_REF:-}" pr_number=""
   if [[ -z "$source" ]]; then
     if [[ "${GITHUB_ACTIONS:-}" = "true" ]]; then
       source="claude-code-ci"
@@ -153,6 +153,10 @@ otel_resource_attributes() {
     fi
   fi
   [[ -n "$ref" ]] || ref="${GITHUB_WORKFLOW_REF:-}"
+  # Extract PR_NUMBER from GITHUB_REF if available (refs/pull/<n>/merge or refs/pull/<n>/head)
+  if [[ "${GITHUB_REF:-}" =~ ^refs/pull/([0-9]+)/ ]]; then
+    pr_number="${BASH_REMATCH[1]}"
+  fi
   otel_attrs_encode \
     source "$source" \
     persona "${OTEL_PERSONA:-}" \
@@ -161,6 +165,6 @@ otel_resource_attributes() {
     github.workflow "${GITHUB_WORKFLOW:-}" \
     github.run_id "${GITHUB_RUN_ID:-}" \
     github.run_attempt "${GITHUB_RUN_ATTEMPT:-}" \
-    github.pr_number "${PR_NUMBER:-}" \
+    github.pr_number "$pr_number" \
     github.issue_number "${ISSUE_NUMBER:-}"
 }
