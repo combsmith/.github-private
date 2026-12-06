@@ -222,12 +222,19 @@ EOF
 @test "list-baseline: includes every required root/baseline file and omits SECURITY.md (inherited org-wide)" {
   run bash "$SEED" --list-baseline
   [ "$status" -eq 0 ]
-  for f in AGENTS.md CLAUDE.md .github/CODEOWNERS .github/dependabot.yml \
+  for f in AGENTS.md CLAUDE.md .claude/settings.json .github/CODEOWNERS .github/dependabot.yml \
            .gitleaks.toml sonar-project.properties .gitignore LICENSE \
            README.md BOOTSTRAP.md; do
     [[ "$output" == *"$f"* ]] || { echo "missing baseline: $f" >&2; false; }
   done
   [[ "$output" != *"SECURITY.md"* ]]
+}
+
+@test "emit-baseline: .claude/settings.json emits valid org baseline JSON" {
+  _stub_gh_empty
+  run bash "$SEED" --emit-baseline .claude/settings.json
+  [ "$status" -eq 0 ]
+  jq -e '.autoCompactWindow == 400000 and .disableClaudeAiConnectors == true' <<<"$output"
 }
 
 # ── repin: caller stubs → published major-scoped channel tags (AC #1, #2) ──────
