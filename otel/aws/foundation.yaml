@@ -32,12 +32,12 @@ Parameters:
     Default: 50
   BudgetNotificationEmail:
     Type: String
-    Default: ''
     NoEcho: true
-    Description: Leave empty to create the budget without notifications.
-
-Conditions:
-  HasBudgetEmail: !Not [!Equals [!Ref BudgetNotificationEmail, '']]
+    AllowedPattern: '^[^@\s]+@[^@\s]+$'
+    ConstraintDescription: Must be an email address that receives the budget alerts.
+    Description: >-
+      Required. Receives the forecast (80%) and actual (100%) budget alerts
+      (ADR-0019 decision 8 names who is notified).
 
 Resources:
   TelemetryBucket:
@@ -192,25 +192,23 @@ Resources:
         CostTypes:
           IncludeCredit: false
           IncludeRefund: false
-      NotificationsWithSubscribers: !If
-        - HasBudgetEmail
-        - - Notification:
-              NotificationType: FORECASTED
-              ComparisonOperator: GREATER_THAN
-              Threshold: 80
-              ThresholdType: PERCENTAGE
-            Subscribers:
-              - SubscriptionType: EMAIL
-                Address: !Ref BudgetNotificationEmail
-          - Notification:
-              NotificationType: ACTUAL
-              ComparisonOperator: GREATER_THAN
-              Threshold: 100
-              ThresholdType: PERCENTAGE
-            Subscribers:
-              - SubscriptionType: EMAIL
-                Address: !Ref BudgetNotificationEmail
-        - !Ref AWS::NoValue
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetNotificationEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetNotificationEmail
 
 Outputs:
   TelemetryBucketName:

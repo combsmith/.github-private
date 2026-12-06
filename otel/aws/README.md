@@ -13,7 +13,7 @@ workflows read them from Actions variables by name.
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
 | Role `otel-shipper` | The only OIDC principal (ADR-0019 decision 9). Writes `raw/source=ci/*` and its own `state/shipper/*`. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
-| Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Optional email: a forecast alert at 80% and an actual alert at 100%. |
+| Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Required recipient email: a forecast alert at 80% and an actual alert at 100%. |
 
 Every role carries the `desk-otel-boundary` permissions boundary, which caps it
 at the pipeline's data path.
@@ -34,8 +34,11 @@ here already request OIDC tokens. So the subject template is **not** customized
 for this repository. Instead the shipper job declares the GitHub Environment
 `otel-shipper`, which only `main` may deploy to. The role's trust policy requires
 `sub = <repository subject prefix>:environment:otel-shipper` and
-`aud = sts.amazonaws.com`. No other workflow, branch, fork or repository gets
-that subject.
+`aud = sts.amazonaws.com`. The trust policy does not check the branch or the
+workflow: the Environment's deployment rule (`main` only) is the branch control,
+and `main`'s protection is the workflow control. Any job on `main` in this
+repository that declares `otel-shipper` receives the subject; no other branch,
+fork or repository does.
 
 Environment variables on `otel-shipper` (names only): `OTEL_S3_BUCKET`,
 `OTEL_SHIPPER_ROLE_ARN`, `OTEL_AWS_REGION`.
@@ -48,6 +51,16 @@ user named by the `LaptopPrincipalUserName` parameter (default `sf-desk`).
 
 ## Deploy
 
+**Prerequisite:** the `otel-shipper` Environment must exist with a deployment
+branch rule that allows only `main`. GitHub creates a referenced Environment
+that does not exist, with no rules, so a missing rule would let any branch get
+the subject. Check it before enabling the shipper:
+
+```sh
+gh api repos/combsmith/.github-private/environments/otel-shipper/deployment-branch-policies \
+  --jq '[.branch_policies[].name]'   # must print ["main"]
+```
+
 Deployed by the scoped provisioning role (a local profile that assumes it),
 never by an admin session:
 
@@ -55,7 +68,7 @@ never by an admin session:
 prefix=$(gh api repos/combsmith/.github-private/actions/oidc/customization/sub --jq .sub_claim_prefix)
 aws cloudformation deploy --profile <provisioner-profile> --stack-name otel-foundation \
   --template-file otel/aws/foundation.yaml --capabilities CAPABILITY_NAMED_IAM \
-  --parameter-overrides "GithubSubjectPrefix=$prefix" [BudgetNotificationEmail=<address>]
+  --parameter-overrides "GithubSubjectPrefix=$prefix" "BudgetNotificationEmail=<address>"
 ```
 
 The provisioning role itself comes from a one-time bootstrap stack outside this

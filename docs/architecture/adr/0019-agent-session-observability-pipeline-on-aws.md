@@ -118,9 +118,13 @@ when this ADR's status moves to `accepted`.
    - *Identity.* The shipper is the **only** OIDC principal. Its IAM role trust
      policy requires `aud = sts.amazonaws.com` and
      `sub = <repository subject prefix>:environment:otel-shipper`. The shipper
-     job declares the GitHub Environment `otel-shipper`, which only `main` may
-     deploy to, so no other workflow, branch, fork or repository gets that
-     subject. (Amended 2026-12-06 while building #2706: the first draft pinned
+     job declares the GitHub Environment `otel-shipper`. The subject names the
+     repository and the Environment, not the workflow file, so the boundary is
+     the Environment's deployment rule (only `main` may deploy to it) together
+     with `main`'s branch protection: no other repository, fork or branch gets
+     the subject, but any job on `main` in this repository that declares the
+     Environment does. That is accepted, because every change to `main` is
+     reviewed and merged through the protected branch. (Amended 2026-12-06 while building #2706: the first draft pinned
      `job_workflow_ref`, which needs the repository's OIDC subject template
      customized. This repository uses GitHub's immutable subject format, and
      other workflows here already request OIDC tokens, so the template is left
