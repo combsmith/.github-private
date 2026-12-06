@@ -74,6 +74,7 @@ readonly -a TEMPLATE_DRIFT_FILES=(
   ".github/dependabot.yml|--emit-baseline|.github/dependabot.yml"
   ".github/CODEOWNERS|--emit-baseline|.github/CODEOWNERS"
   "CLAUDE.md|--emit-baseline|CLAUDE.md"
+  ".claude/settings.json|--emit-baseline|.claude/settings.json"
   ".gitleaks.toml|--emit-baseline|.gitleaks.toml"
 )
 

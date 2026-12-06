@@ -385,6 +385,8 @@ private.yml
 # paths to be ignored in every repo so an agent's scratch worktree cannot
 # be committed accidentally.
 .claude/worktrees/
+# Local-only Claude Code settings overrides; shared .claude/settings.json stays committable.
+.claude/settings.local.json
 .worktrees/
 .dev-lead/
 # CI downloads actionlint into the repo root during linting; ignore the
@@ -396,7 +398,6 @@ actionlint.tar.gz
 # End of combsmith secrets baseline
 # ============================================================================
 # <<< END combsmith secrets baseline <<<
-
 # Python bytecode
 __pycache__/
 *.pyc
