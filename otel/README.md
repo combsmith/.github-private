@@ -13,6 +13,7 @@ file paths, prompts and user emails **before** any telemetry leaves the machine.
 | [`exporter-s3.yaml`](./exporter-s3.yaml) | Overlay that swaps the exporters for `awss3/logs` and `awss3/metrics`. The redaction chain is unchanged |
 | [`../scripts/otelcol-install.sh`](../scripts/otelcol-install.sh) | Installs `otelcol-contrib`, pinned by version and sha256 |
 | [`../scripts/lib/otel-attrs.sh`](../scripts/lib/otel-attrs.sh) | Builds `OTEL_RESOURCE_ATTRIBUTES` (`source`, `persona`, `ring`, `github.*`) |
+| [`../scripts/otel-laptop-setup.sh`](../scripts/otel-laptop-setup.sh) | Maintainer laptops (#2712): writes the Claude Code managed-settings `env` block, guards against any non-loopback OTLP endpoint, and runs this config with the S3 overlay under the `otel-laptop-ingest` role. See [docs/otel-laptop-setup.md](../docs/otel-laptop-setup.md) |
 
 ## Redaction
 
