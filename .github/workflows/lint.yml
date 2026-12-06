@@ -351,7 +351,8 @@ jobs:
           scripts/run-bats.sh \
             tests/otel_attrs.bats \
             tests/otel_collector.bats \
-            tests/otel_dev_lead_wiring.bats
+            tests/otel_dev_lead_wiring.bats \
+            tests/otel_laptop.bats
 
   actionlint:
     # General workflow linting (#1256, epic #1052 Part D): actionlint validates
