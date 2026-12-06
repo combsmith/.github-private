@@ -78,8 +78,11 @@ We will build the agent-session observability pipeline on **AWS**, as follows.
    settings go only in the `*-reusable.yml` job env (ADR-0001). Caller stubs are
    not edited. Rollout follows normal ring promotion (ADR-0002). The collector
    steps are `continue-on-error` and are flushed in an `if: always()` step, so
-   telemetry can never fail or slow a run. That keeps it advisory, in line with
-   ADR-0005.
+   a telemetry failure can never fail a run. Delay is bounded, not zero: each
+   collector and flush step sets a `timeout-minutes` (the flush at most 2
+   minutes), and the collector's shutdown drain has its own short deadline.
+   Story #2707 sets the exact values. That keeps telemetry advisory, in line
+   with ADR-0005.
 7. **`scripts/lib/token-metrics.sh` stays the cost source of truth for v1.**
    Decided by a maintainer on #2705. OTel `claude_code.cost.usage` is checked
    against it and must agree within ±5%. Retiring `token-metrics.sh` and
@@ -107,6 +110,12 @@ when this ADR's status moves to `accepted`.
    - *Identity.* The shipper is the **only** OIDC principal. Its IAM role trust
      policy pins `sub` to this repository and `job_workflow_ref` to the shipper
      workflow on `main`, so no other workflow, branch or fork can assume it.
+     GitHub emits `job_workflow_ref` only for a job that runs a called reusable
+     workflow, and it names the called workflow. So the shipper is built as a
+     thin scheduled caller workflow plus a reusable `workflow_call` shipper in
+     this repository. The trust policy pins `job_workflow_ref` to the reusable's
+     path on `main`. A standalone scheduled workflow would carry no such claim
+     and could not assume the role.
    - *Cross-repo read.* The artifact read uses the existing org token that
      `scripts/token_report.sh` already uses (named by secret, never by value),
      read-only.
@@ -136,10 +145,20 @@ when this ADR's status moves to `accepted`.
     job.** It runs over the raw date partitions and writes Parquet tables that
     are themselves partitioned by date. It can be the shipper's own next step,
     or a sibling scheduled workflow. It runs once a day, not more often, and
-    compacts: each run rewrites one date partition and targets large Parquet
+    compacts: each run rewrites date partitions and targets large Parquet
     files (128 MB or more where volume allows), avoiding the small-files problem
     and its S3 request and Athena metadata costs. Re-running a day replaces that
     partition rather than appending to it.
+    - *Partitions and late data.* Partitions are by event date. Each run
+      rewrites the previous 7 event-date partitions (a lookback of 7 days), not
+      only the latest. The shipper delivers hours late, and a rerun or backfill
+      can deliver days late, so a record dated day 1 that lands after day 1 was
+      converted is picked up by the next runs inside the window. Because each
+      partition is replaced from the raw copy, the rewrite is idempotent. A
+      record that arrives more than 7 days late is outside the window. A manual
+      run can rewrite any named partition, and the shipper logs every such late
+      record. The ±5% cost check (decision 7) uses only partitions older than
+      the lookback, so it reads settled data.
     - *Why:* with option b, data already arrives in batches, hours late, so a
       streaming converter adds nothing. Athena charges per TB scanned, which at
       the fleet's scale should be cents, and has no always-on component. The
