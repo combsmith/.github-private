@@ -37,6 +37,8 @@ jq -cR '
   def numeric: ["intValue","doubleValue","asInt","asDouble","count","boolValue"];
   def size: (if type == "string" then . else tojson end) | utf8bytelength;
   def mask: "<redacted:\(size) bytes>";
+  # same shape the summarizer accepts for a fallback event name (eventName, body.stringValue)
+  def evlike: type == "string" and test("^(claude_code\\.)?[a-z_]+$");
   def isnum: type == "string" and test("^-?[0-9]+(\\.[0-9]+)?([eE][+-]?[0-9]+)?$");
   # mask every string leaf, keep numbers, booleans, null and numeric-looking OTLP int/double strings
   def maskall:
@@ -55,7 +57,11 @@ jq -cR '
       else
         with_entries(
           if (.value | type) == "string" then
-            (if (.key as $k | structural | index($k)) then . else .value |= mask end)
+            (if (.key as $k | structural | index($k)) then .
+             elif .key == "eventName" and (.value | evlike) then .
+             elif (.key as $k | numeric | index($k)) and (.value | isnum) then .
+             else .value |= mask end)
+          elif .key == "body" and (.value | type) == "object" and (.value | keys) == ["stringValue"] and (.value.stringValue | evlike) then .
           else .value |= redact end)
       end
     elif type == "array" then map(redact)

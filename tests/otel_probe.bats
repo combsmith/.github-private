@@ -333,3 +333,15 @@ EOF
   run bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$BATS_TEST_TMPDIR/nope" "$BATS_TEST_TMPDIR/o"
   [ "$status" -eq 1 ]
 }
+
+@test "redact: keeps validated fallback event names and bare asInt strings; masks other text" {
+  local red="$BATS_TEST_TMPDIR/two.redacted.jsonl"
+  bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$FIX/two-sessions.jsonl" "$red"
+  diff <(bash "$REPO_ROOT/scripts/otel-probe-summary.sh" "$FIX/two-sessions.jsonl" | tail -n +4) \
+       <(bash "$REPO_ROOT/scripts/otel-probe-summary.sh" "$red" | tail -n +4)
+  local in="$BATS_TEST_TMPDIR/bare.jsonl" out="$BATS_TEST_TMPDIR/bare.redacted.jsonl"
+  echo '{"signal":"metrics","bytes":9,"payload":{"x":{"asInt":"42","note":"SECRET"},"body":{"stringValue":"rm -rf /home/x"}}}' > "$in"
+  bash "$REPO_ROOT/scripts/otel-probe-redact.sh" "$in" "$out"
+  grep -q '"asInt":"42"' "$out"
+  run ! grep -E "SECRET|rm -rf" "$out"
+}
