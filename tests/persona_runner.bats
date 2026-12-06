@@ -1138,7 +1138,7 @@ PY
   done
   _jobs "step('run', 'Upload the advisory')['if'] == \"steps.advise.outputs.skip_post == 'false'\""
   # Every other step, the advisory telemetry steps included (#2711), needs it too.
-  _jobs "all(\"needs.gate.outputs.proceed == 'true'\" in s['if'] for s in steps('run') if 'Upload the advisory' not in s['name'])"
+  _jobs "all(\"needs.gate.outputs.proceed == 'true'\" in s.get('if', '') for s in steps('run') if 'Upload the advisory' not in s.get('name', ''))"
 }
 
 @test "workflow: the model's job can read a Discussion (#2100)" {

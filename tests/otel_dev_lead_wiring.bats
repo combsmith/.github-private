@@ -512,7 +512,7 @@ _pworkdir() {
 }
 
 @test "persona: order: start before the CLI install, enable before the advisory, then outcome, flush, upload" {
-  local start install enable advise outcome flush upload
+  local start install enable advise outcome flush upload v
   start="$(_pindex "$START")"
   install="$(_pindex "Install Claude Code")"
   enable="$(_pindex "$ENABLE")"
@@ -520,7 +520,9 @@ _pworkdir() {
   outcome="$(_pindex "$P_OUTCOME")"
   flush="$(_pindex "$FLUSH")"
   upload="$(_pindex "$UPLOAD")"
-  [ -n "$install" ] && [ -n "$advise" ]
+  for v in start install enable advise outcome flush upload; do
+    [ -n "${!v}" ] || { echo "missing index for $v"; return 1; }
+  done
   (( start < install && install < enable && enable < advise && advise < outcome \
     && outcome < flush && flush < upload ))
 }
@@ -676,8 +678,7 @@ ${want}/out/otel-metrics.jsonl" ]
 @test "persona (behavioral): outcome is posted to the collector with the persona resource attributes" {
   _pworkdir
   local capture="${BATS_TEST_TMPDIR}/capture.jsonl" portfile="${BATS_TEST_TMPDIR}/port"
-  ( python3 -I "$REPO_ROOT/scripts/otel-probe-sink.py" --out "$capture" --port-file "$portfile" \
-      >/dev/null 2>&1 < /dev/null 3>&- & echo "$!" > "$OTEL_DIR/collector.pid" )
+  _spawn "$OTEL_DIR/collector.pid" python3 -I "$REPO_ROOT/scripts/otel-probe-sink.py" --out "$capture" --port-file "$portfile"
   cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/sink.pid"
   local i
   for i in $(seq 1 50); do [ -s "$portfile" ] && break; sleep 0.1; done
