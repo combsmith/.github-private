@@ -1,0 +1,70 @@
+# otel/aws — AWS foundation for agent-session observability
+
+Story #2706 of epic #2703, built to [ADR-0019](../../docs/architecture/adr/0019-agent-session-observability-pipeline-on-aws.md).
+This repository is public: no account ID, ARN, bucket name or email address
+appears here. They are CloudFormation parameters or deploy-time values, and the
+workflows read them from Actions variables by name.
+
+## What `foundation.yaml` creates
+
+| Resource | Purpose |
+|---|---|
+| S3 bucket `otel-agent-telemetry-<account>-<region>` | Telemetry store. Public access blocked, SSE-S3, TLS-only bucket policy, objects expire after 395 days (13 months, S3 Standard throughout), Athena results after 7 days. |
+| GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
+| Role `otel-shipper` | The only OIDC principal (ADR-0019 decision 9). Writes `raw/source=ci/*` and its own `state/shipper/*`. |
+| Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
+| Budget `otel-monthly` | $50/month on S3, Athena and Glue, credits excluded. Optional email: a forecast alert at 80% and an actual alert at 100%. |
+
+Every role carries the `desk-otel-boundary` permissions boundary, which caps it
+at the pipeline's data path.
+
+## Key layout
+
+```
+raw/source=ci/dt=YYYY-MM-DD/...       central shipper (#2728)
+raw/source=laptop/dt=YYYY-MM-DD/...   laptop collectors (#2712), OTELCOL_S3_PREFIX=raw/source=laptop
+state/shipper/...                     shipper idempotency markers
+athena-results/                       Athena query results (7-day expiry)
+```
+
+## How the shipper is trusted
+
+The repository uses GitHub's immutable OIDC subject format, and other workflows
+here already request OIDC tokens. So the subject template is **not** customized
+for this repository. Instead the shipper job declares the GitHub Environment
+`otel-shipper`, which only `main` may deploy to. The role's trust policy requires
+`sub = <repository subject prefix>:environment:otel-shipper` and
+`aud = sts.amazonaws.com`. No other workflow, branch, fork or repository gets
+that subject.
+
+Environment variables on `otel-shipper` (names only): `OTEL_S3_BUCKET`,
+`OTEL_SHIPPER_ROLE_ARN`, `OTEL_AWS_REGION`.
+
+## How laptops are trusted
+
+The root user cannot assume IAM roles, so the laptop collector cannot use an
+`aws login` root session. It assumes `otel-laptop-ingest` from the desk IAM
+user named by the `LaptopPrincipalUserName` parameter (default `sf-desk`).
+
+## Deploy
+
+Deployed by the scoped provisioning role (a local profile that assumes it),
+never by an admin session:
+
+```sh
+prefix=$(gh api repos/combsmith/.github-private/actions/oidc/customization/sub --jq .sub_claim_prefix)
+aws cloudformation deploy --profile <provisioner-profile> --stack-name otel-foundation \
+  --template-file otel/aws/foundation.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides "GithubSubjectPrefix=$prefix" [BudgetNotificationEmail=<address>]
+```
+
+The provisioning role itself comes from a one-time bootstrap stack outside this
+repository. It may manage only `otel-*` resources and must attach the boundary
+to every role it creates.
+
+## Response when the budget alert fires
+
+1. Disable the shipper and Parquet-conversion schedules (#2728, #2710).
+2. Check the bill by service, then the `raw/` volume by source and date.
+3. Re-enable only once the cause is understood. Sampling or shorter retention are
+   the levers (ADR-0019).

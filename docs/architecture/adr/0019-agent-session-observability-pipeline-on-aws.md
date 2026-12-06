@@ -116,14 +116,16 @@ when this ADR's status moves to `accepted`.
    `id-token: write` and the only IAM role that can write telemetry. It sweeps
    the artifacts across the org and puts them in S3.
    - *Identity.* The shipper is the **only** OIDC principal. Its IAM role trust
-     policy pins `sub` to this repository and `job_workflow_ref` to the shipper
-     workflow on `main`, so no other workflow, branch or fork can assume it.
-     GitHub emits `job_workflow_ref` only for a job that runs a called reusable
-     workflow, and it names the called workflow. So the shipper is built as a
-     thin scheduled caller workflow plus a reusable `workflow_call` shipper in
-     this repository. The trust policy pins `job_workflow_ref` to the reusable's
-     path on `main`. A standalone scheduled workflow would carry no such claim
-     and could not assume the role.
+     policy requires `aud = sts.amazonaws.com` and
+     `sub = <repository subject prefix>:environment:otel-shipper`. The shipper
+     job declares the GitHub Environment `otel-shipper`, which only `main` may
+     deploy to, so no other workflow, branch, fork or repository gets that
+     subject. (Amended 2026-12-06 while building #2706: the first draft pinned
+     `job_workflow_ref`, which needs the repository's OIDC subject template
+     customized. This repository uses GitHub's immutable subject format, and
+     other workflows here already request OIDC tokens, so the template is left
+     at its default and the Environment pin is used instead. See
+     `otel/aws/README.md`.)
    - *Cross-repo read.* The artifact read uses the existing org token that
      `scripts/token_report.sh` already uses (named by secret, never by value),
      read-only.
