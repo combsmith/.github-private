@@ -100,7 +100,9 @@ ensure_needs_human_label() {
   gh label create "$NEEDS_HUMAN_LABEL" --repo "$REPO" \
     --color B60205 --description "dev-lead could not complete this issue; needs human attention" \
     2>/dev/null || true
-  add_label_rest "$REPO" "$ISSUE_NUMBER" "$NEEDS_HUMAN_LABEL" || true
+  if add_label_rest "$REPO" "$ISSUE_NUMBER" "$NEEDS_HUMAN_LABEL"; then
+    mark_hold_applied
+  fi
 }
 
 # escalate_needs_human <reason> <attempt> <snippet> <error_line> <cause_markdown> [exit_code]
