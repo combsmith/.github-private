@@ -255,7 +255,9 @@ _resource_attr() {
       [[ "$output" =~ ^\$\{env:OTELCOL_S3_[A-Z_]+\}$ ]]
     done
   done
-  run ! grep -rEn 'arn:aws|[0-9]{12}|amazonaws\.com' "${REPO_ROOT}/otel"
+  # otel/aws/ holds the CloudFormation foundation (#2706), whose ARN templates
+  # and OIDC audience are legitimate; this guard covers the collector configs.
+  run ! grep -rEn --exclude-dir=aws 'arn:aws|[0-9]{12}|amazonaws\.com' "${REPO_ROOT}/otel"
 }
 
 # ===========================================================================
@@ -613,4 +615,90 @@ _free_text_case() {
   wait "$pid" || true
   [ "$(jq -r '[.. | objects | select(.key == "github.repository") | .value.stringValue] | join(",")' "$dir/otel-logs.jsonl")" = "combsmith/widget" ]
   [ "$(jq -r '[.. | objects | select(.key == "github.workflow") | .value.stringValue] | join(",")' "$dir/otel-logs.jsonl")" = "Dev Lead" ]
+}
+
+# ===========================================================================
+# review hardening: numeric type checks, credential masks, fail-closed sanitize
+# ===========================================================================
+
+# _send_attrs <attrs-json-array>: run the real collector, send one log record and
+# one metric datapoint (with the attributes on resource and record/datapoint),
+# and leave the output dir in $CASE_DIR.
+_send_attrs() {
+  local attrs="$1" port pid i
+  port="$(_free_port)"
+  CASE_DIR="${BATS_TEST_TMPDIR}/case"
+  rm -rf "$CASE_DIR"; mkdir -p "$CASE_DIR"
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$CASE_DIR" "$OTELCOL_BIN" --config "$CONFIG" > "$CASE_DIR/log" 2>&1 3>&- &
+  pid=$!
+  for i in $(seq 1 60); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/metrics" || true)" = "200" ]] && break
+    sleep 0.5
+  done
+  curl -s -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/logs" --data '{"resourceLogs":[{"resource":{"attributes":'"$attrs"'},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","body":{"stringValue":"claude_code.api_request"},"attributes":'"$attrs"'}]}]}]}' || true
+  curl -s -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/metrics" --data '{"resourceMetrics":[{"resource":{"attributes":'"$attrs"'},"scopeMetrics":[{"metrics":[{"name":"keep","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","attributes":'"$attrs"'}]}}]}]}]}' || true
+  kill -TERM "$pid"
+  wait "$pid" || true
+  touch "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+}
+
+# count of attributes with the given key in the case output
+_case_key_count() {
+  jq -n --arg k "$1" '[inputs | .. | objects | select(.key == $k)] | length' "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+}
+
+@test "collector: a path string on a numeric key (duration_ms) is deleted; a number and a numeric string survive" {
+  _require_collector
+  _send_attrs '[{"key":"duration_ms","value":{"stringValue":"PATHSECRET-x"}},{"key":"input_tokens","value":{"intValue":"5"}},{"key":"cost_usd","value":{"stringValue":"0.25"}}]'
+  [ "$(_case_key_count duration_ms)" = "0" ]
+  [ "$(_case_key_count input_tokens)" = "4" ]
+  [ "$(_case_key_count cost_usd)" = "4" ]
+  run grep -F PATHSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+}
+
+@test "collector: a map on a numeric key (cost_usd) is deleted" {
+  _require_collector
+  _send_attrs '[{"key":"cost_usd","value":{"kvlistValue":{"values":[{"key":"k","value":{"stringValue":"MAPNUMSECRET"}}]}}},{"key":"attempt","value":{"doubleValue":1.5}}]'
+  [ "$(_case_key_count cost_usd)" = "0" ]
+  [ "$(_case_key_count attempt)" = "4" ]
+  run grep -F MAPNUMSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+}
+
+@test "collector: a word on success is deleted; a bool and true/false survive" {
+  _require_collector
+  _send_attrs '[{"key":"success","value":{"stringValue":"WORDSECRET"}}]'
+  [ "$(_case_key_count success)" = "0" ]
+  run grep -F WORDSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  _send_attrs '[{"key":"success","value":{"boolValue":true}}]'
+  [ "$(_case_key_count success)" = "4" ]
+  _send_attrs '[{"key":"success","value":{"stringValue":"false"}}]'
+  [ "$(_case_key_count success)" = "4" ]
+}
+
+@test "collector: each credential format on an allowlisted key is masked" {
+  _require_collector
+  # Fake tokens are built at runtime so no literal credential sits in the repo.
+  local gh pat ant aws
+  gh="gh""p_"$(printf '%036d' 0)
+  pat="github""_pat_"$(printf '%030d' 0)
+  ant="sk""-ant-"$(printf '%030d' 0)
+  aws="AK""IA"$(printf 'A%.0s' $(seq 1 16))
+  _send_attrs '[{"key":"agent.name","value":{"stringValue":"'"$gh"'"}},{"key":"skill.name","value":{"stringValue":"'"$pat"'"}},{"key":"plugin.name","value":{"stringValue":"'"$ant"'"}},{"key":"tool_name","value":{"stringValue":"'"$aws"'"}}]'
+  [ -s "$CASE_DIR/otel-logs.jsonl" ]
+  local t
+  for t in "$gh" "$pat" "$ant" "$aws"; do
+    run grep -F "$t" "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+    [ "$status" -eq 1 ]
+  done
+  # the keys are still present (masked, not dropped) or deleted by the type check; never the raw token
+  run grep -F -e "ghp_" -e "github_pat_" -e "sk-ant-" -e "AKIA" "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+}
+
+@test "config: transform/sanitize fails closed (propagate); only transform/extract ignores errors" {
+  [ "$(yq -r '.processors."transform/sanitize".error_mode' "$CONFIG")" = "propagate" ]
+  [ "$(yq -r '.processors."transform/extract".error_mode' "$CONFIG")" = "ignore" ]
 }
