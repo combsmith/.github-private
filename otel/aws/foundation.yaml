@@ -1,0 +1,219 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Agent-session observability, AWS foundation (#2706, epic #2703, ADR-0019).
+  S3 telemetry bucket, GitHub OIDC provider, the central shipper role (the only
+  OIDC principal), the laptop ingest role, and the monthly budget. Every role
+  carries the desk-otel-boundary permissions boundary. This repository is
+  public: account IDs, ARNs, bucket names and email addresses are parameters or
+  derived at deploy time, never literals here.
+
+Parameters:
+  GithubSubjectPrefix:
+    Type: String
+    Description: >-
+      The repository's OIDC subject prefix, exactly as
+      GET /repos/{owner}/{repo}/actions/oidc/customization/sub returns it in
+      sub_claim_prefix (the repository uses GitHub's immutable subject format).
+  ShipperEnvironment:
+    Type: String
+    Default: otel-shipper
+    Description: >-
+      GitHub Environment the shipper job declares. Only jobs in this environment
+      get the matching subject claim; the environment is restricted to main.
+  LaptopPrincipalUserName:
+    Type: String
+    Default: sf-desk
+    Description: >-
+      IAM user the maintainer laptops' collector assumes the ingest role from.
+      (The root user cannot assume roles, so an `aws login` root session cannot
+      be the principal.)
+  MonthlyBudgetUsd:
+    Type: Number
+    Default: 50
+  BudgetNotificationEmail:
+    Type: String
+    NoEcho: true
+    AllowedPattern: '^[^@\s]+@[^@\s]+$'
+    ConstraintDescription: Must be an email address that receives the budget alerts.
+    Description: >-
+      Required. Receives the forecast (80%) and actual (100%) budget alerts
+      (ADR-0019 decision 8 names who is notified).
+
+Resources:
+  TelemetryBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub otel-agent-telemetry-${AWS::AccountId}-${AWS::Region}
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      # ADR-0019 decision 3: S3 Standard for the whole retention, deleted after
+      # 13 months; no Infrequent Access transition.
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-telemetry-13-months
+            Status: Enabled
+            ExpirationInDays: 395
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 7
+          - Id: expire-athena-results
+            Status: Enabled
+            Prefix: athena-results/
+            ExpirationInDays: 7
+
+  TelemetryBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref TelemetryBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt TelemetryBucket.Arn
+              - !Sub '${TelemetryBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  GithubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+
+  # ADR-0019 decision 9: the shipper is the ONLY OIDC principal. The trust pins
+  # the subject to this repository's shipper Environment (restricted to main),
+  # so no other workflow, branch, fork or repository can assume it.
+  ShipperRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: otel-shipper
+      Description: Central OTel shipper (#2728); writes redacted CI telemetry to S3.
+      MaxSessionDuration: 3600
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/desk-otel-boundary
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GithubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:environment:${ShipperEnvironment}'
+      Policies:
+        - PolicyName: ship-ci-telemetry
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteCiRaw
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${TelemetryBucket.Arn}/raw/source=ci/*'
+              - Sid: ShipperState
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                Resource: !Sub '${TelemetryBucket.Arn}/state/shipper/*'
+              - Sid: ListOwnPrefixes
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt TelemetryBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - raw/source=ci/*
+                      - state/shipper/*
+
+  # Laptop collectors (#2712) export with the S3 overlay (otel/exporter-s3.yaml,
+  # OTELCOL_S3_PREFIX=raw/source=laptop). Write-only: a laptop cannot read or
+  # delete anything, including its own uploads.
+  LaptopIngestRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: otel-laptop-ingest
+      Description: Maintainer-laptop collector ingest (#2712); write-only.
+      MaxSessionDuration: 43200
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/desk-otel-boundary
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:user/${LaptopPrincipalUserName}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: write-laptop-raw
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WriteLaptopRaw
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${TelemetryBucket.Arn}/raw/source=laptop/*'
+
+  # ADR-0019 decision 8: an alert, not a hard stop. Scoped to the services the
+  # pipeline uses, and credits excluded so Activate credit does not hide spend.
+  MonthlyBudget:
+    Type: AWS::Budgets::Budget
+    Properties:
+      Budget:
+        # Changing notifications replaces the budget; CloudFormation creates the
+        # replacement first, so a change there also needs a new name.
+        BudgetName: otel-monthly-alerts
+        BudgetType: COST
+        TimeUnit: MONTHLY
+        BudgetLimit:
+          Amount: !Ref MonthlyBudgetUsd
+          Unit: USD
+        CostFilters:
+          Service:
+            - Amazon Simple Storage Service
+            - Amazon Athena
+            - AWS Glue
+        CostTypes:
+          IncludeCredit: false
+          IncludeRefund: false
+      NotificationsWithSubscribers:
+        - Notification:
+            NotificationType: FORECASTED
+            ComparisonOperator: GREATER_THAN
+            Threshold: 80
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetNotificationEmail
+        - Notification:
+            NotificationType: ACTUAL
+            ComparisonOperator: GREATER_THAN
+            Threshold: 100
+            ThresholdType: PERCENTAGE
+          Subscribers:
+            - SubscriptionType: EMAIL
+              Address: !Ref BudgetNotificationEmail
+
+Outputs:
+  TelemetryBucketName:
+    Value: !Ref TelemetryBucket
+  ShipperRoleArn:
+    Value: !GetAtt ShipperRole.Arn
+  LaptopIngestRoleArn:
+    Value: !GetAtt LaptopIngestRole.Arn
