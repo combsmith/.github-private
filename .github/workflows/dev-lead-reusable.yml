@@ -521,6 +521,45 @@ jobs:
         if: env.INTENT_TYPE == 'fix-reviews' || env.INTENT_TYPE == 'fix-bot-comment' || env.INTENT_TYPE == 'review-changes' || env.INTENT_TYPE == 'human-pr'
         run: sudo apt-get install -y bats
 
+      # ── OTel probe (opt-in, #2704) ────────────────────────────────────────
+      # A measurement aid for the observability ADR (epic #2703), not the
+      # production pipeline. Runs only when the Actions VARIABLE OTEL_PROBE is
+      # 'true'. Otherwise this step, the stop step and the upload step are skipped
+      # and nothing is added to the env, so the job behaves exactly as before.
+      # Claude Code has no file exporter, and its console exporter writes into
+      # the stdout that engine.sh parses as the claude result. So the otlp
+      # exporter (http/json) is pointed at scripts/otel-probe-sink.py, which
+      # listens on loopback only and appends each request to a file on the
+      # runner. Nothing leaves the runner, and traces stay off. Advisory
+      # (ADR-0005): continue-on-error, and the env is exported only once the
+      # sink is listening, so a failed start leaves telemetry off.
+      - name: Start OTel probe (opt-in)
+        if: vars.OTEL_PROBE == 'true'
+        continue-on-error: true
+        env:
+          PROBE_DIR: ${{ runner.temp }}/otel-probe-${{ github.run_id }}
+        run: |
+          mkdir -p "$PROBE_DIR" && chmod 700 "$PROBE_DIR"
+          nohup python3 .dev-lead/scripts/otel-probe-sink.py \
+            --out "$PROBE_DIR/capture.jsonl" --port-file "$PROBE_DIR/port" >/dev/null 2>&1 &
+          echo "$!" > "$PROBE_DIR/sink.pid"
+          for _ in $(seq 1 50); do [ -s "$PROBE_DIR/port" ] && break; sleep 0.1; done
+          if [ ! -s "$PROBE_DIR/port" ]; then
+            echo "::warning::OTel probe sink did not start; telemetry stays off for this run"
+            exit 0
+          fi
+          {
+            echo "CLAUDE_CODE_ENABLE_TELEMETRY=1"
+            echo "OTEL_LOG_TOOL_DETAILS=1"
+            echo "OTEL_METRICS_EXPORTER=otlp"
+            echo "OTEL_LOGS_EXPORTER=otlp"
+            echo "OTEL_TRACES_EXPORTER=none"
+            echo "OTEL_EXPORTER_OTLP_PROTOCOL=http/json"
+            echo "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:$(cat "$PROBE_DIR/port")"
+            echo "OTEL_METRIC_EXPORT_INTERVAL=10000"
+          } >> "$GITHUB_ENV"
+          echo "OTel probe on: Claude Code telemetry is captured on this runner only"
+
       # ── fix-ci ────────────────────────────────────────────────────────────
       - name: Run fix-ci
         if: env.INTENT_TYPE == 'fix-ci'
@@ -721,6 +760,53 @@ jobs:
           path: /tmp/token-usage-${{ github.run_id }}.jsonl
           if-no-files-found: ignore
           retention-days: 30
+
+      # OTel probe (opt-in, #2704): stop the sink, then print the summary. The
+      # summary holds only names, counts and sizes. The raw capture holds full
+      # Bash commands and tool parameters, so it is never printed. It goes only
+      # to the short-lived artifact below.
+      - name: Stop OTel probe and summarize (opt-in)
+        if: always() && vars.OTEL_PROBE == 'true'
+        continue-on-error: true
+        env:
+          PROBE_DIR: ${{ runner.temp }}/otel-probe-${{ github.run_id }}
+          OTEL_PROBE_MONTHLY_RUNS: ${{ vars.OTEL_PROBE_MONTHLY_RUNS || '' }}
+        run: |
+          # Delete only the raw capture on any exit; the redacted file stays for upload.
+          trap 'rm -f "$PROBE_DIR/capture.jsonl"' EXIT
+          if [ -s "$PROBE_DIR/sink.pid" ]; then
+            kill "$(cat "$PROBE_DIR/sink.pid")" 2>/dev/null || true
+          fi
+          if [ ! -f "$PROBE_DIR/capture.jsonl" ]; then
+            echo "no OTel probe capture"
+            exit 0
+          fi
+          runs=()
+          if [[ "$OTEL_PROBE_MONTHLY_RUNS" =~ ^[0-9]+$ ]]; then runs=("$OTEL_PROBE_MONTHLY_RUNS"); fi
+          rc=0
+          summary="$(bash .dev-lead/scripts/otel-probe-summary.sh "$PROBE_DIR/capture.jsonl" "${runs[@]}")" || rc=$?
+          if [ "$rc" -ne 0 ]; then summary="OTel probe summary failed (exit $rc)"; fi
+          printf '%s\n' "$summary"
+          fence='```'
+          printf '### OTel probe\n\n%s\n%s\n%s\n' "$fence" "$summary" "$fence" >> "$GITHUB_STEP_SUMMARY"
+          # Only a redacted copy may leave the runner (epic #2703): write it
+          # from the raw file, then delete the raw capture.
+          if bash .dev-lead/scripts/otel-probe-redact.sh "$PROBE_DIR/capture.jsonl" "$PROBE_DIR/capture.redacted.jsonl"; then
+            rm -f "$PROBE_DIR/capture.jsonl"
+          else
+            rm -f "$PROBE_DIR/capture.jsonl" "$PROBE_DIR/capture.redacted.jsonl"
+          fi
+
+      - name: Upload OTel probe capture (opt-in)
+        if: always() && vars.OTEL_PROBE == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: otel-probe-${{ github.run_id }}
+          path: ${{ runner.temp }}/otel-probe-${{ github.run_id }}/capture.redacted.jsonl
+          if-no-files-found: ignore
+          # Redacted capture only (no commands, paths or emails); still short-lived.
+          retention-days: 3
 
   # ── test-suite ──────────────────────────────────────────────────────────────
   # Runs the repo's test suite on a guarded pass's result (#2143). The suite is
