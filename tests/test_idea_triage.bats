@@ -92,3 +92,99 @@ EOF
   grep -qF -- "label create idea-triage --repo acme/widgets" "$GH_LOG"
   ! grep -qF -- ".github-private" "$GH_LOG"
 }
+
+# ── engine error reporting (#2733) ────────────────────────────────────────────
+# claude-code-action hides the engine's own output (show_full_output: false), so
+# an is_error result logged only "subtype success with is_error:true". The
+# reporter reads the action's execution file and names the cause in ::error::.
+
+_write_exec() {
+  # _write_exec <file> <result-json> — an execution file: init + the result.
+  printf '[{"type":"system","subtype":"init","model":"claude-sonnet-5-5"},%s]\n' "$2" >"$1"
+}
+
+@test "report-engine-error names a 429 weekly-limit cause in ::error::" {
+  EXEC="$TMP/exec.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"success","is_error":true,"duration_ms":605,"num_turns":1,"total_cost_usd":0,"api_error_status":429,"result":"You'"'"'ve hit your weekly limit · resets 4pm (UTC)"}'
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::error"*"You've hit your weekly limit · resets 4pm (UTC)"* ]]
+  [[ "$output" == *"api_error_status=429"* ]]
+  [[ "$output" == *"num_turns=1"* ]]
+  [[ "$output" == *"usage limit"* ]]
+}
+
+@test "report-engine-error reads the path from its first argument" {
+  EXEC="$TMP/exec-arg.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"api_error_status":404,"result":"There'"'"'s an issue with the selected model"}'
+  run bash "$TRIAGE_DIR/report-engine-error.sh" "$EXEC"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::error"*"issue with the selected model"*"api_error_status=404"* ]]
+  [[ "$output" != *"usage limit"* ]]
+}
+
+@test "report-engine-error falls back to errors[] when result text is empty" {
+  EXEC="$TMP/exec-errors.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"error_during_execution","is_error":true,"num_turns":0,"errors":["boom one","boom two"]}'
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::error"*"boom one; boom two"* ]]
+}
+
+@test "report-engine-error escapes newlines and percent so the message stays one command" {
+  EXEC="$TMP/exec-ml.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"success","is_error":true,"num_turns":1,"result":"line one\nline two 100%"}'
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s\n' "$output" | grep -c '::error')" -eq 1 ]
+  [[ "$output" == *"line one%0Aline two 100%25"* ]]
+}
+
+@test "report-engine-error truncates very long engine text" {
+  EXEC="$TMP/exec-long.json"
+  long="$(printf 'x%.0s' $(seq 1 2000))"
+  _write_exec "$EXEC" "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"num_turns\":1,\"result\":\"$long\"}"
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"…"* ]]
+  [ "${#output}" -lt 1200 ]
+}
+
+@test "report-engine-error is silent on a successful result" {
+  EXEC="$TMP/exec-ok.json"
+  _write_exec "$EXEC" '{"type":"result","subtype":"success","is_error":false,"num_turns":9,"result":"3 Ripe, 2 Soon"}'
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"::error"* ]]
+}
+
+@test "report-engine-error reports a missing execution file" {
+  EXECUTION_FILE="$TMP/nope.json" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::error"*"no execution file"* ]]
+}
+
+@test "report-engine-error reports an execution file with no result message" {
+  EXEC="$TMP/exec-nores.json"
+  printf '[{"type":"system","subtype":"init"}]\n' >"$EXEC"
+  EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::error"*"no result message"* ]]
+}
+
+@test "idea-triage.yml runs the engine-error reporter after a failed engine step" {
+  WF="$ROOT/.github/workflows/idea-triage.yml"
+  grep -q 'id: triage$' "$WF"
+  grep -q "if: failure() && steps.triage.outcome == 'failure'" "$WF"
+  grep -q 'steps.triage.outputs.execution_file' "$WF"
+  grep -q 'bash scripts/idea-triage/report-engine-error.sh' "$WF"
+}
+
+@test "idea-triage.yml schedule runs after the weekly Claude quota reset (Tue 16:00 UTC), not Monday" {
+  WF="$ROOT/.github/workflows/idea-triage.yml"
+  cron="$(grep -oE "cron: '[^']+'" "$WF" | head -1 | sed -E "s/cron: '([^']+)'/\1/")"
+  read -r min hour _dom _mon dow <<<"$cron"
+  [ "$dow" = "2" ]
+  [ "$hour" -ge 16 ]
+  [ "$min" -ne 0 ]
+}
