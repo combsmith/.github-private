@@ -64,3 +64,7 @@ f0978d814b7149848e4f39e2739ed4ad3b0233fd:tests/dev-lead/unit/test_gemini_tier_vi
 # fake ghp_ fixture literal on a changed line. The next commit writes that token as
 # two adjacent strings, so only this commit carries the literal. Not a real credential.
 3f1d6d7059cd773a18671512daebb34a1025ae37:tests/dev-lead/unit/test_engine_writer.bats:github-pat:731
+# commit 1d3cba9 (#2707 otel collector): tests/fixtures/otel-collector/logs.json held a
+# fake "Authorization: Bearer" fixture value that trips curl-auth-header; reworded in
+# a later commit, but gitleaks scans every PR commit. Fake value, not a credential.
+1d3cba95fde8a4a20434d04667525db11e6d59c6:tests/fixtures/otel-collector/logs.json:curl-auth-header:306
