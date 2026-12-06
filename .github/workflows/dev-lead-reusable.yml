@@ -665,6 +665,7 @@ jobs:
             echo "OTEL_TRACES_EXPORTER=none"
             echo "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
             echo "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta"
+            echo "OTEL_METRIC_EXPORT_INTERVAL=10000"
             echo "OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint"
             echo "OTEL_RESOURCE_ATTRIBUTES=$attrs"
           } >> "$GITHUB_ENV"
@@ -908,15 +909,17 @@ jobs:
       # OTel collector (#2708, ADR-0019 option b): the redacted collector output,
       # for the central shipper (#2728). It is public while it exists, which the
       # allowlist redaction makes acceptable (ADR-0019, Consequences), so it is
-      # kept for 1 day. Only the out/ dir is uploaded, never collector.log.
+      # kept for 1 day. Only the collector's two output files are uploaded, never collector.log or anything else in out/.
       - name: Upload OTel telemetry (advisory)
         if: always() && vars.OTEL_PROBE != 'true'
         continue-on-error: true
         timeout-minutes: 2
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: otel-${{ github.run_id }}
-          path: ${{ runner.temp }}/otel-${{ github.run_id }}/out/
+          name: otel-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/otel-${{ github.run_id }}/out/otel-logs.jsonl
+            ${{ runner.temp }}/otel-${{ github.run_id }}/out/otel-metrics.jsonl
           if-no-files-found: ignore
           retention-days: 1
 

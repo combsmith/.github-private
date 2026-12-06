@@ -6,7 +6,7 @@
 # scripts/otelcol-install.sh) next to every Claude session. ADR-0019 option b
 # sets the transport. The collector writes redacted OTLP-JSON with its `file`
 # exporter, and the job uploads the output as the short-lived artifact
-# `otel-<run_id>`. The central shipper (#2728) moves it to S3. The agent job gets
+# `otel-<run_id>-<attempt>`. The central shipper (#2728) moves it to S3. The agent job gets
 # no OIDC token and no AWS credentials, and the caller stubs are not changed.
 #
 # Telemetry is advisory. A collector failure must never change a run's
@@ -170,6 +170,48 @@ _spawn() {
   [[ "$run_script" != *exporter-s3* ]]
 }
 
+@test "start (behavioral): returns fast, pid file names a live listener, flush stops it" {
+  _workdir
+  # A stub installer that yields a fake collector: a loopback TCP listener.
+  rm "$WORK/.dev-lead"
+  mkdir -p "$WORK/.dev-lead/scripts" "$WORK/.dev-lead/otel"
+  : > "$WORK/.dev-lead/otel/collector.yaml"
+  local port fake="${BATS_TEST_TMPDIR}/fake-otelcol"
+  port="$(_free_port)"
+  cat > "$fake" <<'FAKE'
+#!/usr/bin/env bash
+exec python3 -I -c '
+import socket, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(__import__("os").environ["OTELCOL_OTLP_PORT"])))
+s.listen(8)
+time.sleep(300)
+'
+FAKE
+  chmod +x "$fake"
+  printf '#!/usr/bin/env bash\necho "%s"\n' "$fake" > "$WORK/.dev-lead/scripts/otelcol-install.sh"
+  export OTELCOL_OTLP_PORT="$port"
+  local t0=$SECONDS
+  _run_step "$START"
+  [ "$status" -eq 0 ]
+  (( SECONDS - t0 < 2 ))
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
+  local pid i
+  pid="$(cat "$OTEL_DIR/collector.pid")"
+  [[ "$pid" =~ ^[0-9]+$ ]]
+  for i in $(seq 1 50); do
+    python3 -I -c "import socket,sys; socket.create_connection(('127.0.0.1', $port), 1)" 2>/dev/null && break
+    sleep 0.1
+  done
+  kill -0 "$pid"
+  python3 -I -c "import socket; socket.create_connection(('127.0.0.1', $port), 1)"
+  OTEL_DRAIN_SEC=10 _run_step "$FLUSH"
+  [ "$status" -eq 0 ]
+  run kill -0 "$pid"
+  [ "$status" -ne 0 ]
+}
+
 @test "the dev-lead scripts checkout includes otel/ so the config ships at the channel's commit" {
   local sparse
   sparse="$(yq -r '.jobs.dispatch.steps[] | select(.name == "Checkout dev-lead scripts") | .with["sparse-checkout"]' "$WF")"
@@ -188,7 +230,8 @@ _spawn() {
   for s in "$START" "$ENABLE" "$FLUSH"; do
     [ "$(_step "$s" '.env.OTEL_DIR')" = "$want" ] || { echo "$s"; return 1; }
   done
-  [ "$(_step "$UPLOAD" '.with.path')" = "${want}/out/" ]
+  [ "$(_step "$UPLOAD" '.with.path')" = "${want}/out/otel-logs.jsonl
+${want}/out/otel-metrics.jsonl" ]
 }
 
 # ---------------------------------------------------------------------------
@@ -207,6 +250,7 @@ _spawn() {
     'OTEL_TRACES_EXPORTER=none' \
     'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf' \
     'OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta' \
+    'OTEL_METRIC_EXPORT_INTERVAL=10000' \
     'OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint' \
     'OTEL_RESOURCE_ATTRIBUTES=$attrs'; do
     [[ "$run_script" == *"$v"* ]] || { echo "missing: $v"; return 1; }
@@ -236,7 +280,7 @@ _spawn() {
 
 @test "upload: SHA-pinned upload-artifact, artifact otel-<run_id>, retention 1 day" {
   [[ "$(_step "$UPLOAD" '.uses')" =~ ^actions/upload-artifact@[0-9a-f]{40}$ ]]
-  [ "$(_step "$UPLOAD" '.with.name')" = 'otel-${{ github.run_id }}' ]
+  [ "$(_step "$UPLOAD" '.with.name')" = 'otel-${{ github.run_id }}-${{ github.run_attempt }}' ]
   [ "$(_step "$UPLOAD" '.with["retention-days"]')" = "1" ]
   [ "$(_step "$UPLOAD" '.with["if-no-files-found"]')" = "ignore" ]
 }
@@ -374,7 +418,7 @@ _spawn() {
 @test "flush: a collector that ignores SIGTERM is killed after the drain bound" {
   _workdir
   export OTEL_DRAIN_SEC=1
-  _spawn "$OTEL_DIR/collector.pid" bash -c 'trap "" TERM; sleep 10'
+  _spawn "$OTEL_DIR/collector.pid" bash -c 'trap "" TERM; exec sleep 10'
   cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
   sleep 0.2
   _run_step "$FLUSH"

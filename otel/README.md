@@ -86,7 +86,7 @@ four advisory steps:
    once the collector listens.
 3. "Flush OTel collector" (`if: always()`) stops the collector.
 4. "Upload OTel telemetry" (`if: always()`) uploads the output as the artifact
-   `otel-<run_id>`, kept for 1 day.
+   `otel-<run_id>-<attempt>` (only the two collector files), kept for 1 day.
 
 `tests/otel_dev_lead_wiring.bats` checks the steps. Telemetry must never fail or
 stall a run (ADR-0019 decision 6), so the steps use these values:
