@@ -1131,10 +1131,18 @@ PY
   done
 }
 
+@test "workflow: the model's job has exactly nine steps" {
+  _jobs "len(steps('run')) == 9"
+}
+
 @test "workflow: the gate's verdict guards every step of the model's job" {
-  _jobs "len(steps('run')) == 4"
-  _jobs "all(s['if'] == \"needs.gate.outputs.proceed == 'true'\" for s in steps('run')[:3])"
+  # The checkout, the CLI install and the model call carry exactly the verdict.
+  for name in 'Checkout persona tooling' 'Install Claude Code' 'Produce the advisory'; do
+    _jobs "step('run', '$name')['if'] == \"needs.gate.outputs.proceed == 'true'\""
+  done
   _jobs "step('run', 'Upload the advisory')['if'] == \"steps.advise.outputs.skip_post == 'false'\""
+  # Every other step, the advisory telemetry steps included (#2711), needs it too.
+  _jobs "all(\"needs.gate.outputs.proceed == 'true'\" in s.get('if', '') for s in steps('run') if 'Upload the advisory' not in s.get('name', ''))"
 }
 
 @test "workflow: the model's job can read a Discussion (#2100)" {
