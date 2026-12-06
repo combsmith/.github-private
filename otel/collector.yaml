@@ -1,0 +1,414 @@
+# otel/collector.yaml — the one OpenTelemetry Collector config every machine runs
+# (#2707, epic #2703, ADR-0019 decisions 1, 2, 5 and 9).
+#
+# Claude Code exports ONLY to this collector, on loopback. Tool details are on
+# (OTEL_LOG_TOOL_DETAILS=1, so skill names are recovered), which means Claude Code
+# also emits Bash commands, tool parameters and inputs, file paths, prompts and
+# user emails. The processors below are the security boundary that removes them
+# before anything leaves the machine (ADR-0019, Consequences). Redaction is an
+# ALLOWLIST and fails closed: an attribute a future CLI version adds is dropped
+# until someone adds it to `allowed_keys` here.
+#
+# Binary: otelcol-contrib, pinned by version and sha256 in scripts/otelcol-install.sh.
+# Proof: tests/otel_collector.bats pushes fixture telemetry carrying every
+# sensitive field through the real binary and checks the output.
+#
+# Transport is chosen by config, not code:
+#   default (ADR-0019 option b, proposed):   --config otel/collector.yaml
+#     redacted OTLP-JSON lines go to otel-logs.jsonl and otel-metrics.jsonl in
+#     OTELCOL_FILE_DIR, which the reusable uploads as a short-lived artifact for
+#     the central shipper.
+#   direct to S3 (option a):                 --config otel/collector.yaml --config otel/exporter-s3.yaml
+#     the overlay swaps the pipelines' exporters for `awss3/logs` and
+#     `awss3/metrics`; the redaction chain
+#     is identical. See otel/README.md.
+#
+# Environment (names only; this repository is public):
+#   OTELCOL_OTLP_PORT   receiver port on 127.0.0.1 (default 4318). The HOST is
+#                       fixed to loopback; only the port can move (tests use a free one).
+#   OTELCOL_FILE_DIR    directory for the file exporters' output (default: the cwd).
+#
+# Names are stored as Claude Code emits them (claude_code.*, skill.name, tool_name,
+# ...). Nothing is mapped to gen_ai.*: the OTel GenAI conventions are still
+# Development status.
+
+receivers:
+  otlp:
+    protocols:
+      # OTLP/HTTP only (Claude Code: OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf or
+      # http/json). No gRPC listener. Loopback only: never 0.0.0.0.
+      http:
+        endpoint: 127.0.0.1:${env:OTELCOL_OTLP_PORT:-4318}
+
+processors:
+  # Runs BEFORE the allowlist. tool_parameters is dropped by the allowlist because
+  # it holds full Bash commands, but it is also where Claude Code puts the skill
+  # and MCP names. Copy those three fields out first, under the names Claude Code
+  # uses inside tool_parameters, and only when the value is a plain identifier (a
+  # path or free text there is not lifted). error_mode: ignore skips a statement
+  # whose input is not JSON or not a string; whatever is skipped is still removed
+  # by the allowlist. Ignoring is safe HERE only: a skipped extraction just loses
+  # a skill/MCP name, and the allowlist and transform/sanitize still run after it.
+  # (transform/sanitize is the opposite: fail closed, see its comment.)
+  transform/extract:
+    error_mode: ignore
+    log_statements:
+      - set(log.cache["tp"], ParseJSON(log.attributes["tool_parameters"])) where log.attributes["tool_parameters"] != nil and IsString(log.attributes["tool_parameters"])
+      - set(log.attributes["skill_name"], log.cache["tp"]["skill_name"]) where log.cache["tp"] != nil and log.cache["tp"]["skill_name"] != nil and IsString(log.cache["tp"]["skill_name"]) and IsMatch(log.cache["tp"]["skill_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.attributes["mcp_server_name"], log.cache["tp"]["mcp_server_name"]) where log.cache["tp"] != nil and log.cache["tp"]["mcp_server_name"] != nil and IsString(log.cache["tp"]["mcp_server_name"]) and IsMatch(log.cache["tp"]["mcp_server_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+      - set(log.attributes["mcp_tool_name"], log.cache["tp"]["mcp_tool_name"]) where log.cache["tp"] != nil and log.cache["tp"]["mcp_tool_name"] != nil and IsString(log.cache["tp"]["mcp_tool_name"]) and IsMatch(log.cache["tp"]["mcp_tool_name"], "^[A-Za-z0-9_.:-]{1,128}$")
+
+  # The allowlist. Applies to resource, record (log) and datapoint (metric)
+  # attributes alike: every key not listed is DELETED. Keep this list to fields
+  # that are safe to publish (ADR-0019: the redacted artifact is public while it
+  # exists). Never add: full_command, bash_command, tool_parameters, tool_input,
+  # file_path, prompt, user.email, user.id, user.account_uuid, organization.id,
+  # host.name.
+  redaction:
+    allow_all_keys: false
+    allowed_keys:
+      # resource: what emitted the record (Claude Code SDK defaults)
+      - service.name
+      - service.version
+      - os.type
+      - os.version
+      - host.arch
+      # resource: set by scripts/lib/otel-attrs.sh (ADR-0019 decision 4); the
+      # analytics join on these
+      - source
+      - persona
+      - ring
+      - github.repository
+      - github.workflow
+      - github.run_id
+      - github.run_attempt
+      - github.pr_number
+      - github.issue_number
+      # session order (ADR-0019 decision 5: rebuilt from events, not traces)
+      - event.name
+      - event.timestamp
+      - event.sequence
+      - session.id
+      - prompt.id
+      - app.version
+      - terminal.type
+      # skills, agents, tools, MCP
+      - skill.name
+      - skill_name
+      - agent.name
+      - agent_name
+      - plugin.name
+      - plugin_name
+      - tool_name
+      - mcp_server.name
+      - mcp_server_name
+      - mcp_tool_name
+      - mcp_tool.name
+      - decision
+      # (`source` is listed once, above; tool_decision events reuse the key)
+      - model
+      - type
+      - language
+      # sizes, durations, tokens, cost
+      - duration_ms
+      - tool_result_size_bytes
+      - prompt_length
+      - input_tokens
+      - output_tokens
+      - cache_read_tokens
+      - cache_creation_tokens
+      - cost_usd
+      # success / error (error's free text is replaced in transform/sanitize)
+      - success
+      - error
+      - status_code
+      - attempt
+    # Defense in depth for the values of allowlisted keys: mask anything shaped
+    # like an email, a credential (same token formats as scripts/lib/redact.sh)
+    # or a file path. The path pattern masks the WHOLE token holding two or more
+    # slashes (a pattern matching one segment would leave the rest of the path);
+    # no allowlisted value has two (github.repository, owner/repo, has one).
+    blocked_values:
+      - '[^\s"'']*/[^\s"'']*/[^\s"'']*'
+      - '[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}'
+      - '(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}'
+      - 'github_pat_[A-Za-z0-9_]{20,}'
+      - 'sk-(ant-)?[A-Za-z0-9_-]{20,}'
+      - 'AKIA[A-Z0-9]{16}'
+    # No redaction.* summary attributes: they would list the dropped key names.
+    summary: silent
+
+  # Runs AFTER the allowlist, on what it kept.
+  #  - `error` holds free text (paths, command output). Keep the field, so failed
+  #    tools and API errors stay countable, but replace its value with a marker.
+  #  - A log body is kept only when it is the claude_code.<event> name Claude Code
+  #    puts there; any other body (a map, a prompt, a path) is blanked. Two
+  #    statements so a non-string body never reaches IsMatch.
+  #  - Scope attributes are not on any allowlist above: clear them.
+  #  - error_mode: propagate (fail closed): a statement error drops the batch
+  #    instead of leaving a value unchecked. Telemetry is advisory; losing a
+  #    batch is acceptable, leaking a value is not.
+  transform/sanitize:
+    error_mode: propagate
+    log_statements:
+      - set(log.attributes["error"], "redacted") where log.attributes["error"] != nil
+      - set(resource.attributes["error"], "redacted") where resource.attributes["error"] != nil
+      - delete_key(resource.attributes, "skill.name") where resource.attributes["skill.name"] != nil and not (IsString(resource.attributes["skill.name"]) and IsMatch(resource.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "skill_name") where resource.attributes["skill_name"] != nil and not (IsString(resource.attributes["skill_name"]) and IsMatch(resource.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent.name") where resource.attributes["agent.name"] != nil and not (IsString(resource.attributes["agent.name"]) and IsMatch(resource.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent_name") where resource.attributes["agent_name"] != nil and not (IsString(resource.attributes["agent_name"]) and IsMatch(resource.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin.name") where resource.attributes["plugin.name"] != nil and not (IsString(resource.attributes["plugin.name"]) and IsMatch(resource.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin_name") where resource.attributes["plugin_name"] != nil and not (IsString(resource.attributes["plugin_name"]) and IsMatch(resource.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "tool_name") where resource.attributes["tool_name"] != nil and not (IsString(resource.attributes["tool_name"]) and IsMatch(resource.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server.name") where resource.attributes["mcp_server.name"] != nil and not (IsString(resource.attributes["mcp_server.name"]) and IsMatch(resource.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server_name") where resource.attributes["mcp_server_name"] != nil and not (IsString(resource.attributes["mcp_server_name"]) and IsMatch(resource.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool_name") where resource.attributes["mcp_tool_name"] != nil and not (IsString(resource.attributes["mcp_tool_name"]) and IsMatch(resource.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool.name") where resource.attributes["mcp_tool.name"] != nil and not (IsString(resource.attributes["mcp_tool.name"]) and IsMatch(resource.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      # Identifier-style keys keep a value only when it is a plain identifier (`*`
+      # is allowed so a value blocked_values already masked stays). This
+      # drops structured (array/map) values that the string-only blocked_values
+      # masks cannot reach, and path-shaped values with one slash or a backslash.
+      - delete_key(log.attributes, "skill.name") where log.attributes["skill.name"] != nil and not (IsString(log.attributes["skill.name"]) and IsMatch(log.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "skill_name") where log.attributes["skill_name"] != nil and not (IsString(log.attributes["skill_name"]) and IsMatch(log.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "agent.name") where log.attributes["agent.name"] != nil and not (IsString(log.attributes["agent.name"]) and IsMatch(log.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "agent_name") where log.attributes["agent_name"] != nil and not (IsString(log.attributes["agent_name"]) and IsMatch(log.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "plugin.name") where log.attributes["plugin.name"] != nil and not (IsString(log.attributes["plugin.name"]) and IsMatch(log.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "plugin_name") where log.attributes["plugin_name"] != nil and not (IsString(log.attributes["plugin_name"]) and IsMatch(log.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "tool_name") where log.attributes["tool_name"] != nil and not (IsString(log.attributes["tool_name"]) and IsMatch(log.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_server.name") where log.attributes["mcp_server.name"] != nil and not (IsString(log.attributes["mcp_server.name"]) and IsMatch(log.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_server_name") where log.attributes["mcp_server_name"] != nil and not (IsString(log.attributes["mcp_server_name"]) and IsMatch(log.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_tool_name") where log.attributes["mcp_tool_name"] != nil and not (IsString(log.attributes["mcp_tool_name"]) and IsMatch(log.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_tool.name") where log.attributes["mcp_tool.name"] != nil and not (IsString(log.attributes["mcp_tool.name"]) and IsMatch(log.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      # Free-text allowlisted keys: a value is kept only when it is a string of at most
+      # 128 characters with no `/` or backslash (no structured value, no path).
+      # github.repository is the one value that must hold exactly one slash.
+      - delete_key(resource.attributes, "model") where resource.attributes["model"] != nil and not (IsString(resource.attributes["model"]) and IsMatch(resource.attributes["model"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "type") where resource.attributes["type"] != nil and not (IsString(resource.attributes["type"]) and IsMatch(resource.attributes["type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "language") where resource.attributes["language"] != nil and not (IsString(resource.attributes["language"]) and IsMatch(resource.attributes["language"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "decision") where resource.attributes["decision"] != nil and not (IsString(resource.attributes["decision"]) and IsMatch(resource.attributes["decision"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "source") where resource.attributes["source"] != nil and not (IsString(resource.attributes["source"]) and IsMatch(resource.attributes["source"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "persona") where resource.attributes["persona"] != nil and not (IsString(resource.attributes["persona"]) and IsMatch(resource.attributes["persona"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "ring") where resource.attributes["ring"] != nil and not (IsString(resource.attributes["ring"]) and IsMatch(resource.attributes["ring"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "github.workflow") where resource.attributes["github.workflow"] != nil and not (IsString(resource.attributes["github.workflow"]) and IsMatch(resource.attributes["github.workflow"], "^[^\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "service.name") where resource.attributes["service.name"] != nil and not (IsString(resource.attributes["service.name"]) and IsMatch(resource.attributes["service.name"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "service.version") where resource.attributes["service.version"] != nil and not (IsString(resource.attributes["service.version"]) and IsMatch(resource.attributes["service.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "os.type") where resource.attributes["os.type"] != nil and not (IsString(resource.attributes["os.type"]) and IsMatch(resource.attributes["os.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "os.version") where resource.attributes["os.version"] != nil and not (IsString(resource.attributes["os.version"]) and IsMatch(resource.attributes["os.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "host.arch") where resource.attributes["host.arch"] != nil and not (IsString(resource.attributes["host.arch"]) and IsMatch(resource.attributes["host.arch"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "terminal.type") where resource.attributes["terminal.type"] != nil and not (IsString(resource.attributes["terminal.type"]) and IsMatch(resource.attributes["terminal.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "app.version") where resource.attributes["app.version"] != nil and not (IsString(resource.attributes["app.version"]) and IsMatch(resource.attributes["app.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "session.id") where resource.attributes["session.id"] != nil and not (IsString(resource.attributes["session.id"]) and IsMatch(resource.attributes["session.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "prompt.id") where resource.attributes["prompt.id"] != nil and not (IsString(resource.attributes["prompt.id"]) and IsMatch(resource.attributes["prompt.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "github.repository") where resource.attributes["github.repository"] != nil and not (IsString(resource.attributes["github.repository"]) and IsMatch(resource.attributes["github.repository"], "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+      - delete_key(log.attributes, "model") where log.attributes["model"] != nil and not (IsString(log.attributes["model"]) and IsMatch(log.attributes["model"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "type") where log.attributes["type"] != nil and not (IsString(log.attributes["type"]) and IsMatch(log.attributes["type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "language") where log.attributes["language"] != nil and not (IsString(log.attributes["language"]) and IsMatch(log.attributes["language"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "decision") where log.attributes["decision"] != nil and not (IsString(log.attributes["decision"]) and IsMatch(log.attributes["decision"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "source") where log.attributes["source"] != nil and not (IsString(log.attributes["source"]) and IsMatch(log.attributes["source"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "persona") where log.attributes["persona"] != nil and not (IsString(log.attributes["persona"]) and IsMatch(log.attributes["persona"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "ring") where log.attributes["ring"] != nil and not (IsString(log.attributes["ring"]) and IsMatch(log.attributes["ring"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "github.workflow") where log.attributes["github.workflow"] != nil and not (IsString(log.attributes["github.workflow"]) and IsMatch(log.attributes["github.workflow"], "^[^\\\\]{1,128}$"))
+      - delete_key(log.attributes, "service.name") where log.attributes["service.name"] != nil and not (IsString(log.attributes["service.name"]) and IsMatch(log.attributes["service.name"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "service.version") where log.attributes["service.version"] != nil and not (IsString(log.attributes["service.version"]) and IsMatch(log.attributes["service.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "os.type") where log.attributes["os.type"] != nil and not (IsString(log.attributes["os.type"]) and IsMatch(log.attributes["os.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "os.version") where log.attributes["os.version"] != nil and not (IsString(log.attributes["os.version"]) and IsMatch(log.attributes["os.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "host.arch") where log.attributes["host.arch"] != nil and not (IsString(log.attributes["host.arch"]) and IsMatch(log.attributes["host.arch"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "terminal.type") where log.attributes["terminal.type"] != nil and not (IsString(log.attributes["terminal.type"]) and IsMatch(log.attributes["terminal.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "app.version") where log.attributes["app.version"] != nil and not (IsString(log.attributes["app.version"]) and IsMatch(log.attributes["app.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "session.id") where log.attributes["session.id"] != nil and not (IsString(log.attributes["session.id"]) and IsMatch(log.attributes["session.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "prompt.id") where log.attributes["prompt.id"] != nil and not (IsString(log.attributes["prompt.id"]) and IsMatch(log.attributes["prompt.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(log.attributes, "github.repository") where log.attributes["github.repository"] != nil and not (IsString(log.attributes["github.repository"]) and IsMatch(log.attributes["github.repository"], "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+      # Numeric keys keep a value only when it is an int, a double or a numeric
+      # string; success only a bool or true/false (no path, map or word).
+      - delete_key(resource.attributes, "duration_ms") where resource.attributes["duration_ms"] != nil and not (IsInt(resource.attributes["duration_ms"]) or IsDouble(resource.attributes["duration_ms"]) or (IsString(resource.attributes["duration_ms"]) and IsMatch(resource.attributes["duration_ms"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "tool_result_size_bytes") where resource.attributes["tool_result_size_bytes"] != nil and not (IsInt(resource.attributes["tool_result_size_bytes"]) or IsDouble(resource.attributes["tool_result_size_bytes"]) or (IsString(resource.attributes["tool_result_size_bytes"]) and IsMatch(resource.attributes["tool_result_size_bytes"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "prompt_length") where resource.attributes["prompt_length"] != nil and not (IsInt(resource.attributes["prompt_length"]) or IsDouble(resource.attributes["prompt_length"]) or (IsString(resource.attributes["prompt_length"]) and IsMatch(resource.attributes["prompt_length"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "input_tokens") where resource.attributes["input_tokens"] != nil and not (IsInt(resource.attributes["input_tokens"]) or IsDouble(resource.attributes["input_tokens"]) or (IsString(resource.attributes["input_tokens"]) and IsMatch(resource.attributes["input_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "output_tokens") where resource.attributes["output_tokens"] != nil and not (IsInt(resource.attributes["output_tokens"]) or IsDouble(resource.attributes["output_tokens"]) or (IsString(resource.attributes["output_tokens"]) and IsMatch(resource.attributes["output_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_read_tokens") where resource.attributes["cache_read_tokens"] != nil and not (IsInt(resource.attributes["cache_read_tokens"]) or IsDouble(resource.attributes["cache_read_tokens"]) or (IsString(resource.attributes["cache_read_tokens"]) and IsMatch(resource.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_creation_tokens") where resource.attributes["cache_creation_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_tokens"]) or IsDouble(resource.attributes["cache_creation_tokens"]) or (IsString(resource.attributes["cache_creation_tokens"]) and IsMatch(resource.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cost_usd") where resource.attributes["cost_usd"] != nil and not (IsInt(resource.attributes["cost_usd"]) or IsDouble(resource.attributes["cost_usd"]) or (IsString(resource.attributes["cost_usd"]) and IsMatch(resource.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "status_code") where resource.attributes["status_code"] != nil and not (IsInt(resource.attributes["status_code"]) or IsDouble(resource.attributes["status_code"]) or (IsString(resource.attributes["status_code"]) and IsMatch(resource.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "attempt") where resource.attributes["attempt"] != nil and not (IsInt(resource.attributes["attempt"]) or IsDouble(resource.attributes["attempt"]) or (IsString(resource.attributes["attempt"]) and IsMatch(resource.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "event.sequence") where resource.attributes["event.sequence"] != nil and not (IsInt(resource.attributes["event.sequence"]) or IsDouble(resource.attributes["event.sequence"]) or (IsString(resource.attributes["event.sequence"]) and IsMatch(resource.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.run_id") where resource.attributes["github.run_id"] != nil and not (IsInt(resource.attributes["github.run_id"]) or IsDouble(resource.attributes["github.run_id"]) or (IsString(resource.attributes["github.run_id"]) and IsMatch(resource.attributes["github.run_id"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.run_attempt") where resource.attributes["github.run_attempt"] != nil and not (IsInt(resource.attributes["github.run_attempt"]) or IsDouble(resource.attributes["github.run_attempt"]) or (IsString(resource.attributes["github.run_attempt"]) and IsMatch(resource.attributes["github.run_attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.pr_number") where resource.attributes["github.pr_number"] != nil and not (IsInt(resource.attributes["github.pr_number"]) or IsDouble(resource.attributes["github.pr_number"]) or (IsString(resource.attributes["github.pr_number"]) and IsMatch(resource.attributes["github.pr_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.issue_number") where resource.attributes["github.issue_number"] != nil and not (IsInt(resource.attributes["github.issue_number"]) or IsDouble(resource.attributes["github.issue_number"]) or (IsString(resource.attributes["github.issue_number"]) and IsMatch(resource.attributes["github.issue_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "success") where resource.attributes["success"] != nil and not (IsBool(resource.attributes["success"]) or (IsString(resource.attributes["success"]) and IsMatch(resource.attributes["success"], "^(true|false)$")))
+      - delete_key(log.attributes, "duration_ms") where log.attributes["duration_ms"] != nil and not (IsInt(log.attributes["duration_ms"]) or IsDouble(log.attributes["duration_ms"]) or (IsString(log.attributes["duration_ms"]) and IsMatch(log.attributes["duration_ms"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "tool_result_size_bytes") where log.attributes["tool_result_size_bytes"] != nil and not (IsInt(log.attributes["tool_result_size_bytes"]) or IsDouble(log.attributes["tool_result_size_bytes"]) or (IsString(log.attributes["tool_result_size_bytes"]) and IsMatch(log.attributes["tool_result_size_bytes"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "prompt_length") where log.attributes["prompt_length"] != nil and not (IsInt(log.attributes["prompt_length"]) or IsDouble(log.attributes["prompt_length"]) or (IsString(log.attributes["prompt_length"]) and IsMatch(log.attributes["prompt_length"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "input_tokens") where log.attributes["input_tokens"] != nil and not (IsInt(log.attributes["input_tokens"]) or IsDouble(log.attributes["input_tokens"]) or (IsString(log.attributes["input_tokens"]) and IsMatch(log.attributes["input_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "output_tokens") where log.attributes["output_tokens"] != nil and not (IsInt(log.attributes["output_tokens"]) or IsDouble(log.attributes["output_tokens"]) or (IsString(log.attributes["output_tokens"]) and IsMatch(log.attributes["output_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "cache_read_tokens") where log.attributes["cache_read_tokens"] != nil and not (IsInt(log.attributes["cache_read_tokens"]) or IsDouble(log.attributes["cache_read_tokens"]) or (IsString(log.attributes["cache_read_tokens"]) and IsMatch(log.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "cache_creation_tokens") where log.attributes["cache_creation_tokens"] != nil and not (IsInt(log.attributes["cache_creation_tokens"]) or IsDouble(log.attributes["cache_creation_tokens"]) or (IsString(log.attributes["cache_creation_tokens"]) and IsMatch(log.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "cost_usd") where log.attributes["cost_usd"] != nil and not (IsInt(log.attributes["cost_usd"]) or IsDouble(log.attributes["cost_usd"]) or (IsString(log.attributes["cost_usd"]) and IsMatch(log.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "status_code") where log.attributes["status_code"] != nil and not (IsInt(log.attributes["status_code"]) or IsDouble(log.attributes["status_code"]) or (IsString(log.attributes["status_code"]) and IsMatch(log.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "attempt") where log.attributes["attempt"] != nil and not (IsInt(log.attributes["attempt"]) or IsDouble(log.attributes["attempt"]) or (IsString(log.attributes["attempt"]) and IsMatch(log.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "event.sequence") where log.attributes["event.sequence"] != nil and not (IsInt(log.attributes["event.sequence"]) or IsDouble(log.attributes["event.sequence"]) or (IsString(log.attributes["event.sequence"]) and IsMatch(log.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "github.run_id") where log.attributes["github.run_id"] != nil and not (IsInt(log.attributes["github.run_id"]) or IsDouble(log.attributes["github.run_id"]) or (IsString(log.attributes["github.run_id"]) and IsMatch(log.attributes["github.run_id"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "github.run_attempt") where log.attributes["github.run_attempt"] != nil and not (IsInt(log.attributes["github.run_attempt"]) or IsDouble(log.attributes["github.run_attempt"]) or (IsString(log.attributes["github.run_attempt"]) and IsMatch(log.attributes["github.run_attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "github.pr_number") where log.attributes["github.pr_number"] != nil and not (IsInt(log.attributes["github.pr_number"]) or IsDouble(log.attributes["github.pr_number"]) or (IsString(log.attributes["github.pr_number"]) and IsMatch(log.attributes["github.pr_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "github.issue_number") where log.attributes["github.issue_number"] != nil and not (IsInt(log.attributes["github.issue_number"]) or IsDouble(log.attributes["github.issue_number"]) or (IsString(log.attributes["github.issue_number"]) and IsMatch(log.attributes["github.issue_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "success") where log.attributes["success"] != nil and not (IsBool(log.attributes["success"]) or (IsString(log.attributes["success"]) and IsMatch(log.attributes["success"], "^(true|false)$")))
+      - set(log.body, "") where not IsString(log.body)
+      - set(log.body, "") where not IsMatch(log.body, "^claude_code\\.[a-z_.]+$")
+      - delete_matching_keys(scope.attributes, ".*")
+    metric_statements:
+      - delete_matching_keys(scope.attributes, ".*")
+      # `error` is allowlisted on resources and datapoints too: replace its text.
+      - set(resource.attributes["error"], "redacted") where resource.attributes["error"] != nil
+      - delete_key(resource.attributes, "skill.name") where resource.attributes["skill.name"] != nil and not (IsString(resource.attributes["skill.name"]) and IsMatch(resource.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "skill_name") where resource.attributes["skill_name"] != nil and not (IsString(resource.attributes["skill_name"]) and IsMatch(resource.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent.name") where resource.attributes["agent.name"] != nil and not (IsString(resource.attributes["agent.name"]) and IsMatch(resource.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent_name") where resource.attributes["agent_name"] != nil and not (IsString(resource.attributes["agent_name"]) and IsMatch(resource.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin.name") where resource.attributes["plugin.name"] != nil and not (IsString(resource.attributes["plugin.name"]) and IsMatch(resource.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin_name") where resource.attributes["plugin_name"] != nil and not (IsString(resource.attributes["plugin_name"]) and IsMatch(resource.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "tool_name") where resource.attributes["tool_name"] != nil and not (IsString(resource.attributes["tool_name"]) and IsMatch(resource.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server.name") where resource.attributes["mcp_server.name"] != nil and not (IsString(resource.attributes["mcp_server.name"]) and IsMatch(resource.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server_name") where resource.attributes["mcp_server_name"] != nil and not (IsString(resource.attributes["mcp_server_name"]) and IsMatch(resource.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool_name") where resource.attributes["mcp_tool_name"] != nil and not (IsString(resource.attributes["mcp_tool_name"]) and IsMatch(resource.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool.name") where resource.attributes["mcp_tool.name"] != nil and not (IsString(resource.attributes["mcp_tool.name"]) and IsMatch(resource.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - set(datapoint.attributes["error"], "redacted") where datapoint.attributes["error"] != nil
+      - delete_key(datapoint.attributes, "skill.name") where datapoint.attributes["skill.name"] != nil and not (IsString(datapoint.attributes["skill.name"]) and IsMatch(datapoint.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "skill_name") where datapoint.attributes["skill_name"] != nil and not (IsString(datapoint.attributes["skill_name"]) and IsMatch(datapoint.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "agent.name") where datapoint.attributes["agent.name"] != nil and not (IsString(datapoint.attributes["agent.name"]) and IsMatch(datapoint.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "agent_name") where datapoint.attributes["agent_name"] != nil and not (IsString(datapoint.attributes["agent_name"]) and IsMatch(datapoint.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "plugin.name") where datapoint.attributes["plugin.name"] != nil and not (IsString(datapoint.attributes["plugin.name"]) and IsMatch(datapoint.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "plugin_name") where datapoint.attributes["plugin_name"] != nil and not (IsString(datapoint.attributes["plugin_name"]) and IsMatch(datapoint.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "tool_name") where datapoint.attributes["tool_name"] != nil and not (IsString(datapoint.attributes["tool_name"]) and IsMatch(datapoint.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_server.name") where datapoint.attributes["mcp_server.name"] != nil and not (IsString(datapoint.attributes["mcp_server.name"]) and IsMatch(datapoint.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_server_name") where datapoint.attributes["mcp_server_name"] != nil and not (IsString(datapoint.attributes["mcp_server_name"]) and IsMatch(datapoint.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_tool_name") where datapoint.attributes["mcp_tool_name"] != nil and not (IsString(datapoint.attributes["mcp_tool_name"]) and IsMatch(datapoint.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_tool.name") where datapoint.attributes["mcp_tool.name"] != nil and not (IsString(datapoint.attributes["mcp_tool.name"]) and IsMatch(datapoint.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      # Free-text allowlisted keys: a value is kept only when it is a string of at most
+      # 128 characters with no `/` or backslash (no structured value, no path).
+      # github.repository is the one value that must hold exactly one slash.
+      - delete_key(resource.attributes, "model") where resource.attributes["model"] != nil and not (IsString(resource.attributes["model"]) and IsMatch(resource.attributes["model"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "type") where resource.attributes["type"] != nil and not (IsString(resource.attributes["type"]) and IsMatch(resource.attributes["type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "language") where resource.attributes["language"] != nil and not (IsString(resource.attributes["language"]) and IsMatch(resource.attributes["language"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "decision") where resource.attributes["decision"] != nil and not (IsString(resource.attributes["decision"]) and IsMatch(resource.attributes["decision"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "source") where resource.attributes["source"] != nil and not (IsString(resource.attributes["source"]) and IsMatch(resource.attributes["source"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "persona") where resource.attributes["persona"] != nil and not (IsString(resource.attributes["persona"]) and IsMatch(resource.attributes["persona"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "ring") where resource.attributes["ring"] != nil and not (IsString(resource.attributes["ring"]) and IsMatch(resource.attributes["ring"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "github.workflow") where resource.attributes["github.workflow"] != nil and not (IsString(resource.attributes["github.workflow"]) and IsMatch(resource.attributes["github.workflow"], "^[^\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "service.name") where resource.attributes["service.name"] != nil and not (IsString(resource.attributes["service.name"]) and IsMatch(resource.attributes["service.name"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "service.version") where resource.attributes["service.version"] != nil and not (IsString(resource.attributes["service.version"]) and IsMatch(resource.attributes["service.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "os.type") where resource.attributes["os.type"] != nil and not (IsString(resource.attributes["os.type"]) and IsMatch(resource.attributes["os.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "os.version") where resource.attributes["os.version"] != nil and not (IsString(resource.attributes["os.version"]) and IsMatch(resource.attributes["os.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "host.arch") where resource.attributes["host.arch"] != nil and not (IsString(resource.attributes["host.arch"]) and IsMatch(resource.attributes["host.arch"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "terminal.type") where resource.attributes["terminal.type"] != nil and not (IsString(resource.attributes["terminal.type"]) and IsMatch(resource.attributes["terminal.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "app.version") where resource.attributes["app.version"] != nil and not (IsString(resource.attributes["app.version"]) and IsMatch(resource.attributes["app.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "session.id") where resource.attributes["session.id"] != nil and not (IsString(resource.attributes["session.id"]) and IsMatch(resource.attributes["session.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "prompt.id") where resource.attributes["prompt.id"] != nil and not (IsString(resource.attributes["prompt.id"]) and IsMatch(resource.attributes["prompt.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(resource.attributes, "github.repository") where resource.attributes["github.repository"] != nil and not (IsString(resource.attributes["github.repository"]) and IsMatch(resource.attributes["github.repository"], "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+      - delete_key(datapoint.attributes, "model") where datapoint.attributes["model"] != nil and not (IsString(datapoint.attributes["model"]) and IsMatch(datapoint.attributes["model"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "type") where datapoint.attributes["type"] != nil and not (IsString(datapoint.attributes["type"]) and IsMatch(datapoint.attributes["type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "language") where datapoint.attributes["language"] != nil and not (IsString(datapoint.attributes["language"]) and IsMatch(datapoint.attributes["language"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "decision") where datapoint.attributes["decision"] != nil and not (IsString(datapoint.attributes["decision"]) and IsMatch(datapoint.attributes["decision"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "source") where datapoint.attributes["source"] != nil and not (IsString(datapoint.attributes["source"]) and IsMatch(datapoint.attributes["source"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "persona") where datapoint.attributes["persona"] != nil and not (IsString(datapoint.attributes["persona"]) and IsMatch(datapoint.attributes["persona"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "ring") where datapoint.attributes["ring"] != nil and not (IsString(datapoint.attributes["ring"]) and IsMatch(datapoint.attributes["ring"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "github.workflow") where datapoint.attributes["github.workflow"] != nil and not (IsString(datapoint.attributes["github.workflow"]) and IsMatch(datapoint.attributes["github.workflow"], "^[^\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "service.name") where datapoint.attributes["service.name"] != nil and not (IsString(datapoint.attributes["service.name"]) and IsMatch(datapoint.attributes["service.name"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "service.version") where datapoint.attributes["service.version"] != nil and not (IsString(datapoint.attributes["service.version"]) and IsMatch(datapoint.attributes["service.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "os.type") where datapoint.attributes["os.type"] != nil and not (IsString(datapoint.attributes["os.type"]) and IsMatch(datapoint.attributes["os.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "os.version") where datapoint.attributes["os.version"] != nil and not (IsString(datapoint.attributes["os.version"]) and IsMatch(datapoint.attributes["os.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "host.arch") where datapoint.attributes["host.arch"] != nil and not (IsString(datapoint.attributes["host.arch"]) and IsMatch(datapoint.attributes["host.arch"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "terminal.type") where datapoint.attributes["terminal.type"] != nil and not (IsString(datapoint.attributes["terminal.type"]) and IsMatch(datapoint.attributes["terminal.type"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "app.version") where datapoint.attributes["app.version"] != nil and not (IsString(datapoint.attributes["app.version"]) and IsMatch(datapoint.attributes["app.version"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "session.id") where datapoint.attributes["session.id"] != nil and not (IsString(datapoint.attributes["session.id"]) and IsMatch(datapoint.attributes["session.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "prompt.id") where datapoint.attributes["prompt.id"] != nil and not (IsString(datapoint.attributes["prompt.id"]) and IsMatch(datapoint.attributes["prompt.id"], "^[^/\\\\]{1,128}$"))
+      - delete_key(datapoint.attributes, "github.repository") where datapoint.attributes["github.repository"] != nil and not (IsString(datapoint.attributes["github.repository"]) and IsMatch(datapoint.attributes["github.repository"], "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"))
+      # Numeric keys keep a value only when it is an int, a double or a numeric
+      # string; success only a bool or true/false (no path, map or word).
+      - delete_key(resource.attributes, "duration_ms") where resource.attributes["duration_ms"] != nil and not (IsInt(resource.attributes["duration_ms"]) or IsDouble(resource.attributes["duration_ms"]) or (IsString(resource.attributes["duration_ms"]) and IsMatch(resource.attributes["duration_ms"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "tool_result_size_bytes") where resource.attributes["tool_result_size_bytes"] != nil and not (IsInt(resource.attributes["tool_result_size_bytes"]) or IsDouble(resource.attributes["tool_result_size_bytes"]) or (IsString(resource.attributes["tool_result_size_bytes"]) and IsMatch(resource.attributes["tool_result_size_bytes"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "prompt_length") where resource.attributes["prompt_length"] != nil and not (IsInt(resource.attributes["prompt_length"]) or IsDouble(resource.attributes["prompt_length"]) or (IsString(resource.attributes["prompt_length"]) and IsMatch(resource.attributes["prompt_length"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "input_tokens") where resource.attributes["input_tokens"] != nil and not (IsInt(resource.attributes["input_tokens"]) or IsDouble(resource.attributes["input_tokens"]) or (IsString(resource.attributes["input_tokens"]) and IsMatch(resource.attributes["input_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "output_tokens") where resource.attributes["output_tokens"] != nil and not (IsInt(resource.attributes["output_tokens"]) or IsDouble(resource.attributes["output_tokens"]) or (IsString(resource.attributes["output_tokens"]) and IsMatch(resource.attributes["output_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_read_tokens") where resource.attributes["cache_read_tokens"] != nil and not (IsInt(resource.attributes["cache_read_tokens"]) or IsDouble(resource.attributes["cache_read_tokens"]) or (IsString(resource.attributes["cache_read_tokens"]) and IsMatch(resource.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_creation_tokens") where resource.attributes["cache_creation_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_tokens"]) or IsDouble(resource.attributes["cache_creation_tokens"]) or (IsString(resource.attributes["cache_creation_tokens"]) and IsMatch(resource.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cost_usd") where resource.attributes["cost_usd"] != nil and not (IsInt(resource.attributes["cost_usd"]) or IsDouble(resource.attributes["cost_usd"]) or (IsString(resource.attributes["cost_usd"]) and IsMatch(resource.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "status_code") where resource.attributes["status_code"] != nil and not (IsInt(resource.attributes["status_code"]) or IsDouble(resource.attributes["status_code"]) or (IsString(resource.attributes["status_code"]) and IsMatch(resource.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "attempt") where resource.attributes["attempt"] != nil and not (IsInt(resource.attributes["attempt"]) or IsDouble(resource.attributes["attempt"]) or (IsString(resource.attributes["attempt"]) and IsMatch(resource.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "event.sequence") where resource.attributes["event.sequence"] != nil and not (IsInt(resource.attributes["event.sequence"]) or IsDouble(resource.attributes["event.sequence"]) or (IsString(resource.attributes["event.sequence"]) and IsMatch(resource.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.run_id") where resource.attributes["github.run_id"] != nil and not (IsInt(resource.attributes["github.run_id"]) or IsDouble(resource.attributes["github.run_id"]) or (IsString(resource.attributes["github.run_id"]) and IsMatch(resource.attributes["github.run_id"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.run_attempt") where resource.attributes["github.run_attempt"] != nil and not (IsInt(resource.attributes["github.run_attempt"]) or IsDouble(resource.attributes["github.run_attempt"]) or (IsString(resource.attributes["github.run_attempt"]) and IsMatch(resource.attributes["github.run_attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.pr_number") where resource.attributes["github.pr_number"] != nil and not (IsInt(resource.attributes["github.pr_number"]) or IsDouble(resource.attributes["github.pr_number"]) or (IsString(resource.attributes["github.pr_number"]) and IsMatch(resource.attributes["github.pr_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "github.issue_number") where resource.attributes["github.issue_number"] != nil and not (IsInt(resource.attributes["github.issue_number"]) or IsDouble(resource.attributes["github.issue_number"]) or (IsString(resource.attributes["github.issue_number"]) and IsMatch(resource.attributes["github.issue_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "success") where resource.attributes["success"] != nil and not (IsBool(resource.attributes["success"]) or (IsString(resource.attributes["success"]) and IsMatch(resource.attributes["success"], "^(true|false)$")))
+      - delete_key(datapoint.attributes, "duration_ms") where datapoint.attributes["duration_ms"] != nil and not (IsInt(datapoint.attributes["duration_ms"]) or IsDouble(datapoint.attributes["duration_ms"]) or (IsString(datapoint.attributes["duration_ms"]) and IsMatch(datapoint.attributes["duration_ms"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "tool_result_size_bytes") where datapoint.attributes["tool_result_size_bytes"] != nil and not (IsInt(datapoint.attributes["tool_result_size_bytes"]) or IsDouble(datapoint.attributes["tool_result_size_bytes"]) or (IsString(datapoint.attributes["tool_result_size_bytes"]) and IsMatch(datapoint.attributes["tool_result_size_bytes"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "prompt_length") where datapoint.attributes["prompt_length"] != nil and not (IsInt(datapoint.attributes["prompt_length"]) or IsDouble(datapoint.attributes["prompt_length"]) or (IsString(datapoint.attributes["prompt_length"]) and IsMatch(datapoint.attributes["prompt_length"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "input_tokens") where datapoint.attributes["input_tokens"] != nil and not (IsInt(datapoint.attributes["input_tokens"]) or IsDouble(datapoint.attributes["input_tokens"]) or (IsString(datapoint.attributes["input_tokens"]) and IsMatch(datapoint.attributes["input_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "output_tokens") where datapoint.attributes["output_tokens"] != nil and not (IsInt(datapoint.attributes["output_tokens"]) or IsDouble(datapoint.attributes["output_tokens"]) or (IsString(datapoint.attributes["output_tokens"]) and IsMatch(datapoint.attributes["output_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "cache_read_tokens") where datapoint.attributes["cache_read_tokens"] != nil and not (IsInt(datapoint.attributes["cache_read_tokens"]) or IsDouble(datapoint.attributes["cache_read_tokens"]) or (IsString(datapoint.attributes["cache_read_tokens"]) and IsMatch(datapoint.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "cache_creation_tokens") where datapoint.attributes["cache_creation_tokens"] != nil and not (IsInt(datapoint.attributes["cache_creation_tokens"]) or IsDouble(datapoint.attributes["cache_creation_tokens"]) or (IsString(datapoint.attributes["cache_creation_tokens"]) and IsMatch(datapoint.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "cost_usd") where datapoint.attributes["cost_usd"] != nil and not (IsInt(datapoint.attributes["cost_usd"]) or IsDouble(datapoint.attributes["cost_usd"]) or (IsString(datapoint.attributes["cost_usd"]) and IsMatch(datapoint.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "status_code") where datapoint.attributes["status_code"] != nil and not (IsInt(datapoint.attributes["status_code"]) or IsDouble(datapoint.attributes["status_code"]) or (IsString(datapoint.attributes["status_code"]) and IsMatch(datapoint.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "attempt") where datapoint.attributes["attempt"] != nil and not (IsInt(datapoint.attributes["attempt"]) or IsDouble(datapoint.attributes["attempt"]) or (IsString(datapoint.attributes["attempt"]) and IsMatch(datapoint.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "event.sequence") where datapoint.attributes["event.sequence"] != nil and not (IsInt(datapoint.attributes["event.sequence"]) or IsDouble(datapoint.attributes["event.sequence"]) or (IsString(datapoint.attributes["event.sequence"]) and IsMatch(datapoint.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "github.run_id") where datapoint.attributes["github.run_id"] != nil and not (IsInt(datapoint.attributes["github.run_id"]) or IsDouble(datapoint.attributes["github.run_id"]) or (IsString(datapoint.attributes["github.run_id"]) and IsMatch(datapoint.attributes["github.run_id"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "github.run_attempt") where datapoint.attributes["github.run_attempt"] != nil and not (IsInt(datapoint.attributes["github.run_attempt"]) or IsDouble(datapoint.attributes["github.run_attempt"]) or (IsString(datapoint.attributes["github.run_attempt"]) and IsMatch(datapoint.attributes["github.run_attempt"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "github.pr_number") where datapoint.attributes["github.pr_number"] != nil and not (IsInt(datapoint.attributes["github.pr_number"]) or IsDouble(datapoint.attributes["github.pr_number"]) or (IsString(datapoint.attributes["github.pr_number"]) and IsMatch(datapoint.attributes["github.pr_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "github.issue_number") where datapoint.attributes["github.issue_number"] != nil and not (IsInt(datapoint.attributes["github.issue_number"]) or IsDouble(datapoint.attributes["github.issue_number"]) or (IsString(datapoint.attributes["github.issue_number"]) and IsMatch(datapoint.attributes["github.issue_number"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "success") where datapoint.attributes["success"] != nil and not (IsBool(datapoint.attributes["success"]) or (IsString(datapoint.attributes["success"]) and IsMatch(datapoint.attributes["success"], "^(true|false)$")))
+
+  # Exemplars carry their own attribute set (filteredAttributes) that neither the
+  # allowlist nor transform/sanitize reaches, and OTTL cannot clear them. Claude
+  # Code does not emit exemplars, so a datapoint that has any is dropped: failing
+  # closed beats exporting unfiltered attributes.
+  filter/exemplars:
+    error_mode: ignore
+    metrics:
+      datapoint:
+        - Len(datapoint.exemplars) > 0
+
+  # Metric temporality: DELTA. Claude Code exports delta by default, and the
+  # ADR-0019 store (S3 -> Parquet -> Athena) aggregates with plain SUM() over
+  # records; cumulative points would need per-series differencing and reset
+  # handling in every query. This processor turns any cumulative monotonic sum
+  # (e.g. a client run with OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=cumulative)
+  # into delta and passes delta through unchanged. The first point of a new
+  # cumulative series only seeds its state and is not exported.
+  cumulative_to_delta: {}
+
+  batch:
+    timeout: 5s
+    send_batch_size: 8192
+
+exporters:
+  # ADR-0019 option b (proposed): redacted OTLP-JSON, one export per line, for the
+  # reusable to upload (the whole OTELCOL_FILE_DIR) as the `otel-<run_id>` artifact.
+  # ONE EXPORTER PER SIGNAL, on purpose: with a single `file` exporter shared by
+  # both pipelines, SIGTERM closed it before the logs batch drained and the logs
+  # were lost ("io: read/write on closed pipe", 7 of 8 shutdowns in testing with
+  # v0.166.0). tests/otel_collector.bats stops the collector right after sending
+  # and checks both files.
+  file/logs:
+    path: ${env:OTELCOL_FILE_DIR:-.}/otel-logs.jsonl
+    format: json
+  file/metrics:
+    path: ${env:OTELCOL_FILE_DIR:-.}/otel-metrics.jsonl
+    format: json
+
+service:
+  # The collector's own metrics would listen on :8888; turn them off so the only
+  # listener is the loopback receiver above.
+  telemetry:
+    metrics:
+      level: none
+  # No traces pipeline: v1 rebuilds session order from events (ADR-0019 decision
+  # 5), and beta spans could carry prompt content. Without a pipeline the receiver
+  # refuses spans (HTTP 404), which fails closed.
+  pipelines:
+    logs:
+      receivers: [otlp]
+      processors: [transform/extract, redaction, transform/sanitize, batch]
+      exporters: [file/logs]
+    metrics:
+      receivers: [otlp]
+      processors: [filter/exemplars, redaction, cumulative_to_delta, transform/sanitize, batch]
+      exporters: [file/metrics]
