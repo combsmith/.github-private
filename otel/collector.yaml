@@ -148,6 +148,17 @@ processors:
     log_statements:
       - set(log.attributes["error"], "redacted") where log.attributes["error"] != nil
       - set(resource.attributes["error"], "redacted") where resource.attributes["error"] != nil
+      - delete_key(resource.attributes, "skill.name") where resource.attributes["skill.name"] != nil and not (IsString(resource.attributes["skill.name"]) and IsMatch(resource.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "skill_name") where resource.attributes["skill_name"] != nil and not (IsString(resource.attributes["skill_name"]) and IsMatch(resource.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent.name") where resource.attributes["agent.name"] != nil and not (IsString(resource.attributes["agent.name"]) and IsMatch(resource.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent_name") where resource.attributes["agent_name"] != nil and not (IsString(resource.attributes["agent_name"]) and IsMatch(resource.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin.name") where resource.attributes["plugin.name"] != nil and not (IsString(resource.attributes["plugin.name"]) and IsMatch(resource.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin_name") where resource.attributes["plugin_name"] != nil and not (IsString(resource.attributes["plugin_name"]) and IsMatch(resource.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "tool_name") where resource.attributes["tool_name"] != nil and not (IsString(resource.attributes["tool_name"]) and IsMatch(resource.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server.name") where resource.attributes["mcp_server.name"] != nil and not (IsString(resource.attributes["mcp_server.name"]) and IsMatch(resource.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server_name") where resource.attributes["mcp_server_name"] != nil and not (IsString(resource.attributes["mcp_server_name"]) and IsMatch(resource.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool_name") where resource.attributes["mcp_tool_name"] != nil and not (IsString(resource.attributes["mcp_tool_name"]) and IsMatch(resource.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool.name") where resource.attributes["mcp_tool.name"] != nil and not (IsString(resource.attributes["mcp_tool.name"]) and IsMatch(resource.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       # Identifier-style keys keep a value only when it is a plain identifier (`*`
       # is allowed so a value blocked_values already masked stays). This
       # drops structured (array/map) values that the string-only blocked_values
@@ -170,6 +181,17 @@ processors:
       - delete_matching_keys(scope.attributes, ".*")
       # `error` is allowlisted on resources and datapoints too: replace its text.
       - set(resource.attributes["error"], "redacted") where resource.attributes["error"] != nil
+      - delete_key(resource.attributes, "skill.name") where resource.attributes["skill.name"] != nil and not (IsString(resource.attributes["skill.name"]) and IsMatch(resource.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "skill_name") where resource.attributes["skill_name"] != nil and not (IsString(resource.attributes["skill_name"]) and IsMatch(resource.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent.name") where resource.attributes["agent.name"] != nil and not (IsString(resource.attributes["agent.name"]) and IsMatch(resource.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "agent_name") where resource.attributes["agent_name"] != nil and not (IsString(resource.attributes["agent_name"]) and IsMatch(resource.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin.name") where resource.attributes["plugin.name"] != nil and not (IsString(resource.attributes["plugin.name"]) and IsMatch(resource.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "plugin_name") where resource.attributes["plugin_name"] != nil and not (IsString(resource.attributes["plugin_name"]) and IsMatch(resource.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "tool_name") where resource.attributes["tool_name"] != nil and not (IsString(resource.attributes["tool_name"]) and IsMatch(resource.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server.name") where resource.attributes["mcp_server.name"] != nil and not (IsString(resource.attributes["mcp_server.name"]) and IsMatch(resource.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_server_name") where resource.attributes["mcp_server_name"] != nil and not (IsString(resource.attributes["mcp_server_name"]) and IsMatch(resource.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool_name") where resource.attributes["mcp_tool_name"] != nil and not (IsString(resource.attributes["mcp_tool_name"]) and IsMatch(resource.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "mcp_tool.name") where resource.attributes["mcp_tool.name"] != nil and not (IsString(resource.attributes["mcp_tool.name"]) and IsMatch(resource.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - set(datapoint.attributes["error"], "redacted") where datapoint.attributes["error"] != nil
       - delete_key(datapoint.attributes, "skill.name") where datapoint.attributes["skill.name"] != nil and not (IsString(datapoint.attributes["skill.name"]) and IsMatch(datapoint.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - delete_key(datapoint.attributes, "skill_name") where datapoint.attributes["skill_name"] != nil and not (IsString(datapoint.attributes["skill_name"]) and IsMatch(datapoint.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))

@@ -479,7 +479,10 @@ _resource_attr() {
     [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/metrics" || true)" = "200" ]] && break
     sleep 0.5
   done
-  body='{"resourceMetrics":[{"resource":{"attributes":[{"key":"error","value":{"stringValue":"RESERR Bearer opaque"}}]},"scopeMetrics":[{"metrics":[
+  body='{"resourceMetrics":[{"resource":{"attributes":[{"key":"error","value":{"stringValue":"RESERR Bearer opaque"}},
+    {"key":"skill.name","value":{"stringValue":"/RESONESLASH"}},
+    {"key":"agent.name","value":{"stringValue":"C:\\\\RESWIN"}},
+    {"key":"plugin.name","value":{"stringValue":"good-plugin"}}]},"scopeMetrics":[{"metrics":[
     {"name":"keep","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","attributes":[
       {"key":"error","value":{"stringValue":"DPERR Bearer opaque"}},
       {"key":"skill.name","value":{"arrayValue":{"values":[{"stringValue":"ARRAYSECRET"}]}}},
@@ -489,8 +492,16 @@ _resource_attr() {
     {"name":"exemplar","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","exemplars":[{"asInt":"1","timeUnixNano":"1","filteredAttributes":[{"key":"user.email","value":{"stringValue":"EXSECRET"}}]}]}]}}
   ]}]}]}'
   curl -sf -o /dev/null -H 'Content-Type: application/json' --data "$body" "http://127.0.0.1:${port}/v1/metrics"
+  # the same resource identifiers on the logs pipeline
+  curl -sf -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/logs" --data '{"resourceLogs":[{"resource":{"attributes":[
+    {"key":"skill.name","value":{"stringValue":"/RESLOGONESLASH"}},
+    {"key":"agent.name","value":{"stringValue":"C:\\\\RESLOGWIN"}},
+    {"key":"plugin.name","value":{"stringValue":"good-plugin"}}]},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","body":{"stringValue":"claude_code.api_request"}}]}]}]}'
   kill -TERM "$pid"
   wait "$pid" || true
+  run grep -E 'RESONESLASH|RESWIN|RESLOGONESLASH|RESLOGWIN' "$dir/otel-metrics.jsonl" "$dir/otel-logs.jsonl"
+  [ "$status" -eq 1 ]
+  [ "$(jq -r '.. | objects | select(.key == "plugin.name") | .value.stringValue' "$dir/otel-metrics.jsonl")" = "good-plugin" ]
   run grep -E 'RESERR|DPERR|ARRAYSECRET|ONESLASHSECRET|WINSECRET|EXSECRET' "$dir/otel-metrics.jsonl"
   [ "$status" -eq 1 ]
   [ "$(jq -r '.. | objects | select(.key == "mcp_tool.name") | .value.stringValue' "$dir/otel-metrics.jsonl")" = "get_issue" ]
