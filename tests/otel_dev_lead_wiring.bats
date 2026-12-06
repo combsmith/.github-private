@@ -577,6 +577,7 @@ ${want}/out/otel-metrics.jsonl" ]
   [ "$(_pstep "$P_OUTCOME" '.env.OTEL_PERSONA')" = '${{ inputs.persona }}' ]
   [ "$(_pstep "$P_OUTCOME" '.env.JOB_STATUS')" = '${{ job.status }}' ]
   [ "$(_pstep "$P_OUTCOME" '.env.ADVISE_OUTCOME')" = '${{ steps.advise.outcome }}' ]
+  [ "$(_pstep "$P_OUTCOME" '.env.SKIP_POST')" = '${{ steps.advise.outputs.skip_post }}' ]
   _pwf
   run grep -nE 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA|OTEL_TRACES_EXPORTER=otlp' "$PWF"
   [ "$status" -eq 1 ]
@@ -660,6 +661,16 @@ ${want}/out/otel-metrics.jsonl" ]
   [[ "$output" == *'"fallback_reason":null'* ]]
   [[ "$output" == *'"pr_number":null'* ]]
   [[ "$output" == *"not shipped"* ]]
+}
+
+@test "persona (behavioral): a rate-limited run is not recorded as a real advisory" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT=1 SKIP_POST=true
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"engines_used":null'* ]]
+  [[ "$output" == *'"fallback_reason":"claude:rate-limited"'* ]]
+  [[ "$output" == *'"fallback":true'* ]]
 }
 
 @test "persona (behavioral): outcome for an item in this repository carries its number" {

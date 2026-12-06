@@ -603,8 +603,10 @@ jobs:
       # from a dev-lead run and no collector allowlist change is needed. Fields:
       #   conclusion    this job's status (the post job, a separate runner, is
       #                 not seen here)
-      #   engines_used  "claude" when the advisory step succeeded (the persona
-      #                 runs only Claude); unknown (null) when it failed
+      #   engines_used  "claude" when the advisory step produced an advisory (the
+      #                 persona runs only Claude); unknown (null) when it failed;
+      #                 empty when the engine was rate-limited (skip_post=true),
+      #                 which also sets fallback_reason=claude:rate-limited
       #   pr/issue      as in "Enable Claude Code telemetry"
       #   hold_applied, fallback, fallback_reason  null: personas apply no hold
       #                 label and have no cross-engine fallback
@@ -623,6 +625,7 @@ jobs:
           ITEM_KIND: ${{ inputs.item_kind }}
           JOB_STATUS: ${{ job.status }}
           ADVISE_OUTCOME: ${{ steps.advise.outcome }}
+          SKIP_POST: ${{ steps.advise.outputs.skip_post }}
         run: |
           # shellcheck source=/dev/null
           source scripts/lib/otel-attrs.sh
@@ -636,13 +639,21 @@ jobs:
             esac
           fi
           export PR_NUMBER ISSUE_NUMBER
-          engines=""
-          if [ "${ADVISE_OUTCOME:-}" = "success" ]; then engines=claude; fi
+          # A rate-limited run exits 0 with skip_post=true: no advisory was
+          # produced, so it is not an engine use. Record it as a fallback.
+          engines="" fallback_reason=""
+          if [ "${ADVISE_OUTCOME:-}" = "success" ]; then
+            if [ "${SKIP_POST:-}" = "true" ]; then
+              fallback_reason="claude:rate-limited"
+            else
+              engines=claude
+            fi
+          fi
           record="$(dev_lead_outcome_record \
             run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
             repository="${GITHUB_REPOSITORY:-}" pr_number="$PR_NUMBER" \
             issue_number="$ISSUE_NUMBER" conclusion="${JOB_STATUS:-}" \
-            engines_used="$engines")"
+            engines_used="$engines" fallback_reason="$fallback_reason")"
           echo "persona outcome: $record"
           pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
           if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then

@@ -1131,6 +1131,10 @@ PY
   done
 }
 
+@test "workflow: the model's job has exactly nine steps" {
+  _jobs "len(steps('run')) == 9"
+}
+
 @test "workflow: the gate's verdict guards every step of the model's job" {
   # The checkout, the CLI install and the model call carry exactly the verdict.
   for name in 'Checkout persona tooling' 'Install Claude Code' 'Produce the advisory'; do
