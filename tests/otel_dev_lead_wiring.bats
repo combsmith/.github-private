@@ -1,5 +1,6 @@
 #!/usr/bin/env bats
-# Tests for the collector wiring in .github/workflows/dev-lead-reusable.yml
+# Tests for the collector wiring in .github/workflows/dev-lead-reusable.yml and
+# .github/workflows/persona-runner-reusable.yml (#2711, at the end of this file)
 # (#2708, epic #2703, ADR-0019 decisions 6 and 9, ADR-0005).
 #
 # The dispatch job runs the story-4 collector (otel/collector.yaml, installed by
@@ -427,4 +428,297 @@ ${want}/out/otel-metrics.jsonl" ]
   sleep 0.2
   run kill -0 "$(cat "$OTEL_DIR/collector.pid")"
   [ "$status" -ne 0 ]
+}
+
+# ===========================================================================
+# persona-runner-reusable.yml (#2711): the same collector, env and outcome
+# record in the persona runner's model job (`run`). Same step shape as the
+# dev-lead dispatch job above. The persona checkout is this repo at the
+# workflow SHA, so the paths have no .dev-lead/ prefix.
+# ===========================================================================
+
+P_OUTCOME="Record persona run outcome (advisory)"
+P_PROCEED="needs.gate.outputs.proceed == 'true'"
+
+# _pwf: the persona reusable and its caller stub.
+_pwf() {
+  PWF="${REPO_ROOT}/.github/workflows/persona-runner-reusable.yml"
+  PSTUB="${REPO_ROOT}/.github/workflows/persona-runner.yml"
+}
+
+# _pstep <name> <yq path below the step>: one field of a persona `run` step.
+_pstep() {
+  _pwf
+  NAME="$1" yq -r ".jobs.run.steps[] | select(.name == strenv(NAME)) | $2" "$PWF"
+}
+
+# _pindex <name>: the position of a persona `run` step (empty when absent).
+_pindex() {
+  _pwf
+  NAME="$1" yq -r '.jobs.run.steps | to_entries | .[] | select(.value.name == strenv(NAME)) | .key' "$PWF"
+}
+
+# _run_pstep <name>: run a persona step's `run:` script in a workspace that is
+# a checkout of this repo (the persona job checks the repo out at its root).
+_run_pstep() {
+  local script="${BATS_TEST_TMPDIR}/pstep.sh"
+  _pstep "$1" '.run' > "$script"
+  [ -s "$script" ]
+  cd "$REPO_ROOT" && run bash -e "$script"
+}
+
+_pworkdir() {
+  export OTEL_DIR="${BATS_TEST_TMPDIR}/otel"
+  mkdir -p "$OTEL_DIR/out"
+  export GITHUB_ENV="${BATS_TEST_TMPDIR}/github_env"
+  : > "$GITHUB_ENV"
+  export GITHUB_ACTIONS=true GITHUB_REPOSITORY=combsmith/.github-private \
+    GITHUB_WORKFLOW="Persona Runtime" GITHUB_RUN_ID=777 GITHUB_RUN_ATTEMPT=2 \
+    GITHUB_WORKFLOW_REF="combsmith/.github-private/.github/workflows/persona-runner.yml@refs/heads/main" \
+    OTEL_PERSONA=qa-lead SOURCE_REPO=combsmith/widget ITEM_NUMBER=12 ITEM_KIND=pull_request \
+    JOB_STATUS=success ADVISE_OUTCOME=success
+  unset GITHUB_REF PR_NUMBER ISSUE_NUMBER OTEL_JOB_WORKFLOW_REF
+}
+
+@test "persona: the model job has the five telemetry steps" {
+  local s
+  for s in "$START" "$ENABLE" "$P_OUTCOME" "$FLUSH" "$UPLOAD"; do
+    [ -n "$(_pindex "$s")" ] || { echo "missing step: $s"; return 1; }
+  done
+  # Only the model's job runs a collector.
+  _pwf
+  run yq -r '.jobs.gate.steps[].name, .jobs.post.steps[].name' "$PWF"
+  [[ "$output" != *OTel* && "$output" != *telemetry* ]]
+}
+
+@test "persona: every telemetry step is continue-on-error with a 1-2 minute timeout" {
+  local s t
+  for s in "$START" "$ENABLE" "$P_OUTCOME" "$FLUSH" "$UPLOAD"; do
+    [ "$(_pstep "$s" '.["continue-on-error"]')" = "true" ] || { echo "not advisory: $s"; return 1; }
+    t="$(_pstep "$s" '.["timeout-minutes"]')"
+    [[ "$t" =~ ^[0-9]+$ ]] && (( t >= 1 && t <= 2 )) || { echo "bad timeout on $s: $t"; return 1; }
+  done
+  [ "$(_pstep "$FLUSH" '.["timeout-minutes"]')" = "2" ]
+}
+
+@test "persona: the outcome, flush and upload are if: always(); every step needs the gate's verdict" {
+  local s
+  for s in "$P_OUTCOME" "$FLUSH" "$UPLOAD"; do
+    [[ "$(_pstep "$s" '.if')" == always\(\)* ]] || { echo "not always(): $s"; return 1; }
+  done
+  for s in "$START" "$ENABLE" "$P_OUTCOME" "$FLUSH" "$UPLOAD"; do
+    [[ "$(_pstep "$s" '.if')" == *"$P_PROCEED"* ]] || { echo "no gate verdict: $s"; return 1; }
+  done
+}
+
+@test "persona: order: start before the CLI install, enable before the advisory, then outcome, flush, upload" {
+  local start install enable advise outcome flush upload v
+  start="$(_pindex "$START")"
+  install="$(_pindex "Install Claude Code")"
+  enable="$(_pindex "$ENABLE")"
+  advise="$(_pindex "Produce the advisory (agent — read only, no post)")"
+  outcome="$(_pindex "$P_OUTCOME")"
+  flush="$(_pindex "$FLUSH")"
+  upload="$(_pindex "$UPLOAD")"
+  for v in start install enable advise outcome flush upload; do
+    [ -n "${!v}" ] || { echo "missing index for $v"; return 1; }
+  done
+  (( start < install && install < enable && enable < advise && advise < outcome \
+    && outcome < flush && flush < upload ))
+}
+
+@test "persona: start installs the pinned binary and runs the versioned config in the background" {
+  local run_script
+  run_script="$(_pstep "$START" '.run')"
+  [[ "$run_script" == *"bash scripts/otelcol-install.sh"* ]]
+  [[ "$run_script" == *"--config otel/collector.yaml"* ]]
+  [[ "$run_script" == *'OTELCOL_FILE_DIR="$OTEL_DIR/out"'* ]]
+  [[ "$run_script" == *") > \"\$OTEL_DIR/collector.log\" 2>&1 < /dev/null &"* ]]
+  [[ "$run_script" == *'echo "$!" > "$OTEL_DIR/collector.pid"'* ]]
+  [[ "$run_script" != *curl* ]]
+  [[ "$run_script" != *exporter-s3* ]]
+}
+
+@test "persona: port 4318, one OTel dir under runner.temp, the same artifact as dev-lead" {
+  local s want='${{ runner.temp }}/otel-${{ github.run_id }}'
+  for s in "$START" "$ENABLE" "$P_OUTCOME"; do
+    [ "$(_pstep "$s" '.env.OTELCOL_OTLP_PORT')" = "4318" ] || { echo "port: $s"; return 1; }
+  done
+  for s in "$START" "$ENABLE" "$P_OUTCOME" "$FLUSH"; do
+    [ "$(_pstep "$s" '.env.OTEL_DIR')" = "$want" ] || { echo "dir: $s"; return 1; }
+  done
+  [ "$(_pstep "$UPLOAD" '.with.path')" = "${want}/out/otel-logs.jsonl
+${want}/out/otel-metrics.jsonl" ]
+  [[ "$(_pstep "$UPLOAD" '.uses')" =~ ^actions/upload-artifact@[0-9a-f]{40}$ ]]
+  [ "$(_pstep "$UPLOAD" '.with.name')" = 'otel-${{ github.run_id }}-${{ github.run_attempt }}' ]
+  [ "$(_pstep "$UPLOAD" '.with["retention-days"]')" = "1" ]
+  [ "$(_pstep "$UPLOAD" '.with["if-no-files-found"]')" = "ignore" ]
+}
+
+@test "persona: enable writes the same Claude Code OTel env, with persona from the input" {
+  local run_script v
+  run_script="$(_pstep "$ENABLE" '.run')"
+  [[ "$run_script" == *'>> "$GITHUB_ENV"'* ]]
+  for v in \
+    'CLAUDE_CODE_ENABLE_TELEMETRY=1' \
+    'OTEL_LOG_TOOL_DETAILS=1' \
+    'OTEL_LOGS_EXPORTER=otlp' \
+    'OTEL_METRICS_EXPORTER=otlp' \
+    'OTEL_TRACES_EXPORTER=none' \
+    'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf' \
+    'OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta' \
+    'OTEL_METRIC_EXPORT_INTERVAL=10000' \
+    'OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint' \
+    'OTEL_RESOURCE_ATTRIBUTES=$attrs'; do
+    [[ "$run_script" == *"$v"* ]] || { echo "missing: $v"; return 1; }
+  done
+  [[ "$run_script" == *"source scripts/lib/otel-attrs.sh"* ]]
+  [ "$(_pstep "$ENABLE" '.env.OTEL_PERSONA')" = '${{ inputs.persona }}' ]
+  [ "$(_pstep "$P_OUTCOME" '.env.OTEL_PERSONA')" = '${{ inputs.persona }}' ]
+  [ "$(_pstep "$P_OUTCOME" '.env.JOB_STATUS')" = '${{ job.status }}' ]
+  [ "$(_pstep "$P_OUTCOME" '.env.ADVISE_OUTCOME')" = '${{ steps.advise.outcome }}' ]
+  [ "$(_pstep "$P_OUTCOME" '.env.SKIP_POST')" = '${{ steps.advise.outputs.skip_post }}' ]
+  _pwf
+  run grep -nE 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA|OTEL_TRACES_EXPORTER=otlp' "$PWF"
+  [ "$status" -eq 1 ]
+}
+
+@test "persona: the advisory step resets no env, so the OTel env reaches the CLI" {
+  local run_script
+  run_script="$(_pstep "Produce the advisory (agent — read only, no post)" '.run')"
+  [[ "$run_script" != *"env -i"* ]]
+  [[ "$run_script" != *"unset OTEL"* ]]
+  run grep -nE 'env -i|unset[[:space:]].*OTEL' "${REPO_ROOT}/scripts/lib/persona-runner.sh"
+  [ "$status" -eq 1 ]
+}
+
+@test "persona: no caller-stub change, no new permission, no OIDC, no AWS literal" {
+  _pwf
+  # The caller stub carries no telemetry env and forwards no new input.
+  run grep -nE 'OTEL_|CLAUDE_CODE_ENABLE_TELEMETRY' "$PSTUB"
+  [ "$status" -eq 1 ]
+  run bash -c "diff <(yq -r '.jobs.run.with | keys | .[]' '$PSTUB' | sort) <(yq -r '.on.workflow_call.inputs | keys | .[]' '$PWF' | sort)"
+  [ "$status" -eq 0 ]
+  # The model job asks for no permission the stub does not grant, and only reads.
+  local perm level granted
+  while IFS=$'\t' read -r perm level; do
+    granted="$(P="$perm" yq -r '.jobs.run.permissions[strenv(P)] // ""' "$PSTUB")"
+    [ -n "$granted" ] || { echo "stub does not grant $perm"; return 1; }
+    [ "$level" = "read" ] || { echo "$perm: $level"; return 1; }
+  done < <(yq -r '.jobs.run.permissions | to_entries | .[] | [.key, .value] | @tsv' "$PWF")
+  run yq -r '.. | select(type == "!!map" and has("id-token")) | path | join(".")' "$PWF"
+  [ -z "$output" ]
+  run grep -nE 'configure-aws-credentials|ACTIONS_ID_TOKEN_REQUEST|AWS_ROLE|role-to-assume|arn:aws|amazonaws\.com|s3://' "$PWF"
+  [ "$status" -eq 1 ]
+  # No OTel env in a job-level env block.
+  run yq -r '.jobs.run.env // {} | keys | .[] | select(test("^(OTEL_|CLAUDE_CODE_ENABLE_TELEMETRY)"))' "$PWF"
+  [ -z "$output" ]
+}
+
+@test "persona (behavioral): enable with a listening collector exports persona and the fallback ring" {
+  _pworkdir
+  local port
+  port="$(_free_port)"
+  _spawn "${BATS_TEST_TMPDIR}/listener.pid" python3 -I -m http.server --bind 127.0.0.1 "$port"
+  cp "${BATS_TEST_TMPDIR}/listener.pid" "$OTEL_DIR/collector.pid"
+  export OTELCOL_OTLP_PORT="$port" OTEL_WAIT_SEC=20
+  _run_pstep "$ENABLE"
+  [ "$status" -eq 0 ]
+  grep -qx 'CLAUDE_CODE_ENABLE_TELEMETRY=1' "$GITHUB_ENV"
+  grep -qx "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${port}" "$GITHUB_ENV"
+  local attrs
+  attrs="$(sed -n 's/^OTEL_RESOURCE_ATTRIBUTES=//p' "$GITHUB_ENV")"
+  [[ ",$attrs," == *",persona=qa-lead,"* ]]
+  [[ ",$attrs," == *",source=claude-code-ci,"* ]]
+  [[ ",$attrs," == *",ring=main,"* ]]
+  [[ ",$attrs," == *",github.run_id=777,"* ]]
+  # The item is in another repository: its number is not joined to this one.
+  [[ "$attrs" != *github.pr_number* && "$attrs" != *github.issue_number* ]]
+  run grep -vcE '^[A-Z_]+=' "$GITHUB_ENV"
+  [ "$output" = "0" ]
+}
+
+@test "persona (behavioral): enable with no collector exits 0 and leaves telemetry off" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT="$(_free_port)" OTEL_WAIT_SEC=2
+  _run_pstep "$ENABLE"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"telemetry stays off"* ]]
+  [ ! -s "$GITHUB_ENV" ]
+}
+
+@test "persona (behavioral): outcome with no collector is logged, dev-lead-only fields null, exit 0" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT=1
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"run_id":777'* ]]
+  [[ "$output" == *'"run_attempt":2'* ]]
+  [[ "$output" == *'"conclusion":"success"'* ]]
+  [[ "$output" == *'"engines_used":"claude"'* ]]
+  [[ "$output" == *'"hold_applied":null'* ]]
+  [[ "$output" == *'"fallback":null'* ]]
+  [[ "$output" == *'"fallback_reason":null'* ]]
+  [[ "$output" == *'"pr_number":null'* ]]
+  [[ "$output" == *"not shipped"* ]]
+}
+
+@test "persona (behavioral): a rate-limited run is not recorded as a real advisory" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT=1 SKIP_POST=true
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"engines_used":null'* ]]
+  [[ "$output" == *'"fallback_reason":"claude:rate-limited"'* ]]
+  [[ "$output" == *'"fallback":true'* ]]
+}
+
+@test "persona (behavioral): outcome for an item in this repository carries its number" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT=1 SOURCE_REPO=combsmith/.github-private ITEM_KIND=issue \
+    ADVISE_OUTCOME=failure JOB_STATUS=failure
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"issue_number":12'* ]]
+  [[ "$output" == *'"pr_number":null'* ]]
+  [[ "$output" == *'"conclusion":"failure"'* ]]
+  # The advisory step failed: whether the engine ran is unknown.
+  [[ "$output" == *'"engines_used":null'* ]]
+}
+
+@test "persona (behavioral): outcome is posted to the collector with the persona resource attributes" {
+  _pworkdir
+  local capture="${BATS_TEST_TMPDIR}/capture.jsonl" portfile="${BATS_TEST_TMPDIR}/port"
+  _spawn "$OTEL_DIR/collector.pid" python3 -I "$REPO_ROOT/scripts/otel-probe-sink.py" --out "$capture" --port-file "$portfile"
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/sink.pid"
+  local i
+  for i in $(seq 1 50); do [ -s "$portfile" ] && break; sleep 0.1; done
+  export OTELCOL_OTLP_PORT="$(cat "$portfile")" SOURCE_REPO=combsmith/.github-private
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"sent to the collector"* ]]
+  local payload rec res
+  payload="$(jq -c 'select(.signal == "logs") | .payload' "$capture")"
+  rec="$(jq -c '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes | map({(.key): .value}) | add' <<< "$payload")"
+  res="$(jq -c '.resourceLogs[0].resource.attributes | map({(.key): .value.stringValue}) | add' <<< "$payload")"
+  [ "$(jq -c '."event.name".stringValue' <<< "$rec")" = '"dev_lead.run_outcome"' ]
+  [ "$(jq -c '."dev_lead.conclusion".stringValue' <<< "$rec")" = '"success"' ]
+  [ "$(jq -c '."dev_lead.engines_used".stringValue' <<< "$rec")" = '"claude"' ]
+  [ "$(jq -c 'has("dev_lead.hold_applied") or has("dev_lead.fallback")' <<< "$rec")" = "false" ]
+  [ "$(jq -c '.persona' <<< "$res")" = '"qa-lead"' ]
+  [ "$(jq -c '."github.run_id"' <<< "$res")" = '"777"' ]
+  [ "$(jq -c '."github.pr_number"' <<< "$res")" = '"12"' ]
+}
+
+@test "persona (behavioral): flush stops the collector and drops empty output" {
+  _pworkdir
+  export OTEL_DRAIN_SEC=10
+  _spawn "$OTEL_DIR/collector.pid" sleep 300
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
+  : > "$OTEL_DIR/out/otel-metrics.jsonl"
+  _run_pstep "$FLUSH"
+  [ "$status" -eq 0 ]
+  run kill -0 "$(cat "$OTEL_DIR/collector.pid")"
+  [ "$status" -ne 0 ]
+  [ ! -e "$OTEL_DIR/out/otel-metrics.jsonl" ]
 }
