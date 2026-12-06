@@ -176,7 +176,9 @@ Resources:
     Type: AWS::Budgets::Budget
     Properties:
       Budget:
-        BudgetName: otel-monthly
+        # Changing notifications replaces the budget; CloudFormation creates the
+        # replacement first, so a change there also needs a new name.
+        BudgetName: otel-monthly-alerts
         BudgetType: COST
         TimeUnit: MONTHLY
         BudgetLimit:

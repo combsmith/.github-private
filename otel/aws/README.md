@@ -13,7 +13,7 @@ workflows read them from Actions variables by name.
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
 | Role `otel-shipper` | The only OIDC principal (ADR-0019 decision 9). Writes `raw/source=ci/*` and its own `state/shipper/*`. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
-| Budget `otel-monthly` | $50/month on S3, Athena and Glue, credits excluded. Optional email: a forecast alert at 80% and an actual alert at 100%. |
+| Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Optional email: a forecast alert at 80% and an actual alert at 100%. |
 
 Every role carries the `desk-otel-boundary` permissions boundary, which caps it
 at the pipeline's data path.
