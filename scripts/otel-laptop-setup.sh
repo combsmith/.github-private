@@ -205,9 +205,11 @@ cmd_check() {
   done
 
   for var in "${ENDPOINT_VARS[@]}"; do
-    # An empty variable is treated as unset by the OTel SDKs.
-    if [[ -n "${!var:-}" ]] && ! endpoint_is_loopback "${!var}"; then
-      echo "  environment: ${var}='${!var}' is not a loopback endpoint" >&2
+    # An empty variable is treated as unset by the OTel SDKs. printenv avoids
+    # ${!var:-}, which crashes bash 3.2 (macOS default) under set -u.
+    value=$(printenv "$var" || true)
+    if [[ -n "$value" ]] && ! endpoint_is_loopback "$value"; then
+      echo "  environment: ${var}='${value}' is not a loopback endpoint" >&2
       fail=1
     fi
   done
