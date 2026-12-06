@@ -862,3 +862,77 @@ GHEOF
   n=$(grep -c 'claude marked exhausted' "$errlog" || true)
   [ "$n" -eq 1 ]
 }
+
+# ── fallback facts for the job-end outcome record (#2709) ─────────────────────
+# run_writer_with_fallback appends "<engine>\t<reason>" to ENGINE_FALLBACK_LOG_FILE
+# for every engine it passes over, so the always() outcome step can mark a run
+# that fell back. It only exports what the chain already knows; control flow and
+# return codes are unchanged (the tests above still hold with the file set).
+
+@test "fallback log: primary succeeds → nothing recorded" {
+  export ENGINE_FALLBACK_LOG_FILE="$BATS_TEST_TMPDIR/fallback.tsv"
+  _make_stub "claude" 0
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 0 ]
+  [ ! -s "$ENGINE_FALLBACK_LOG_FILE" ]
+}
+
+@test "fallback log: claude rate-limited, gemini serves → claude rate-limited recorded, same exit" {
+  export ENGINE_FALLBACK_LOG_FILE="$BATS_TEST_TMPDIR/fallback.tsv"
+  _make_stub "claude" 2
+  _make_stub "gemini" 0
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ENGINE_FALLBACK_LOG_FILE")" = "$(printf 'claude\trate-limited')" ]
+}
+
+@test "fallback log: every passed-over engine is recorded with its reason" {
+  export ENGINE_FALLBACK_LOG_FILE="$BATS_TEST_TMPDIR/fallback.tsv"
+  _make_stub "claude" 127
+  unset GEMINI_API_KEY GOOGLE_API_KEY 2>/dev/null || true
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 1 ]
+  [ "$(cat "$DEV_LEAD_SIDECAR_DIR/dev-lead-failure-reason")" = "missing-binary" ]
+  [ "$(cat "$ENGINE_FALLBACK_LOG_FILE")" = "$(printf 'claude\tmissing-binary\ngemini\tunconfigured\ncopilot\tunconfigured')" ]
+}
+
+@test "fallback log: an engine exhausted earlier in the run is recorded again on the next call" {
+  export ENGINE_FALLBACK_LOG_FILE="$BATS_TEST_TMPDIR/fallback.tsv"
+  _make_stub "claude" 2
+  _make_stub "gemini" 0
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run_writer_with_fallback "$TEST_PROMPT"
+  run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$(cat "$ENGINE_FALLBACK_LOG_FILE")" = "$(printf 'claude\trate-limited\nclaude\trate-limited')" ]
+}
+
+@test "fallback log: unset → no file written; unwritable path → no failure, same exit" {
+  unset ENGINE_FALLBACK_LOG_FILE
+  _make_stub "claude" 2
+  _make_stub "gemini" 0
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+  [ "$status" -eq 0 ]
+  reset_engine_exhaustion
+
+  export ENGINE_FALLBACK_LOG_FILE="$BATS_TEST_TMPDIR/no-such-dir/fallback.tsv"
+  run run_writer_with_fallback "$TEST_PROMPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"No such file"* ]]
+}
