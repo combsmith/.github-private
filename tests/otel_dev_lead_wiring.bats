@@ -1,0 +1,430 @@
+#!/usr/bin/env bats
+# Tests for the collector wiring in .github/workflows/dev-lead-reusable.yml
+# (#2708, epic #2703, ADR-0019 decisions 6 and 9, ADR-0005).
+#
+# The dispatch job runs the story-4 collector (otel/collector.yaml, installed by
+# scripts/otelcol-install.sh) next to every Claude session. ADR-0019 option b
+# sets the transport. The collector writes redacted OTLP-JSON with its `file`
+# exporter, and the job uploads the output as the short-lived artifact
+# `otel-<run_id>-<attempt>`. The central shipper (#2728) moves it to S3. The agent job gets
+# no OIDC token and no AWS credentials, and the caller stubs are not changed.
+#
+# Telemetry is advisory. A collector failure must never change a run's
+# conclusion or slow it down noticeably. So:
+#   - every telemetry step is continue-on-error: true and has a timeout-minutes;
+#   - the flush and the upload are if: always();
+#   - the collector is installed and started in the background;
+#   - the Claude Code OTel env is written only once the collector listens, so
+#     Claude never exports to a dead port.
+#
+# The static half reads the workflow with yq. The behavioral half runs the
+# steps' own `run:` scripts (extracted with yq) against a fake collector.
+#
+# Run: scripts/test-local.sh tests/otel_dev_lead_wiring.bats
+
+bats_require_minimum_version 1.5.0
+
+START="Start OTel collector (advisory)"
+ENABLE="Enable Claude Code telemetry (advisory)"
+FLUSH="Flush OTel collector (advisory)"
+UPLOAD="Upload OTel telemetry (advisory)"
+
+setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
+  WF="${REPO_ROOT}/.github/workflows/dev-lead-reusable.yml"
+  STUB="${REPO_ROOT}/.github/workflows/dev-lead.yml"
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+}
+
+teardown() {
+  local f
+  for f in "${BATS_TEST_TMPDIR}"/*.pid; do
+    [ -f "$f" ] || continue
+    kill "$(cat "$f")" 2>/dev/null || true
+  done
+}
+
+# _step <name> <yq path below the step>: print one field of a dispatch step.
+_step() {
+  NAME="$1" yq -r ".jobs.dispatch.steps[] | select(.name == strenv(NAME)) | $2" "$WF"
+}
+
+# _index <name>: the position of a dispatch step (empty when absent).
+_index() {
+  NAME="$1" yq -r '.jobs.dispatch.steps | to_entries | .[] | select(.value.name == strenv(NAME)) | .key' "$WF"
+}
+
+# A free TCP port on loopback.
+_free_port() {
+  python3 -I -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()'
+}
+
+# _workdir: a workspace that looks like the dispatch job's (.dev-lead is the
+# dev-lead scripts checkout) with an OTel dir and an empty GITHUB_ENV.
+_workdir() {
+  WORK="${BATS_TEST_TMPDIR}/work"
+  mkdir -p "$WORK"
+  ln -s "$REPO_ROOT" "$WORK/.dev-lead"
+  export OTEL_DIR="${BATS_TEST_TMPDIR}/otel"
+  mkdir -p "$OTEL_DIR/out"
+  export GITHUB_ENV="${BATS_TEST_TMPDIR}/github_env"
+  : > "$GITHUB_ENV"
+}
+
+# _run_step <name>: run a dispatch step's `run:` script in the workspace.
+_run_step() {
+  local script="${BATS_TEST_TMPDIR}/step.sh"
+  _step "$1" '.run' > "$script"
+  [ -s "$script" ]
+  cd "$WORK" && run bash -e "$script"
+}
+
+# _spawn <pidfile> <cmd...>: start a process that is NOT a child of the test
+# shell (the subshell exits), like the collector the start step leaves behind.
+# It is reaped as soon as it dies, so `kill -0` sees it gone. fd 3 is closed,
+# or bats waits for the process to exit before it finishes the test.
+_spawn() {
+  local pidfile="$1"
+  shift
+  ( "$@" >/dev/null 2>&1 < /dev/null 3>&- & echo "$!" > "$pidfile" )
+}
+
+# ---------------------------------------------------------------------------
+# AC #1 / #2: the steps exist, run in order, and are advisory
+# ---------------------------------------------------------------------------
+
+@test "the dispatch job has the four telemetry steps" {
+  local s
+  for s in "$START" "$ENABLE" "$FLUSH" "$UPLOAD"; do
+    [ -n "$(_index "$s")" ] || { echo "missing step: $s"; return 1; }
+  done
+}
+
+@test "every telemetry step is continue-on-error: true" {
+  local s
+  for s in "$START" "$ENABLE" "$FLUSH" "$UPLOAD"; do
+    [ "$(_step "$s" '.["continue-on-error"]')" = "true" ] || { echo "not advisory: $s"; return 1; }
+  done
+}
+
+@test "every telemetry step has a timeout; the flush is bounded at 2 minutes" {
+  local s t
+  for s in "$START" "$ENABLE" "$FLUSH" "$UPLOAD"; do
+    t="$(_step "$s" '.["timeout-minutes"]')"
+    [[ "$t" =~ ^[0-9]+$ ]] && (( t >= 1 && t <= 2 )) || { echo "bad timeout on $s: $t"; return 1; }
+  done
+  [ "$(_step "$FLUSH" '.["timeout-minutes"]')" = "2" ]
+}
+
+@test "the flush and the upload are if: always()" {
+  [[ "$(_step "$FLUSH" '.if')" == always\(\)* ]]
+  [[ "$(_step "$UPLOAD" '.if')" == always\(\)* ]]
+}
+
+@test "the start and enable steps run only where a model session can run" {
+  local s cond
+  for s in "$START" "$ENABLE"; do
+    cond="$(_step "$s" '.if')"
+    [[ "$cond" == *"env.INTENT_TYPE != 'skip'"* ]] || { echo "$s: $cond"; return 1; }
+    [[ "$cond" == *"env.INTENT_TYPE != 'enable-auto-merge'"* ]] || { echo "$s: $cond"; return 1; }
+  done
+}
+
+@test "the telemetry steps stand down while the opt-in OTel probe owns the endpoint" {
+  local s
+  for s in "$START" "$ENABLE" "$FLUSH" "$UPLOAD"; do
+    [[ "$(_step "$s" '.if')" == *"vars.OTEL_PROBE != 'true'"* ]] || { echo "no probe guard: $s"; return 1; }
+  done
+}
+
+@test "order: start before the CLI install, enable before every handler, flush and upload after them" {
+  local start enable flush upload install i name
+  start="$(_index "$START")"
+  enable="$(_index "$ENABLE")"
+  flush="$(_index "$FLUSH")"
+  upload="$(_index "$UPLOAD")"
+  install="$(_index "Install engine CLIs")"
+  (( start < install && install < enable && enable < flush && flush < upload ))
+  # Every handler (a step that runs a dev-lead pass) sits between enable and flush.
+  while IFS=$'\t' read -r i name; do
+    (( enable < i && i < flush )) || { echo "handler out of order: $name ($i)"; return 1; }
+  done < <(yq -r '.jobs.dispatch.steps | to_entries | .[] | select(.value.name | test("^Run |^Enable auto-merge")) | [.key, .value.name] | @tsv' "$WF")
+}
+
+# ---------------------------------------------------------------------------
+# AC #1: background start, the pinned binary, the versioned config
+# ---------------------------------------------------------------------------
+
+@test "start: installs the pinned binary and runs the versioned config in the background" {
+  local run_script
+  run_script="$(_step "$START" '.run')"
+  [[ "$run_script" == *".dev-lead/scripts/otelcol-install.sh"* ]]
+  [[ "$run_script" == *"--config .dev-lead/otel/collector.yaml"* ]]
+  [[ "$run_script" == *'OTELCOL_FILE_DIR="$OTEL_DIR/out"'* ]]
+  # Backgrounded, with its pid recorded for the flush step.
+  [[ "$run_script" == *") > \"\$OTEL_DIR/collector.log\" 2>&1 < /dev/null &"* ]]
+  [[ "$run_script" == *'echo "$!" > "$OTEL_DIR/collector.pid"'* ]]
+  # It never waits for the collector: no readiness poll in this step.
+  [[ "$run_script" != *curl* ]]
+  # Only the S3 overlay would push from the runner; option b never loads it.
+  [[ "$run_script" != *exporter-s3* ]]
+}
+
+@test "start (behavioral): returns fast, pid file names a live listener, flush stops it" {
+  _workdir
+  # A stub installer that yields a fake collector: a loopback TCP listener.
+  rm "$WORK/.dev-lead"
+  mkdir -p "$WORK/.dev-lead/scripts" "$WORK/.dev-lead/otel"
+  : > "$WORK/.dev-lead/otel/collector.yaml"
+  local port fake="${BATS_TEST_TMPDIR}/fake-otelcol"
+  port="$(_free_port)"
+  cat > "$fake" <<'FAKE'
+#!/usr/bin/env bash
+exec python3 -I -c '
+import socket, time
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", int(__import__("os").environ["OTELCOL_OTLP_PORT"])))
+s.listen(8)
+time.sleep(300)
+'
+FAKE
+  chmod +x "$fake"
+  printf '#!/usr/bin/env bash\necho "%s"\n' "$fake" > "$WORK/.dev-lead/scripts/otelcol-install.sh"
+  export OTELCOL_OTLP_PORT="$port"
+  local t0=$SECONDS
+  _run_step "$START"
+  [ "$status" -eq 0 ]
+  (( SECONDS - t0 < 2 ))
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
+  local pid i
+  pid="$(cat "$OTEL_DIR/collector.pid")"
+  [[ "$pid" =~ ^[0-9]+$ ]]
+  for i in $(seq 1 50); do
+    python3 -I -c "import socket,sys; socket.create_connection(('127.0.0.1', $port), 1)" 2>/dev/null && break
+    sleep 0.1
+  done
+  kill -0 "$pid"
+  python3 -I -c "import socket; socket.create_connection(('127.0.0.1', $port), 1)"
+  OTEL_DRAIN_SEC=10 _run_step "$FLUSH"
+  [ "$status" -eq 0 ]
+  run kill -0 "$pid"
+  [ "$status" -ne 0 ]
+}
+
+@test "the dev-lead scripts checkout includes otel/ so the config ships at the channel's commit" {
+  local sparse
+  sparse="$(yq -r '.jobs.dispatch.steps[] | select(.name == "Checkout dev-lead scripts") | .with["sparse-checkout"]' "$WF")"
+  grep -qx 'otel' <<<"$sparse"
+}
+
+@test "the collector port is 4318 in every step that names it" {
+  local s
+  for s in "$START" "$ENABLE"; do
+    [ "$(_step "$s" '.env.OTELCOL_OTLP_PORT')" = "4318" ] || { echo "$s"; return 1; }
+  done
+}
+
+@test "every telemetry step shares one OTel dir under runner.temp" {
+  local s want='${{ runner.temp }}/otel-${{ github.run_id }}'
+  for s in "$START" "$ENABLE" "$FLUSH"; do
+    [ "$(_step "$s" '.env.OTEL_DIR')" = "$want" ] || { echo "$s"; return 1; }
+  done
+  [ "$(_step "$UPLOAD" '.with.path')" = "${want}/out/otel-logs.jsonl
+${want}/out/otel-metrics.jsonl" ]
+}
+
+# ---------------------------------------------------------------------------
+# AC #1: the Claude Code OTel env
+# ---------------------------------------------------------------------------
+
+@test "enable: writes the Claude Code OTel env to the job env (GITHUB_ENV)" {
+  local run_script v
+  run_script="$(_step "$ENABLE" '.run')"
+  [[ "$run_script" == *'>> "$GITHUB_ENV"'* ]]
+  for v in \
+    'CLAUDE_CODE_ENABLE_TELEMETRY=1' \
+    'OTEL_LOG_TOOL_DETAILS=1' \
+    'OTEL_LOGS_EXPORTER=otlp' \
+    'OTEL_METRICS_EXPORTER=otlp' \
+    'OTEL_TRACES_EXPORTER=none' \
+    'OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf' \
+    'OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta' \
+    'OTEL_METRIC_EXPORT_INTERVAL=10000' \
+    'OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint' \
+    'OTEL_RESOURCE_ATTRIBUTES=$attrs'; do
+    [[ "$run_script" == *"$v"* ]] || { echo "missing: $v"; return 1; }
+  done
+  [[ "$run_script" == *'endpoint="http://127.0.0.1:${OTELCOL_OTLP_PORT}"'* ]]
+  [[ "$run_script" == *"source .dev-lead/scripts/lib/otel-attrs.sh"* ]]
+  [[ "$run_script" == *'attrs="$(otel_resource_attributes)"'* ]]
+  [ "$(_step "$ENABLE" '.env.OTEL_PERSONA')" = "dev-lead" ]
+}
+
+@test "the trace beta is never enabled (v1 is events and metrics only)" {
+  run grep -nE 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA|OTEL_TRACES_EXPORTER=otlp' "$WF"
+  [ "$status" -eq 1 ]
+}
+
+@test "the OTel env is not set in a job-level env block or in the caller stub" {
+  run yq -r '.jobs.dispatch.env | keys | .[] | select(test("^(OTEL_|CLAUDE_CODE_ENABLE_TELEMETRY)"))' "$WF"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run grep -nE 'OTEL_|CLAUDE_CODE_ENABLE_TELEMETRY' "$STUB"
+  [ "$status" -eq 1 ]
+}
+
+# ---------------------------------------------------------------------------
+# AC #2 / ADR-0019 option b: the always() flush and the short-lived artifact
+# ---------------------------------------------------------------------------
+
+@test "upload: SHA-pinned upload-artifact, artifact otel-<run_id>, retention 1 day" {
+  [[ "$(_step "$UPLOAD" '.uses')" =~ ^actions/upload-artifact@[0-9a-f]{40}$ ]]
+  [ "$(_step "$UPLOAD" '.with.name')" = 'otel-${{ github.run_id }}-${{ github.run_attempt }}' ]
+  [ "$(_step "$UPLOAD" '.with["retention-days"]')" = "1" ]
+  [ "$(_step "$UPLOAD" '.with["if-no-files-found"]')" = "ignore" ]
+}
+
+@test "flush: SIGTERM, a bounded drain, then a hard stop" {
+  local run_script
+  run_script="$(_step "$FLUSH" '.run')"
+  [[ "$run_script" == *'kill -TERM "$pid"'* ]]
+  [[ "$run_script" == *'kill -KILL "$pid"'* ]]
+  [[ "$(_step "$FLUSH" '.env.OTEL_DRAIN_SEC')" =~ ^[0-9]+$ ]]
+}
+
+# ---------------------------------------------------------------------------
+# AC #3: no new permission, no credentials on the runner (ADR-0019 option b)
+# ---------------------------------------------------------------------------
+
+@test "no job requests id-token, and no AWS credentials action is used" {
+  run yq -r '.. | select(type == "!!map" and has("id-token")) | path | join(".")' "$WF"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  run grep -nE 'configure-aws-credentials|ACTIONS_ID_TOKEN_REQUEST|AWS_ROLE|role-to-assume' "$WF"
+  [ "$status" -eq 1 ]
+}
+
+@test "the dispatch job asks for no permission the caller stub does not grant" {
+  local perm level granted
+  while IFS=$'\t' read -r perm level; do
+    granted="$(P="$perm" yq -r '.jobs["dev-lead"].permissions[strenv(P)] // ""' "$STUB")"
+    [ -n "$granted" ] || { echo "stub does not grant $perm"; return 1; }
+    if [ "$level" = "write" ]; then
+      [ "$granted" = "write" ] || { echo "$perm: dispatch wants write, stub grants $granted"; return 1; }
+    fi
+  done < <(yq -r '.jobs.dispatch.permissions | to_entries | .[] | [.key, .value] | @tsv' "$WF")
+}
+
+@test "no AWS literal (ARN, account endpoint) is committed in the workflow" {
+  run grep -nE 'arn:aws|amazonaws\.com|s3://' "$WF"
+  [ "$status" -eq 1 ]
+}
+
+@test "the token-usage ledger is unchanged" {
+  [ "$(yq -r '.jobs.dispatch.env.TOKEN_LOG_FILE' "$WF")" = '/tmp/token-usage-${{ github.run_id }}.jsonl' ]
+  [ "$(yq -r '.jobs.dispatch.steps[] | select(.name == "Upload token usage log") | .with.name' "$WF")" = 'token-usage-${{ github.run_id }}' ]
+}
+
+# ---------------------------------------------------------------------------
+# Behavior: the steps' own scripts against a fake collector
+# ---------------------------------------------------------------------------
+
+@test "enable: collector never started -> exits 0, telemetry stays off" {
+  _workdir
+  export OTELCOL_OTLP_PORT="$(_free_port)" OTEL_WAIT_SEC=2
+  _run_step "$ENABLE"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"telemetry stays off"* ]]
+  [ ! -s "$GITHUB_ENV" ]
+}
+
+@test "enable: collector died -> exits 0 at once, telemetry stays off" {
+  _workdir
+  export OTELCOL_OTLP_PORT="$(_free_port)" OTEL_WAIT_SEC=30
+  _spawn "$OTEL_DIR/collector.pid" true
+  sleep 0.2
+  local t0=$SECONDS
+  _run_step "$ENABLE"
+  [ "$status" -eq 0 ]
+  (( SECONDS - t0 < 10 ))
+  [ ! -s "$GITHUB_ENV" ]
+}
+
+@test "enable: collector listening -> the OTel env and resource attributes are exported" {
+  _workdir
+  local port
+  port="$(_free_port)"
+  _spawn "${BATS_TEST_TMPDIR}/listener.pid" python3 -I -m http.server --bind 127.0.0.1 "$port"
+  cp "${BATS_TEST_TMPDIR}/listener.pid" "$OTEL_DIR/collector.pid"
+  export OTELCOL_OTLP_PORT="$port" OTEL_WAIT_SEC=20 OTEL_PERSONA=dev-lead \
+    AGENT_REF="refs/tags/dev-lead/v1-ring0" PR_NUMBER="" ISSUE_NUMBER="2708" \
+    GITHUB_ACTIONS=true GITHUB_REPOSITORY="combsmith/example" GITHUB_RUN_ID=42
+  unset GITHUB_WORKFLOW_REF GITHUB_REF
+  _run_step "$ENABLE"
+  [ "$status" -eq 0 ]
+  grep -qx 'CLAUDE_CODE_ENABLE_TELEMETRY=1' "$GITHUB_ENV"
+  grep -qx 'OTEL_LOG_TOOL_DETAILS=1' "$GITHUB_ENV"
+  grep -qx 'OTEL_TRACES_EXPORTER=none' "$GITHUB_ENV"
+  grep -qx "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:${port}" "$GITHUB_ENV"
+  local attrs
+  attrs="$(sed -n 's/^OTEL_RESOURCE_ATTRIBUTES=//p' "$GITHUB_ENV")"
+  [[ ",$attrs," == *",source=claude-code-ci,"* ]]
+  [[ ",$attrs," == *",persona=dev-lead,"* ]]
+  [[ ",$attrs," == *",ring=ring0,"* ]]
+  [[ ",$attrs," == *",github.issue_number=2708,"* ]]
+  [[ ",$attrs," == *",github.run_id=42,"* ]]
+  # Every line is KEY=value: nothing can spill into an extra env entry.
+  run grep -vcE '^[A-Z_]+=' "$GITHUB_ENV"
+  [ "$output" = "0" ]
+}
+
+@test "enable: agent_ref main -> the ring falls back to github.workflow_ref" {
+  _workdir
+  local port
+  port="$(_free_port)"
+  _spawn "${BATS_TEST_TMPDIR}/listener.pid" python3 -I -m http.server --bind 127.0.0.1 "$port"
+  cp "${BATS_TEST_TMPDIR}/listener.pid" "$OTEL_DIR/collector.pid"
+  export OTELCOL_OTLP_PORT="$port" OTEL_WAIT_SEC=20 OTEL_PERSONA=dev-lead \
+    AGENT_REF="refs/heads/main" \
+    GITHUB_WORKFLOW_REF="combsmith/example/.github/workflows/dev-lead.yml@refs/heads/feature"
+  _run_step "$ENABLE"
+  [ "$status" -eq 0 ]
+  grep -q '^OTEL_RESOURCE_ATTRIBUTES=.*ring=branch' "$GITHUB_ENV"
+}
+
+@test "flush: no collector -> exits 0" {
+  _workdir
+  export OTEL_DRAIN_SEC=5
+  _run_step "$FLUSH"
+  [ "$status" -eq 0 ]
+}
+
+@test "flush: stops the collector, keeps output, drops empty files" {
+  _workdir
+  export OTEL_DRAIN_SEC=10
+  _spawn "$OTEL_DIR/collector.pid" sleep 300
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
+  echo '{"resourceLogs":[]}' > "$OTEL_DIR/out/otel-logs.jsonl"
+  : > "$OTEL_DIR/out/otel-metrics.jsonl"
+  _run_step "$FLUSH"
+  [ "$status" -eq 0 ]
+  run kill -0 "$(cat "$OTEL_DIR/collector.pid")"
+  [ "$status" -ne 0 ]
+  [ -s "$OTEL_DIR/out/otel-logs.jsonl" ]
+  [ ! -e "$OTEL_DIR/out/otel-metrics.jsonl" ]
+}
+
+@test "flush: a collector that ignores SIGTERM is killed after the drain bound" {
+  _workdir
+  export OTEL_DRAIN_SEC=1
+  _spawn "$OTEL_DIR/collector.pid" bash -c 'trap "" TERM; exec sleep 10'
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/collector.pid"
+  sleep 0.2
+  _run_step "$FLUSH"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"did not drain"* ]]
+  sleep 0.2
+  run kill -0 "$(cat "$OTEL_DIR/collector.pid")"
+  [ "$status" -ne 0 ]
+}
