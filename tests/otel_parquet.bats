@@ -1,0 +1,426 @@
+#!/usr/bin/env bats
+# Tests for the Parquet conversion, the Athena tables and the saved query
+# (#2710, epic #2703, ADR-0019 decisions 3, 5 and 10): otel/athena/,
+# scripts/otel-parquet.sh, .github/workflows/otel-parquet.yml and the
+# conversion role in otel/aws/foundation.yaml.
+#
+# Covers:
+#   - the SQL: no account ID, ARN or bucket literal (public repo); every
+#     analytics table is Parquet and partitioned by event_date; each INSERT's
+#     column list is its table's DDL columns in order, partition last; the
+#     conversion reads only the raw dt window and writes only the event-date
+#     window; the saved query joins skill_activated events and cost.usage to
+#     held dev-lead outcomes on run_id and orders skills by session, timestamp
+#     and event.sequence;
+#   - the script: the window maths, input validation (date, bucket), dry-run
+#     (no aws call at all), the live call order (drop partitions, delete only
+#     under parquet/<table>/event_date=<date>/, insert), a failed or stuck query,
+#     and the cost line;
+#   - the workflow's shape and the conversion role's scope.
+#
+# No network: aws is a stub. Run:
+#   scripts/test-local.sh tests/otel_parquet.bats
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
+  SCRIPT="${REPO_ROOT}/scripts/otel-parquet.sh"
+  ATHENA="${REPO_ROOT}/otel/athena"
+  WORKFLOW="${REPO_ROOT}/.github/workflows/otel-parquet.yml"
+  FOUNDATION="${REPO_ROOT}/otel/aws/foundation.yaml"
+  T="$BATS_TEST_TMPDIR"
+
+  export AWS_LOG="${T}/aws.log"
+  export AWS_Q="${T}/queries"
+  mkdir -p "$AWS_Q" "${T}/bin"
+  : > "$AWS_LOG"
+
+  # aws stub. start-query-execution saves the SQL to $AWS_Q/<n>.sql and prints
+  # the id q<n>; get-query-execution reports SUCCEEDED with 1 MiB scanned, or
+  # FAILED when the query holds $AWS_FAIL_MATCH, or RUNNING forever when it
+  # holds $AWS_HANG_MATCH. Every call is logged on one line.
+  cat > "${T}/bin/aws" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${AWS_LOG:?}"
+sql="" id=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    --query-string) sql="${args[$((i + 1))]}" ;;
+    --query-execution-id) id="${args[$((i + 1))]}" ;;
+  esac
+done
+case "$1 $2" in
+  "athena start-query-execution")
+    n=$(( $(find "$AWS_Q" -name '*.sql' | wc -l) + 1 ))
+    printf '%s' "$sql" > "${AWS_Q}/${n}.sql"
+    echo "q${n}" ;;
+  "athena get-query-execution")
+    q="$(cat "${AWS_Q}/${id#q}.sql")"
+    state=SUCCEEDED reason=""
+    if [[ -n "${AWS_FAIL_MATCH:-}" && "$q" == *"$AWS_FAIL_MATCH"* ]]; then
+      state=FAILED reason="SYNTAX_ERROR: line 1"
+    fi
+    if [[ -n "${AWS_HANG_MATCH:-}" && "$q" == *"$AWS_HANG_MATCH"* ]]; then
+      state=RUNNING
+    fi
+    printf '{"QueryExecution":{"QueryExecutionId":"%s","Status":{"State":"%s","StateChangeReason":"%s"},"Statistics":{"DataScannedInBytes":1048576}}}\n' \
+      "$id" "$state" "$reason" ;;
+  "athena stop-query-execution") : ;;
+  "s3 rm") : ;;
+  *) exit 2 ;;
+esac
+EOF
+  chmod +x "${T}/bin/aws"
+  export PATH="${T}/bin:${PATH}"
+  export ATHENA_POLL_SECONDS=0
+  unset OTEL_S3_BUCKET PARQUET_DRY_RUN PARQUET_EVENT_DATE PARQUET_TODAY \
+    PARQUET_LOOKBACK_DAYS PARQUET_LATE_DAYS AWS_FAIL_MATCH AWS_HANG_MATCH ATHENA_MAX_POLLS
+}
+
+PARQUET_TABLES=(session_events metrics run_outcomes)
+
+# The DDL file that creates table $1 (exactly one).
+_ddl_for() {
+  grep -l "CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent\.$1 " "${ATHENA}"/ddl/*.sql
+}
+
+# ===========================================================================
+# static: the SQL
+# ===========================================================================
+
+@test "sql: no account ID, ARN, AWS host or bucket literal anywhere under otel/athena" {
+  [ -d "$ATHENA" ]
+  run ! grep -rEn 'arn:aws|[0-9]{12}|amazonaws\.com|otel-agent-telemetry' "$ATHENA"
+  # every S3 location is built from the bucket placeholder
+  run grep -rhoE "s3://[^/']*" "${ATHENA}/ddl"
+  [ "$status" -eq 0 ]
+  [ -z "$(printf '%s\n' "$output" | grep -v '^s3://\${OTEL_S3_BUCKET}$')" ]
+}
+
+@test "ddl: session events, metrics and outcome records are Parquet tables partitioned by event_date" {
+  local t f
+  for t in "${PARQUET_TABLES[@]}"; do
+    f="$(_ddl_for "$t")"
+    [ -n "$f" ] || { echo "no DDL for $t"; false; }
+    grep -q "PARTITIONED BY (event_date string)" "$f"
+    grep -q "STORED AS PARQUET" "$f"
+    grep -q "LOCATION 's3://\${OTEL_S3_BUCKET}/parquet/${t}/'" "$f"
+  done
+}
+
+@test "ddl: the raw table reads raw/ by source and upload date with partition projection" {
+  f="$(_ddl_for raw_otlp)"
+  [ -n "$f" ]
+  grep -q "PARTITIONED BY (source string, dt string)" "$f"
+  grep -q "'projection.enabled' *= *'true'" "$f"
+  grep -q "'projection.source.values' *= *'ci,laptop'" "$f"
+  grep -q "'projection.dt.type' *= *'date'" "$f"
+  grep -q "'storage.location.template' *= *'s3://\${OTEL_S3_BUCKET}/raw/source=\${source}/dt=\${dt}/'" "$f"
+}
+
+@test "convert: each INSERT lists its table's DDL columns in order, event_date last, and aliases each one" {
+  run python3 - "$ATHENA" "${PARQUET_TABLES[@]}" <<'PY'
+import re, sys, pathlib
+root = pathlib.Path(sys.argv[1])
+ddl_text = {p: p.read_text() for p in (root / "ddl").glob("*.sql")}
+for t in sys.argv[2:]:
+    ddl = next(v for v in ddl_text.values() if f"otel_agent.{t} (" in v)
+    body = ddl.split(f"otel_agent.{t} (", 1)[1].split("\n)", 1)[0]
+    cols = [m.group(1) for m in re.finditer(r"^\s+`?(\w+)`?\s+\w", body, re.M)]
+    cols.append("event_date")
+    conv = (root / "convert" / f"{t}.sql").read_text()
+    m = re.search(rf"INSERT INTO otel_agent\.{t} \((.*?)\)", conv, re.S)
+    assert m, f"{t}: no INSERT INTO otel_agent.{t} (...)"
+    listed = [c.strip() for c in m.group(1).split(",")]
+    assert listed == cols, f"{t}: INSERT columns {listed} != DDL columns {cols}"
+    for c in cols:
+        assert re.search(rf"\bAS {c}\b", conv), f"{t}: no 'AS {c}' in the SELECT"
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "convert: reads only the raw dt window and writes only the event-date window" {
+  local t f
+  for t in "${PARQUET_TABLES[@]}"; do
+    f="${ATHENA}/convert/${t}.sql"
+    grep -q "r.dt BETWEEN '\${RAW_START}' AND '\${RAW_END}'" "$f"
+    grep -q "event_date BETWEEN '\${START_DATE}' AND '\${END_DATE}'" "$f"
+    # one statement per file: Athena runs one per execution
+    [ "$(grep -c ';' "$f")" -le 1 ]
+  done
+  # outcome records go to run_outcomes only; session_events leaves them out
+  grep -q "'dev_lead.run_outcome'" "${ATHENA}/convert/run_outcomes.sql"
+  grep -q "IS DISTINCT FROM 'dev_lead.run_outcome'" "${ATHENA}/convert/session_events.sql"
+}
+
+@test "saved query: held dev-lead runs, skill_activated in session order, cost.usage, joined on run_id" {
+  q="${ATHENA}/queries/held-runs-skills-cost.sql"
+  [ -f "$q" ]
+  grep -q "FROM otel_agent.run_outcomes" "$q"
+  grep -q "hold_applied = true" "$q"
+  grep -q "persona = 'dev-lead'" "$q"
+  grep -q "event_name = 'claude_code.skill_activated'" "$q"
+  grep -q "metric_name = 'claude_code.cost.usage'" "$q"
+  grep -q "aggregation_temporality = 'delta'" "$q"
+  grep -Eq "ON [a-z]+\.run_id = [a-z]+\.run_id" "$q"
+  # skills in order: session first, then the event timestamp, then event.sequence
+  grep -Eq "array_agg\(.*skill_name ORDER BY .*session_id, .*time_unix_nano, .*event_sequence\)" "$q"
+  # cost rounded to cents (AGENTS.md#cost-reporting)
+  grep -Eq "round\(.*cost_usd.*, 2\)" "$q"
+  # a run with no Claude session (a full engine fallback) still appears
+  grep -q "LEFT JOIN" "$q"
+  # partition pruning on every table
+  [ "$(grep -c "event_date >=" "$q")" -ge 3 ]
+}
+
+# ===========================================================================
+# script: window, validation, dry-run
+# ===========================================================================
+
+@test "script: the daily window is the previous 7 event dates, raw dt one day before to 7 days after" {
+  export PARQUET_TODAY=2026-12-10
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"event dates 2026-12-03 .. 2026-12-09"* ]]
+  [[ "$output" == *"raw dt 2026-12-02 .. 2026-12-16"* ]]
+}
+
+@test "script: a named event date rewrites that one partition" {
+  export PARQUET_TODAY=2026-12-10 PARQUET_EVENT_DATE=2026-11-01
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"event dates 2026-11-01 .. 2026-11-01"* ]]
+  [[ "$output" == *"raw dt 2026-10-31 .. 2026-11-08"* ]]
+}
+
+@test "script: the window crosses a month and a year boundary" {
+  export PARQUET_TODAY=2027-01-02
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"event dates 2026-12-26 .. 2027-01-01"* ]]
+}
+
+@test "script: rejects an event date that is not a real YYYY-MM-DD" {
+  local d
+  for d in "2026-13-01" "2026-12-1" "2026-12-01' OR '1'='1" "yesterday"; do
+    PARQUET_EVENT_DATE="$d" run bash "$SCRIPT" convert
+    [ "$status" -eq 2 ] || { echo "accepted: $d"; false; }
+  done
+  [ ! -s "$AWS_LOG" ]
+}
+
+@test "script: rejects a bucket name that is not a plain S3 bucket name" {
+  local b
+  for b in "Bad_Bucket" "b'; DROP TABLE x; --" "a/b" "ab"; do
+    OTEL_S3_BUCKET="$b" PARQUET_DRY_RUN=false run bash "$SCRIPT" convert
+    [ "$status" -eq 2 ] || { echo "accepted: $b"; false; }
+  done
+  [ ! -s "$AWS_LOG" ]
+}
+
+@test "script: rejects a lookback outside 1..31 days" {
+  PARQUET_LOOKBACK_DAYS=0 run bash "$SCRIPT" convert
+  [ "$status" -eq 2 ]
+  PARQUET_LOOKBACK_DAYS=32 run bash "$SCRIPT" convert
+  [ "$status" -eq 2 ]
+  PARQUET_LOOKBACK_DAYS=x run bash "$SCRIPT" convert
+  [ "$status" -eq 2 ]
+}
+
+@test "script: dry-run is the default and makes no aws call" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_TODAY=2026-12-10
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"DRY-RUN"* ]]
+  [[ "$output" == *"session_events"*"metrics"*"run_outcomes"* ]]
+  [ ! -s "$AWS_LOG" ]
+}
+
+@test "script: live without a bucket falls back to dry-run" {
+  export PARQUET_DRY_RUN=false
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"DRY-RUN"* ]]
+  [ ! -s "$AWS_LOG" ]
+}
+
+@test "script: render substitutes every upper-case placeholder and keeps the projection template" {
+  export OTEL_S3_BUCKET=example-bucket
+  run bash "$SCRIPT" render "$(_ddl_for raw_otlp)"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"s3://example-bucket/raw/source=\${source}/dt=\${dt}/"* ]]
+  run ! grep -Eq '\$\{[A-Z_]+\}' <<< "$output"
+}
+
+@test "script: render refuses a file outside otel/athena" {
+  export OTEL_S3_BUCKET=example-bucket
+  printf 'SELECT 1\n' > "${T}/x.sql"
+  run bash "$SCRIPT" render "${T}/x.sql"
+  [ "$status" -eq 2 ]
+}
+
+# ===========================================================================
+# script: live
+# ===========================================================================
+
+@test "script: live drops, deletes and re-inserts each table's 7 partitions, in that order" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # 3 tables x (1 drop + 1 insert) queries
+  [ "$(find "$AWS_Q" -name '*.sql' | wc -l)" -eq 6 ]
+  local t n=0 d
+  for t in "${PARQUET_TABLES[@]}"; do
+    n=$((n + 1)); drop="$(cat "${AWS_Q}/${n}.sql")"
+    [[ "$drop" == "ALTER TABLE otel_agent.${t} DROP IF EXISTS PARTITION (event_date = '2026-12-03')"* ]]
+    [[ "$drop" == *"PARTITION (event_date = '2026-12-09')" ]]
+    n=$((n + 1)); ins="$(cat "${AWS_Q}/${n}.sql")"
+    [[ "$ins" == *"INSERT INTO otel_agent.${t} ("* ]]
+    [[ "$ins" == *"r.dt BETWEEN '2026-12-02' AND '2026-12-16'"* ]]
+    [[ "$ins" == *"event_date BETWEEN '2026-12-03' AND '2026-12-09'"* ]]
+    run ! grep -Eq '\$\{[A-Z_]+\}' "${AWS_Q}/${n}.sql"
+    for d in 2026-12-03 2026-12-04 2026-12-05 2026-12-06 2026-12-07 2026-12-08 2026-12-09; do
+      grep -qxF "s3 rm s3://example-bucket/parquet/${t}/event_date=${d}/ --recursive --only-show-errors" "$AWS_LOG"
+    done
+  done
+  # the deletes for a table come after its drop and before its insert
+  run python3 - "$AWS_LOG" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().splitlines()
+starts = [i for i, l in enumerate(lines) if l.startswith("athena start-query-execution")]
+assert len(starts) == 6, starts
+for k, t in enumerate(["session_events", "metrics", "run_outcomes"]):
+    drop, ins = starts[2 * k], starts[2 * k + 1]
+    rms = [i for i, l in enumerate(lines) if l.startswith(f"s3 rm s3://example-bucket/parquet/{t}/")]
+    assert len(rms) == 7 and all(drop < i < ins for i in rms), (t, drop, ins, rms)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # every delete stays under parquet/<table>/event_date=<date>/
+  run bash -c "grep '^s3 rm' '$AWS_LOG' | grep -Ev '^s3 rm s3://example-bucket/parquet/(session_events|metrics|run_outcomes)/event_date=[0-9]{4}-[0-9]{2}-[0-9]{2}/ --recursive --only-show-errors$'"
+  [ -z "$output" ]
+  # every query runs in the workgroup
+  [ "$(grep -c -- '--work-group otel ' "$AWS_LOG")" -eq 6 ]
+}
+
+@test "script: live reports bytes scanned and the Athena cost in cents (10 MB minimum per query)" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"session_events: scanned 1048576 bytes"* ]]
+  # 3 INSERTs billed at the 10 MB minimum each; the DDL drops are not billed
+  [[ "$output" == *"billed 31457280 bytes"* ]]
+  [[ "$output" =~ Athena\ scan\ cost\ this\ run:\ \$0\.00 ]]
+}
+
+@test "script: a failed INSERT fails the run, names the table, and the other tables still run" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  export AWS_FAIL_MATCH="INSERT INTO otel_agent.metrics"
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"metrics: FAILED"*"SYNTAX_ERROR"* ]]
+  [ "$(find "$AWS_Q" -name '*.sql' | wc -l)" -eq 6 ]
+  grep -q 'INSERT INTO otel_agent.run_outcomes' "${AWS_Q}/6.sql"
+}
+
+@test "script: a failed drop skips that table's delete and insert" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  export AWS_FAIL_MATCH="ALTER TABLE otel_agent.session_events"
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  run ! grep -q 'parquet/session_events/' "$AWS_LOG"
+  run ! grep -rq 'INSERT INTO otel_agent.session_events' "$AWS_Q"
+}
+
+@test "script: a query that never finishes is stopped and fails the run" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  export AWS_HANG_MATCH="INSERT INTO otel_agent.run_outcomes" ATHENA_MAX_POLLS=3
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  grep -q '^athena stop-query-execution --query-execution-id q6' "$AWS_LOG"
+  [[ "$output" == *"run_outcomes: FAILED"*"timed out"* ]]
+}
+
+@test "script: ddl runs every DDL file, in name order, with the bucket substituted" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false
+  run bash "$SCRIPT" ddl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  n_files="$(find "${ATHENA}/ddl" -name '*.sql' | wc -l)"
+  [ "$(find "$AWS_Q" -name '*.sql' | wc -l)" -eq "$n_files" ]
+  grep -q 'CREATE DATABASE IF NOT EXISTS otel_agent' "${AWS_Q}/1.sql"
+  run ! grep -rEq '\$\{[A-Z_]+\}' "$AWS_Q"
+  grep -rq "s3://example-bucket/parquet/" "$AWS_Q"
+}
+
+# ===========================================================================
+# workflow and role
+# ===========================================================================
+
+@test "workflow: one daily convert job, environment otel-shipper, id-token only there, off the hour" {
+  run python3 - "$WORKFLOW" <<'PY'
+import sys, yaml
+w = yaml.safe_load(open(sys.argv[1]))
+assert w["permissions"] == {}, w["permissions"]
+jobs = w["jobs"]
+assert list(jobs) == ["convert"], list(jobs)
+j = jobs["convert"]
+assert j["environment"] == "otel-shipper", j.get("environment")
+assert j["permissions"] == {"contents": "read", "id-token": "write"}, j["permissions"]
+on = w[True] if True in w else w["on"]
+assert "workflow_dispatch" in on
+crons = [c["cron"] for c in on["schedule"]]
+assert len(crons) == 1, crons
+minute, hour, dom, mon, dow = crons[0].split()
+assert minute not in ("0", "00") and minute.isdigit(), crons
+assert hour.isdigit() and (dom, mon, dow) == ("*", "*", "*"), crons  # once a day
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "workflow: pinned credentials action, role and bucket as secrets, dispatch inputs only via env" {
+  grep -Eq 'uses: aws-actions/configure-aws-credentials@[0-9a-f]{40}( |$)' "$WORKFLOW"
+  grep -q 'role-to-assume: ${{ secrets.OTEL_PARQUET_ROLE_ARN }}' "$WORKFLOW"
+  grep -q 'OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}' "$WORKFLOW"
+  grep -q 'mask-aws-account-id: true' "$WORKFLOW"
+  run ! grep -Eq 'vars\.OTEL_PARQUET_ROLE_ARN|vars\.OTEL_S3_BUCKET|arn:aws:|[0-9]{12}' "$WORKFLOW"
+  # the event_date input reaches the script through env, never spliced into run:
+  run ! grep -Eq '^\s*run:.*inputs\.' "$WORKFLOW"
+  grep -q 'PARQUET_EVENT_DATE: ${{ inputs.event_date }}' "$WORKFLOW"
+  grep -q 'bash scripts/otel-parquet.sh convert' "$WORKFLOW"
+}
+
+@test "foundation: the otel-parquet role trusts the shipper subject and cannot write raw/" {
+  [ "$(yq '.Resources.ParquetRole.Properties.RoleName' "$FOUNDATION")" = "otel-parquet" ]
+  # same subject as the shipper: no new OIDC principal
+  [ "$(yq '.Resources.ParquetRole.Properties.AssumeRolePolicyDocument' "$FOUNDATION")" = \
+    "$(yq '.Resources.ShipperRole.Properties.AssumeRolePolicyDocument' "$FOUNDATION")" ]
+  yq '.Resources.ParquetRole.Properties.PermissionsBoundary' "$FOUNDATION" | grep -q 'desk-otel-boundary'
+  run python3 - <<PY
+import json, subprocess
+doc = json.loads(subprocess.check_output(["yq", "-o=json",
+    ".Resources.ParquetRole.Properties.Policies", "$FOUNDATION"]))
+stmts = [s for p in doc for s in p["PolicyDocument"]["Statement"]]
+def res(s):
+    r = s["Resource"]; r = r if isinstance(r, list) else [r]
+    return [str(x) for x in r]
+writes = ("s3:PutObject", "s3:DeleteObject")
+for s in stmts:
+    acts = s["Action"] if isinstance(s["Action"], list) else [s["Action"]]
+    if any(a in writes for a in acts):
+        for r in res(s):
+            assert "/parquet/" in r or "/athena-results/" in r, (s["Sid"], r)
+    assert "*" not in acts, s["Sid"]
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "foundation: the Athena workgroup enforces its result location and a per-query scan cap" {
+  wg='.Resources.AthenaWorkGroup.Properties'
+  [ "$(yq "${wg}.Name" "$FOUNDATION")" = "otel" ]
+  [ "$(yq "${wg}.WorkGroupConfiguration.EnforceWorkGroupConfiguration" "$FOUNDATION")" = "true" ]
+  cap="$(yq "${wg}.WorkGroupConfiguration.BytesScannedCutoffPerQuery" "$FOUNDATION")"
+  [[ "$cap" =~ ^[0-9]+$ ]] && [ "$cap" -ge 10485760 ]
+  yq "${wg}.WorkGroupConfiguration.ResultConfiguration.OutputLocation" "$FOUNDATION" | grep -q 'athena-results/'
+  [ "$(yq '.Resources.GlueDatabase.Properties.DatabaseInput.Name' "$FOUNDATION")" = "otel_agent" ]
+}

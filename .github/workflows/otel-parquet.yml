@@ -1,0 +1,98 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github-private/.github/workflows/otel-parquet.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • Daily Parquet conversion (#2710, epic #2703, ADR-0019 decision 10): the
+#     shipper's sibling scheduled workflow. It rewrites the last 7 event-date
+#     partitions of the Athena tables session_events, metrics and run_outcomes
+#     from the raw OTLP/JSON the shipper (otel-shipper.yml) writes to S3.
+#     Logic: scripts/otel-parquet.sh. SQL: otel/athena/. Tests:
+#     tests/otel_parquet.bats.
+#   • Identity: the job declares the `otel-shipper` Environment (deployment rule:
+#     main only), so its OIDC subject is the shipper's. No new subject and no
+#     trust customization. It assumes its OWN role, otel-parquet
+#     (otel/aws/foundation.yaml ParquetRole). That role can read raw/ and write
+#     only parquet/ and athena-results/. It cannot write raw/ or the shipper's
+#     state, and the shipper role cannot run Athena.
+#   • Role ARN and bucket are the Environment SECRETS OTEL_PARQUET_ROLE_ARN and
+#     OTEL_S3_BUCKET, region the variable OTEL_AWS_REGION. They carry the account
+#     ID, and this repository and its logs are public: never write their values
+#     here, and never read the ARN or bucket as a variable.
+#   • No model call, so AGENTS_PAUSED does not gate it (a fleet pause is for
+#     agents). The budget response (otel/aws/README.md) is to disable this
+#     workflow together with the shipper.
+#   • Without the secrets, or with dry_run, it runs DRY-RUN: no AWS call.
+# ─────────────────────────────────────────────────────────────────────────────
+name: OTel Parquet
+
+on:
+  schedule:
+    # Once a day at 04:41 UTC (off-peak minute), after the shipper's 03:17
+    # sweep has delivered the previous day's last runs.
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the window and statements only; make no AWS call"
+        required: false
+        default: false
+        type: boolean
+      event_date:
+        description: "Rewrite this one event-date partition (YYYY-MM-DD) instead of the last 7 days"
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+# One conversion at a time: two runs would drop and refill the same partitions.
+concurrency:
+  group: otel-parquet
+  cancel-in-progress: false
+
+jobs:
+  convert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: otel-shipper
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Secrets cannot be read in `if:`, so this step exposes only whether they
+      # are set.
+      - name: Check the live configuration
+        id: cfg
+        env:
+          HAS_ROLE: ${{ secrets.OTEL_PARQUET_ROLE_ARN != '' }}
+          HAS_BUCKET: ${{ secrets.OTEL_S3_BUCKET != '' }}
+          HAS_REGION: ${{ vars.OTEL_AWS_REGION != '' }}
+        run: |
+          if [ "$HAS_ROLE" = true ] && [ "$HAS_BUCKET" = true ] && [ "$HAS_REGION" = true ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assume the conversion role (live only)
+        id: aws
+        if: ${{ !inputs.dry_run && steps.cfg.outputs.live == 'true' }}
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.OTEL_PARQUET_ROLE_ARN }}
+          aws-region: ${{ vars.OTEL_AWS_REGION }}
+          mask-aws-account-id: true
+          role-session-name: otel-parquet-${{ github.run_id }}
+          role-duration-seconds: 3600
+
+      - name: Convert to Parquet
+        env:
+          PARQUET_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
+          PARQUET_EVENT_DATE: ${{ inputs.event_date }}
+          OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}
+        run: bash scripts/otel-parquet.sh convert >> "$GITHUB_STEP_SUMMARY"

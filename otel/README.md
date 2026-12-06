@@ -13,6 +13,7 @@ file paths, prompts and user emails **before** any telemetry leaves the machine.
 | [`exporter-s3.yaml`](./exporter-s3.yaml) | Overlay that swaps the exporters for `awss3/logs` and `awss3/metrics`. The redaction chain is unchanged |
 | [`../scripts/otelcol-install.sh`](../scripts/otelcol-install.sh) | Installs `otelcol-contrib`, pinned by version and sha256 |
 | [`../scripts/lib/otel-attrs.sh`](../scripts/lib/otel-attrs.sh) | Builds `OTEL_RESOURCE_ATTRIBUTES` (`source`, `persona`, `ring`, `github.*`) |
+| [`athena/`](./athena/README.md) | Athena DDL, the daily Parquet conversion SQL and the saved held-run skill-and-cost query (#2710). Run by [`../scripts/otel-parquet.sh`](../scripts/otel-parquet.sh) from `.github/workflows/otel-parquet.yml` |
 | [`../scripts/otel-laptop-setup.sh`](../scripts/otel-laptop-setup.sh) | Maintainer laptops (#2712): writes the Claude Code managed-settings `env` block, guards against any non-loopback OTLP endpoint, and runs this config with the S3 overlay under the `otel-laptop-ingest` role. See [docs/otel-laptop-setup.md](../docs/otel-laptop-setup.md) |
 
 ## Redaction
@@ -189,3 +190,14 @@ no Claude session ran (a full fallback). With no collector running (a failed sta
 Skip runs and enable-auto-merge runs start no collector, so they ship no record. Merge or revert is not known at
 job end and is not recorded. `tests/dev_lead_outcome.bats` covers the builder, the
 step, and the record passing through the real collector.
+
+## Parquet and Athena (story #2710)
+
+Once a day, `.github/workflows/otel-parquet.yml` rewrites the last 7 event-date
+partitions of three Parquet tables from `raw/`: `session_events`, `metrics` and
+`run_outcomes` (the outcome record above). It uses Athena `INSERT INTO`
+(ADR-0019 decision 10). The saved query
+`athena/queries/held-runs-skills-cost.sql` joins `claude_code.skill_activated`
+events and `claude_code.cost.usage` to the held outcome records on `run_id`. See
+[athena/README.md](./athena/README.md) for the tables, the apply steps and the
+cost against the $50 ceiling.
