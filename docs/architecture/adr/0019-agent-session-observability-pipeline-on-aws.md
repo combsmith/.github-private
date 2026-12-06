@@ -62,8 +62,12 @@ We will build the agent-session observability pipeline on **AWS**, as follows.
    names, MCP names, sizes and durations.
 3. **Storage and query are S3 → Parquet → Athena.** We will write telemetry to
    S3 partitioned by date, convert it to Parquet, and query it with Athena.
-   Telemetry stays in S3 Standard ("hot") for 90 days, then moves to Infrequent
-   Access, and is deleted after 13 months in total.
+   Telemetry stays in S3 Standard for the whole retention and is deleted after
+   13 months. We do not use a Standard-IA transition: at this volume the files
+   are small, IA bills a 128 KB minimum per object, and the transition requests
+   cost $0.01 per 1,000 objects, so IA would likely cost more than it saves.
+   Intelligent-Tiering is the fallback if the measured volume ever makes tiering
+   worthwhile.
 4. **A `source` resource attribute on every record.** It tells apart the surfaces that
    emit: in v1, CI runners and laptops. Story #2707 sets the value names. Antigravity (v2, through its hook system) adds its own value later,
    with no change to the schema.
@@ -95,7 +99,12 @@ when this ADR's status moves to `accepted`.
    `file` exporter. The reusable uploads it as an `otel-<run_id>` artifact with
    short retention. A scheduled shipper workflow in this repository holds
    `id-token: write` and the only IAM role that can write telemetry. It sweeps
-   the artifacts across the org and puts them in S3. The cross-repo artifact
+   the artifacts across the org and puts them in S3. Before uploading, the
+   shipper validates that each file is well-formed OTLP JSON, enforces a
+   per-artifact size cap and a per-sweep total cap, and skips (and logs)
+   anything that fails. A malformed, oversized or poisoned artifact from any
+   repository therefore cannot pollute S3 or the Athena tables, or burn the $50
+   ceiling. The cross-repo artifact
    sweep already proven in `scripts/token_report.sh` is the pattern to copy.
    - *Why:* it is the only option that satisfies both "OIDC" and "stubs don't
      change". The OIDC token is minted in a job with no model and no untrusted
@@ -110,7 +119,11 @@ when this ADR's status moves to `accepted`.
 10. **Parquet conversion: we propose a scheduled Athena CTAS / `INSERT INTO`
     job.** It runs over the raw date partitions and writes Parquet tables that
     are themselves partitioned by date. It can be the shipper's own next step,
-    or a sibling scheduled workflow.
+    or a sibling scheduled workflow. It runs once a day, not more often, and
+    compacts: each run rewrites one date partition and targets large Parquet
+    files (128 MB or more where volume allows), avoiding the small-files problem
+    and its S3 request and Athena metadata costs. Re-running a day replaces that
+    partition rather than appending to it.
     - *Why:* with option b, data already arrives in batches, hours late, so a
       streaming converter adds nothing. Athena charges per TB scanned, which at
       the fleet's scale should be cents, and has no always-on component. The
