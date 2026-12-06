@@ -2,7 +2,7 @@
 
 ## Status
 
-proposed
+accepted (2026-12-06). Proposed in #2727; accepted after the story-1 probe measurement below.
 
 ## Context
 
@@ -38,9 +38,17 @@ Facts that limit the design:
     `otel-probe-<run_id>` artifact, and its summary prints bytes per session and
     a `fleet_monthly_ESTIMATE` line. Those bytes are OTLP/HTTP-JSON request
     bodies. A protobuf/gzip collector ships fewer, so the figure is an upper
-    bound. **No probe measurement has been posted on #2705 yet.** The bytes per
-    run and the fleet's monthly volume are therefore listed under *Open*, not
-    quoted here.
+    bound. **Measured 2026-12-06** on dev-lead run 47645722166 (one Claude
+    session, 52 s, 6 API requests, 5 tool calls): **79,233 bytes per session**
+    (logs 55,581, metrics 23,652, in 11 export requests). The token counters in
+    the capture match `token-metrics.sh` for the same run exactly (input 12,
+    output 4,444, cache read 351,045, cache creation 55,389), so the ±5% check
+    in decision 7 is workable.
+    Fleet scale: about 11,000 successful dev-lead runs in the 30 days to
+    2026-12-06 across the org's repos (a lower bound: two repos report the API's
+    2,500 cap), and many runs start no Claude session. Even 20,000 sessions a
+    month is about 1.6 GB of uncompressed OTLP JSON a month, or about 21 GB held
+    at the 13-month steady state.
   - **Monthly cost ceiling: $50** for the initiative, decided by a maintainer on
     #2705 (2026-12-05). Story #2706 alerts on it with an AWS Budgets alarm at
     $50/month (an alert, not a hard stop; see decision 8).
@@ -160,9 +168,9 @@ when this ADR's status moves to `accepted`.
       record. The ±5% cost check (decision 7) uses only partitions older than
       the lookback, so it reads settled data.
     - *Why:* with option b, data already arrives in batches, hours late, so a
-      streaming converter adds nothing. Athena charges per TB scanned, which at
-      the fleet's scale should be cents, and has no always-on component. The
-      exact figure is verified against the probe estimate, under *Open*.
+      streaming converter adds nothing. Athena charges per TB scanned, and at
+      the measured scale (single-digit GB a month) that is cents, with no
+      always-on component.
     - *Alternative:* Kinesis Data Firehose with record-format conversion. It is
       near real time and needs no scheduler. But it needs a Glue schema for
       OTLP's nested JSON, charges per GB ingested plus a conversion fee, and is
@@ -174,15 +182,17 @@ when this ADR's status moves to `accepted`.
 These items are still unanswered on #2705. They are recorded here so this
 proposal does not decide them by default.
 
-- **Probe measurements.** The bytes per run and estimated fleet monthly volume
-  from a story-1 probe run have not been posted on #2705. They must be added (by
-  a maintainer, as a comment on the issue) and quoted in *Context* before this
-  ADR is accepted. Without them, the $50 ceiling and the Athena-vs-Firehose
-  costing are not yet checked against real volume.
 - **Grafana hosting.** Amazon Managed Grafana or self-run, to be weighed against
   the AWS credit runway. Dashboards stay out of v1 until it is chosen.
-- **Per-GB price verification** for S3, Athena and (if chosen) Firehose, against
-  the probe volume.
+- **Per-GB price verification** for S3 and Athena against the bill. At list
+  prices (S3 Standard about $0.023 per GB-month, Athena about $5 per TB
+  scanned; not re-checked for this ADR) the measured volume costs a few dollars
+  a month at most. The AWS Budgets alarm (decision 8) is the check.
+- **Session completeness signal.** The probe's `tail_flush` heuristic assumed a
+  session ends on an `api_request` event. The measured session ended on
+  `assistant_response`, so that heuristic reports `missing` for a complete
+  session. Completeness in v1 is measured by joining sessions to the outcome
+  record (story #2709), not by the last event's type.
 - **Outcome timing.** The job-end outcome record (story #2709) can say held,
   engine used and fallback. It cannot say merged or reverted, which are only
   known later. Still open: is a later sweep, or a query-time join on PR state,
@@ -229,6 +239,6 @@ proposal does not decide them by default.
 - **Configuration that lives only in the reusables** lets the rollout be
   ring-gated and reversible. But telemetry for a repo only starts once its
   channel reaches the commit that carries it. Fleet coverage lags behind merge.
-- **A fixed $50/month ceiling** may force sampling or shorter hot retention if
-  measured volume turns out higher than expected. Because the probe numbers are
-  still open, that risk is not yet bounded.
+- **A fixed $50/month ceiling** leaves wide headroom at the measured volume
+  (about 79 KB per session). Sampling or shorter retention would only be needed
+  if volume grew by two orders of magnitude.
