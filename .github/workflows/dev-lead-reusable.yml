@@ -209,6 +209,11 @@ jobs:
       DEV_LEAD_PROMPTS: .dev-lead/prompts/dev-lead
       TOKEN_LOG_FILE: /tmp/token-usage-${{ github.run_id }}.jsonl
       TOKEN_WORKFLOW: dev-lead
+      # Facts for the job-end outcome record (#2709), read by the "Record dev-lead
+      # run outcome" step: engine.sh appends each engine its writer fallback passes
+      # over, and hold-label.sh touches the second file when a hold label lands.
+      ENGINE_FALLBACK_LOG_FILE: /tmp/dev-lead-engine-fallback-${{ github.run_id }}.tsv
+      HOLD_LABEL_APPLIED_FILE: /tmp/dev-lead-hold-applied-${{ github.run_id }}
 
     steps:
       - name: Engine token preflight (#1525)
@@ -871,6 +876,80 @@ jobs:
           path: /tmp/token-usage-${{ github.run_id }}.jsonl
           if-no-files-found: ignore
           retention-days: 30
+
+      # Outcome record (#2709, discussion #2695 gap 2): ONE record per run, keyed
+      # by run_id, so session telemetry joins to how the run ended. It holds the
+      # job status so far, whether a hold label landed, the engines the run called
+      # (from the token ledger) and whether the writer fell back to another engine
+      # and why (from engine.sh). scripts/lib/dev-lead-outcome.sh builds it (pure).
+      # It goes to the collector as an OTLP log record with the story-4 resource
+      # attributes, so it lands next to the session telemetry, and it is sent even
+      # when no Claude session ran (a full fallback). It must run before the
+      # flush. When no collector runs (a skip, or a failed start), the record is
+      # only printed to the log. Advisory: continue-on-error, bounded, and every
+      # failure is a warning.
+      - name: Record dev-lead run outcome (advisory)
+        if: always() && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+          OTEL_PERSONA: dev-lead
+          AGENT_REF: ${{ steps.agent-ref.outputs.ref }}
+          PR_NUMBER: ${{ env.INTENT_PR_NUMBER }}
+          ISSUE_NUMBER: ${{ env.INTENT_ISSUE_NUMBER }}
+          JOB_STATUS: ${{ job.status }}
+          HANDOFF: ${{ steps.handoff.outputs.handoff }}
+        run: |
+          # shellcheck source=/dev/null
+          source .dev-lead/scripts/lib/otel-attrs.sh
+          # shellcheck source=/dev/null
+          source .dev-lead/scripts/lib/dev-lead-outcome.sh
+          hold=""
+          # A handoff means the later push job can still apply a hold this step
+          # cannot see, so the hold is unknown (null), not false.
+          if [ "${HANDOFF:-}" != "true" ] && [ -n "${HOLD_LABEL_APPLIED_FILE:-}" ]; then
+            if [ -e "$HOLD_LABEL_APPLIED_FILE" ]; then hold=true; else hold=false; fi
+          fi
+          engines=""
+          if [ -n "${TOKEN_LOG_FILE:-}" ] && [ -r "$TOKEN_LOG_FILE" ]; then
+            engines="$(outcome_engines_used < "$TOKEN_LOG_FILE")"
+          fi
+          fallback="" reason=""
+          if [ -n "${ENGINE_FALLBACK_LOG_FILE:-}" ]; then
+            if [ -r "$ENGINE_FALLBACK_LOG_FILE" ]; then
+              reason="$(outcome_fallback_reason < "$ENGINE_FALLBACK_LOG_FILE")"
+            fi
+            if [ -n "$reason" ]; then fallback=true; else fallback=false; fi
+          fi
+          record="$(dev_lead_outcome_record \
+            run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
+            repository="${GITHUB_REPOSITORY:-}" pr_number="${PR_NUMBER:-}" \
+            issue_number="${ISSUE_NUMBER:-}" conclusion="${JOB_STATUS:-}" \
+            hold_applied="$hold" engines_used="$engines" \
+            fallback="$fallback" fallback_reason="$reason")"
+          echo "dev-lead outcome: $record"
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
+            echo "no OTel collector is running; the outcome record is not shipped (advisory, #2709)"
+            exit 0
+          fi
+          # The same ring source as "Enable Claude Code telemetry".
+          case "$AGENT_REF" in
+            refs/tags/*) OTEL_JOB_WORKFLOW_REF="combsmith/.github-private/.github/workflows/dev-lead-reusable.yml@${AGENT_REF}" ;;
+            *) OTEL_JOB_WORKFLOW_REF="" ;;
+          esac
+          export OTEL_JOB_WORKFLOW_REF
+          payload="$(dev_lead_outcome_otlp "$record" "$(otel_resource_attributes)" "$(date +%s%N)")"
+          code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+            -H 'Content-Type: application/json' --data-binary @- \
+            "http://127.0.0.1:${OTELCOL_OTLP_PORT}/v1/logs" <<< "$payload" || true)"
+          if [ "$code" = "200" ]; then
+            echo "outcome record sent to the collector"
+          else
+            echo "::warning::the OTel collector refused the outcome record (HTTP ${code:-none}); it is not shipped (advisory, #2709)"
+          fi
 
       # OTel collector (#2708): SIGTERM makes the collector flush its batch and
       # close its files (otel/README.md). The drain is bounded twice: OTEL_DRAIN_SEC

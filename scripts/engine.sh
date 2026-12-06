@@ -2277,6 +2277,18 @@ _engine_project_config_present() {
   return 1
 }
 
+# _note_engine_fallback <engine> <reason>
+# Appends "<engine>\t<reason>" to ENGINE_FALLBACK_LOG_FILE when it is set (#2709),
+# once each time run_writer_with_fallback passes over an engine. The reason is the
+# one the chain already acts on: rate-limited, missing-binary or unconfigured. The
+# job-end outcome record (scripts/lib/dev-lead-outcome.sh) reads the file to mark a
+# run that fell back to another engine. Export only: best-effort and silent, it
+# never changes the chain's control flow or return code.
+_note_engine_fallback() {
+  [[ -n "${ENGINE_FALLBACK_LOG_FILE:-}" ]] || return 0
+  printf '%s\t%s\n' "${1:-}" "${2:-}" 2>/dev/null >> "$ENGINE_FALLBACK_LOG_FILE" || true
+}
+
 # run_writer_with_fallback <prompt_file> [intent_type]
 # Tries primary engine, falls back through claude → gemini → copilot on rate-limit.
 # intent_type is passed to model_for_intent() so each engine uses the appropriate
@@ -2345,11 +2357,13 @@ run_writer_with_fallback() {
     if _engine_project_config="$(_engine_project_config_present "$engine")"; then
       echo "::warning::Skipping $engine: this checkout carries $_engine_project_config, which the engine would load" >&2
       any_unconfigured=1
+      _note_engine_fallback "$engine" unconfigured
       continue
     fi
     if [[ "$engine" = "copilot" ]] && [[ "${COPILOT_GITHUB_TOKEN:-}" == ghp_* ]]; then
       echo "::warning::Skipping copilot fallback: classic PAT in COPILOT_GITHUB_TOKEN is unsupported (configuration gap, not a rate limit)" >&2
       any_unconfigured=1
+      _note_engine_fallback "$engine" unconfigured
       continue
     fi
     # A missing/placeholder Copilot token is a deterministic configuration gap, not
@@ -2361,6 +2375,7 @@ run_writer_with_fallback() {
     if [[ "$engine" = "copilot" ]] && { [[ -z "${COPILOT_GITHUB_TOKEN:-}" ]] || [[ ! "${COPILOT_GITHUB_TOKEN:-}" =~ ^(github_pat_|ghp_|ghs_) ]]; }; then
       echo "::warning::Skipping copilot fallback: COPILOT_GITHUB_TOKEN missing or unsupported (configuration gap, not a rate limit)" >&2
       any_unconfigured=1
+      _note_engine_fallback "$engine" unconfigured
       continue
     fi
     # A missing Gemini API key is the same deterministic credential config-gap as a
@@ -2372,6 +2387,7 @@ run_writer_with_fallback() {
     if [[ "$engine" = "gemini" ]] && [[ -z "$(_gemini_api_keys)" ]]; then
       echo "::warning::Skipping gemini fallback: no Gemini API key configured (GEMINI_API_KEY / GOOGLE_API_KEY / GOOGLE_API_KEY_2 / GOOGLE_API_KEY_3 / GOOGLE_API_KEY_4) — configuration gap, not a rate limit" >&2
       any_unconfigured=1
+      _note_engine_fallback "$engine" unconfigured
       continue
     fi
 
@@ -2385,6 +2401,7 @@ run_writer_with_fallback() {
         *)              any_rate_limited=1 ;;
       esac
       echo "  [engine] $engine already exhausted this run — skipping (not re-invoked)" >&2
+      _note_engine_fallback "$engine" "${_ENGINE_EXHAUSTED_REASON["$engine"]}"
       continue
     fi
 
@@ -2397,6 +2414,7 @@ run_writer_with_fallback() {
       echo "::warning::$engine at/above usage threshold — trying next engine" >&2
       any_rate_limited=1
       _mark_engine_exhausted "$engine" "rate-limited"
+      _note_engine_fallback "$engine" rate-limited
       continue
     fi
 
@@ -2426,9 +2444,11 @@ run_writer_with_fallback() {
       if [[ "$rc" -eq 2 ]]; then
         any_rate_limited=1
         _mark_engine_exhausted "$engine" "rate-limited"
+        _note_engine_fallback "$engine" rate-limited
       else
         any_missing=1
         _mark_engine_exhausted "$engine" "missing-binary"
+        _note_engine_fallback "$engine" missing-binary
       fi
       continue
     fi
