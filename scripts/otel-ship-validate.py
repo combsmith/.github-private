@@ -344,6 +344,8 @@ def _timestamp(obj, key, where):
         v = obj[key]
         if isinstance(v, bool) or not ((isinstance(v, int) and v >= 0) or (isinstance(v, str) and RE_UINT_STR.fullmatch(v))):
             raise Reject("%s.%s is not a timestamp" % (where, key))
+        if int(v) > UINT64[1]:
+            raise Reject("%s.%s is out of range" % (where, key))
 
 
 def _text(obj, key, where, rules, pattern=None):
