@@ -303,7 +303,7 @@
         {
          "key": "full_command",
          "value": {
-          "stringValue": "curl -H 'Authorization: SECRET-FULL-COMMAND' https://example.invalid"
+          "stringValue": "curl https://example.invalid/SECRET-FULL-COMMAND"
          }
         },
         {
