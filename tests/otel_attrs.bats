@@ -196,6 +196,15 @@ _decode() {
   [ "$output" = "source=claude-code-laptop,github.pr_number=7" ]
 }
 
+@test "resource attributes: a direct call leaves the caller's BASH_REMATCH untouched" {
+  GITHUB_REF="refs/pull/7/merge"
+  [[ "keep-me" =~ (keep)-(me) ]]
+  otel_resource_attributes > /dev/null
+  [ "${BASH_REMATCH[0]}" = "keep-me" ]
+  [ "${BASH_REMATCH[1]}" = "keep" ]
+  [ "${BASH_REMATCH[2]}" = "me" ]
+}
+
 @test "resource attributes: an explicit PR_NUMBER wins over GITHUB_REF" {
   export GITHUB_REF=refs/pull/7/merge PR_NUMBER=42
   run otel_resource_attributes

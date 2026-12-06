@@ -90,7 +90,7 @@ url="https://github.com/open-telemetry/opentelemetry-collector-releases/releases
 
 mkdir -p "$cache"
 # Absolute path, so the stdout contract holds for a relative OTELCOL_CACHE_DIR.
-cache="$(cd "$cache" && pwd)"
+cache="$(CDPATH='' cd "$cache" && pwd)"
 tarball="${cache}/${tarball_name}"
 bin_dir="${cache}/${platform}"
 bin="${bin_dir}/otelcol-contrib"

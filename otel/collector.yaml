@@ -259,5 +259,5 @@ service:
       exporters: [file/logs]
     metrics:
       receivers: [otlp]
-      processors: [filter/exemplars, redaction, transform/sanitize, cumulative_to_delta, batch]
+      processors: [filter/exemplars, redaction, cumulative_to_delta, transform/sanitize, batch]
       exporters: [file/metrics]

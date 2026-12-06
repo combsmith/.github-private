@@ -162,8 +162,13 @@ otel_resource_attributes() {
   [[ -n "$ref" ]] || ref="${GITHUB_WORKFLOW_REF:-}"
   # An explicit PR_NUMBER wins (dispatch and comment-triggered runs have no pull
   # ref). Otherwise take it from GITHUB_REF (refs/pull/<n>/merge or /head).
-  if [[ -z "$pr_number" && "${GITHUB_REF:-}" =~ ^refs/pull/([0-9]+)/ ]]; then
-    pr_number="${BASH_REMATCH[1]}"
+  # Matched in a subshell so the caller's BASH_REMATCH is left untouched.
+  if [[ -z "$pr_number" ]]; then
+    pr_number="$(
+      if [[ "${GITHUB_REF:-}" =~ ^refs/pull/([0-9]+)/ ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
+      fi
+    )"
   fi
   otel_attrs_encode \
     source "$source" \

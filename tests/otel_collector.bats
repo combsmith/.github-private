@@ -473,7 +473,7 @@ _resource_attr() {
   port="$(_free_port)"
   dir="${BATS_TEST_TMPDIR}/hardening"
   mkdir -p "$dir"
-  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$dir" "$OTELCOL_BIN" --config "$CONFIG" > "$dir/log" 2>&1 &
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$dir" "$OTELCOL_BIN" --config "$CONFIG" > "$dir/log" 2>&1 3>&- &
   pid=$!
   for i in $(seq 1 60); do
     [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/metrics" || true)" = "200" ]] && break
@@ -491,7 +491,8 @@ _resource_attr() {
       {"key":"mcp_tool.name","value":{"stringValue":"get_issue"}}]}]}},
     {"name":"exemplar","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","exemplars":[{"asInt":"1","timeUnixNano":"1","filteredAttributes":[{"key":"user.email","value":{"stringValue":"EXSECRET"}}]}]}]}}
   ]}]}]}'
-  curl -sf -o /dev/null -H 'Content-Type: application/json' --data "$body" "http://127.0.0.1:${port}/v1/metrics"
+  curl -sf -o /dev/null -H 'Content-Type: application/json' --data "$body" "http://127.0.0.1:${port}/v1/metrics" \
+    || { kill -TERM "$pid"; wait "$pid" || true; false; }
   # the same resource identifiers on the logs pipeline
   curl -sf -o /dev/null -H 'Content-Type: application/json' "http://127.0.0.1:${port}/v1/logs" --data '{"resourceLogs":[{"resource":{"attributes":[
     {"key":"skill.name","value":{"stringValue":"/RESLOGONESLASH"}},
