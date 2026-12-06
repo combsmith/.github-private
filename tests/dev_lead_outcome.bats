@@ -496,6 +496,6 @@ _free_port() {
   [ "$(jq -s '[.[].resourceLogs[].scopeLogs[].logRecords[] | select(any(.attributes[]; .value.stringValue == "dev_lead.hostile_probe"))] | length' "$out/otel-logs.jsonl")" -ge 1 ]
   # "yes" fits the string keys' pattern (^[a-z0-9_:,-]+$), so it may stay there; it must not on the bool keys.
   [ "$(jq -s '[.[].resourceLogs[] | (.resource.attributes[]?, (.scopeLogs[].logRecords[].attributes[]?)) | select(.key | startswith("dev_lead.") and . != "dev_lead.hostile_probe") | select(.value.stringValue != "yes" or .key == "dev_lead.hold_applied" or .key == "dev_lead.fallback")] | length' "$out/otel-logs.jsonl")" = "0" ]
-  ! grep -qF "$tok" "$out/otel-logs.jsonl"
+  ! grep -qF "$tok" "$out/otel-logs.jsonl" || false
   ! grep -qF "/home/runner" "$out/otel-logs.jsonl"
 }
