@@ -101,6 +101,7 @@ processors:
       - mcp_server.name
       - mcp_server_name
       - mcp_tool_name
+      - mcp_tool.name
       - decision
       # (`source` is listed once, above; tool_decision events reuse the key)
       - model
@@ -146,11 +147,51 @@ processors:
     error_mode: ignore
     log_statements:
       - set(log.attributes["error"], "redacted") where log.attributes["error"] != nil
+      - set(resource.attributes["error"], "redacted") where resource.attributes["error"] != nil
+      # Identifier-style keys keep a value only when it is a plain identifier (`*`
+      # is allowed so a value blocked_values already masked stays). This
+      # drops structured (array/map) values that the string-only blocked_values
+      # masks cannot reach, and path-shaped values with one slash or a backslash.
+      - delete_key(log.attributes, "skill.name") where log.attributes["skill.name"] != nil and not (IsString(log.attributes["skill.name"]) and IsMatch(log.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "skill_name") where log.attributes["skill_name"] != nil and not (IsString(log.attributes["skill_name"]) and IsMatch(log.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "agent.name") where log.attributes["agent.name"] != nil and not (IsString(log.attributes["agent.name"]) and IsMatch(log.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "agent_name") where log.attributes["agent_name"] != nil and not (IsString(log.attributes["agent_name"]) and IsMatch(log.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "plugin.name") where log.attributes["plugin.name"] != nil and not (IsString(log.attributes["plugin.name"]) and IsMatch(log.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "plugin_name") where log.attributes["plugin_name"] != nil and not (IsString(log.attributes["plugin_name"]) and IsMatch(log.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "tool_name") where log.attributes["tool_name"] != nil and not (IsString(log.attributes["tool_name"]) and IsMatch(log.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_server.name") where log.attributes["mcp_server.name"] != nil and not (IsString(log.attributes["mcp_server.name"]) and IsMatch(log.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_server_name") where log.attributes["mcp_server_name"] != nil and not (IsString(log.attributes["mcp_server_name"]) and IsMatch(log.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_tool_name") where log.attributes["mcp_tool_name"] != nil and not (IsString(log.attributes["mcp_tool_name"]) and IsMatch(log.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "mcp_tool.name") where log.attributes["mcp_tool.name"] != nil and not (IsString(log.attributes["mcp_tool.name"]) and IsMatch(log.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - set(log.body, "") where not IsString(log.body)
       - set(log.body, "") where not IsMatch(log.body, "^claude_code\\.[a-z_.]+$")
       - delete_matching_keys(scope.attributes, ".*")
     metric_statements:
       - delete_matching_keys(scope.attributes, ".*")
+      # `error` is allowlisted on resources and datapoints too: replace its text.
+      - set(resource.attributes["error"], "redacted") where resource.attributes["error"] != nil
+      - set(datapoint.attributes["error"], "redacted") where datapoint.attributes["error"] != nil
+      - delete_key(datapoint.attributes, "skill.name") where datapoint.attributes["skill.name"] != nil and not (IsString(datapoint.attributes["skill.name"]) and IsMatch(datapoint.attributes["skill.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "skill_name") where datapoint.attributes["skill_name"] != nil and not (IsString(datapoint.attributes["skill_name"]) and IsMatch(datapoint.attributes["skill_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "agent.name") where datapoint.attributes["agent.name"] != nil and not (IsString(datapoint.attributes["agent.name"]) and IsMatch(datapoint.attributes["agent.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "agent_name") where datapoint.attributes["agent_name"] != nil and not (IsString(datapoint.attributes["agent_name"]) and IsMatch(datapoint.attributes["agent_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "plugin.name") where datapoint.attributes["plugin.name"] != nil and not (IsString(datapoint.attributes["plugin.name"]) and IsMatch(datapoint.attributes["plugin.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "plugin_name") where datapoint.attributes["plugin_name"] != nil and not (IsString(datapoint.attributes["plugin_name"]) and IsMatch(datapoint.attributes["plugin_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "tool_name") where datapoint.attributes["tool_name"] != nil and not (IsString(datapoint.attributes["tool_name"]) and IsMatch(datapoint.attributes["tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_server.name") where datapoint.attributes["mcp_server.name"] != nil and not (IsString(datapoint.attributes["mcp_server.name"]) and IsMatch(datapoint.attributes["mcp_server.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_server_name") where datapoint.attributes["mcp_server_name"] != nil and not (IsString(datapoint.attributes["mcp_server_name"]) and IsMatch(datapoint.attributes["mcp_server_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_tool_name") where datapoint.attributes["mcp_tool_name"] != nil and not (IsString(datapoint.attributes["mcp_tool_name"]) and IsMatch(datapoint.attributes["mcp_tool_name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "mcp_tool.name") where datapoint.attributes["mcp_tool.name"] != nil and not (IsString(datapoint.attributes["mcp_tool.name"]) and IsMatch(datapoint.attributes["mcp_tool.name"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+
+  # Exemplars carry their own attribute set (filteredAttributes) that neither the
+  # allowlist nor transform/sanitize reaches, and OTTL cannot clear them. Claude
+  # Code does not emit exemplars, so a datapoint that has any is dropped: failing
+  # closed beats exporting unfiltered attributes.
+  filter/exemplars:
+    error_mode: ignore
+    metrics:
+      datapoint:
+        - Len(datapoint.exemplars) > 0
 
   # Metric temporality: DELTA. Claude Code exports delta by default, and the
   # ADR-0019 store (S3 -> Parquet -> Athena) aggregates with plain SUM() over
@@ -196,5 +237,5 @@ service:
       exporters: [file/logs]
     metrics:
       receivers: [otlp]
-      processors: [redaction, transform/sanitize, cumulative_to_delta, batch]
+      processors: [filter/exemplars, redaction, transform/sanitize, cumulative_to_delta, batch]
       exporters: [file/metrics]

@@ -27,6 +27,11 @@ the allowlist:
 - `blocked_values` masks email-, credential- and path-shaped text inside the values it keeps.
 - `transform/sanitize` replaces `error` text with `redacted`, blanks any log body
   that is not a `claude_code.<event>` name, and clears scope attributes.
+- Identifier-style keys (`skill.name`, `agent.name`, `tool_name`, `mcp_*` ...) keep a
+  value only when it is a plain identifier: structured values and path-shaped values
+  (one slash, backslash) are dropped. `error` is replaced on resources and datapoints too.
+- A metric datapoint carrying exemplars is dropped (`filter/exemplars`), because
+  exemplar attributes bypass the allowlist. Claude Code emits none.
 - There is no traces pipeline, so spans are refused.
 
 `tests/otel_collector.bats` sends fixture telemetry that carries each sensitive field
@@ -52,7 +57,10 @@ OTELCOL_S3_BUCKET=... OTELCOL_S3_REGION=... \
   "$bin" --config otel/collector.yaml --config otel/exporter-s3.yaml
 ```
 
-Point Claude Code at it with `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`,
+Enable Claude Code telemetry with `CLAUDE_CODE_ENABLE_TELEMETRY=1`,
+`OTEL_LOGS_EXPORTER=otlp`, `OTEL_METRICS_EXPORTER=otlp` and `OTEL_LOG_TOOL_DETAILS=1`
+(skill and MCP names need it; the collector strips the sensitive detail it adds).
+Point it at the collector with `OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:4318`,
 `OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf`,
 `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta` (the collector also
 converts cumulative sums to delta) and

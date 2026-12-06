@@ -89,6 +89,11 @@ bin="${bin_dir}/otelcol-contrib"
 url="https://github.com/open-telemetry/opentelemetry-collector-releases/releases/download/v${OTELCOL_VERSION}/${tarball_name}"
 
 mkdir -p "$cache"
+# Absolute path, so the stdout contract holds for a relative OTELCOL_CACHE_DIR.
+cache="$(cd "$cache" && pwd)"
+tarball="${cache}/${tarball_name}"
+bin_dir="${cache}/${platform}"
+bin="${bin_dir}/otelcol-contrib"
 
 if [[ ! -f "$tarball" ]]; then
   if [[ "$offline" = true ]]; then
@@ -96,7 +101,9 @@ if [[ ! -f "$tarball" ]]; then
     exit 3
   fi
   partial="$(mktemp "${cache}/.download.XXXXXX")"
-  if ! curl -fsSL --retry 3 --retry-delay 2 --connect-timeout 20 -o "$partial" "$url"; then
+  # Remove the partial download if interrupted; a no-op once it was moved.
+  trap 'rm -f "$partial"' EXIT
+  if ! curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 --retry 3 --retry-delay 2 --connect-timeout 20 -o "$partial" "$url"; then
     rm -f "$partial"
     echo "otelcol-install: download failed: ${url}" >&2
     exit 3

@@ -172,7 +172,7 @@ _resource_attr() {
 @test "config: the allowlist keeps the attributes the analytics join on" {
   local allowed key
   allowed="$(yq -r '.processors.redaction.allowed_keys[]' "$CONFIG")"
-  for key in skill.name skill_name agent.name tool_name mcp_server.name mcp_server_name mcp_tool_name \
+  for key in skill.name skill_name agent.name tool_name mcp_server.name mcp_server_name mcp_tool_name mcp_tool.name \
     session.id event.sequence event.name prompt.id duration_ms tool_result_size_bytes prompt_length \
     input_tokens output_tokens cost_usd success error status_code model \
     source persona ring github.repository github.workflow github.run_id github.run_attempt \
@@ -465,4 +465,34 @@ _resource_attr() {
   _require_collector
   run cat "${BATS_FILE_TMPDIR}/traces.code"
   [ "$output" != "200" ]
+}
+
+@test "collector: error text, structured and path-shaped values, and exemplars never leave on metrics" {
+  _require_collector
+  local port pid i dir body
+  port="$(_free_port)"
+  dir="${BATS_TEST_TMPDIR}/hardening"
+  mkdir -p "$dir"
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$dir" "$OTELCOL_BIN" --config "$CONFIG" > "$dir/log" 2>&1 &
+  pid=$!
+  for i in $(seq 1 60); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/metrics" || true)" = "200" ]] && break
+    sleep 0.5
+  done
+  body='{"resourceMetrics":[{"resource":{"attributes":[{"key":"error","value":{"stringValue":"RESERR Bearer opaque"}}]},"scopeMetrics":[{"metrics":[
+    {"name":"keep","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","attributes":[
+      {"key":"error","value":{"stringValue":"DPERR Bearer opaque"}},
+      {"key":"skill.name","value":{"arrayValue":{"values":[{"stringValue":"ARRAYSECRET"}]}}},
+      {"key":"tool_name","value":{"stringValue":"/ONESLASHSECRET"}},
+      {"key":"agent.name","value":{"stringValue":"C:\\\\WINSECRET"}},
+      {"key":"mcp_tool.name","value":{"stringValue":"get_issue"}}]}]}},
+    {"name":"exemplar","sum":{"aggregationTemporality":1,"isMonotonic":true,"dataPoints":[{"asInt":"1","timeUnixNano":"1","exemplars":[{"asInt":"1","timeUnixNano":"1","filteredAttributes":[{"key":"user.email","value":{"stringValue":"EXSECRET"}}]}]}]}}
+  ]}]}]}'
+  curl -sf -o /dev/null -H 'Content-Type: application/json' --data "$body" "http://127.0.0.1:${port}/v1/metrics"
+  kill -TERM "$pid"
+  wait "$pid" || true
+  run grep -E 'RESERR|DPERR|ARRAYSECRET|ONESLASHSECRET|WINSECRET|EXSECRET' "$dir/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  [ "$(jq -r '.. | objects | select(.key == "mcp_tool.name") | .value.stringValue' "$dir/otel-metrics.jsonl")" = "get_issue" ]
+  [ "$(jq -r '[.. | objects | select(.key == "error") | .value.stringValue] | unique | join(",")' "$dir/otel-metrics.jsonl")" = "redacted" ]
 }
