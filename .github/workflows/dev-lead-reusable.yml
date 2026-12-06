@@ -296,11 +296,14 @@ jobs:
           # GH_PAT_WORKFLOWS is set as an org or repo secret in the calling repo.
           token: ${{ secrets.GH_PAT_DON_PETRY_WRITER || secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS || github.token }}
           # config/ holds ai-engines.json, the engine defaults the scripts read (#1973).
+          # otel/ holds the collector config (#2708), so it runs at the same
+          # channel commit as the scripts.
           sparse-checkout: |
             scripts
             config
             prompts/dev-lead
             personas/dev-lead
+            otel
 
       - name: Protect dev-lead scripts from accidental git staging
         run: echo ".dev-lead/" >> .gitignore
@@ -446,6 +449,44 @@ jobs:
           GH_PAT: ${{ secrets.GH_PAT_DON_PETRY_WRITER || secrets.GH_PAT_DON_PETRY }}
         run: bash .dev-lead/scripts/dev-lead-preflight.sh
 
+      # ── OTel collector (#2708, epic #2703, ADR-0019) ──────────────────────
+      # Claude Code exports only to the story-4 collector (otel/collector.yaml) on
+      # 127.0.0.1:4318. The collector redacts with its allowlist, then writes
+      # OTLP-JSON with its `file` exporter into runner.temp. ADR-0019 option b sets
+      # the transport: this job pushes nothing and holds no AWS credentials or
+      # OIDC token (no `id-token: write`, so the caller stubs are unchanged). The
+      # steps further down upload the redacted output as the 1-day artifact
+      # otel-<run_id>, and the central shipper (#2728) moves it to S3.
+      #
+      # Advisory (ADR-0005, ADR-0019 decision 6). Every telemetry step is
+      # continue-on-error and has a timeout-minutes, so a collector failure leaves
+      # the run's conclusion unchanged. Install and start run in ONE background
+      # job, so the ~115 MB download overlaps the engine CLI install below instead
+      # of adding to the run's wall-clock. The Claude Code env is set later
+      # ("Enable Claude Code telemetry"), and only once the collector listens.
+      # The steps stand down while the opt-in OTel probe (#2704) owns the endpoint.
+      - name: Start OTel collector (advisory)
+        if: env.INTENT_TYPE != 'skip' && env.INTENT_TYPE != 'enable-auto-merge' && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+        run: |
+          mkdir -p "$OTEL_DIR/out"
+          chmod 700 "$OTEL_DIR"
+          # otelcol-install.sh checks the pinned sha256 before it prints the path.
+          # `exec`: once the collector starts, the recorded pid is the collector
+          # itself, which the flush step stops with SIGTERM. SIGHUP is ignored so
+          # the end of this step cannot stop it.
+          (
+            trap '' HUP
+            bin="$(bash .dev-lead/scripts/otelcol-install.sh)" &&
+              OTELCOL_FILE_DIR="$OTEL_DIR/out" exec "$bin" --config .dev-lead/otel/collector.yaml
+          ) > "$OTEL_DIR/collector.log" 2>&1 < /dev/null &
+          echo "$!" > "$OTEL_DIR/collector.pid"
+          echo "OTel collector install and start running in the background"
+
       # ── Install engine CLIs ───────────────────────────────────────────────
       - name: Resolve claude-code version
         # A literal "latest" cache key never changes, so the first CLI ever cached
@@ -559,6 +600,75 @@ jobs:
             echo "OTEL_METRIC_EXPORT_INTERVAL=10000"
           } >> "$GITHUB_ENV"
           echo "OTel probe on: Claude Code telemetry is captured on this runner only"
+
+      # OTel collector (#2708): point Claude Code at the collector started above.
+      # The env goes to $GITHUB_ENV, so it holds for every later step of this job
+      # only. It is not set in a caller stub and adds no input. It is written only
+      # once the collector answers on its port. Otherwise telemetry stays off, so
+      # Claude never exports to a dead port and never waits on one when it exits.
+      # The wait is bounded (OTEL_WAIT_SEC) and normally ends at once, because the
+      # collector has been starting since before the CLI install.
+      #
+      # Resource attributes come from scripts/lib/otel-attrs.sh. ring: Actions
+      # does not put the job_workflow_ref claim in the env, so the ref this
+      # reusable's tooling runs at is used instead. That is the validated
+      # agent_ref, the channel the caller stub pins (e.g. dev-lead/v1-ring0). When
+      # it is `main`, OTEL_JOB_WORKFLOW_REF stays empty and the lib falls back to
+      # github.workflow_ref (the caller's file and ref, documented in the lib).
+      # The trace beta stays off: v1 is events and metrics only (ADR-0019 decision 5).
+      - name: Enable Claude Code telemetry (advisory)
+        if: env.INTENT_TYPE != 'skip' && env.INTENT_TYPE != 'enable-auto-merge' && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+          OTEL_WAIT_SEC: '30'
+          OTEL_PERSONA: dev-lead
+          AGENT_REF: ${{ steps.agent-ref.outputs.ref }}
+          PR_NUMBER: ${{ env.INTENT_PR_NUMBER }}
+          ISSUE_NUMBER: ${{ env.INTENT_ISSUE_NUMBER }}
+        run: |
+          endpoint="http://127.0.0.1:${OTELCOL_OTLP_PORT}"
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          ready=false
+          if [[ "$pid" =~ ^[0-9]+$ ]]; then
+            deadline=$(( SECONDS + OTEL_WAIT_SEC ))
+            # Any HTTP answer (the receiver returns 404 on /) means it listens.
+            while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do
+              if curl -s -o /dev/null --max-time 1 "$endpoint/"; then
+                ready=true
+                break
+              fi
+              sleep 0.5
+            done
+          fi
+          if [ "$ready" != true ]; then
+            echo "::warning::OTel collector is not listening; Claude Code telemetry stays off for this run (advisory, #2708)"
+            # Install and startup output only: no telemetry has reached it yet.
+            tail -n 20 "$OTEL_DIR/collector.log" 2>/dev/null || true
+            exit 0
+          fi
+          case "$AGENT_REF" in
+            refs/tags/*) OTEL_JOB_WORKFLOW_REF="combsmith/.github-private/.github/workflows/dev-lead-reusable.yml@${AGENT_REF}" ;;
+            *) OTEL_JOB_WORKFLOW_REF="" ;;
+          esac
+          export OTEL_JOB_WORKFLOW_REF
+          # shellcheck source=/dev/null
+          source .dev-lead/scripts/lib/otel-attrs.sh
+          attrs="$(otel_resource_attributes)"
+          {
+            echo "CLAUDE_CODE_ENABLE_TELEMETRY=1"
+            echo "OTEL_LOG_TOOL_DETAILS=1"
+            echo "OTEL_LOGS_EXPORTER=otlp"
+            echo "OTEL_METRICS_EXPORTER=otlp"
+            echo "OTEL_TRACES_EXPORTER=none"
+            echo "OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf"
+            echo "OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE=delta"
+            echo "OTEL_EXPORTER_OTLP_ENDPOINT=$endpoint"
+            echo "OTEL_RESOURCE_ATTRIBUTES=$attrs"
+          } >> "$GITHUB_ENV"
+          echo "Claude Code telemetry on: exporting to the collector at $endpoint"
 
       # ── fix-ci ────────────────────────────────────────────────────────────
       - name: Run fix-ci
@@ -760,6 +870,55 @@ jobs:
           path: /tmp/token-usage-${{ github.run_id }}.jsonl
           if-no-files-found: ignore
           retention-days: 30
+
+      # OTel collector (#2708): SIGTERM makes the collector flush its batch and
+      # close its files (otel/README.md). The drain is bounded twice: OTEL_DRAIN_SEC
+      # here, then SIGKILL, and timeout-minutes above that. always(): a failed or
+      # cancelled pass still flushes what its session sent. Empty output files are
+      # removed, so a run with no Claude session uploads nothing. The log is never
+      # printed here, because by now the collector has handled telemetry.
+      - name: Flush OTel collector (advisory)
+        if: always() && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTEL_DRAIN_SEC: '60'
+        run: |
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          if [[ ! "$pid" =~ ^[0-9]+$ ]]; then
+            echo "no OTel collector was started"
+            exit 0
+          fi
+          if kill -TERM "$pid" 2>/dev/null; then
+            deadline=$(( SECONDS + OTEL_DRAIN_SEC ))
+            while kill -0 "$pid" 2>/dev/null && (( SECONDS < deadline )); do
+              sleep 0.2
+            done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "::warning::OTel collector did not drain in ${OTEL_DRAIN_SEC}s; stopping it (advisory, #2708)"
+              kill -KILL "$pid" 2>/dev/null || true
+            fi
+          else
+            echo "::warning::OTel collector had already exited (advisory, #2708)"
+          fi
+          find "$OTEL_DIR/out" -type f -size 0 -delete 2>/dev/null || true
+          ls -l "$OTEL_DIR/out" 2>/dev/null || true
+
+      # OTel collector (#2708, ADR-0019 option b): the redacted collector output,
+      # for the central shipper (#2728). It is public while it exists, which the
+      # allowlist redaction makes acceptable (ADR-0019, Consequences), so it is
+      # kept for 1 day. Only the out/ dir is uploaded, never collector.log.
+      - name: Upload OTel telemetry (advisory)
+        if: always() && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: otel-${{ github.run_id }}
+          path: ${{ runner.temp }}/otel-${{ github.run_id }}/out/
+          if-no-files-found: ignore
+          retention-days: 1
 
       # OTel probe (opt-in, #2704): stop the sink, then print the summary. The
       # summary holds only names, counts and sizes. The raw capture holds full

@@ -76,10 +76,20 @@ flushes the batch.
 | `OTELCOL_CACHE_DIR` | `otelcol-install.sh` | Tarball and binary cache |
 | `OTEL_SOURCE`, `OTEL_PERSONA`, `OTEL_JOB_WORKFLOW_REF`, `PR_NUMBER`, `ISSUE_NUMBER`, `GITHUB_*` | `otel-attrs.sh` | Resource attributes (see the lib header for the ring fallback) |
 
-## Timeouts for the workflow wiring (story 5)
+## Workflow wiring and timeouts (story 5, #2708)
 
-Telemetry must never fail or stall a run (ADR-0019 decision 6). The wiring story
-should use these values:
+The `dispatch` job of `.github/workflows/dev-lead-reusable.yml` runs the collector in
+four advisory steps:
+
+1. "Start OTel collector" installs and starts the collector in the background.
+2. "Enable Claude Code telemetry" writes the Claude Code env to `$GITHUB_ENV`, and only
+   once the collector listens.
+3. "Flush OTel collector" (`if: always()`) stops the collector.
+4. "Upload OTel telemetry" (`if: always()`) uploads the output as the artifact
+   `otel-<run_id>`, kept for 1 day.
+
+`tests/otel_dev_lead_wiring.bats` checks the steps. Telemetry must never fail or
+stall a run (ADR-0019 decision 6), so the steps use these values:
 
 - The collector start step: `continue-on-error: true`, `timeout-minutes: 1`.
 - The flush step (`SIGTERM`, then wait): `if: always()`, `continue-on-error: true`,
