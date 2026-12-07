@@ -476,7 +476,7 @@ _pworkdir() {
     GITHUB_WORKFLOW="Persona Runtime" GITHUB_RUN_ID=777 GITHUB_RUN_ATTEMPT=2 \
     GITHUB_WORKFLOW_REF="combsmith/.github-private/.github/workflows/persona-runner.yml@refs/heads/main" \
     OTEL_PERSONA=qa-lead SOURCE_REPO=combsmith/widget ITEM_NUMBER=12 ITEM_KIND=pull_request \
-    JOB_STATUS=success ADVISE_OUTCOME=success
+    JOB_STATUS=success ADVISE_OUTCOME=success CLAUDE_CALLED=true
   unset GITHUB_REF PR_NUMBER ISSUE_NUMBER OTEL_JOB_WORKFLOW_REF
 }
 
@@ -578,6 +578,7 @@ ${want}/out/otel-metrics.jsonl" ]
   [ "$(_pstep "$P_OUTCOME" '.env.JOB_STATUS')" = '${{ job.status }}' ]
   [ "$(_pstep "$P_OUTCOME" '.env.ADVISE_OUTCOME')" = '${{ steps.advise.outcome }}' ]
   [ "$(_pstep "$P_OUTCOME" '.env.SKIP_POST')" = '${{ steps.advise.outputs.skip_post }}' ]
+  [ "$(_pstep "$P_OUTCOME" '.env.CLAUDE_CALLED')" = '${{ steps.advise.outputs.claude_called }}' ]
   _pwf
   run grep -nE 'CLAUDE_CODE_ENHANCED_TELEMETRY_BETA|OTEL_TRACES_EXPORTER=otlp' "$PWF"
   [ "$status" -eq 1 ]
@@ -689,6 +690,14 @@ ${want}/out/otel-metrics.jsonl" ]
 @test "persona (behavioral): an advisory step that did not run leaves engines_used unknown" {
   _pworkdir
   export OTELCOL_OTLP_PORT=1 ADVISE_OUTCOME=skipped JOB_STATUS=failure
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"engines_used":null'* ]]
+}
+
+@test "persona (behavioral): a setup failure before the Claude call leaves engines_used unknown" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT=1 ADVISE_OUTCOME=failure JOB_STATUS=failure CLAUDE_CALLED=
   _run_pstep "$P_OUTCOME"
   [ "$status" -eq 0 ]
   [[ "$output" == *'"engines_used":null'* ]]

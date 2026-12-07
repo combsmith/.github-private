@@ -1016,7 +1016,7 @@ GHEOF
   [[ "$output" != *"No such file"* ]]
 }
 
-@test "invocation log: exit 126 (not executable) is a pre-call skip, same exit as before" {
+@test "invocation log: exit 126 from an executable engine is a failed call" {
   export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
   _make_stub "claude" 126
   unset GEMINI_API_KEY GOOGLE_API_KEY 2>/dev/null || true
@@ -1026,7 +1026,7 @@ GHEOF
   run run_writer_with_fallback "$TEST_PROMPT"
 
   [ "$status" -eq 126 ]
-  [ ! -s "$ENGINE_INVOCATION_LOG_FILE" ]
+  grep -q "^claude"$'\t'"failed" "$ENGINE_INVOCATION_LOG_FILE"
 }
 
 @test "invocation log: exit 1 and exit 2 are recorded as failed calls" {

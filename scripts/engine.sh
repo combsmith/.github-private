@@ -2471,11 +2471,15 @@ run_writer_with_fallback() {
     [[ -z "$_gcb" ]] || rm -f "$_gcb"
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
     _t_end=$(date +%s)
-    # Exit 127 (not found) and 126 (not executable) mean the engine binary never
-    # ran, and a Gemini chain that skipped every key never reached the CLI: those
-    # are pre-call skips, not calls.
+    # Exit 127 (not found) means the engine binary never ran. Exit 126 is
+    # ambiguous (a binary can return it itself), so it is a pre-call skip only
+    # when no executable engine binary resolves on PATH. A Gemini chain that
+    # skipped every key never reached the CLI either: those are pre-call skips,
+    # not calls.
     local _called=1
-    if [[ "$rc" -eq 127 ]] || [[ "$rc" -eq 126 ]]; then
+    if [[ "$rc" -eq 127 ]]; then
+      _called=0
+    elif [[ "$rc" -eq 126 ]] && ! command -v "$engine" >/dev/null 2>&1; then
       _called=0
     elif [[ "$engine" = "gemini" ]] && [[ -n "$_gcb" ]] && [[ ! -e "$_gcb" ]]; then
       _called=0

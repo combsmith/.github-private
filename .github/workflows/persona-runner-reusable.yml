@@ -557,6 +557,10 @@ jobs:
 
           _out=$(mktemp) || exit 1
           _rc=0
+          # Call boundary (#2747): setup is done and the next command is the
+          # Claude call. The outcome record counts a call only when this is set,
+          # so a setup failure above (mktemp, model chain) is not a Claude call.
+          echo "claude_called=true" >> "$GITHUB_OUTPUT"
           # --effort high: the deep (Opus) model's default reasoning effort is `medium`.
           # The persona advisory runs on the deep (Opus) tier, which pins `--effort
           # high` in scripts/engine.sh (#1898). Pin it here too so the live runtime
@@ -627,6 +631,7 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           ADVISE_OUTCOME: ${{ steps.advise.outcome }}
           SKIP_POST: ${{ steps.advise.outputs.skip_post }}
+          CLAUDE_CALLED: ${{ steps.advise.outputs.claude_called }}
         run: |
           # shellcheck source=/dev/null
           source scripts/lib/otel-attrs.sh
@@ -640,14 +645,16 @@ jobs:
             esac
           fi
           export PR_NUMBER ISSUE_NUMBER
-          # The advise step called Claude whether it served, failed or was
-          # rate-limited, so engines_used means the same as for a dev-lead run
+          # The advise step called Claude (claude_called is set at the call
+          # boundary) whether it served, failed or was rate-limited, so engines_used means the same as for a dev-lead run
           # (#2747). A rate-limited run exits 0 with skip_post=true: also record
           # fallback_reason. Any other outcome (skipped, cancelled) is unknown.
           engines="" fallback_reason=""
-          case "${ADVISE_OUTCOME:-}" in
-            success|failure) engines=claude ;;
-          esac
+          if [ "${CLAUDE_CALLED:-}" = "true" ]; then
+            case "${ADVISE_OUTCOME:-}" in
+              success|failure) engines=claude ;;
+            esac
+          fi
           if [ "${ADVISE_OUTCOME:-}" = "success" ] && [ "${SKIP_POST:-}" = "true" ]; then
             fallback_reason="claude:rate-limited"
           fi
