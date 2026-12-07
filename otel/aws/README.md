@@ -11,7 +11,9 @@ workflows read them from Actions variables by name.
 |---|---|
 | S3 bucket `otel-agent-telemetry-<account>-<region>` | Telemetry store. Public access blocked, SSE-S3, TLS-only bucket policy, objects expire after 395 days (13 months, S3 Standard throughout), Athena results after 7 days. |
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
-| Role `otel-shipper` | The only OIDC principal (ADR-0019 decision 9). Writes `raw/source=ci/*` and its own `state/shipper/*`. |
+| Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*` and its own `state/shipper/*`. |
+| Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Trusted only from its own Environment, `otel-parquet` (main only), so its subject differs from the shipper's and neither role can be assumed from the other's Environment. Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
+| Glue database `otel_agent`, Athena workgroup `otel` | The Athena tables (`otel/athena/ddl/`). The workgroup enforces `athena-results/` as the result location and cancels a query that would scan more than 10 GiB. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
 | Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Required recipient email: a forecast alert at 80% and an actual alert at 100%. |
 
@@ -24,6 +26,7 @@ at the pipeline's data path.
 raw/source=ci/dt=YYYY-MM-DD/signal=logs|metrics/...   central shipper (#2728, otel/README.md)
 raw/source=laptop/dt=YYYY-MM-DD/...   laptop collectors (#2712), OTELCOL_S3_PREFIX=raw/source=laptop
 state/shipper/<owner>/<repo>/<run_id>-<attempt>.json   shipper idempotency markers
+parquet/<table>/event_date=YYYY-MM-DD/   daily Parquet conversion (#2710, otel/athena/README.md)
 athena-results/                       Athena query results (7-day expiry)
 ```
 
@@ -42,6 +45,11 @@ fork or repository does.
 
 On the `otel-shipper` Environment (names only): the **secrets**
 `OTEL_SHIPPER_ROLE_ARN` and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
+The Parquet conversion (`otel-parquet.yml`, #2710) declares its own Environment,
+`otel-parquet` (main only), holding the secrets `OTEL_PARQUET_ROLE_ARN` (the stack
+output `ParquetRoleArn`) and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
+The stack parameter `ParquetEnvironment` (default `otel-parquet`) must differ from
+`ShipperEnvironment`.
 The ARN and bucket name carry the account ID, so they are secrets (masked in the
 public Actions logs), never variables (printed in a step's env listing).
 
@@ -53,13 +61,15 @@ user named by the `LaptopPrincipalUserName` parameter (default `sf-desk`).
 
 ## Deploy
 
-**Prerequisite:** the `otel-shipper` Environment must exist with a deployment
+**Prerequisite:** the `otel-shipper` and `otel-parquet` Environments must each exist with a deployment
 branch rule that allows only `main`. GitHub creates a referenced Environment
 that does not exist, with no rules, so a missing rule would let any branch get
-the subject. Check it before enabling the shipper:
+the subject. Check each before enabling its workflow:
 
 ```sh
 gh api repos/combsmith/.github-private/environments/otel-shipper/deployment-branch-policies \
+  --jq '[.branch_policies[].name]'   # must print ["main"]
+gh api repos/combsmith/.github-private/environments/otel-parquet/deployment-branch-policies \
   --jq '[.branch_policies[].name]'   # must print ["main"]
 ```
 
@@ -79,7 +89,8 @@ to every role it creates.
 
 ## Response when the budget alert fires
 
-1. Disable the shipper and Parquet-conversion schedules (#2728, #2710).
+1. Disable the shipper and Parquet-conversion schedules: the workflows
+   `otel-shipper.yml` (#2728) and `otel-parquet.yml` (#2710).
 2. Check the bill by service, then the `raw/` volume by source and date.
 3. Re-enable only once the cause is understood. Sampling or shorter retention are
    the levers (ADR-0019).
