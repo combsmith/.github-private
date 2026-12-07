@@ -156,7 +156,6 @@ Resources:
                   StringLike:
                     s3:prefix:
                       - raw/source=ci/*
-                      - raw/source=factory/*
                       - state/shipper/*
 
   # ADR-0019 decision 10: the daily Parquet conversion (#2710,

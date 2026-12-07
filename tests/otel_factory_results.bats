@@ -109,9 +109,9 @@ EOF
   export ARTIFACT_OP_TIMEOUT=0
   unset SHIP_DRY_RUN OTEL_S3_BUCKET SHIP_MAX_ARTIFACTS SHIP_MAX_SWEEP_BYTES \
     SHIP_MAX_ARTIFACT_BYTES SHIP_LOOKBACK_HOURS SHIP_MAX_PAGES
-  # Org discovery (the org token) lists only acme/widget; the factory repository
-  # is reached through its own token and rule.
-  printf '[{"full_name":"acme/widget","archived":false,"default_branch":"main"}]\n' > "${GH_FIX}/repos.json"
+  # Org discovery lists the factory repository too; the shipper must skip it in
+  # the org loop and reach it only through its own token and rule.
+  printf '[{"full_name":"acme/widget","archived":false,"default_branch":"main"},{"full_name":"%s","archived":false,"default_branch":"main"}]\n' "$SF" > "${GH_FIX}/repos.json"
   printf '{"full_name":"%s","default_branch":"main"}\n' "$SF" > "${GH_FIX}/repo.combsmith_software-factory.json"
 }
 
@@ -518,7 +518,8 @@ _expect_sweep_reject() {
     > "${GH_FIX}/run.502.json"
   run bash "$SCRIPT"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  [[ "$output" == *"REJECT ${SF} otel-501-1: unknown-caller"* ]]
+  # the org loop skips the factory repository, so the otel-* artifact is never listed
+  [[ "$output" != *"otel-501-1"* ]]
   [[ "$output" == *"REJECT ${SF} result: unknown-caller"* ]]
   run ! grep -q '/zip' "$GH_LOG"
 }
@@ -631,7 +632,7 @@ assert any(x.endswith("/raw/source=factory/*") for x in res), res
 assert any(x.endswith("/raw/source=ci/*") for x in res), res
 assert all(x.endswith(("/raw/source=ci/*", "/raw/source=factory/*")) for x in res), res
 prefixes = [p for s in st if s.get("Condition") for p in s["Condition"]["StringLike"]["s3:prefix"]]
-assert "raw/source=factory/*" in prefixes, prefixes
+assert "raw/source=factory/*" not in prefixes, prefixes
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }

@@ -409,8 +409,16 @@ main() {
   local repo branch
   local -A default_branch=()
   : > "${work}/candidates"
+  # Repositories a result rule names are reached only with OTEL_SF_READ_TOKEN
+  # (below); the org token never touches them.
+  local -A factory_only=()
+  local frule
+  while IFS= read -r frule; do
+    [[ -n "$frule" ]] && factory_only[$frule]=1
+  done < <(jq -r '[.[] | select(.artifact == "result") | .repository] | unique | .[]' <<< "$SHIP_PROVENANCE_RULES")
   while IFS=' ' read -r repo branch; do
     [[ -n "$repo" ]] || continue
+    [[ -z "${factory_only[$repo]:-}" ]] || continue
     # A temporary private security-advisory fork (<repo>-ghsa-xxxx-xxxx-xxxx)
     # has no Actions artifacts and the org token cannot list it: skip it rather
     # than warn on every sweep (#2748).
