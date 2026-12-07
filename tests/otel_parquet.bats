@@ -317,11 +317,39 @@ PY
   [[ "$output" =~ Athena\ scan\ cost\ this\ run:\ \$0\.00 ]]
 }
 
-@test "script: sub-cent cost keeps its precision" {
+@test "script: the cost prints in cents and keeps the byte totals and rate" {
   export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
   run bash "$SCRIPT" convert
   [ "$status" -eq 0 ]
-  [[ "$output" =~ Athena\ scan\ cost\ this\ run:\ \$0\.000[0-9]+\  ]]
+  [[ "$output" =~ Athena\ scan\ cost\ this\ run:\ \$[0-9]+\.[0-9]{2}\ \(scanned\ 3145728\ bytes,\ billed\ 31457280\ bytes\ at\ \$[0-9.]+\ per\ TB\) ]]
+}
+
+# A copy of the script and otel/athena under $T/repo, so a template can be broken.
+_broken_copy() {
+  mkdir -p "${T}/repo/scripts"
+  cp "$SCRIPT" "${T}/repo/scripts/"
+  cp -r "${REPO_ROOT}/otel" "${T}/repo/otel"
+}
+
+@test "script: an unreadable template stops the run before any partition is dropped" {
+  _broken_copy
+  # a directory in place of the file: grep exits 2 for every user, root included
+  rm "${T}/repo/otel/athena/convert/metrics.sql"
+  mkdir "${T}/repo/otel/athena/convert/metrics.sql"
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  run bash "${T}/repo/scripts/otel-parquet.sh" convert
+  [ "$status" -eq 2 ]
+  [[ "$output$stderr" != *"ALTER TABLE"* ]]
+  [ ! -s "$AWS_LOG" ]
+}
+
+@test "script: a template that renders empty stops the run before any partition is dropped" {
+  _broken_copy
+  printf -- '-- only a comment\n' > "${T}/repo/otel/athena/convert/run_outcomes.sql"
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  run bash "${T}/repo/scripts/otel-parquet.sh" convert
+  [ "$status" -eq 2 ]
+  [ ! -s "$AWS_LOG" ]
 }
 
 @test "script: a cancelled INSERT's scanned bytes are counted in the cost" {

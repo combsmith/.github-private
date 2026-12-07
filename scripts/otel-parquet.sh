@@ -143,8 +143,14 @@ done
 # ${...} (the partition-projection template) is left alone. Fails when an
 # upper-case placeholder is left, for example the bucket when it is unset.
 render_sql() {
-  local file="$1" sql
-  sql="$(grep -vE '^[[:space:]]*--' "$file" || true)"
+  local file="$1" sql rc=0
+  # grep exits 1 when every line was filtered out (not an error here) and 2 on a
+  # read error: a missing or unreadable template must fail, not render empty.
+  sql="$(grep -vE '^[[:space:]]*--' "$file")" || rc=$?
+  if (( rc > 1 )); then
+    printf 'otel-parquet: %s: cannot read the SQL file\n' "${file#"${ATHENA_DIR}/"}" >&2
+    return 1
+  fi
   sql="${sql//"\${START_DATE}"/"$START_DATE"}"
   sql="${sql//"\${END_DATE}"/"$END_DATE"}"
   sql="${sql//"\${RAW_START}"/"$RAW_START"}"
@@ -155,6 +161,10 @@ render_sql() {
   if grep -Eq '\$\{[A-Z_]+\}' <<< "$sql"; then
     printf 'otel-parquet: %s: unfilled placeholder %s\n' "${file#"${ATHENA_DIR}/"}" \
       "$(grep -Eo '\$\{[A-Z_]+\}' <<< "$sql" | sort -u | paste -sd' ' -)" >&2
+    return 1
+  fi
+  if [[ -z "${sql//[[:space:]]/}" ]]; then
+    printf 'otel-parquet: %s: renders to empty SQL\n' "${file#"${ATHENA_DIR}/"}" >&2
     return 1
   fi
   printf '%s\n' "$sql"
@@ -370,7 +380,7 @@ cmd_convert() {
     printf '\n'
     if [[ -n "$rate" ]]; then
       awk -v b="$billed_total" -v s="$scanned_total" -v r="$rate" 'BEGIN {
-        printf "Athena scan cost this run: $%.6f (scanned %.0f bytes, billed %.0f bytes at $%s per TB)\n",
+        printf "Athena scan cost this run: $%.2f (scanned %.0f bytes, billed %.0f bytes at $%s per TB)\n",
           b / (1024 ^ 4) * r, s, b, r }'
     else
       printf 'Athena scan cost this run: unknown, no athena_scan_per_tb rate in otel/athena/pricing.tsv (scanned %d bytes, billed %d bytes)\n' \
