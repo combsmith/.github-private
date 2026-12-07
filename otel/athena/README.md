@@ -149,7 +149,8 @@ in the last 30 days:
   set. Otherwise they read `custom_skill`.
 - `cost_usd` is the run's `claude_code.cost.usage` delta points, summed and
   rounded to cents. It is NULL, not 0, when the run had no Claude session (a full
-  engine fallback: see `engines_used`, `fallback`). `scripts/lib/token-metrics.sh`
+  engine fallback: see `conclusion`, `fallback` and `fallback_reason`; `engines_used` lists a
+  failed or rate-limited call too, so `claude` there does not mean a session ran). `scripts/lib/token-metrics.sh`
   is still the source of truth for cost (ADR-0019 decision 7).
 - Joined on `run_id` and `run_attempt`, with LEFT JOINs, so fallback runs stay in
   the result.
