@@ -1015,3 +1015,52 @@ GHEOF
   [ "$status" -eq 0 ]
   [[ "$output" != *"No such file"* ]]
 }
+
+@test "invocation log: exit 126 (not executable) is a pre-call skip, same exit as before" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _make_stub "claude" 126
+  unset GEMINI_API_KEY GOOGLE_API_KEY 2>/dev/null || true
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 126 ]
+  [ ! -s "$ENGINE_INVOCATION_LOG_FILE" ]
+}
+
+@test "invocation log: exit 1 and exit 2 are recorded as failed calls" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  unset GEMINI_API_KEY GOOGLE_API_KEY 2>/dev/null || true
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  local rc
+  for rc in 1 2; do
+    : > "$ENGINE_INVOCATION_LOG_FILE"
+    _make_stub "claude" "$rc"
+    _source_engine "claude"
+    reset_engine_exhaustion
+    run run_writer_with_fallback "$TEST_PROMPT"
+    [ "$status" -eq "$rc" ]
+    [ "$(cat "$ENGINE_INVOCATION_LOG_FILE")" = "$(printf 'claude\tfailed')" ]
+  done
+}
+
+@test "invocation log: a Gemini chain that skips every key never reached the CLI → not recorded" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _make_stub "gemini" 0
+  export GEMINI_API_KEY="k1"
+  _source_engine "gemini"
+  # A plan that drops every key, so _gemini_chain_invoke returns 2 with no call.
+  gq_rotation_plan() { printf 'skip\t\t0\tcap 0\n'; }
+  run _gemini_chain_invoke "gemini-3.1-pro-preview" "$TEST_PROMPT" 5
+  [ "$status" -eq 2 ]
+  [ ! -e "${ENGINE_INVOCATION_LOG_FILE}.gemini-called" ]
+}
+
+@test "invocation log: _engine_child strips ENGINE_INVOCATION_LOG_FILE from the model child" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _source_engine "claude"
+  run _engine_child bash -c 'printf "%s" "${ENGINE_INVOCATION_LOG_FILE-unset}"'
+  [ "$status" -eq 0 ]
+  [ "$output" = "unset" ]
+}

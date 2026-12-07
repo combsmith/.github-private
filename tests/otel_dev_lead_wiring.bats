@@ -668,7 +668,7 @@ ${want}/out/otel-metrics.jsonl" ]
   export OTELCOL_OTLP_PORT=1 SKIP_POST=true
   _run_pstep "$P_OUTCOME"
   [ "$status" -eq 0 ]
-  [[ "$output" == *'"engines_used":null'* ]]
+  [[ "$output" == *'"engines_used":"claude"'* ]]
   [[ "$output" == *'"fallback_reason":"claude:rate-limited"'* ]]
   [[ "$output" == *'"fallback":true'* ]]
 }
@@ -682,7 +682,15 @@ ${want}/out/otel-metrics.jsonl" ]
   [[ "$output" == *'"issue_number":12'* ]]
   [[ "$output" == *'"pr_number":null'* ]]
   [[ "$output" == *'"conclusion":"failure"'* ]]
-  # The advisory step failed: whether the engine ran is unknown.
+  # The advisory step ran and failed: Claude was called (#2747).
+  [[ "$output" == *'"engines_used":"claude"'* ]]
+}
+
+@test "persona (behavioral): an advisory step that did not run leaves engines_used unknown" {
+  _pworkdir
+  export OTELCOL_OTLP_PORT=1 ADVISE_OUTCOME=skipped JOB_STATUS=failure
+  _run_pstep "$P_OUTCOME"
+  [ "$status" -eq 0 ]
   [[ "$output" == *'"engines_used":null'* ]]
 }
 

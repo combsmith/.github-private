@@ -852,6 +852,7 @@ _engine_child() {
     return
   fi
   env -u TOKEN_LOG_FILE -u GEMINI_LEDGER_FILE -u _ENGINE_USAGE_OUT \
+    -u ENGINE_INVOCATION_LOG_FILE \
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "$@"
 }
 
@@ -1071,6 +1072,7 @@ _gemini_chain_invoke() {
       fi
       if [[ "${#_all_names[@]}" -eq 0 ]]; then
         # No key configured (e.g. env-inherited auth in tests) — single call.
+        _note_gemini_call_boundary
         _gemini_invoke "$prompt_file" "$timeout_sec" "$model" "${extra_args[@]}" \
           > "$stdout_tmp" 2> "$stderr_tmp" || rc=$?
       elif [[ "${#_key_names[@]}" -eq 0 ]]; then
@@ -1098,6 +1100,7 @@ _gemini_chain_invoke() {
           esac
           export GOOGLE_API_KEY="$_key" GEMINI_API_KEY="$_key"
           rc=0
+          _note_gemini_call_boundary
           _gemini_invoke "$prompt_file" "$timeout_sec" "$model" "${extra_args[@]}" \
             > "$stdout_tmp" 2> "$stderr_tmp" || rc=$?
           if [[ "$rc" -eq 0 ]]; then
@@ -1139,6 +1142,7 @@ _gemini_chain_invoke() {
       [[ -n "$stderr_tmp" ]] && rm -f "$stderr_tmp"
       [[ -n "$final_stdout" ]] && rm -f "$final_stdout"
       [[ -n "$final_stderr" ]] && rm -f "$final_stderr"
+      _note_gemini_call_boundary
       _gemini_invoke "$prompt_file" "$timeout_sec" "$model" "${extra_args[@]}" || rc=$?
       _GEMINI_CHAIN_MODEL_USED="$model"
       export _GEMINI_CHAIN_MODEL_USED
@@ -2289,6 +2293,26 @@ _note_engine_fallback() {
   printf '%s\t%s\n' "${1:-}" "${2:-}" 2>/dev/null >> "$ENGINE_FALLBACK_LOG_FILE" || true
 }
 
+# _gemini_call_boundary_file
+# Path of the marker that records Gemini's CLI was reached, next to the invocation
+# ledger (a file, so it survives the pipeline subshells the chain runs in). Empty
+# when ENGINE_INVOCATION_LOG_FILE is unset.
+_gemini_call_boundary_file() {
+  [[ -n "${ENGINE_INVOCATION_LOG_FILE:-}" ]] || return 0
+  printf '%s.gemini-called' "$ENGINE_INVOCATION_LOG_FILE"
+}
+
+# _note_gemini_call_boundary
+# Called by _gemini_chain_invoke right before each _gemini_invoke. A chain whose
+# every key is cooling down or capped returns 2 without calling the CLI; the marker
+# lets run_writer_with_fallback tell that pre-call skip from a failed call (#2747).
+_note_gemini_call_boundary() {
+  local f
+  f="$(_gemini_call_boundary_file)"
+  [[ -n "$f" ]] || return 0
+  : 2>/dev/null > "$f" || true
+}
+
 # _note_engine_invocation <engine> <served|failed>
 # Appends "<engine>\t<outcome>" to ENGINE_INVOCATION_LOG_FILE when it is set (#2747),
 # once each time run_writer_with_fallback actually calls an engine: served when the
@@ -2442,10 +2466,22 @@ run_writer_with_fallback() {
     tier="$(tier_for_intent "$intent")"
     local rc=0 _t_start _t_end
     _t_start=$(date +%s)
+    local _gcb
+    _gcb="$(_gemini_call_boundary_file)"
+    [[ -z "$_gcb" ]] || rm -f "$_gcb"
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
     _t_end=$(date +%s)
-    # Exit 127 means the engine binary never ran: a pre-call skip, not a call.
-    if [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]] && [[ "$rc" -ne 127 ]]; then
+    # Exit 127 (not found) and 126 (not executable) mean the engine binary never
+    # ran, and a Gemini chain that skipped every key never reached the CLI: those
+    # are pre-call skips, not calls.
+    local _called=1
+    if [[ "$rc" -eq 127 ]] || [[ "$rc" -eq 126 ]]; then
+      _called=0
+    elif [[ "$engine" = "gemini" ]] && [[ -n "$_gcb" ]] && [[ ! -e "$_gcb" ]]; then
+      _called=0
+    fi
+    [[ -z "$_gcb" ]] || rm -f "$_gcb"
+    if [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]] && [[ "$_called" -eq 1 ]]; then
       if [[ "$rc" -eq 0 ]]; then
         _note_engine_invocation "$engine" served
       else

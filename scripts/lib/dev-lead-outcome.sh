@@ -19,9 +19,11 @@
 #                    TOKEN_LOG_FILE that emit_token_record
 #                    (scripts/lib/token-metrics.sh) appends one line to per
 #                    successful engine call: outcome_engines_used. Every engine
-#                    the run called is listed, one that failed included (it
-#                    writes no token record), and so is the rubber duck's. An
-#                    engine skipped before any call is not listed.
+#                    the writer called is listed, one that failed included (it
+#                    writes no token record). Triage and rubber-duck calls are
+#                    listed only when they succeed (token record): a failed one
+#                    writes no invocation line and is not listed. An engine
+#                    skipped before any call is not listed.
 #   fallback, why    ENGINE_FALLBACK_LOG_FILE, written by engine.sh's
 #                    run_writer_with_fallback for each engine it passes over:
 #                    outcome_fallback_reason.

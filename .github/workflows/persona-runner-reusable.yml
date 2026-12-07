@@ -603,10 +603,11 @@ jobs:
       # from a dev-lead run and no collector allowlist change is needed. Fields:
       #   conclusion    this job's status (the post job, a separate runner, is
       #                 not seen here)
-      #   engines_used  "claude" when the advisory step produced an advisory (the
-      #                 persona runs only Claude); unknown (null) when it failed;
-      #                 empty when the engine was rate-limited (skip_post=true),
-      #                 which also sets fallback_reason=claude:rate-limited
+      #   engines_used  "claude" whenever the advisory step called Claude (the
+      #                 persona runs only Claude): served, failed or rate-limited;
+      #                 unknown (null) when the step did not run. A rate-limited
+      #                 run (skip_post=true) also sets
+      #                 fallback_reason=claude:rate-limited
       #   pr/issue      as in "Enable Claude Code telemetry"
       #   hold_applied, fallback, fallback_reason  null: personas apply no hold
       #                 label and have no cross-engine fallback
@@ -639,15 +640,16 @@ jobs:
             esac
           fi
           export PR_NUMBER ISSUE_NUMBER
-          # A rate-limited run exits 0 with skip_post=true: no advisory was
-          # produced, so it is not an engine use. Record it as a fallback.
+          # The advise step called Claude whether it served, failed or was
+          # rate-limited, so engines_used means the same as for a dev-lead run
+          # (#2747). A rate-limited run exits 0 with skip_post=true: also record
+          # fallback_reason. Any other outcome (skipped, cancelled) is unknown.
           engines="" fallback_reason=""
-          if [ "${ADVISE_OUTCOME:-}" = "success" ]; then
-            if [ "${SKIP_POST:-}" = "true" ]; then
-              fallback_reason="claude:rate-limited"
-            else
-              engines=claude
-            fi
+          case "${ADVISE_OUTCOME:-}" in
+            success|failure) engines=claude ;;
+          esac
+          if [ "${ADVISE_OUTCOME:-}" = "success" ] && [ "${SKIP_POST:-}" = "true" ]; then
+            fallback_reason="claude:rate-limited"
           fi
           record="$(dev_lead_outcome_record \
             run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
