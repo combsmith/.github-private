@@ -98,7 +98,8 @@ EOF
   # tests build run objects from them, the script does not read them.
   SHIP_EXPECTED_REUSABLE="combsmith/.github-private/.github/workflows/dev-lead-reusable.yml"
   PERSONA_REUSABLE="combsmith/.github-private/.github/workflows/persona-runner-reusable.yml"
-  unset SHIP_PROVENANCE_RULES
+  # The factory sweep (#2755) has its own suite, tests/otel_factory_results.bats.
+  unset SHIP_PROVENANCE_RULES OTEL_SF_READ_TOKEN
   export SHIP_COLLECTOR_CONFIG="$CONFIG"
   export SHIP_NOW="2026-12-06T12:00:00Z"
   export ARTIFACT_OP_TIMEOUT=0

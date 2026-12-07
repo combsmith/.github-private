@@ -11,7 +11,7 @@ workflows read them from Actions variables by name.
 |---|---|
 | S3 bucket `otel-agent-telemetry-<account>-<region>` | Telemetry store. Public access blocked, SSE-S3, TLS-only bucket policy, objects expire after 395 days (13 months, S3 Standard throughout), Athena results after 7 days. |
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
-| Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*` and its own `state/shipper/*`. |
+| Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*`, `raw/source=factory/*` (software-factory Run results, #2755) and its own `state/shipper/*`. |
 | Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Trusted only from its own Environment, `otel-parquet` (main only), so its subject differs from the shipper's and neither role can be assumed from the other's Environment. Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
 | Glue database `otel_agent`, Athena workgroup `otel` | The Athena tables (`otel/athena/ddl/`). The workgroup enforces `athena-results/` as the result location and cancels a query that would scan more than 10 GiB. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
@@ -24,6 +24,7 @@ at the pipeline's data path.
 
 ```
 raw/source=ci/dt=YYYY-MM-DD/signal=logs|metrics/...   central shipper (#2728, otel/README.md)
+raw/source=factory/dt=YYYY-MM-DD/...   software-factory Run results, one line per Run (#2755)
 raw/source=laptop/dt=YYYY-MM-DD/...   laptop collectors (#2712), OTELCOL_S3_PREFIX=raw/source=laptop
 state/shipper/<owner>/<repo>/<run_id>-<attempt>.json   shipper idempotency markers
 parquet/<table>/event_date=YYYY-MM-DD/   daily Parquet conversion (#2710, otel/athena/README.md)
@@ -45,6 +46,9 @@ fork or repository does.
 
 On the `otel-shipper` Environment (names only): the **secrets**
 `OTEL_SHIPPER_ROLE_ARN` and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
+The optional secret `OTEL_SF_READ_TOKEN` (#2755) is a fine-grained token with
+Actions: read on combsmith/software-factory only. It is the only token used to read
+the factory's Run results. Without it, that part of the sweep is skipped.
 The Parquet conversion (`otel-parquet.yml`, #2710) declares its own Environment,
 `otel-parquet` (main only), holding the secrets `OTEL_PARQUET_ROLE_ARN` (the stack
 output `ParquetRoleArn`) and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
