@@ -137,6 +137,11 @@ Resources:
                 Effect: Allow
                 Action: s3:PutObject
                 Resource: !Sub '${TelemetryBucket.Arn}/raw/source=ci/*'
+              # software-factory Run results (#2755), one normalized line per Run.
+              - Sid: WriteFactoryRaw
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${TelemetryBucket.Arn}/raw/source=factory/*'
               - Sid: ShipperState
                 Effect: Allow
                 Action:
