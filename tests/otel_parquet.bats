@@ -65,6 +65,9 @@ case "$1 $2" in
     if [[ -n "${AWS_HANG_MATCH:-}" && "$q" == *"$AWS_HANG_MATCH"* ]]; then
       state=RUNNING
     fi
+    if [[ -n "${AWS_CANCEL_MATCH:-}" && "$q" == *"$AWS_CANCEL_MATCH"* ]]; then
+      state=CANCELLED reason="cancelled"
+    fi
     printf '{"QueryExecution":{"QueryExecutionId":"%s","Status":{"State":"%s","StateChangeReason":"%s"},"Statistics":{"DataScannedInBytes":1048576}}}\n' \
       "$id" "$state" "$reason" ;;
   "athena stop-query-execution") : ;;
@@ -314,6 +317,24 @@ PY
   [[ "$output" =~ Athena\ scan\ cost\ this\ run:\ \$0\.00 ]]
 }
 
+@test "script: sub-cent cost keeps its precision" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 0 ]
+  [[ "$output" =~ Athena\ scan\ cost\ this\ run:\ \$0\.000[0-9]+\  ]]
+}
+
+@test "script: a cancelled INSERT's scanned bytes are counted in the cost" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  export AWS_CANCEL_MATCH="INSERT INTO otel_agent.metrics"
+  run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"metrics: FAILED (insert): CANCELLED"* ]]
+  # three INSERTs at the 10 MB minimum: two succeeded, one cancelled
+  [[ "$output" == *"billed 31457280 bytes"* ]]
+  [[ "$output" != *"cost is incomplete"* ]]
+}
+
 @test "script: a failed INSERT fails the run, names the table, and the other tables still run" {
   export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
   export AWS_FAIL_MATCH="INSERT INTO otel_agent.metrics"
@@ -370,7 +391,7 @@ PY
 # workflow and role
 # ===========================================================================
 
-@test "workflow: one daily convert job, environment otel-shipper, id-token only there, off the hour" {
+@test "workflow: one daily convert job, environment otel-parquet, id-token only there, off the hour" {
   run python3 - "$WORKFLOW" <<'PY'
 import sys, yaml
 w = yaml.safe_load(open(sys.argv[1]))
@@ -378,7 +399,7 @@ assert w["permissions"] == {}, w["permissions"]
 jobs = w["jobs"]
 assert list(jobs) == ["convert"], list(jobs)
 j = jobs["convert"]
-assert j["environment"] == "otel-shipper", j.get("environment")
+assert j["environment"] == "otel-parquet", j.get("environment")
 assert j["permissions"] == {"contents": "read", "id-token": "write"}, j["permissions"]
 on = w[True] if True in w else w["on"]
 assert "workflow_dispatch" in on
@@ -403,11 +424,16 @@ PY
   grep -q 'bash scripts/otel-parquet.sh convert' "$WORKFLOW"
 }
 
-@test "foundation: the otel-parquet role trusts the shipper subject and cannot write raw/" {
+@test "foundation: the otel-parquet role trusts its own Environment subject, not the shipper's, and cannot write raw/" {
   [ "$(yq '.Resources.ParquetRole.Properties.RoleName' "$FOUNDATION")" = "otel-parquet" ]
-  # same subject as the shipper: no new OIDC principal
-  [ "$(yq '.Resources.ParquetRole.Properties.AssumeRolePolicyDocument' "$FOUNDATION")" = \
-    "$(yq '.Resources.ShipperRole.Properties.AssumeRolePolicyDocument' "$FOUNDATION")" ]
+  # a second OIDC principal, separated by trust: the two subjects differ
+  parquet_sub="$(yq '.Resources.ParquetRole.Properties.AssumeRolePolicyDocument.Statement[0].Condition.StringEquals."token.actions.githubusercontent.com:sub"' "$FOUNDATION")"
+  shipper_sub="$(yq '.Resources.ShipperRole.Properties.AssumeRolePolicyDocument.Statement[0].Condition.StringEquals."token.actions.githubusercontent.com:sub"' "$FOUNDATION")"
+  [[ "$parquet_sub" == *'${ParquetEnvironment}'* ]]
+  [[ "$shipper_sub" == *'${ShipperEnvironment}'* ]]
+  [ "$parquet_sub" != "$shipper_sub" ]
+  [ "$(yq '.Parameters.ParquetEnvironment.Default' "$FOUNDATION")" = "otel-parquet" ]
+  [ "$(yq '.Parameters.ParquetEnvironment.Default' "$FOUNDATION")" != "$(yq '.Parameters.ShipperEnvironment.Default' "$FOUNDATION")" ]
   yq '.Resources.ParquetRole.Properties.PermissionsBoundary' "$FOUNDATION" | grep -q 'desk-otel-boundary'
   run python3 - <<PY
 import json, subprocess

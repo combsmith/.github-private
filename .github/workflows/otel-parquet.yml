@@ -8,9 +8,9 @@
 #     from the raw OTLP/JSON the shipper (otel-shipper.yml) writes to S3.
 #     Logic: scripts/otel-parquet.sh. SQL: otel/athena/. Tests:
 #     tests/otel_parquet.bats.
-#   • Identity: the job declares the `otel-shipper` Environment (deployment rule:
-#     main only), so its OIDC subject is the shipper's. No new subject and no
-#     trust customization. It assumes its OWN role, otel-parquet
+#   • Identity: the job declares its OWN `otel-parquet` Environment (deployment
+#     rule: main only), so its OIDC subject differs from the shipper's. No trust
+#     customization. It assumes its OWN role, otel-parquet
 #     (otel/aws/foundation.yaml ParquetRole). That role can read raw/ and write
 #     only parquet/ and athena-results/. It cannot write raw/ or the shipper's
 #     state, and the shipper role cannot run Athena.
@@ -59,7 +59,7 @@ jobs:
   convert:
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    environment: otel-shipper
+    environment: otel-parquet
     permissions:
       contents: read
       id-token: write

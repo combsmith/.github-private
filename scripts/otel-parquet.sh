@@ -17,7 +17,7 @@ set -euo pipefail
 #   3. INSERT INTO ... (otel/athena/convert/<table>.sql) over the window
 # So a re-run replaces the partitions rather than appending, and is idempotent:
 # raw/ is the source of truth. Between steps 1 and 3 the window reads empty. If
-# step 3 fails, it stays empty until the next run or a manual re-run. When step 1
+# step 3 fails, it stays empty or partly written until the next run or a manual re-run. When step 1
 # or 2 fails, the table's insert is skipped, so a partition is never doubled.
 # A failure in one table does not stop the others. The run exits 1 at the end.
 #
@@ -186,6 +186,8 @@ scrub_aws() {
 Q_BYTES=0
 Q_ERR=""
 Q_ID=""
+Q_STATE=""
+Q_STATS=false   # true when Athena reported DataScannedInBytes for the last query
 
 # stop_inflight: stop the statement still running, if any, and wait briefly for
 # it to reach a terminal state, so the next run never starts while this run's
@@ -210,6 +212,8 @@ run_query() {
   local sql="$1" id out state polls=0
   Q_BYTES=0
   Q_ERR=""
+  Q_STATE=""
+  Q_STATS=false
   if ! id="$(aws athena start-query-execution --work-group "$WORKGROUP" \
       --query-string "$sql" --query QueryExecutionId --output text 2>&1)" \
       || [[ ! "$id" =~ ^[A-Za-z0-9-]{1,128}$ ]]; then
@@ -222,18 +226,25 @@ run_query() {
     state="$(jq -r '.QueryExecution.Status.State // empty' <<< "$out" 2>/dev/null || true)"
     case "$state" in
       SUCCEEDED)
+        Q_STATE="$state"
         Q_BYTES="$(jq -r '.QueryExecution.Statistics.DataScannedInBytes // 0' <<< "$out")"
         [[ "$Q_BYTES" =~ ^[0-9]+$ ]] || Q_BYTES=0
+        Q_STATS=true
         Q_ID=""
         return 0 ;;
       FAILED|CANCELLED)
         Q_ID=""
+        Q_STATE="$state"
+        # a cancelled query is billed for what it scanned
+        Q_BYTES="$(jq -r '.QueryExecution.Statistics.DataScannedInBytes // empty' <<< "$out")"
+        if [[ "$Q_BYTES" =~ ^[0-9]+$ ]]; then Q_STATS=true; else Q_BYTES=0; fi
         Q_ERR="${state}: $(scrub_aws "$(jq -r '.QueryExecution.Status.StateChangeReason // "no reason given"' <<< "$out" | head -c 500)")"
         return 1 ;;
     esac
     polls=$((polls + 1))
     if (( polls >= MAX_POLLS )); then
       stop_inflight
+      Q_STATE="CANCELLED"
       Q_ERR="timed out after ${polls} polls (query ${id} stopped)"
       return 1
     fi
@@ -296,7 +307,7 @@ cmd_ddl() {
 }
 
 cmd_convert() {
-  local t d sql failed=0 billed_total=0 scanned_total=0 ok rate
+  local t d sql failed=0 billed_total=0 scanned_total=0 incomplete=false ok rate
   # render every insert first: a broken template fails before any partition is dropped
   declare -A insert_sql=()
   for t in "${TABLES[@]}"; do
@@ -336,6 +347,16 @@ cmd_convert() {
     fi
     if ! run_query "${insert_sql[$t]}"; then
       printf -- '- %s: FAILED (insert): %s\n' "$t" "$Q_ERR"
+      # Athena bills a cancelled query for the data it scanned: count it, or
+      # flag the total as incomplete when no statistics came back
+      if [[ "$Q_STATE" == CANCELLED ]]; then
+        if [[ "$Q_STATS" == true ]]; then
+          scanned_total=$(( scanned_total + Q_BYTES ))
+          billed_total=$(( billed_total + $(billed_bytes "$Q_BYTES") ))
+        else
+          incomplete=true
+        fi
+      fi
       failed=1
       continue
     fi
@@ -349,11 +370,14 @@ cmd_convert() {
     printf '\n'
     if [[ -n "$rate" ]]; then
       awk -v b="$billed_total" -v s="$scanned_total" -v r="$rate" 'BEGIN {
-        printf "Athena scan cost this run: $%.2f (scanned %.0f bytes, billed %.0f bytes at $%s per TB)\n",
+        printf "Athena scan cost this run: $%.6f (scanned %.0f bytes, billed %.0f bytes at $%s per TB)\n",
           b / (1024 ^ 4) * r, s, b, r }'
     else
       printf 'Athena scan cost this run: unknown, no athena_scan_per_tb rate in otel/athena/pricing.tsv (scanned %d bytes, billed %d bytes)\n' \
         "$scanned_total" "$billed_total"
+    fi
+    if [[ "$incomplete" == true ]]; then
+      printf 'The cost is incomplete: a cancelled INSERT returned no scan statistics, so its bytes are not counted.\n'
     fi
   fi
   return "$failed"

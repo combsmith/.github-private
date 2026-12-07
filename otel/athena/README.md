@@ -53,7 +53,9 @@ idempotent. The window follows ADR-0019 decision 10:
 
 If a step fails, the table's later steps are skipped, so a partition is
 never doubled. The other tables still run, and the job fails. A failed `INSERT`
-leaves its window empty. The next daily run refills only the dates still in its
+leaves its window empty or partly written: Athena can leave readable Parquet files
+from work done before the failure. Do not trust that table's results for the window
+until a replay succeeds. The next daily run refills only the dates still in its
 window, so the oldest date of the failed window is not refilled by it. Replay
 every failed date by hand (dispatch with `event_date`), the oldest first in
 line to age out; waiting for the next scheduled run does not restore the
@@ -63,8 +65,9 @@ A cancelled or timed-out job stops the statement it was waiting on and waits for
 it to end before exiting, so the next run never overlaps a statement still
 writing.
 
-The job declares the `otel-shipper` Environment, so its OIDC subject is the
-shipper's: there is no new subject and no trust customization. It assumes its
+The job declares its own `otel-parquet` Environment (main only), so its OIDC
+subject differs from the shipper's and neither role can be assumed from the
+other's Environment. There is no trust customization. It assumes its
 own role, `otel-parquet` (`ParquetRole` in
 [`../aws/foundation.yaml`](../aws/foundation.yaml)). That role reads `raw/`,
 writes only `parquet/` and `athena-results/`, and adds and drops partitions in
@@ -112,9 +115,9 @@ confirmation on #2710:
    The query's `settled` column is false for rows in the 7-day rewrite window,
    whose partitions can still change. Cost checks use settled rows only.
 
-4. On the `otel-shipper` Environment, add the secret `OTEL_PARQUET_ROLE_ARN` (the
-   stack output `ParquetRoleArn`). `OTEL_S3_BUCKET` and `OTEL_AWS_REGION` are
-   already there for the shipper.
+4. On the `otel-parquet` Environment (main only), add the secrets
+   `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`) and `OTEL_S3_BUCKET`,
+   and the variable `OTEL_AWS_REGION`.
 5. Check that `raw_otlp` sees the files. They sit one folder below each
    partition (`signal=` for CI, `hour=` for laptops), and the table relies on
    Athena reading those subfolders:

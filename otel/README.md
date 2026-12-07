@@ -115,8 +115,9 @@ S3, which is the backstop (dev-lead has the same shape).
 
 ## Central shipper (story #2728)
 
-`.github/workflows/otel-shipper.yml` is the only OIDC principal of the pipeline
-(ADR-0019 decision 9, option b). Every 3 hours (at :17), its `ship` job sweeps the
+`.github/workflows/otel-shipper.yml` is one of the pipeline's two OIDC principals
+(the other is the Parquet conversion, `otel-parquet.yml`, with its own Environment;
+ADR-0019 decision 9, option b). Every 3 hours (at :17), its `ship` job sweeps the
 `otel-<run_id>-<attempt>` artifacts across the org and writes them to S3. The job
 declares the `otel-shipper` Environment and is the only job with `id-token: write`.
 To read the artifacts it uses the org PAT that `token-report.yml` uses. That token is broad, not

@@ -22,6 +22,13 @@ Parameters:
     Description: >-
       GitHub Environment the shipper job declares. Only jobs in this environment
       get the matching subject claim; the environment is restricted to main.
+  ParquetEnvironment:
+    Type: String
+    Default: otel-parquet
+    Description: >-
+      GitHub Environment the Parquet conversion job declares. Only jobs in this
+      environment get the matching subject claim; the environment is restricted
+      to main. It must differ from ShipperEnvironment.
   LaptopPrincipalUserName:
     Type: String
     Default: sf-desk
@@ -99,9 +106,10 @@ Resources:
       ClientIdList:
         - sts.amazonaws.com
 
-  # ADR-0019 decision 9: the shipper is the ONLY OIDC principal. The trust pins
-  # the subject to this repository's shipper Environment (restricted to main),
-  # so no other workflow, branch, fork or repository can assume it.
+  # ADR-0019 decision 9: the shipper is one of exactly two OIDC principals (the
+  # other is the Parquet conversion). The trust pins the subject to this
+  # repository's shipper Environment (restricted to main), so no other workflow,
+  # branch, fork, repository or Environment can assume it.
   ShipperRole:
     Type: AWS::IAM::Role
     Properties:
@@ -146,11 +154,11 @@ Resources:
                       - state/shipper/*
 
   # ADR-0019 decision 10: the daily Parquet conversion (#2710,
-  # .github/workflows/otel-parquet.yml, scripts/otel-parquet.sh). The trust is
-  # the shipper's, word for word: the conversion job declares the same
-  # Environment, so no new OIDC subject exists. The role is separate so that
-  # neither job can do the other's work. This role reads raw/ but cannot write
-  # it, and the shipper role cannot run Athena or touch parquet/.
+  # .github/workflows/otel-parquet.yml, scripts/otel-parquet.sh). The trust pins
+  # the conversion's OWN Environment (restricted to main), so a job on
+  # otel-shipper cannot assume this role and vice versa. This role reads raw/
+  # but cannot write it, and the shipper role cannot run Athena or touch
+  # parquet/.
   ParquetRole:
     Type: AWS::IAM::Role
     Properties:
@@ -168,7 +176,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:environment:${ShipperEnvironment}'
+                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:environment:${ParquetEnvironment}'
       Policies:
         - PolicyName: convert-to-parquet
           PolicyDocument:

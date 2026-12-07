@@ -11,8 +11,8 @@ workflows read them from Actions variables by name.
 |---|---|
 | S3 bucket `otel-agent-telemetry-<account>-<region>` | Telemetry store. Public access blocked, SSE-S3, TLS-only bucket policy, objects expire after 395 days (13 months, S3 Standard throughout), Athena results after 7 days. |
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
-| Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment is the only OIDC subject. Writes `raw/source=ci/*` and its own `state/shipper/*`. |
-| Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Same trust as `otel-shipper` (same Environment, so the same subject). Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
+| Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*` and its own `state/shipper/*`. |
+| Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Trusted only from its own Environment, `otel-parquet` (main only), so its subject differs from the shipper's and neither role can be assumed from the other's Environment. Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
 | Glue database `otel_agent`, Athena workgroup `otel` | The Athena tables (`otel/athena/ddl/`). The workgroup enforces `athena-results/` as the result location and cancels a query that would scan more than 10 GiB. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
 | Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Required recipient email: a forecast alert at 80% and an actual alert at 100%. |
@@ -45,8 +45,11 @@ fork or repository does.
 
 On the `otel-shipper` Environment (names only): the **secrets**
 `OTEL_SHIPPER_ROLE_ARN` and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
-The Parquet conversion (`otel-parquet.yml`, #2710) declares the same Environment
-and adds one secret, `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`).
+The Parquet conversion (`otel-parquet.yml`, #2710) declares its own Environment,
+`otel-parquet` (main only), holding the secrets `OTEL_PARQUET_ROLE_ARN` (the stack
+output `ParquetRoleArn`) and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
+The stack parameter `ParquetEnvironment` (default `otel-parquet`) must differ from
+`ShipperEnvironment`.
 The ARN and bucket name carry the account ID, so they are secrets (masked in the
 public Actions logs), never variables (printed in a step's env listing).
 
@@ -58,13 +61,15 @@ user named by the `LaptopPrincipalUserName` parameter (default `sf-desk`).
 
 ## Deploy
 
-**Prerequisite:** the `otel-shipper` Environment must exist with a deployment
+**Prerequisite:** the `otel-shipper` and `otel-parquet` Environments must each exist with a deployment
 branch rule that allows only `main`. GitHub creates a referenced Environment
 that does not exist, with no rules, so a missing rule would let any branch get
-the subject. Check it before enabling the shipper:
+the subject. Check each before enabling its workflow:
 
 ```sh
 gh api repos/combsmith/.github-private/environments/otel-shipper/deployment-branch-policies \
+  --jq '[.branch_policies[].name]'   # must print ["main"]
+gh api repos/combsmith/.github-private/environments/otel-parquet/deployment-branch-policies \
   --jq '[.branch_policies[].name]'   # must print ["main"]
 ```
 
