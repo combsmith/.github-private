@@ -1,0 +1,53 @@
+{
+  "schema": "result/1",
+  "run": "r_01KX4Q9M",
+  "release": "factory/v0.4.2",
+  "status": "completed",
+  "reason": null,
+  "dispositions": [
+    {"finding": "f_3a9c", "verdict": "kept"}
+  ],
+  "findings": [
+    {
+      "ref": "n1",
+      "location": {"path": "secret/finding/path.py", "start_line": 12, "end_line": 14},
+      "category": "functional",
+      "severity": "major",
+      "criterion": "PR-2"
+    },
+    {
+      "ref": "n2",
+      "category": "delivery",
+      "severity": "minor",
+      "criterion": null
+    }
+  ],
+  "effects": {
+    "submit_review": [
+      {"id": "e1", "comments": [{"finding": "n1", "body": "EFFECT-BODY-TEXT: the loop reads past the end."}], "body": null}
+    ]
+  },
+  "coverage": [
+    {"criterion": "PR-1", "verdict": "met", "reason": null},
+    {"criterion": "PR-2", "verdict": "finding", "reason": null},
+    {"criterion": "PR-3", "verdict": "not_applicable", "reason": "no_rule_added"}
+  ],
+  "shown": [
+    {"finding": "f_3a9c", "text": "sha256:0000000000000000000000000000000000000000000000000000000000000000"}
+  ],
+  "usage": {
+    "engine": "claude-cli",
+    "engine_version": "2.1.310",
+    "model": "claude-opus",
+    "answering_model": "claude-opus",
+    "effort": "high",
+    "session": "0d1e2f3a-4b5c-4d6e-8f70-81a2b3c4d5e6",
+    "input_tokens": 3,
+    "cache_creation_input_tokens": 18211,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 233,
+    "turns": 3,
+    "cost_usd": 0.1834,
+    "seconds": 3.5
+  }
+}
