@@ -6,7 +6,7 @@
 #     Sweeps the redacted `otel-<run_id>-<run_attempt>` artifacts dev-lead runs
 #     upload across the org and writes them to S3 under raw/source=ci/. Logic:
 #     scripts/otel-shipper.sh + scripts/otel-ship-validate.py (tests:
-#     tests/otel_shipper.bats).
+#     tests/otel_shipper.bats, tests/otel_factory_results.bats).
 #   • This is the ONLY OIDC principal of the pipeline. `id-token: write` is on
 #     the `ship` job only, and the job declares the `otel-shipper` Environment
 #     (deployment rule: main only). The shipper IAM role trusts
@@ -19,6 +19,11 @@
 #   • The artifact read uses the org PAT token-report.yml uses (named by secret).
 #     It is a broad token, used here only for Actions reads; a fine-grained
 #     Actions-read token is a follow-up. The job runs no model and no artifact content as code.
+#   • Factory Run results (#2755): the `result` artifacts of
+#     combsmith/software-factory Runs are read ONLY with the Environment secret
+#     OTEL_SF_READ_TOKEN (fine-grained, Actions: read on that repository only),
+#     validated as result/1 (scripts/otel-ship-validate-result.py) and written
+#     under raw/source=factory/. Without the secret that part is skipped.
 #   • Without the role variables, or with dry_run, it runs DRY-RUN: no AWS call.
 #   • Budget response (otel/aws/README.md): disable this workflow.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -97,4 +102,7 @@ jobs:
           ORG: ${{ github.repository_owner }}
           SHIP_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
           OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}
+          # Factory Run results (#2755): Actions read on combsmith/software-factory
+          # only. Unset: the factory sweep is skipped.
+          OTEL_SF_READ_TOKEN: ${{ secrets.OTEL_SF_READ_TOKEN }}
         run: bash scripts/otel-shipper.sh >> "$GITHUB_STEP_SUMMARY"
