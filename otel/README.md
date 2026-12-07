@@ -103,10 +103,12 @@ The `run` job of `.github/workflows/persona-runner-reusable.yml` (#2711) has the
 steps, with `persona` set from its `persona` input, plus "Record persona run outcome"
 (`if: always()`), the #2709 outcome record with the dev-lead-only fields
 (`hold_applied`, `fallback`, `fallback_reason`) null. The same test file checks them.
-The central shipper below accepts only dev-lead runs for now, so it rejects the
-persona artifacts until it learns the persona runner (#2751). A provenance reject
-writes a final `rejected` marker, so persona attempts from before that change are
-not recovered afterwards; their telemetry stays only in the 1-day GitHub artifact.
+The central shipper below accepts persona runs under their own provenance rule (#2751):
+this repository only, `repository_dispatch`, default branch, exact caller
+`.github/workflows/persona-runner.yml`, with `persona-runner-reusable.yml` referenced.
+A provenance reject writes a final `rejected` marker, so persona attempts from before
+that change stay `rejected` and are not recovered; their telemetry stays only in the
+1-day GitHub artifact.
 
 Accepted risk: the persona model reads untrusted comment text and runs Bash as the
 same user as the collector, so it could write into `out/otel-*.jsonl` directly and
@@ -133,12 +135,18 @@ Every artifact is untrusted. One is shipped only when all of these hold:
    listing's `workflow_run.id`.
 2. The run comes from the repository itself, not a fork.
 3. The listed size is under `SHIP_MAX_ARTIFACT_BYTES`.
-4. The Actions API shows a run of `dev-lead-reusable.yml` from this repository
-   (in `referenced_workflows`) at a channel tag (`dev-lead/v<N>-<channel>`), whose
-   own workflow path is `.github/workflows/dev-lead.yml` or
-   `.github/workflows/agent-ingress.yml`, not started by Dependabot. The API cannot
-   say which job of a run uploaded an artifact, and callers also run on
-   `pull_request` from the PR branch, so a branch could add a job that uploads
+4. The Actions API shows a run that satisfies one per-caller rule from
+   `SHIP_PROVENANCE_RULES` (`referenced_workflows`; not started by Dependabot). Each
+   rule names the caller's own workflow path and the reusable it must reference:
+   - **dev-lead:** `dev-lead-reusable.yml` from this repository at a channel tag
+     (`dev-lead/v<N>-<channel>`), called from `.github/workflows/dev-lead.yml` or
+     `.github/workflows/agent-ingress.yml`;
+   - **persona runner:** `persona-runner-reusable.yml`, called from
+     `.github/workflows/persona-runner.yml`, in this repository only, on
+     `repository_dispatch`, on the default branch.
+
+   The API cannot say which job of a run uploaded an artifact, and callers also run
+   on `pull_request` from the PR branch, so a branch could add a job that uploads
    an `otel-<id>-<attempt>` artifact next to a legitimate call. This check is not
    a proof of origin; the payload re-validation in step 5 is the backstop.
 5. The validator accepts it:
