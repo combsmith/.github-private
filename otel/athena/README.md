@@ -20,8 +20,10 @@ from the Environment secret of the same name.
 | [`ddl/20-session_events.sql`](./ddl/20-session_events.sql) | `session_events`: Claude Code events, Parquet, `PARTITIONED BY (event_date string)` |
 | [`ddl/30-metrics.sql`](./ddl/30-metrics.sql) | `metrics`: metric data points (`claude_code.cost.usage`, `claude_code.token.usage`, ...), Parquet, by `event_date` |
 | [`ddl/40-run_outcomes.sql`](./ddl/40-run_outcomes.sql) | `run_outcomes`: the dev-lead job-end outcome records (#2709), Parquet, by `event_date` |
+| [`ddl/50-factory_runs.sql`](./ddl/50-factory_runs.sql) | `factory_runs`: one software-factory Run result per row (#2755), read in place from the shipper's JSON lines under `raw/source=factory/`. Partition projection on `dt`; no Parquet copy |
 | [`convert/*.sql`](./convert/) | One `INSERT INTO` per Parquet table. Each reads a window of `raw_otlp` and writes a window of event dates |
 | [`queries/held-runs-skills-cost.sql`](./queries/held-runs-skills-cost.sql) | The saved query |
+| [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for groups of at least 20 Runs |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 ## How the conversion runs
@@ -114,6 +116,15 @@ confirmation on #2710:
 
    The query's `settled` column is false for rows in the 7-day rewrite window,
    whose partitions can still change. Cost checks use settled rows only.
+
+   And the factory Runs query (#2755):
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name factory-runs-per-day \
+     --description "Factory Runs and cost per day by status and release (#2755)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/factory-runs-per-day.sql)"
+   ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
    `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`) and `OTEL_S3_BUCKET`,
