@@ -102,10 +102,22 @@ jobs:
         run: bash scripts/check-bats-negation.sh
 
   bats:
+    # Sharded 4 ways (#2676). Unsharded, main's bats job took 901 to 1108 seconds
+    # across its last runs and was cancelled at the 20-minute limit (1214s, run
+    # 47714882046), so any change that added a suite failed on time, not on a
+    # test. scripts/run-bats.sh deals the list below round-robin across the
+    # shards (RUN_BATS_SHARD); keep the matrix and the "/4" in RUN_BATS_SHARD in
+    # step (tests/test_run_bats.bats checks it).
+    name: bats (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
-    # 20, not 10: the suite list has grown until the job routinely takes 7 to 9
-    # minutes (405 to 562 seconds across recent runs), so any change that adds a
-    # suite was being cancelled at the limit rather than failing on a test.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    # 20 minutes per shard, about four times what a shard should need. The
+    # script's own RUN_BATS_TIMEOUT budget (15 min) fires first, so a slow shard
+    # is reported as a timeout with its wall time rather than cancelled bare;
+    # the last step covers a job-level cancellation.
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -120,6 +132,9 @@ jobs:
         run: npm install -g markdownlint-cli2@0.23.2
 
       - name: Run tests
+        env:
+          RUN_BATS_SHARD: ${{ matrix.shard }}/4
+          RUN_BATS_TIMEOUT: '900'
         run: |
           scripts/run-bats.sh \
             tests/test_duplicate_decl_gate.bats \
@@ -331,7 +346,21 @@ jobs:
             tests/test_fleet_pause_coverage.bats \
             tests/test_review_one_pr_draft_gate.bats \
             tests/test_post_pr_review_skip_verdict.bats \
-            tests/otel_probe.bats
+            tests/otel_probe.bats \
+            tests/test_run_bats.bats
+
+      # A job GitHub cancels (timeout-minutes, or by hand) gets no summary from
+      # run-bats.sh, so say here that it stopped on time, not on a test (#2676).
+      - name: Report cancellation
+        if: cancelled()
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          {
+            echo "bats (shard $SHARD/4): **cancelled** — the job hit its timeout-minutes or was cancelled by hand."
+            echo "This is a cancellation, not a test failure; tests after the cut-off did not run."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "::error title=bats cancelled::bats shard $SHARD/4 was cancelled (timeout or manual) — not a test failure"
 
   # The OTel suites run in their own job so they are not starved by the length of
   # the big `bats` job above (which was cancelled at its timeout before reaching
