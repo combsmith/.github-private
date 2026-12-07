@@ -207,6 +207,7 @@ keeps its own file) carries **no** job qualifier and remains exactly one row.
 | `.github/workflows/token-report.yml` | 3 | — | `schedule: '34 8 * * 1'` weekly cost rollup; origin is the cadence. |
 | `.github/workflows/reviewer-report.yml` | 3 | — | `schedule: '53 9 * * 1'` weekly review-activity report. |
 | `.github/workflows/otel-shipper.yml` | 3 | — | `schedule: '17 */3 * * *'` central OTel shipper (#2728, ADR-0019 option b): sweeps the redacted `otel-<run_id>-<attempt>` artifacts org-wide to S3; no model call; idempotent per-attempt markers; cadence is the origin. `workflow_dispatch` for ad-hoc or dry runs. |
+| `.github/workflows/otel-parquet.yml` | 3 | — | `schedule` daily Parquet conversion of the shipped OTel raw data into Athena tables (#2710, ADR-0019 decisions 3 and 10); no model call; idempotent (drops and re-inserts the 7-day window from `raw/`); cadence is the origin. `workflow_dispatch` for ad-hoc or dry runs. |
 | `.github/workflows/daily-pr-review-health.yml` | 3 | — | `schedule: '13 6 * * *'` daily health scan of run history. |
 | `.github/workflows/feature-ideation.yml` | 3 | — | `schedule: '7 7 * * 5'` weekly ideation run; `workflow_dispatch` bridges the `discussion` event it cannot run inline. |
 | `.github/workflows/readme-refresh.yml` | 3 | — | `schedule: '41 9 * * 1'` weekly org-README regeneration. |

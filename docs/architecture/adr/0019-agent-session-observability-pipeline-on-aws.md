@@ -115,7 +115,11 @@ when this ADR's status moves to `accepted`.
    short retention. A scheduled shipper workflow in this repository holds
    `id-token: write` and the only IAM role that can write telemetry. It sweeps
    the artifacts across the org and puts them in S3.
-   - *Identity.* The shipper is the **only** OIDC principal. Its IAM role trust
+   - *Identity.* The pipeline has exactly **two** OIDC principals: the shipper
+     (`otel-shipper`) and the Parquet conversion (`otel-parquet`, decision 10),
+     each trusted only from its own Environment, restricted to `main`. Their
+     trust subjects differ, so a job on one Environment cannot assume the other's
+     role. The shipper's IAM role trust
      policy requires `aud = sts.amazonaws.com` and
      `sub = <repository subject prefix>:environment:otel-shipper`. The shipper
      job declares the GitHub Environment `otel-shipper`. The subject names the
