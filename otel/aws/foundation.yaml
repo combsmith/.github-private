@@ -2,7 +2,9 @@ AWSTemplateFormatVersion: '2010-09-09'
 Description: >-
   Agent-session observability, AWS foundation (#2706, epic #2703, ADR-0019).
   S3 telemetry bucket, GitHub OIDC provider, the central shipper role (the only
-  OIDC principal), the laptop ingest role, and the monthly budget. Every role
+  OIDC subject), the Parquet conversion role on the same subject (#2710), the
+  Glue database and Athena workgroup, the laptop ingest role, and the monthly
+  budget. Every role
   carries the desk-otel-boundary permissions boundary. This repository is
   public: account IDs, ARNs, bucket names and email addresses are parameters or
   derived at deploy time, never literals here.
@@ -20,6 +22,13 @@ Parameters:
     Description: >-
       GitHub Environment the shipper job declares. Only jobs in this environment
       get the matching subject claim; the environment is restricted to main.
+  ParquetEnvironment:
+    Type: String
+    Default: otel-parquet
+    Description: >-
+      GitHub Environment the Parquet conversion job declares. Only jobs in this
+      environment get the matching subject claim; the environment is restricted
+      to main. It must differ from ShipperEnvironment.
   LaptopPrincipalUserName:
     Type: String
     Default: sf-desk
@@ -97,9 +106,10 @@ Resources:
       ClientIdList:
         - sts.amazonaws.com
 
-  # ADR-0019 decision 9: the shipper is the ONLY OIDC principal. The trust pins
-  # the subject to this repository's shipper Environment (restricted to main),
-  # so no other workflow, branch, fork or repository can assume it.
+  # ADR-0019 decision 9: the shipper is one of exactly two OIDC principals (the
+  # other is the Parquet conversion). The trust pins the subject to this
+  # repository's shipper Environment (restricted to main), so no other workflow,
+  # branch, fork, repository or Environment can assume it.
   ShipperRole:
     Type: AWS::IAM::Role
     Properties:
@@ -142,6 +152,134 @@ Resources:
                     s3:prefix:
                       - raw/source=ci/*
                       - state/shipper/*
+
+  # ADR-0019 decision 10: the daily Parquet conversion (#2710,
+  # .github/workflows/otel-parquet.yml, scripts/otel-parquet.sh). The trust pins
+  # the conversion's OWN Environment (restricted to main), so a job on
+  # otel-shipper cannot assume this role and vice versa. This role reads raw/
+  # but cannot write it, and the shipper role cannot run Athena or touch
+  # parquet/.
+  ParquetRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: otel-parquet
+      Description: Daily Parquet conversion (#2710); rewrites parquet/ from raw/ with Athena.
+      MaxSessionDuration: 3600
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/desk-otel-boundary
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GithubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:environment:${ParquetEnvironment}'
+      Policies:
+        - PolicyName: convert-to-parquet
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: RunInWorkgroup
+                Effect: Allow
+                Action:
+                  - athena:StartQueryExecution
+                  - athena:GetQueryExecution
+                  - athena:GetQueryResults
+                  - athena:StopQueryExecution
+                  - athena:GetWorkGroup
+                Resource: !Sub arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${AthenaWorkGroup}
+              # Read the tables, and replace partitions (INSERT INTO adds them,
+              # the script drops them). No CreateTable, DeleteTable or
+              # UpdateTable: the DDL is applied by a maintainer.
+              - Sid: TelemetryCatalog
+                Effect: Allow
+                Action:
+                  - glue:GetDatabase
+                  - glue:GetTable
+                  - glue:GetTables
+                  - glue:GetPartition
+                  - glue:GetPartitions
+                  - glue:BatchGetPartition
+                  - glue:CreatePartition
+                  - glue:BatchCreatePartition
+                  - glue:UpdatePartition
+                  - glue:DeletePartition
+                  - glue:BatchDeletePartition
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/*
+              - Sid: ReadRaw
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${TelemetryBucket.Arn}/raw/*'
+              - Sid: RewriteParquet
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub '${TelemetryBucket.Arn}/parquet/*'
+              - Sid: QueryResults
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub '${TelemetryBucket.Arn}/athena-results/*'
+              - Sid: BucketLocation
+                Effect: Allow
+                Action:
+                  - s3:GetBucketLocation
+                  - s3:ListBucketMultipartUploads
+                Resource: !GetAtt TelemetryBucket.Arn
+              - Sid: ListOwnPrefixes
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt TelemetryBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - raw/*
+                      - parquet/*
+                      - athena-results/*
+
+  # The Glue database of the Athena tables (otel/athena/ddl/). The tables
+  # themselves are created by `scripts/otel-parquet.sh ddl` (otel/athena/README.md).
+  GlueDatabase:
+    Type: AWS::Glue::Database
+    Properties:
+      CatalogId: !Ref AWS::AccountId
+      DatabaseInput:
+        Name: otel_agent
+        Description: Agent-session telemetry (ADR-0019); raw OTLP and the daily Parquet tables.
+
+  # Every pipeline query runs here. Results go to athena-results/ (7-day
+  # expiry), enforced so a client cannot write them elsewhere. Any one query that
+  # would scan more than 10 GiB (about $0.05 at list price) is cancelled. The
+  # conversion scans well under 1 GB at the measured volume (otel/athena/README.md).
+  AthenaWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: otel
+      Description: Agent-session telemetry queries and the daily Parquet conversion (#2710).
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 10737418240
+        EngineVersion:
+          SelectedEngineVersion: Athena engine version 3
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${TelemetryBucket}/athena-results/'
+          EncryptionConfiguration:
+            EncryptionOption: SSE_S3
 
   # Laptop collectors (#2712) export with the S3 overlay (otel/exporter-s3.yaml,
   # OTELCOL_S3_PREFIX=raw/source=laptop). Write-only: a laptop cannot read or
@@ -217,3 +355,7 @@ Outputs:
     Value: !GetAtt ShipperRole.Arn
   LaptopIngestRoleArn:
     Value: !GetAtt LaptopIngestRole.Arn
+  ParquetRoleArn:
+    Value: !GetAtt ParquetRole.Arn
+  AthenaWorkGroupName:
+    Value: !Ref AthenaWorkGroup
