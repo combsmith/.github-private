@@ -89,6 +89,14 @@ all_files() {
   [ "$status" -eq 1 ]
 }
 
+@test "a directory with no .bats files is not runnable: still fails" {
+  mkdir "$WORK/empty"
+  run "$RUN_BATS" "$WORK/empty"
+  [ "$status" -eq 1 ]
+  RUN_BATS_SHARD=2/2 run "$RUN_BATS" "$WORK/t/m1.bats" "$WORK/empty"
+  [ "$status" -eq 1 ]
+}
+
 @test "an empty shard passes with a notice and does not call bats" {
   RUN_BATS_SHARD=3/3 run "$RUN_BATS" "$WORK/t/a.bats" "$WORK/t/b.bats"
   [ "$status" -eq 0 ]

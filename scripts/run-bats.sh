@@ -97,7 +97,10 @@ if [[ ! -s "$present_tmp" ]]; then
   # all; if another shard can run tests, a missing file here is just a warning.
   any_present=0
   for f in "$@"; do
-    if [[ -e "$f" ]]; then any_present=1; break; fi
+    if [[ -f "$f" ]]; then any_present=1; break; fi
+    if [[ -d "$f" ]] && [[ -n "$(find "$f" -type f -name '*.bats' -print -quit)" ]]; then
+      any_present=1; break
+    fi
   done
   if (( any_present )); then
     echo "::notice::run-bats: every file assigned to $shard_label is missing — nothing to run here" >&2
