@@ -20,7 +20,12 @@ name: Idea Triage (Promotion Queue)
 
 on:
   schedule:
-    - cron: '37 13 * * 1' # Monday 13:37 UTC (after the Fri ideation run lands)
+    # Tuesday 17:37 UTC: after the Fri ideation run lands, and just after the
+    # weekly reset of the shared Claude credential's usage limit (Tue 16:00 UTC).
+    # The old Monday slot ran at the end of the weekly window, when the quota was
+    # spent, and every scheduled run from 2026-11-16 failed with a 429 "You've
+    # hit your weekly limit" (#2733). Keep this slot after the reset.
+    - cron: '37 17 * * 2'
   workflow_dispatch:
     inputs:
       target_repo:
@@ -120,6 +125,7 @@ jobs:
           echo "model=$model" >> "$GITHUB_OUTPUT"
 
       - name: Rank ripeness and refresh the queue
+        id: triage
         env:
           GH_TOKEN: ${{ env.TARGET_GH_TOKEN }}
         uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1.0.290
@@ -191,6 +197,16 @@ jobs:
             ```
 
             Finish with a 2–3 line summary of how many ideas you marked Ripe/Soon.
+
+      # The action hides the engine's own output, so an is_error result logs only
+      # "subtype success with is_error:true". Read the action's execution file
+      # and print the engine's error text (and api_error_status) in ::error::,
+      # so the next failure names its cause (#2733).
+      - name: Report the engine's error
+        if: failure() && steps.triage.outcome == 'failure'
+        env:
+          EXECUTION_FILE: ${{ steps.triage.outputs.execution_file || format('{0}/claude-execution-output.json', runner.temp) }}
+        run: bash scripts/idea-triage/report-engine-error.sh
 
       - name: Upload dry-run queue log
         if: ${{ env.DRY_RUN == '1' }}
