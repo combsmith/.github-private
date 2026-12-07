@@ -274,6 +274,10 @@ main() {
   : > "${work}/candidates"
   while IFS= read -r repo; do
     [[ -n "$repo" ]] || continue
+    # A temporary private security-advisory fork (<repo>-ghsa-xxxx-xxxx-xxxx)
+    # has no Actions artifacts and the org token cannot list it: skip it rather
+    # than warn on every sweep (#2748).
+    [[ "$repo" =~ -ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$ ]] && continue
     if ! ship_list_repo "$repo" >> "${work}/candidates"; then
       n_list_failed=$(( n_list_failed + 1 ))
     fi

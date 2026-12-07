@@ -55,6 +55,7 @@ case "$path" in
     repo="${path#repos/}"; repo="${repo%%/actions/*}"
     page="${path##*page=}"
     f="${GH_FIX}/artifacts.${repo//\//_}.${page}.json"
+    [[ -e "${GH_FIX}/artifacts.${repo//\//_}.fail" ]] && { echo "HTTP 404" >&2; exit 1; }
     if [[ -f "$f" ]]; then cat "$f"; else printf '{"total_count":0,"artifacts":[]}\n'; fi ;;
   repos/*/actions/runs/*)
     id="${path##*/}"
@@ -501,6 +502,27 @@ PY
   [ "$status" -eq 0 ]
   grep -q 'repos/acme/widget/actions/artifacts' "$GH_LOG"
   run ! grep -q 'repos/acme/old' "$GH_LOG"
+}
+
+@test "sweep: private security-advisory forks are skipped without a WARN; other listing failures still WARN" {
+  printf '%s\n' '[{"full_name":"acme/widget","archived":false},
+    {"full_name":"acme/widget-ghsa-ab12-cd34-ef56","archived":false},
+    {"full_name":"acme/broken","archived":false},
+    {"full_name":"acme/widget-ghsa-ab12-cd34-ef56x","archived":false}]' > "${GH_FIX}/repos.json"
+  # the org token cannot list an advisory fork, nor (here) acme/broken
+  : > "${GH_FIX}/artifacts.acme_widget-ghsa-ab12-cd34-ef56.fail"
+  : > "${GH_FIX}/artifacts.acme_broken.fail"
+  : > "${GH_FIX}/artifacts.acme_widget-ghsa-ab12-cd34-ef56x.fail"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"widget-ghsa-ab12-cd34-ef56:"* ]]
+  # a name that only resembles the pattern is still listed, and still warns
+  [[ "$output" == *"WARN acme/widget-ghsa-ab12-cd34-ef56x: artifact listing page 1 could not be read"* ]]
+  [[ "$output" == *"WARN acme/broken: artifact listing page 1 could not be read"* ]]
+  [[ "$output" == *"- repo listings failed: 2"* ]]
+  grep -q 'repos/acme/widget/actions/artifacts' "$GH_LOG"
+  grep -q 'repos/acme/widget-ghsa-ab12-cd34-ef56x/actions/artifacts' "$GH_LOG"
+  run ! grep -q 'repos/acme/widget-ghsa-ab12-cd34-ef56/' "$GH_LOG"
 }
 
 # ---------------------------------------------------------------------------
