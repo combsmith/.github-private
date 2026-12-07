@@ -1,0 +1,2 @@
+effective_from	item	usd	note
+2026-12-06	athena_scan_per_tb	5.00	Athena SQL, per TB scanned, list price; DML billed per query rounded up to the MB with a 10 MB minimum; DDL free. Not yet checked against the bill (ADR-0019, Open)

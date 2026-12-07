@@ -245,9 +245,10 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   syncs. If the org template gains a token-report equivalent, remove this exception and defer to the
   template instead.
 - **Exception:** `otel-shipper.yml` (#2728, ADR-0019 decision 9, option b) is a documented repo-specific
-  workflow with no org template. It is the central OTel shipper, and the **only** OIDC principal of the
-  observability pipeline. Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
-  only job with `id-token: write`. Every 3 hours it sweeps the redacted `otel-<run_id>-<attempt>` artifacts
+  workflow with no org template. It is the central OTel shipper, one of exactly **two** OIDC principals of the
+  observability pipeline (the other is `otel-parquet.yml`, #2710, whose `convert` job declares its own
+  `otel-parquet` Environment, main only, and assumes the separate `otel-parquet` role). Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
+  only job of the shipper with `id-token: write`. Every 3 hours it sweeps the redacted `otel-<run_id>-<attempt>` artifacts
   across the org, using the org PAT `token-report.yml` uses (a broad token, used here only for Actions reads), and writes them to S3 under
   `raw/source=ci/`. It accepts an artifact only when the Actions API shows a same-repo `dev-lead-reusable`
   run and re-redaction with the rules read from `otel/collector.yaml` changes nothing
