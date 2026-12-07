@@ -358,7 +358,7 @@ jobs:
         run: |
           {
             echo "bats (shard $SHARD/4): **cancelled** — the job hit its timeout-minutes or was cancelled by hand."
-            echo "This is a timeout, not a test failure; tests after the cut-off did not run."
+            echo "This is a cancellation, not a test failure; tests after the cut-off did not run."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "::error title=bats cancelled::bats shard $SHARD/4 was cancelled (timeout or manual) — not a test failure"
 

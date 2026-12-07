@@ -33,6 +33,7 @@ SH
   chmod +x "$WORK/bin/bats"
   PATH="$WORK/bin:$PATH"
   unset RUN_BATS_SHARD RUN_BATS_TIMEOUT STUB_EXIT STUB_SLEEP
+  python3 -c "import yaml" >/dev/null 2>&1 && HAS_PYYAML=1 || HAS_PYYAML=0
 }
 
 teardown() {
@@ -77,6 +78,17 @@ all_files() {
   diff <(printf '%s\n' "$WORK/t/b.bats" "$WORK/t/e.bats") "$RECORD"
 }
 
+@test "a shard whose assigned files are all missing passes when another shard has files" {
+  RUN_BATS_SHARD=2/2 run "$RUN_BATS" "$WORK/t/a.bats" "$WORK/t/missing.bats"
+  [ "$status" -eq 0 ]
+  [ ! -e "$RECORD" ]
+}
+
+@test "all listed files missing still fails" {
+  RUN_BATS_SHARD=2/2 run "$RUN_BATS" "$WORK/t/m1.bats" "$WORK/t/m2.bats"
+  [ "$status" -eq 1 ]
+}
+
 @test "an empty shard passes with a notice and does not call bats" {
   RUN_BATS_SHARD=3/3 run "$RUN_BATS" "$WORK/t/a.bats" "$WORK/t/b.bats"
   [ "$status" -eq 0 ]
@@ -110,7 +122,7 @@ all_files() {
   STUB_EXIT=1 run "$RUN_BATS" $(all_files)
   [ "$status" -eq 1 ]
   grep -q 'test failure' "$GITHUB_STEP_SUMMARY"
-  ! grep -qi 'timed out' "$GITHUB_STEP_SUMMARY"
+  ! grep -qi 'timed out' "$GITHUB_STEP_SUMMARY" || false
 }
 
 @test "exceeding RUN_BATS_TIMEOUT exits 124 and reads as a timeout, not a test failure" {
@@ -152,6 +164,7 @@ PY
 }
 
 @test "lint.yml: the bats job is a fail-fast-off matrix over shards 1..n" {
+  if (( ! HAS_PYYAML )); then skip "python3-yaml is not installed"; fi
   run _bats_job "job['strategy']['fail-fast']"
   [ "$output" = "False" ]
   run _bats_job "sorted(job['strategy']['matrix']['shard']) == list(range(1, len(job['strategy']['matrix']['shard']) + 1)) and len(job['strategy']['matrix']['shard']) > 1"
@@ -162,6 +175,7 @@ PY
 }
 
 @test "lint.yml: the test step passes the shard and a budget below the job limit" {
+  if (( ! HAS_PYYAML )); then skip "python3-yaml is not installed"; fi
   run _bats_job "[s['env']['RUN_BATS_SHARD'] for s in job['steps'] if 'run-bats.sh' in s.get('run', '')]"
   [[ "$output" == *'matrix.shard'* ]]
   run _bats_job "all(int(s['env']['RUN_BATS_TIMEOUT']) < job['timeout-minutes'] * 60 for s in job['steps'] if 'run-bats.sh' in s.get('run', ''))"
@@ -169,6 +183,7 @@ PY
 }
 
 @test "lint.yml: a cancelled bats job writes a timeout summary, not a test failure" {
+  if (( ! HAS_PYYAML )); then skip "python3-yaml is not installed"; fi
   run _bats_job "[s.get('run', '') for s in job['steps'] if 'cancelled()' in str(s.get('if', ''))]"
   [[ "$output" == *'GITHUB_STEP_SUMMARY'* ]]
   [[ "$output" == *'not a test failure'* ]]

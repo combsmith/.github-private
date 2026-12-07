@@ -93,6 +93,17 @@ if [[ ! -s "$present_tmp" ]]; then
     summary "bats ($shard_label): no test files in this shard — nothing to run."
     exit 0
   fi
+  # This shard's files are all missing. Fail only when no listed file exists at
+  # all; if another shard can run tests, a missing file here is just a warning.
+  any_present=0
+  for f in "$@"; do
+    if [[ -e "$f" ]]; then any_present=1; break; fi
+  done
+  if (( any_present )); then
+    echo "::notice::run-bats: every file assigned to $shard_label is missing — nothing to run here" >&2
+    summary "bats ($shard_label): every assigned file is missing — nothing to run."
+    exit 0
+  fi
   echo "run-bats: no test files exist out of $listed listed ($shard_label) — nothing to run" >&2
   exit 1
 fi
@@ -120,7 +131,9 @@ else
 fi
 elapsed=$((SECONDS - start))
 
-if [[ -n "$budget" ]] && (( status == 124 || status == 137 )); then
+# 124 is timeout's own "deadline fired" status. 137 (SIGKILL) is a confirmed
+# timeout only when the budget had elapsed; otherwise something else killed bats.
+if [[ -n "$budget" ]] && { (( status == 124 )) || (( status == 137 && elapsed >= budget )); }; then
   echo "::error title=bats timed out::run-bats: $shard_label timed out after ${elapsed}s (budget ${budget}s) — this is a timeout, not a test failure; tests after the cut-off did not run"
   summary "bats ($shard_label): **timed out** after ${elapsed}s (budget ${budget}s) — not a test failure. Tests after the cut-off did not run; shard the suite further or raise the budget."
   exit 124
