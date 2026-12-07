@@ -410,12 +410,14 @@ main() {
   local -A default_branch=()
   : > "${work}/candidates"
   # Repositories a result rule names are reached only with OTEL_SF_READ_TOKEN
-  # (below); the org token never touches them.
+  # (below); the org token never touches them, unless an otel rule also names the
+  # repository explicitly (then its otel artifacts are still swept with GH_TOKEN).
   local -A factory_only=()
   local frule
   while IFS= read -r frule; do
     [[ -n "$frule" ]] && factory_only[$frule]=1
-  done < <(jq -r '[.[] | select(.artifact == "result") | .repository] | unique | .[]' <<< "$SHIP_PROVENANCE_RULES")
+  done < <(jq -r '([.[] | select((.artifact // "otel") == "otel" and has("repository")) | .repository]) as $otel
+                  | [.[] | select(.artifact == "result") | .repository] | unique | map(select(. as $r | $otel | index($r) | not)) | .[]' <<< "$SHIP_PROVENANCE_RULES")
   while IFS=' ' read -r repo branch; do
     [[ -n "$repo" ]] || continue
     [[ -z "${factory_only[$repo]:-}" ]] || continue
