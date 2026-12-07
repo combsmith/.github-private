@@ -2289,6 +2289,20 @@ _note_engine_fallback() {
   printf '%s\t%s\n' "${1:-}" "${2:-}" 2>/dev/null >> "$ENGINE_FALLBACK_LOG_FILE" || true
 }
 
+# _note_engine_invocation <engine> <served|failed>
+# Appends "<engine>\t<outcome>" to ENGINE_INVOCATION_LOG_FILE when it is set (#2747),
+# once each time run_writer_with_fallback actually calls an engine: served when the
+# call returned 0, failed for any other exit (rate limit, timeout, engine error). A
+# pre-call skip (config gap, exhausted engine, usage threshold, missing binary, dry
+# run) never reaches this file; it is only in ENGINE_FALLBACK_LOG_FILE. The outcome
+# record (scripts/lib/dev-lead-outcome.sh) reads it so engines_used counts an engine
+# that was called and failed, which writes no token record. Export only: best-effort
+# and silent, it never changes the chain's control flow or return code.
+_note_engine_invocation() {
+  [[ -n "${ENGINE_INVOCATION_LOG_FILE:-}" ]] || return 0
+  printf '%s\t%s\n' "${1:-}" "${2:-}" 2>/dev/null >> "$ENGINE_INVOCATION_LOG_FILE" || true
+}
+
 # run_writer_with_fallback <prompt_file> [intent_type]
 # Tries primary engine, falls back through claude → gemini → copilot on rate-limit.
 # intent_type is passed to model_for_intent() so each engine uses the appropriate
@@ -2430,6 +2444,14 @@ run_writer_with_fallback() {
     _t_start=$(date +%s)
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
     _t_end=$(date +%s)
+    # Exit 127 means the engine binary never ran: a pre-call skip, not a call.
+    if [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]] && [[ "$rc" -ne 127 ]]; then
+      if [[ "$rc" -eq 0 ]]; then
+        _note_engine_invocation "$engine" served
+      else
+        _note_engine_invocation "$engine" failed
+      fi
+    fi
     export REVIEW_ENGINE="$saved"
     # Restore original config for subsequent PRs in the same session
     set_engine_config

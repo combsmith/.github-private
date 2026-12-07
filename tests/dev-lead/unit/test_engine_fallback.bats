@@ -936,3 +936,82 @@ GHEOF
   [ "$status" -eq 0 ]
   [[ "$output" != *"No such file"* ]]
 }
+
+# ── invocation facts for the job-end outcome record (#2747) ───────────────────
+# run_writer_with_fallback appends "<engine>\t<served|failed>" to
+# ENGINE_INVOCATION_LOG_FILE for every engine it actually called, so the outcome
+# record's engines_used counts a failed call (which writes no token record) and
+# leaves out an engine skipped before any call (only in the fallback log).
+
+@test "invocation log: claude failed, gemini served → both recorded with their outcome" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _make_stub "claude" 2
+  _make_stub "gemini" 0
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ENGINE_INVOCATION_LOG_FILE")" = "$(printf 'claude\tfailed\ngemini\tserved')" ]
+}
+
+@test "invocation log: claude failed with an engine error, nothing served → claude failed recorded, same exit" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _make_stub "claude" 1
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 1 ]
+  [ "$(cat "$DEV_LEAD_SIDECAR_DIR/dev-lead-failure-reason")" = "engine-error" ]
+  [ "$(cat "$ENGINE_INVOCATION_LOG_FILE")" = "$(printf 'claude\tfailed')" ]
+}
+
+@test "invocation log: claude rate-limited, the rest skipped before any call → only claude recorded" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _make_stub "claude" 2
+  unset GEMINI_API_KEY GOOGLE_API_KEY 2>/dev/null || true
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+
+  [ "$status" -eq 2 ]
+  [ "$(cat "$ENGINE_INVOCATION_LOG_FILE")" = "$(printf 'claude\tfailed')" ]
+}
+
+@test "invocation log: pre-call skips (missing binary, exhausted, dry run) write nothing" {
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/invocations.tsv"
+  _make_stub "claude" 127
+  unset GEMINI_API_KEY GOOGLE_API_KEY 2>/dev/null || true
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run_writer_with_fallback "$TEST_PROMPT" || true
+  run_writer_with_fallback "$TEST_PROMPT" || true
+  [ ! -s "$ENGINE_INVOCATION_LOG_FILE" ]
+
+  reset_engine_exhaustion
+  export DEV_LEAD_DRY_RUN=true
+  run run_writer_with_fallback "$TEST_PROMPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$ENGINE_INVOCATION_LOG_FILE" ]
+}
+
+@test "invocation log: unset → no failure; unwritable path → no failure, same exit" {
+  unset ENGINE_INVOCATION_LOG_FILE
+  _make_stub "claude" 2
+  _make_stub "gemini" 0
+  export COPILOT_GITHUB_TOKEN="ghp_stub"
+  _source_engine "claude"
+
+  run run_writer_with_fallback "$TEST_PROMPT"
+  [ "$status" -eq 0 ]
+  reset_engine_exhaustion
+
+  export ENGINE_INVOCATION_LOG_FILE="$BATS_TEST_TMPDIR/no-such-dir/invocations.tsv"
+  run run_writer_with_fallback "$TEST_PROMPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"No such file"* ]]
+}
