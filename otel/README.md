@@ -201,8 +201,8 @@ attributes, so it joins the session telemetry on `github.run_id`. Its attributes
 |---|---|---|
 | `dev_lead.conclusion` | `success`, `failure` or `cancelled` (the job status when the step runs) | `job.status` |
 | `dev_lead.hold_applied` | bool: a hold label landed in the dispatch job, by a PR escalation or an issue-run escalation. Null when the run handed off to the push job, which can still apply a hold after this record is sent | `HOLD_LABEL_APPLIED_FILE` (`scripts/lib/hold-label.sh`) |
-| `dev_lead.engines_used` | e.g. `claude,gemini`: every engine the run called | the token ledger `TOKEN_LOG_FILE` |
-| `dev_lead.fallback` | bool: the writer passed over at least one engine. It does not mean another engine served the run: read `dev_lead.engines_used` to tell those apart | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
+| `dev_lead.engines_used` | e.g. `claude,gemini`: every engine the writer called, including one whose call failed (#2747). A triage or rubber-duck call is listed only when it succeeds. An engine skipped before any call is not listed | `ENGINE_INVOCATION_LOG_FILE` (`scripts/engine.sh`, each engine the writer called and whether it `served` or `failed`), then the token ledger `TOKEN_LOG_FILE` |
+| `dev_lead.fallback` | bool: the writer passed over at least one engine. It does not mean another engine served the run: `dev_lead.engines_used` lists every engine the writer called, failed ones included, and `dev_lead.conclusion` tells whether the run succeeded | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
 | `dev_lead.fallback_reason` | e.g. `claude:rate-limited`: each engine passed over, and why | the same file |
 
 `scripts/lib/dev-lead-outcome.sh` builds the record (pure). An input the step

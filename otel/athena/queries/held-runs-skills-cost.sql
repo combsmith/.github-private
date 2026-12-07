@@ -10,8 +10,9 @@
 --   cost_usd          the sum of the run's claude_code.cost.usage delta points,
 --                     rounded to cents (AGENTS.md#cost-reporting). NULL when the
 --                     run had no Claude session (a full engine fallback, see
---                     engines_used and fallback). It is not 0, so a fallback is
---                     not read as a free run.
+--                     conclusion, fallback and fallback_reason; engines_used also
+--                     lists a failed call, so claude in it does not mean a session
+--                     ran). It is not 0, so a fallback is not read as a free run.
 --
 -- "Held" means the outcome record's hold_applied is true. A run that handed off
 -- to the push job has hold_applied NULL (story #2709) and is not counted here.

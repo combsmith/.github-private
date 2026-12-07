@@ -13,10 +13,17 @@
 # reverted is not known then and is not guessed here.
 #
 # Inputs, and where the workflow step reads them (no parallel tracker):
-#   engines used     the token ledger TOKEN_LOG_FILE that emit_token_record
-#                    (scripts/lib/token-metrics.sh) appends one line to per engine
-#                    call: outcome_engines_used. Every engine the run called is
-#                    listed, the rubber duck's included.
+#   engines used     ENGINE_INVOCATION_LOG_FILE, written by engine.sh's
+#                    run_writer_with_fallback for each engine it actually calls,
+#                    "<engine>\t<served|failed>" (#2747), then the token ledger
+#                    TOKEN_LOG_FILE that emit_token_record
+#                    (scripts/lib/token-metrics.sh) appends one line to per
+#                    successful engine call: outcome_engines_used. Every engine
+#                    the writer called is listed, one that failed included (it
+#                    writes no token record). Triage and rubber-duck calls are
+#                    listed only when they succeed (token record): a failed one
+#                    writes no invocation line and is not listed. An engine
+#                    skipped before any call is not listed.
 #   fallback, why    ENGINE_FALLBACK_LOG_FILE, written by engine.sh's
 #                    run_writer_with_fallback for each engine it passes over:
 #                    outcome_fallback_reason.
@@ -47,12 +54,16 @@
 # tests/dev_lead_outcome.bats.
 
 # outcome_engines_used
-#   stdin: the token ledger (JSONL). stdout: the distinct engine names, in the
-#   order first seen, joined by commas (e.g. "claude,gemini"). Lines that are
-#   not JSON, and engine names that are not plain lowercase identifiers, are
+#   stdin: any mix of engine.sh invocation lines ("<engine>\t<served|failed>")
+#   and token ledger lines (JSONL); feed the invocation log first. stdout: the
+#   distinct engine names, in the order first seen, joined by commas (e.g.
+#   "claude,gemini"). A failed invocation counts: the engine was called. Other
+#   lines, and engine names that are not plain lowercase identifiers, are
 #   ignored. Prints nothing when no engine is found.
 outcome_engines_used() {
-  jq -Rr 'fromjson? | .engine? | strings | select(test("^[a-z][a-z0-9_-]{0,31}$"))' 2>/dev/null \
+  jq -Rr '(fromjson? | .engine? | strings)
+      // (split("\t") | select(length == 2 and (.[1] == "served" or .[1] == "failed")) | .[0])
+    | select(test("^[a-z][a-z0-9_-]{0,31}$"))' 2>/dev/null \
     | awk '!seen[$0]++' | paste -sd, - || true
 }
 

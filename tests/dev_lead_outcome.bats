@@ -33,7 +33,8 @@ setup() {
   source "${REPO_ROOT}/scripts/lib/dev-lead-outcome.sh"
   unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_REF \
     GITHUB_RUN_ID GITHUB_RUN_ATTEMPT PR_NUMBER ISSUE_NUMBER OTEL_SOURCE OTEL_PERSONA \
-    OTEL_JOB_WORKFLOW_REF TOKEN_LOG_FILE ENGINE_FALLBACK_LOG_FILE HOLD_LABEL_APPLIED_FILE
+    OTEL_JOB_WORKFLOW_REF TOKEN_LOG_FILE ENGINE_FALLBACK_LOG_FILE ENGINE_INVOCATION_LOG_FILE \
+    HOLD_LABEL_APPLIED_FILE
 }
 
 teardown() {
@@ -76,6 +77,23 @@ _tok() {
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   run outcome_engines_used <<< $'not json\n{"engine":"../../etc"}\n{"engine":42}\n{"engine":""}\n{}'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "engines: invocation lines count a failed call, before the token ledger (#2747)" {
+  # Claude failed (no token record), Gemini served, the duck ran on Claude.
+  run outcome_engines_used < <(printf 'claude\tfailed\ngemini\tserved\n'; _tok action gemini gemini-pro; _tok duck claude claude-sonnet-5-5)
+  [ "$status" -eq 0 ]
+  [ "$output" = "claude,gemini" ]
+  # Claude failed, nothing served.
+  run outcome_engines_used <<< $'claude\tfailed'
+  [ "$status" -eq 0 ]
+  [ "$output" = "claude" ]
+}
+
+@test "engines: malformed invocation lines are ignored (#2747)" {
+  run outcome_engines_used <<< $'claude\tskipped\nclaude\nCLAUDE\tfailed\n../x\tserved\nclaude\tfailed\textra\n\tserved'
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
@@ -304,6 +322,7 @@ _index() { NAME="$1" yq -r '.jobs.dispatch.steps | to_entries | .[] | select(.va
 @test "wiring: the job env names the hold and fallback sidecars; the step passes the job status" {
   command -v yq >/dev/null 2>&1 || skip "yq required"
   [ "$(yq -r '.jobs.dispatch.env.ENGINE_FALLBACK_LOG_FILE' "$WF")" = '/tmp/dev-lead-engine-fallback-${{ github.run_id }}.tsv' ]
+  [ "$(yq -r '.jobs.dispatch.env.ENGINE_INVOCATION_LOG_FILE' "$WF")" = '/tmp/dev-lead-engine-invocations-${{ github.run_id }}.tsv' ]
   [ "$(yq -r '.jobs.dispatch.env.HOLD_LABEL_APPLIED_FILE' "$WF")" = '/tmp/dev-lead-hold-applied-${{ github.run_id }}' ]
   [ "$(_step "$STEP" '.env.JOB_STATUS')" = '${{ job.status }}' ]
   [ "$(_step "$STEP" '.env.OTELCOL_OTLP_PORT')" = "4318" ]
@@ -320,6 +339,7 @@ _workdir() {
   mkdir -p "$OTEL_DIR/out"
   export TOKEN_LOG_FILE="${BATS_TEST_TMPDIR}/token.jsonl"
   export ENGINE_FALLBACK_LOG_FILE="${BATS_TEST_TMPDIR}/fallback.tsv"
+  export ENGINE_INVOCATION_LOG_FILE="${BATS_TEST_TMPDIR}/invocations.tsv"
   export HOLD_LABEL_APPLIED_FILE="${BATS_TEST_TMPDIR}/hold-applied"
   export GITHUB_ACTIONS=true GITHUB_REPOSITORY=combsmith/widget GITHUB_WORKFLOW=dev-lead \
     GITHUB_RUN_ID=555 GITHUB_RUN_ATTEMPT=1 OTEL_PERSONA=dev-lead PR_NUMBER=42 ISSUE_NUMBER= \
@@ -383,6 +403,44 @@ _run_step() {
   [[ "$output" == *'"hold_applied":false'* ]]
   [[ "$output" == *'"fallback":false'* ]]
   [[ "$output" == *'"engines_used":null'* ]]
+}
+
+@test "wiring (behavioral): Claude failed, Gemini served -> engines_used lists both (#2747)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export OTELCOL_OTLP_PORT=1
+  # A failed Claude call writes no token record; only the invocation log has it.
+  _tok action gemini gemini-pro > "$TOKEN_LOG_FILE"
+  printf 'claude\trate-limited\n' > "$ENGINE_FALLBACK_LOG_FILE"
+  printf 'claude\tfailed\ngemini\tserved\n' > "$ENGINE_INVOCATION_LOG_FILE"
+  _run_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"engines_used":"claude,gemini"'* ]]
+  [[ "$output" == *'"fallback":true'* ]]
+}
+
+@test "wiring (behavioral): Claude failed, nothing served -> engines_used is claude (#2747)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export OTELCOL_OTLP_PORT=1 JOB_STATUS=failure
+  printf 'claude\tfailed\n' > "$ENGINE_INVOCATION_LOG_FILE"
+  _run_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"engines_used":"claude"'* ]]
+  [[ "$output" == *'"fallback":false'* ]]
+  [[ "$output" == *'"conclusion":"failure"'* ]]
+}
+
+@test "wiring (behavioral): an engine skipped before any call is not in engines_used (#2747)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export OTELCOL_OTLP_PORT=1
+  _tok action claude claude-sonnet-5-5 > "$TOKEN_LOG_FILE"
+  printf 'gemini\tunconfigured\n' > "$ENGINE_FALLBACK_LOG_FILE"
+  printf 'claude\tserved\n' > "$ENGINE_INVOCATION_LOG_FILE"
+  _run_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"engines_used":"claude"'* ]]
 }
 
 # ---------------------------------------------------------------------------
