@@ -20,13 +20,22 @@ set -euo pipefail
 #                 exists (live only)
 #   6. caps       at most SHIP_MAX_ARTIFACTS downloads and SHIP_MAX_SWEEP_BYTES per
 #                 sweep; the rest is deferred to the next sweep, never marked
-#   7. provenance the Actions API must show a run of the expected reusable
-#                 (`referenced_workflows` holds SHIP_EXPECTED_REUSABLE at a channel
-#                 tag dev-lead/v<N>-<channel>; the run's own path is one of
-#                 SHIP_EXPECTED_CALLERS: unknown-caller), from the
-#                 repository itself, not by Dependabot, with an attempt at least
-#                 the one named (not-dev-lead-run, fork, ...). Never the artifact's
-#                 name or content.
+#   7. provenance the Actions API must show a run from the repository itself,
+#                 not by Dependabot, with an attempt at least the one named, that
+#                 satisfies a per-caller rule in SHIP_PROVENANCE_RULES (fork,
+#                 dependabot, attempt-mismatch, ...). The run's own path picks
+#                 the rules by exact caller match (none: unknown-caller); a rule
+#                 then requires its reusable in `referenced_workflows` (at a ref
+#                 matching its tag regex when it has one: not-<name>-run) and,
+#                 when set, the run repository (wrong-repository), the event
+#                 (wrong-event) and the repository's default branch as
+#                 head_branch (not-default-branch). The defaults:
+#                   dev-lead.yml, agent-ingress.yml -> dev-lead-reusable.yml at a
+#                     channel tag dev-lead/v<N>-<channel>, any repository
+#                   persona-runner.yml -> persona-runner-reusable.yml (called by
+#                     local path, so no tag), only in combsmith/.github-private,
+#                     event repository_dispatch, on the default branch
+#                 Never the artifact's name or content.
 #   8. validation scripts/otel-ship-validate.py: entries, uncompressed size cap,
 #                 OTLP JSON, and re-redaction with the rules read from
 #                 otel/collector.yaml must change nothing
@@ -55,8 +64,10 @@ set -euo pipefail
 #   ORG                      org to sweep (default combsmith)
 #   SHIP_DRY_RUN             "false" for live; anything else is dry-run (default true)
 #   OTEL_S3_BUCKET           target bucket (an Environment secret on otel-shipper, masked in logs)
-#   SHIP_EXPECTED_REUSABLE   default combsmith/.github-private/.github/workflows/dev-lead-reusable.yml
-#   SHIP_EXPECTED_CALLERS    JSON array, default the dev-lead.yml and agent-ingress.yml caller paths
+#   SHIP_PROVENANCE_RULES    JSON array of per-caller rules (default: SHIP_DEFAULT_PROVENANCE_RULES
+#                            below). Each rule: name, caller, reusable (strings, required);
+#                            ref (tag regex), repository (owner/repo), event (strings) and
+#                            head_branch ("default"), all optional. Malformed: exit 1.
 #   SHIP_COLLECTOR_CONFIG    default otel/collector.yaml next to this script
 #   SHIP_LOOKBACK_HOURS      artifacts created within this window (default 48;
 #                            they are kept 1 day)
@@ -74,9 +85,25 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 ORG="${ORG:-combsmith}"
-SHIP_EXPECTED_REUSABLE="${SHIP_EXPECTED_REUSABLE:-combsmith/.github-private/.github/workflows/dev-lead-reusable.yml}"
-# JSON array of the caller workflow files a trusted run may come from.
-SHIP_EXPECTED_CALLERS="${SHIP_EXPECTED_CALLERS:-[\".github/workflows/dev-lead.yml\",\".github/workflows/agent-ingress.yml\"]}"
+# Per-caller provenance rules (#2751). A trusted run's own workflow path must be
+# a rule's caller exactly, and the run must satisfy every check that rule sets.
+# The dev-lead stubs pin the reusable at a channel tag in any org repository; the
+# persona stub calls its reusable by local path from a repository_dispatch on the
+# default branch of this repository, so it has no tag and is pinned by
+# repository, event and branch instead.
+SHIP_DEFAULT_PROVENANCE_RULES='[
+  {"name": "dev-lead", "caller": ".github/workflows/dev-lead.yml",
+   "reusable": "combsmith/.github-private/.github/workflows/dev-lead-reusable.yml",
+   "ref": "^(refs/tags/)?dev-lead/v[0-9]+-[a-z0-9]+$"},
+  {"name": "dev-lead", "caller": ".github/workflows/agent-ingress.yml",
+   "reusable": "combsmith/.github-private/.github/workflows/dev-lead-reusable.yml",
+   "ref": "^(refs/tags/)?dev-lead/v[0-9]+-[a-z0-9]+$"},
+  {"name": "persona", "caller": ".github/workflows/persona-runner.yml",
+   "reusable": "combsmith/.github-private/.github/workflows/persona-runner-reusable.yml",
+   "repository": "combsmith/.github-private", "event": "repository_dispatch",
+   "head_branch": "default"}
+]'
+SHIP_PROVENANCE_RULES="${SHIP_PROVENANCE_RULES:-$SHIP_DEFAULT_PROVENANCE_RULES}"
 SHIP_COLLECTOR_CONFIG="${SHIP_COLLECTOR_CONFIG:-${SCRIPT_DIR}/../otel/collector.yaml}"
 SHIP_LOOKBACK_HOURS="${SHIP_LOOKBACK_HOURS:-48}"
 SHIP_MAX_PAGES="${SHIP_MAX_PAGES:-10}"
@@ -154,31 +181,75 @@ ship_list_repo() {
   return 0
 }
 
-# ship_run_verdict <repo> <run_id> <attempt>
+# ship_check_rules — 0 when SHIP_PROVENANCE_RULES is a non-empty array of
+# well-formed rules whose ref regexes compile; otherwise prints why, returns 1.
+ship_check_rules() {
+  local err
+  # shellcheck disable=SC2016 # jq program
+  if ! err="$(jq -r '
+      def str: type == "string" and length > 0;
+      if type != "array" or length == 0 then error("not a non-empty array") else . end
+      | .[] | if type != "object" then error("a rule is not an object")
+        elif (keys - ["name", "caller", "reusable", "ref", "repository", "event", "head_branch"]) != []
+          then error("unknown rule field in \(keys)")
+        elif ((.name | str) and (.caller | str) and (.reusable | str)) | not
+          then error("name, caller and reusable must be non-empty strings")
+        elif (has("ref") and ((.ref | str) | not)) or (has("repository") and ((.repository | str) | not))
+             or (has("event") and ((.event | str) | not))
+          then error("ref, repository and event must be non-empty strings when set")
+        elif has("head_branch") and .head_branch != "default" then error("head_branch must be \"default\"")
+        else (if has("ref") then (.ref as $re | "" | test($re)) else true end) end
+      | empty' <<< "$SHIP_PROVENANCE_RULES" 2>&1)"; then
+    echo "${err:-not JSON}"
+    return 1
+  fi
+  return 0
+}
+
+# ship_run_verdict <repo> <run_id> <attempt> [<default branch>]
 # Asks the Actions API about the run. Prints the reason; returns
-#   0  a run of SHIP_EXPECTED_REUSABLE, from the repository itself, not by
-#      Dependabot, whose attempt is at least <attempt>
+#   0  a run from the repository itself, not by Dependabot, whose attempt is at
+#      least <attempt>, that satisfies a SHIP_PROVENANCE_RULES rule for its caller
 #   1  the API answered and the run does not qualify
 #   2  the API could not be asked or did not answer usably (transient)
+# <default branch> is <repo>'s, from org discovery; empty fails a rule that
+# requires the default branch.
 ship_run_verdict() {
-  local repo="$1" run_id="$2" attempt="$3" run verdict
+  local repo="$1" run_id="$2" attempt="$3" default_branch="${4:-}" run verdict
   run="$(_ship_gh api "repos/${repo}/actions/runs/${run_id}" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
   jq -e 'type == "object" and (.id | type) == "number"' <<< "$run" >/dev/null 2>&1 || { echo "run-lookup-failed"; return 2; }
   # shellcheck disable=SC2016 # jq program
-  verdict="$(jq -r --arg id "$run_id" --argjson attempt "$attempt" --arg reusable "${SHIP_EXPECTED_REUSABLE}@" \
-    --argjson callers "$SHIP_EXPECTED_CALLERS" '
+  verdict="$(jq -r --arg id "$run_id" --argjson attempt "$attempt" --arg repo "$repo" \
+    --arg default_branch "$default_branch" --argjson rules "$SHIP_PROVENANCE_RULES" '
+    # rule_reason($r): "ok" when the run satisfies rule $r, else the first failing check.
+    def rule_reason($r):
+      if ($r | has("repository"))
+         and ($repo != $r.repository or .repository.full_name != $r.repository) then "wrong-repository"
+      elif ($r | has("event")) and .event != $r.event then "wrong-event"
+      elif $r.head_branch == "default"
+           and ($default_branch == "" or .head_branch != $default_branch) then "not-default-branch"
+      elif ([(.referenced_workflows // [])[]
+             | select((.path | type) == "string" and (.path | startswith($r.reusable + "@")))
+             | (.ref // (.path | sub("^[^@]*@"; ""))) | strings
+             | select(($r | has("ref") | not) or test($r.ref))] | length) == 0 then "not-\($r.name)-run"
+      else "ok" end;
     if (.id | tostring) != $id then "run-id-mismatch"
     elif ((.repository.id | type) != "number") or ((.head_repository.id | type) != "number")
          or (.head_repository.id != .repository.id) then "fork"
     elif ((.actor.login | type) != "string") or .actor.login == "" then "no-actor"
     elif ([.actor.login, .triggering_actor.login] | map(strings | ascii_downcase) | any(. == "dependabot[bot]")) then "dependabot"
-    elif ((.path | type) != "string")
-         or (((.path | split("@")[0]) as $p | $callers | any(. == $p)) | not) then "unknown-caller"
-    elif ([(.referenced_workflows // [])[] | select((.path | type) == "string" and (.path | startswith($reusable)))
-           | (.ref // (.path | sub("^[^@]*@"; ""))) | strings
-           | select(test("^(refs/tags/)?dev-lead/v[0-9]+-[a-z0-9]+$"))] | length) == 0 then "not-dev-lead-run"
-    elif ((.run_attempt | type) != "number") or (.run_attempt < $attempt) then "attempt-mismatch"
-    else "trusted" end' <<< "$run" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
+    elif (.path | type) != "string" then "unknown-caller"
+    else
+      (.path | split("@")[0]) as $p
+      | [$rules[] | select(.caller == $p)] as $mine
+      | if ($mine | length) == 0 then "unknown-caller"
+        else
+          . as $run | [$mine[] | . as $r | $run | rule_reason($r)] as $reasons
+          | if ($reasons | any(. == "ok")) | not then $reasons[0]
+            elif ((.run_attempt | type) != "number") or (.run_attempt < $attempt) then "attempt-mismatch"
+            else "trusted" end
+        end
+    end' <<< "$run" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
   echo "$verdict"
   [[ "$verdict" == "trusted" ]]
 }
@@ -253,9 +324,20 @@ main() {
     return 1
   fi
 
+  if ! check="$(ship_check_rules)"; then
+    ship_log "ERROR: SHIP_PROVENANCE_RULES is malformed: ${check}"
+    return 1
+  fi
+
+  # One line per repository: <full_name> <default_branch|->. The default branch
+  # feeds the rules that require it; "-" (unknown) fails them closed.
   local repos
+  # shellcheck disable=SC2016 # jq program
   if ! repos="$(_ship_gh api "orgs/${ORG}/repos?per_page=100&type=all" --paginate 2>/dev/null \
-      | jq -r '.[] | select(.archived == false) | .full_name | select(test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$"))')"; then
+      | jq -r '.[] | select(.archived == false)
+               | select((.full_name | type) == "string" and (.full_name | test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$")))
+               | "\(.full_name) \(if (.default_branch | type) == "string" and (.default_branch | test("^[A-Za-z0-9._/-]+$"))
+                                then .default_branch else "-" end)"')"; then
     ship_log "ERROR: org repo discovery for '${ORG}' failed; check that GH_TOKEN can read the org"
     return 1
   fi
@@ -270,14 +352,16 @@ main() {
   local downloads=0 sweep_bytes=0 s3_error=false
   local -A verdict_cache=()
 
-  local repo
+  local repo branch
+  local -A default_branch=()
   : > "${work}/candidates"
-  while IFS= read -r repo; do
+  while IFS=' ' read -r repo branch; do
     [[ -n "$repo" ]] || continue
     # A temporary private security-advisory fork (<repo>-ghsa-xxxx-xxxx-xxxx)
     # has no Actions artifacts and the org token cannot list it: skip it rather
     # than warn on every sweep (#2748).
     [[ "$repo" =~ -ghsa-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4}$ ]] && continue
+    [[ "${branch:--}" == "-" ]] || default_branch[$repo]="$branch"
     if ! ship_list_repo "$repo" >> "${work}/candidates"; then
       n_list_failed=$(( n_list_failed + 1 ))
     fi
@@ -341,7 +425,7 @@ main() {
     if [[ -n "${verdict_cache[$repo/$run_id/$attempt]:-}" ]]; then
       verdict="${verdict_cache[$repo/$run_id/$attempt]}"
     else
-      verdict="$(ship_run_verdict "$repo" "$run_id" "$attempt")" || vrc=$?
+      verdict="$(ship_run_verdict "$repo" "$run_id" "$attempt" "${default_branch[$repo]:-}")" || vrc=$?
       [[ "$vrc" -eq 2 ]] || verdict_cache[$repo/$run_id/$attempt]="$verdict"
     fi
     if [[ "$vrc" -eq 2 ]]; then
