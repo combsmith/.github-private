@@ -163,7 +163,8 @@ collector removes, and it is rejected. A sanitize statement shape the validator 
 not know is a config error, so the shipper ships nothing until the validator learns
 it. **When you add a statement here, run `scripts/test-local.sh tests/otel_shipper.bats`.**
 
-S3 layout (the shipper role can write nothing else):
+S3 layout (the shipper role can write nothing else; the factory results below add
+`raw/source=factory/`):
 
 ```
 raw/source=ci/dt=<artifact created date>/signal=logs/<owner>.<repo>.<run_id>-<attempt>.jsonl
@@ -189,6 +190,59 @@ workflow runs live only when the Environment secrets `OTEL_SHIPPER_ROLE_ARN` and
 `OTEL_S3_BUCKET` and the variable `OTEL_AWS_REGION` are set and the role was assumed. A
 `workflow_dispatch` with `dry_run` forces a dry run. To stop shipping (the budget
 response in [aws/README.md](./aws/README.md)), disable the workflow.
+
+### Factory Run results (#2755)
+
+The same sweep also ingests each software-factory Run's public Result, using the
+contract the factory published in combsmith/software-factory record 1708
+(`result/1`, pinned there by
+`tests/test_tools.py::Examples.test_the_fields_the_org_reads_of_a_result_stand_as_published`).
+Data flows one way only: nothing computed here goes back to the factory or becomes a
+Kernel input. Nothing changes in software-factory.
+
+- **Token.** Every factory read (the repository's default branch, the artifact
+  listing, the run look-up and the download) uses the `otel-shipper` Environment
+  secret `OTEL_SF_READ_TOKEN`, a fine-grained token with Actions: read on
+  combsmith/software-factory only. The broad org token is never used for it. When
+  the secret is unset, the factory part is skipped: the summary says so in one line,
+  with no WARN.
+- **Artifact.** Only the artifact named exactly `result`. `reader-outcome` and the
+  Run's other artifacts are never listed.
+- **Provenance**, the `factory` rule in `SHIP_PROVENANCE_RULES` (`"artifact": "result"`).
+  The rule applies to `result` artifacts only. The dev-lead and persona rules apply
+  to `otel-*` only. All of these must hold: the repository is
+  `combsmith/software-factory`, both in the listing and in the run's
+  `repository.full_name`; the run's `path` is exactly `.github/workflows/run.yml`;
+  `event` is `workflow_dispatch`; the head repository is the repository (not a
+  fork); `head_branch` is the default branch; and `referenced_workflows` has
+  `combsmith/software-factory/.github/workflows/run-jobs.yml` at a ref matching
+  `^(refs/tags/)?factory/v[0-9]+-[a-z0-9]+$` (a factory channel tag).
+- **Validation**, by
+  [`scripts/otel-ship-validate-result.py`](../scripts/otel-ship-validate-result.py).
+  It reads only `result.json` and `result.sha256`, at the root of the artifact,
+  because the Run's jobs upload the folder `result/` as the artifact. The digest
+  file must read `sha256:<hex>` and match. `bundle.patch` and every other member
+  are never opened. It keeps `schema` (`result/1`, anything else rejects), `run`,
+  `release`, `status`, `reason`, `usage.*` except `session`, and the counts of
+  `findings`, `dispositions`, `coverage` and `shown`. Codes must match
+  `^[a-z0-9_.:-]{1,64}$`. Code sets are open and are not enumerated. A type,
+  nullability or required-field change in a kept field is `result/2` and rejects.
+  `usage.session`, Finding paths, Effect bodies and other free text are never
+  written.
+- **Store.** One normalized JSON line per Run:
+
+  ```
+  raw/source=factory/dt=<artifact created date>/<owner>.<repo>.<run_id>-<artifact_id>.jsonl
+  state/shipper/<owner>/<repo>/result-<artifact_id>.json   marker: outcome shipped | rejected
+  ```
+
+  It is read in place by the Athena table `factory_runs`
+  ([`athena/ddl/50-factory_runs.sql`](./athena/ddl/50-factory_runs.sql)).
+  The saved query is
+  [`athena/queries/factory-runs-per-day.sql`](./athena/queries/factory-runs-per-day.sql).
+
+Tested by `tests/otel_factory_results.bats`. Per-Finding outcomes, from
+combsmith/software-factory-control-room, are out of scope here.
 
 ## Run outcome record (story 6, #2709)
 

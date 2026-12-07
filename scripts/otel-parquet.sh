@@ -36,7 +36,7 @@ set -euo pipefail
 # Usage:
 #   otel-parquet.sh [convert]   the daily rewrite (stdout: markdown for
 #                               $GITHUB_STEP_SUMMARY)
-#   otel-parquet.sh ddl         create the database and the four tables
+#   otel-parquet.sh ddl         create the database and the tables
 #                               (otel/athena/ddl/*.sql, in name order). Run once
 #                               by a maintainer, whose credentials can create
 #                               Glue tables. The conversion role cannot.

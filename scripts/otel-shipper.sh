@@ -35,7 +35,10 @@ set -euo pipefail
 #                   persona-runner.yml -> persona-runner-reusable.yml (called by
 #                     local path, so no tag), only in combsmith/.github-private,
 #                     event repository_dispatch, on the default branch
-#                 Never the artifact's name or content.
+#                 Never the artifact's name or content. A rule applies to one
+#                 artifact kind (its `artifact`, default otel), so an otel-*
+#                 artifact never passes the factory rule and a `result` artifact
+#                 never passes the dev-lead or persona rules.
 #   8. validation scripts/otel-ship-validate.py: entries, uncompressed size cap,
 #                 OTLP JSON, and re-redaction with the rules read from
 #                 otel/collector.yaml must change nothing
@@ -43,6 +46,21 @@ set -euo pipefail
 #                 <owner>.<repo>.<run_id>-<attempt>.jsonl, then the marker (outcome
 #                 "shipped"). The keys are fixed per attempt, so a re-ship after a
 #                 failed marker write overwrites the same objects.
+#
+# Factory Run results (#2755): for each repository a rule with artifact "result"
+# names (default: the factory rule, combsmith/software-factory), the sweep also
+# lists the artifacts named exactly `result` (never reader-outcome or any other).
+# Those reads (repository, listing, run look-up, download) use OTEL_SF_READ_TOKEN
+# only, never GH_TOKEN. Without that token the factory sweep is skipped, with one
+# summary line and no WARN. A `result` artifact takes the same steps with these
+# differences: its name carries no run id or attempt (step 3 is skipped, any
+# attempt of the run qualifies, the run id comes from the listing); its marker is
+# state/shipper/<owner>/<repo>/result-<artifact_id>.json (the artifact id is
+# GitHub's, so it cannot pre-empt another run); step 8 is
+# scripts/otel-ship-validate-result.py (result/1, factory record 1708), which reads
+# only result.json and result.sha256 and writes one normalized line; step 9
+# writes raw/source=factory/dt=<artifact created date>/<owner>.<repo>.<run_id>-<artifact_id>.jsonl.
+# Nothing here flows back to the factory.
 #
 # A reject at step 7 or 8 is marked (outcome "rejected"), so the artifact is not
 # downloaded again. A reject at steps 1-4 costs nothing to repeat and is NOT
@@ -61,13 +79,17 @@ set -euo pipefail
 #
 # Environment (names only; this repository is public):
 #   GH_TOKEN                 org token used only for Actions reads (the PAT scripts/token_report.sh uses)
+#   OTEL_SF_READ_TOKEN       fine-grained token, Actions: read on the factory repository only; the
+#                            only token used for `result` artifacts (unset: the factory sweep is skipped)
 #   ORG                      org to sweep (default combsmith)
 #   SHIP_DRY_RUN             "false" for live; anything else is dry-run (default true)
 #   OTEL_S3_BUCKET           target bucket (an Environment secret on otel-shipper, masked in logs)
 #   SHIP_PROVENANCE_RULES    JSON array of per-caller rules (default: SHIP_DEFAULT_PROVENANCE_RULES
 #                            below). Each rule: name, caller, reusable (strings, required);
-#                            ref (tag regex), repository (owner/repo), event (strings) and
-#                            head_branch ("default"), all optional. Malformed: exit 1.
+#                            ref (tag regex), repository (owner/repo), event (strings),
+#                            head_branch ("default") and artifact ("otel", the default, or
+#                            "result"), all optional; a "result" rule must set ref,
+#                            repository, event and head_branch. Malformed: exit 1.
 #   SHIP_COLLECTOR_CONFIG    default otel/collector.yaml next to this script
 #   SHIP_LOOKBACK_HOURS      artifacts created within this window (default 48;
 #                            they are kept 1 day)
@@ -90,7 +112,9 @@ ORG="${ORG:-combsmith}"
 # The dev-lead stubs pin the reusable at a channel tag in any org repository; the
 # persona stub calls its reusable by local path from a repository_dispatch on the
 # default branch of this repository, so it has no tag and is pinned by
-# repository, event and branch instead.
+# repository, event and branch instead. The factory rule (#2755) is for `result`
+# artifacts only: the factory's Run shim, dispatched on its default branch,
+# calling run-jobs.yml at a factory channel tag.
 SHIP_DEFAULT_PROVENANCE_RULES='[
   {"name": "dev-lead", "caller": ".github/workflows/dev-lead.yml",
    "reusable": "combsmith/.github-private/.github/workflows/dev-lead-reusable.yml",
@@ -101,6 +125,11 @@ SHIP_DEFAULT_PROVENANCE_RULES='[
   {"name": "persona", "caller": ".github/workflows/persona-runner.yml",
    "reusable": "combsmith/.github-private/.github/workflows/persona-runner-reusable.yml",
    "repository": "combsmith/.github-private", "event": "repository_dispatch",
+   "head_branch": "default"},
+  {"name": "factory", "artifact": "result", "caller": ".github/workflows/run.yml",
+   "reusable": "combsmith/software-factory/.github/workflows/run-jobs.yml",
+   "ref": "^(refs/tags/)?factory/v[0-9]+-[a-z0-9]+$",
+   "repository": "combsmith/software-factory", "event": "workflow_dispatch",
    "head_branch": "default"}
 ]'
 SHIP_PROVENANCE_RULES="${SHIP_PROVENANCE_RULES:-$SHIP_DEFAULT_PROVENANCE_RULES}"
@@ -125,6 +154,19 @@ _ship_gh() {
   fi
 }
 
+# _ship_gh_for <kind> <gh-args...> — _ship_gh with the token for that artifact
+# kind: OTEL_SF_READ_TOKEN for `result`, never GH_TOKEN (fails when unset);
+# GH_TOKEN for otel.
+_ship_gh_for() {
+  local kind="$1"; shift
+  if [[ "$kind" == result ]]; then
+    [[ -n "${OTEL_SF_READ_TOKEN:-}" ]] || return 1
+    GH_TOKEN="$OTEL_SF_READ_TOKEN" GITHUB_TOKEN="" _ship_gh "$@"
+  else
+    _ship_gh "$@"
+  fi
+}
+
 # ship_cutoff — the oldest created_at kept, ISO 8601 UTC.
 ship_cutoff() {
   local now
@@ -132,21 +174,22 @@ ship_cutoff() {
   date -u -d "@$(( now - SHIP_LOOKBACK_HOURS * 3600 ))" +%Y-%m-%dT%H:%M:%SZ
 }
 
-# ship_list_repo <owner/repo>
+# ship_list_repo <owner/repo> [<kind>]
 # Prints one line per candidate artifact:
-#   <repo> <artifact_id> <name> <run_id|-> <size> <created_at> <origin>
+#   <repo> <artifact_id> <name> <run_id|-> <size> <created_at> <origin> <kind>
 # origin: same (the run's head repository is the repository), foreign (a fork),
 # unknown (workflow_run missing or incomplete). Candidates are unexpired
-# artifacts named otel-* (except the otel-probe-* family) created since the
-# cutoff. A name outside [A-Za-z0-9._-] is printed as "invalid-name" so the line
-# keeps its seven fields. Pages stop at a short page or once a page reaches
+# artifacts created since the cutoff, named otel-* (except the otel-probe-*
+# family) for kind otel (the default), or named exactly `result` for kind result
+# (read with OTEL_SF_READ_TOKEN). A name outside [A-Za-z0-9._-] is printed as
+# "invalid-name" so the line keeps its eight fields. Pages stop at a short page or once a page reaches
 # artifacts older than the cutoff (the listing is newest first).
 # Returns 1 when a page could not be read.
 ship_list_repo() {
-  local repo="$1" cutoff page body
+  local repo="$1" kind="${2:-otel}" cutoff page body
   cutoff="$(ship_cutoff)"
   for (( page = 1; page <= SHIP_MAX_PAGES; page++ )); do
-    body="$(_ship_gh api "repos/${repo}/actions/artifacts?per_page=100&page=${page}" 2>/dev/null)" || {
+    body="$(_ship_gh_for "$kind" api "repos/${repo}/actions/artifacts?per_page=100&page=${page}" 2>/dev/null)" || {
       ship_log "WARN ${repo}: artifact listing page ${page} could not be read"
       return 1
     }
@@ -155,9 +198,11 @@ ship_list_repo() {
       return 1
     }
     # shellcheck disable=SC2016 # jq program
-    jq -r --arg repo "$repo" --arg cutoff "$cutoff" '
+    jq -r --arg repo "$repo" --arg cutoff "$cutoff" --arg kind "$kind" '
       .artifacts[]
-      | select((.name | type) == "string" and (.name | startswith("otel-")) and (.name | startswith("otel-probe-") | not))
+      | select((.name | type) == "string")
+      | select(if $kind == "result" then .name == "result"
+               else (.name | startswith("otel-")) and (.name | startswith("otel-probe-") | not) end)
       | select(.expired == false and (.created_at | type) == "string" and .created_at >= $cutoff)
       | (.workflow_run // {}) as $w
       | (($w.id | type) == "number" and ($w.repository_id | type) == "number"
@@ -170,7 +215,8 @@ ship_list_repo() {
           .created_at,
           (if ($known | not) then "unknown"
            elif $w.head_repository_id == $w.repository_id then "same"
-           else "foreign" end) ]
+           else "foreign" end),
+          $kind ]
       | join(" ")' <<< "$body"
     if [[ "$(jq '.artifacts | length' <<< "$body")" -lt 100 ]] \
       || jq -e --arg cutoff "$cutoff" '[.artifacts[].created_at | strings | select(. < $cutoff)] | length > 0' \
@@ -190,7 +236,7 @@ ship_check_rules() {
       def str: type == "string" and length > 0;
       if type != "array" or length == 0 then error("not a non-empty array") else . end
       | .[] | if type != "object" then error("a rule is not an object")
-        elif (keys - ["name", "caller", "reusable", "ref", "repository", "event", "head_branch"]) != []
+        elif (keys - ["name", "caller", "reusable", "ref", "repository", "event", "head_branch", "artifact"]) != []
           then error("unknown rule field in \(keys)")
         elif ((.name | str) and (.caller | str) and (.reusable | str)) | not
           then error("name, caller and reusable must be non-empty strings")
@@ -198,6 +244,12 @@ ship_check_rules() {
              or (has("event") and ((.event | str) | not))
           then error("ref, repository and event must be non-empty strings when set")
         elif has("head_branch") and .head_branch != "default" then error("head_branch must be \"default\"")
+        elif has("artifact") and (.artifact | IN("otel", "result") | not)
+          then error("artifact must be \"otel\" or \"result\"")
+        elif .artifact == "result" and ((has("ref") and has("repository") and has("event") and has("head_branch")) | not)
+          then error("a result rule must set ref, repository, event and head_branch")
+        elif .artifact == "result" and (.repository | test("^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$") | not)
+          then error("the repository of a result rule must be owner/repo")
         else (if has("ref") then (.ref as $re | "" | test($re)) else true end) end
       | empty' <<< "$SHIP_PROVENANCE_RULES" 2>&1)"; then
     echo "${err:-not JSON}"
@@ -206,21 +258,23 @@ ship_check_rules() {
   return 0
 }
 
-# ship_run_verdict <repo> <run_id> <attempt> [<default branch>]
-# Asks the Actions API about the run. Prints the reason; returns
+# ship_run_verdict <repo> <run_id> <attempt> [<default branch>] [<kind>]
+# Asks the Actions API about the run (with the token for <kind>, default otel).
+# Prints the reason; returns
 #   0  a run from the repository itself, not by Dependabot, whose attempt is at
 #      least <attempt>, that satisfies a SHIP_PROVENANCE_RULES rule for its caller
+#      and artifact kind
 #   1  the API answered and the run does not qualify
 #   2  the API could not be asked or did not answer usably (transient)
 # <default branch> is <repo>'s, from org discovery; empty fails a rule that
 # requires the default branch.
 ship_run_verdict() {
-  local repo="$1" run_id="$2" attempt="$3" default_branch="${4:-}" run verdict
-  run="$(_ship_gh api "repos/${repo}/actions/runs/${run_id}" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
+  local repo="$1" run_id="$2" attempt="$3" default_branch="${4:-}" kind="${5:-otel}" run verdict
+  run="$(_ship_gh_for "$kind" api "repos/${repo}/actions/runs/${run_id}" 2>/dev/null)" || { echo "run-lookup-failed"; return 2; }
   jq -e 'type == "object" and (.id | type) == "number"' <<< "$run" >/dev/null 2>&1 || { echo "run-lookup-failed"; return 2; }
   # shellcheck disable=SC2016 # jq program
   verdict="$(jq -r --arg id "$run_id" --argjson attempt "$attempt" --arg repo "$repo" \
-    --arg default_branch "$default_branch" --argjson rules "$SHIP_PROVENANCE_RULES" '
+    --arg default_branch "$default_branch" --arg kind "$kind" --argjson rules "$SHIP_PROVENANCE_RULES" '
     # rule_reason($r): "ok" when the run satisfies rule $r, else the first failing check.
     def rule_reason($r):
       if ($r | has("repository"))
@@ -241,7 +295,7 @@ ship_run_verdict() {
     elif (.path | type) != "string" then "unknown-caller"
     else
       (.path | split("@")[0]) as $p
-      | [$rules[] | select(.caller == $p)] as $mine
+      | [$rules[] | select(.caller == $p and (.artifact // "otel") == $kind)] as $mine
       | if ($mine | length) == 0 then "unknown-caller"
         else
           . as $run | [$mine[] | . as $r | $run | rule_reason($r)] as $reasons
@@ -355,8 +409,18 @@ main() {
   local repo branch
   local -A default_branch=()
   : > "${work}/candidates"
+  # Repositories a result rule names are reached only with OTEL_SF_READ_TOKEN
+  # (below); the org token never touches them, unless an otel rule also names the
+  # repository explicitly (then its otel artifacts are still swept with GH_TOKEN).
+  local -A factory_only=()
+  local frule
+  while IFS= read -r frule; do
+    [[ -n "$frule" ]] && factory_only[$frule]=1
+  done < <(jq -r '([.[] | select((.artifact // "otel") == "otel" and has("repository")) | .repository]) as $otel
+                  | [.[] | select(.artifact == "result") | .repository] | unique | map(select(. as $r | $otel | index($r) | not)) | .[]' <<< "$SHIP_PROVENANCE_RULES")
   while IFS=' ' read -r repo branch; do
     [[ -n "$repo" ]] || continue
+    [[ -z "${factory_only[$repo]:-}" ]] || continue
     # A temporary private security-advisory fork (<repo>-ghsa-xxxx-xxxx-xxxx)
     # has no Actions artifacts and the org token cannot list it: skip it rather
     # than warn on every sweep (#2748).
@@ -367,17 +431,54 @@ main() {
     fi
   done <<< "$repos"
 
-  local id name run_id size created origin
-  while IFS=' ' read -r repo id name run_id size created origin; do
-    [[ -n "${origin:-}" ]] || continue
-    local tag="${repo} ${name}"
+  # Factory Run results (#2755): only the repositories the result rules name,
+  # and only with OTEL_SF_READ_TOKEN. Its default branch is read with that token
+  # too; a repository it cannot read is a listing failure, never a reject.
+  local factory_note="" body
+  local -A factory_branch=()
+  if [[ -z "${OTEL_SF_READ_TOKEN:-}" ]]; then
+    factory_note="skipped: OTEL_SF_READ_TOKEN is not set"
+  else
+    local frepos
+    frepos="$(jq -r '[.[] | select(.artifact == "result") | .repository] | unique | .[]' <<< "$SHIP_PROVENANCE_RULES")"
+    while IFS= read -r repo; do
+      [[ -n "$repo" ]] || continue
+      branch=""
+      if body="$(_ship_gh_for result api "repos/${repo}" 2>/dev/null)"; then
+        branch="$(jq -r 'if (.default_branch | type) == "string" and (.default_branch | test("^[A-Za-z0-9._/-]+$"))
+                         then .default_branch else "" end' <<< "$body" 2>/dev/null || true)"
+      fi
+      if [[ -z "$branch" ]]; then
+        ship_log "WARN ${repo}: OTEL_SF_READ_TOKEN cannot read the repository's default branch"
+        n_list_failed=$(( n_list_failed + 1 )); continue
+      fi
+      factory_branch[$repo]="$branch"
+      if ! ship_list_repo "$repo" result >> "${work}/candidates"; then
+        n_list_failed=$(( n_list_failed + 1 ))
+      fi
+    done <<< "$frepos"
+  fi
+
+  local id name run_id size created origin kind
+  while IFS=' ' read -r repo id name run_id size created origin kind; do
+    [[ -n "${kind:-}" ]] || continue
+    local tag="${repo} ${name}" name_run attempt
 
     # 1-4: cheap checks, never marked
-    if ! [[ "$name" =~ ^otel-([1-9][0-9]{0,18})-([1-9][0-9]{0,8})$ ]]; then
+    if [[ "$kind" == result ]]; then
+      # The name carries no run: the run id comes from the listing and is
+      # verified at step 7; any attempt of that run qualifies.
+      if [[ "$name" != result || ! "$id" =~ ^[1-9][0-9]{0,18}$ || ! "$run_id" =~ ^[1-9][0-9]{0,18}$ ]]; then
+        rejected+=("${tag}: bad-name"); n_rejected=$(( n_rejected + 1 ))
+        ship_log "REJECT ${tag}: bad-name"; continue
+      fi
+      name_run="$run_id"; attempt=1
+    elif [[ "$name" =~ ^otel-([1-9][0-9]{0,18})-([1-9][0-9]{0,8})$ ]]; then
+      name_run="${BASH_REMATCH[1]}"; attempt="${BASH_REMATCH[2]}"
+    else
       rejected+=("${tag}: bad-name"); n_rejected=$(( n_rejected + 1 ))
       ship_log "REJECT ${tag}: bad-name"; continue
     fi
-    local name_run="${BASH_REMATCH[1]}" attempt="${BASH_REMATCH[2]}"
     case "$origin" in
       foreign)
         rejected+=("${tag}: fork"); n_rejected=$(( n_rejected + 1 ))
@@ -400,7 +501,11 @@ main() {
     fi
     local dt="${BASH_REMATCH[1]}"
     local marker
-    marker="$(ship_marker_key "$repo" "$run_id" "$attempt")"
+    if [[ "$kind" == result ]]; then
+      marker="state/shipper/${repo}/result-${id}.json"
+    else
+      marker="$(ship_marker_key "$repo" "$run_id" "$attempt")"
+    fi
 
     # 5: dedup
     if [[ "$live" == true ]]; then
@@ -421,12 +526,17 @@ main() {
     fi
 
     # 7: provenance
-    local verdict vrc=0
-    if [[ -n "${verdict_cache[$repo/$run_id/$attempt]:-}" ]]; then
-      verdict="${verdict_cache[$repo/$run_id/$attempt]}"
+    local verdict vrc=0 vkey="${kind}/${repo}/${run_id}/${attempt}" branch_for
+    if [[ "$kind" == result ]]; then
+      branch_for="${factory_branch[$repo]:-}"
     else
-      verdict="$(ship_run_verdict "$repo" "$run_id" "$attempt" "${default_branch[$repo]:-}")" || vrc=$?
-      [[ "$vrc" -eq 2 ]] || verdict_cache[$repo/$run_id/$attempt]="$verdict"
+      branch_for="${default_branch[$repo]:-}"
+    fi
+    if [[ -n "${verdict_cache[$vkey]:-}" ]]; then
+      verdict="${verdict_cache[$vkey]}"
+    else
+      verdict="$(ship_run_verdict "$repo" "$run_id" "$attempt" "$branch_for" "$kind")" || vrc=$?
+      [[ "$vrc" -eq 2 ]] || verdict_cache[$vkey]="$verdict"
     fi
     if [[ "$vrc" -eq 2 ]]; then
       failed+=("${tag}: ${verdict}"); n_failed=$(( n_failed + 1 ))
@@ -445,13 +555,19 @@ main() {
     # 8: download + validate
     downloads=$(( downloads + 1 )); sweep_bytes=$(( sweep_bytes + size ))
     local zip="${work}/a-${id}.zip" out="${work}/x-${id}"
-    if ! _ship_gh api "repos/${repo}/actions/artifacts/${id}/zip" > "$zip" 2>/dev/null; then
+    if ! _ship_gh_for "$kind" api "repos/${repo}/actions/artifacts/${id}/zip" > "$zip" 2>/dev/null; then
       failed+=("${tag}: download-failed"); n_failed=$(( n_failed + 1 ))
       ship_log "SKIP ${tag}: download failed or timed out"; rm -f "$zip"; continue
     fi
     local vout vrc2=0
-    vout="$(python3 "${SCRIPT_DIR}/otel-ship-validate.py" --config "$SHIP_COLLECTOR_CONFIG" \
-              --max-bytes "$SHIP_MAX_ARTIFACT_BYTES" --out-dir "$out" "$zip" 2>&1)" || vrc2=$?
+    if [[ "$kind" == result ]]; then
+      vout="$(python3 "${SCRIPT_DIR}/otel-ship-validate-result.py" --repository "$repo" \
+                --run-id "$run_id" --artifact-id "$id" \
+                --max-bytes "$SHIP_MAX_ARTIFACT_BYTES" --out-dir "$out" "$zip" 2>&1)" || vrc2=$?
+    else
+      vout="$(python3 "${SCRIPT_DIR}/otel-ship-validate.py" --config "$SHIP_COLLECTOR_CONFIG" \
+                --max-bytes "$SHIP_MAX_ARTIFACT_BYTES" --out-dir "$out" "$zip" 2>&1)" || vrc2=$?
+    fi
     rm -f "$zip"
     if [[ "$vrc2" -ne 0 ]]; then
       local reason
@@ -475,23 +591,28 @@ main() {
     fi
 
     # 9: upload, then the marker
-    local -a keys=()
+    local -a keys=() files=()
     local f signal
-    for f in otel-logs.jsonl otel-metrics.jsonl; do
-      [[ -f "${out}/${f}" ]] || continue
-      signal="${f#otel-}"; signal="${signal%.jsonl}"
-      keys+=("raw/source=ci/dt=${dt}/signal=${signal}/${repo//\//.}.${run_id}-${attempt}.jsonl")
-    done
+    if [[ "$kind" == result ]]; then
+      keys+=("raw/source=factory/dt=${dt}/${repo//\//.}.${run_id}-${id}.jsonl")
+      files+=("${out}/result.jsonl")
+    else
+      for f in otel-logs.jsonl otel-metrics.jsonl; do
+        [[ -f "${out}/${f}" ]] || continue
+        signal="${f#otel-}"; signal="${signal%.jsonl}"
+        keys+=("raw/source=ci/dt=${dt}/signal=${signal}/${repo//\//.}.${run_id}-${attempt}.jsonl")
+        files+=("${out}/${f}")
+      done
+    fi
     if [[ "$live" != true ]]; then
       shipped_list+=("${tag}: would ship ${keys[*]}")
       n_shipped=$(( n_shipped + 1 ))
       ship_log "DRY-RUN would ship ${tag} -> ${keys[*]}"
       rm -rf "$out"; continue
     fi
-    local ok=true k
-    for k in "${keys[@]}"; do
-      signal="${k#*/signal=}"; signal="${signal%%/*}"
-      if ! ship_put "$k" "${out}/otel-${signal}.jsonl" application/x-ndjson; then
+    local ok=true i
+    for i in "${!keys[@]}"; do
+      if ! ship_put "${keys[$i]}" "${files[$i]}" application/x-ndjson; then
         ok=false; break
       fi
     done
@@ -517,6 +638,7 @@ main() {
   printf -- '- %s: %d\n' "shipped" "$n_shipped" "already shipped" "$n_seen" \
     "rejected" "$n_rejected" "deferred" "$n_deferred" "failed" "$n_failed" \
     "repo listings failed" "$n_list_failed"
+  [[ -z "$factory_note" ]] || printf -- '- factory results: %s\n' "$factory_note"
   if (( ${#shipped_list[@]} )); then
     printf '\n### %s\n\n' "$([[ "$live" == true ]] && echo Shipped || echo 'Would ship')"
     _ship_items "${shipped_list[@]}"
