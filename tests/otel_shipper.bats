@@ -94,7 +94,11 @@ EOF
   export PATH="${T}/bin:${PATH}"
 
   export ORG=acme
-  export SHIP_EXPECTED_REUSABLE="combsmith/.github-private/.github/workflows/dev-lead-reusable.yml"
+  # The reusables the default provenance rules (SHIP_PROVENANCE_RULES) expect; the
+  # tests build run objects from them, the script does not read them.
+  SHIP_EXPECTED_REUSABLE="combsmith/.github-private/.github/workflows/dev-lead-reusable.yml"
+  PERSONA_REUSABLE="combsmith/.github-private/.github/workflows/persona-runner-reusable.yml"
+  unset SHIP_PROVENANCE_RULES
   export SHIP_COLLECTOR_CONFIG="$CONFIG"
   export SHIP_NOW="2026-12-06T12:00:00Z"
   export ARTIFACT_OP_TIMEOUT=0
@@ -156,6 +160,30 @@ _run() {
     '{id: $id, path: $caller, run_attempt: $attempt, event: "issues", repository: {id: 10}, head_repository: {id: $head},
       actor: {login: "someone"}, triggering_actor: {login: "someone"},
       referenced_workflows: [{path: $path, sha: "abc"}]}' > "${GH_FIX}/run.$1.json"
+}
+
+# _persona_repos [<default branch>] — org discovery lists combsmith/.github-private
+# (default branch main unless given; "" leaves it out) and acme/widget.
+_persona_repos() {
+  jq -nc --arg db "${1-main}" \
+    '[({full_name: "combsmith/.github-private", archived: false}
+       + (if $db == "" then {} else {default_branch: $db} end)),
+      {full_name: "acme/widget", archived: false, default_branch: "main"}]' > "${GH_FIX}/repos.json"
+}
+
+# _persona_run <run_id> [<reusable path>] [<caller>] [<repo full name>] [<head branch>] [<event>]
+# — a run of the persona stub as repository_dispatch starts it: the reusable
+# called by local path, so referenced at the branch, never at a channel tag.
+_persona_run() {
+  jq -nc --argjson id "$1" --arg path "${2:-${PERSONA_REUSABLE}@refs/heads/main}" \
+    --arg caller "${3:-.github/workflows/persona-runner.yml}" \
+    --arg full "${4:-combsmith/.github-private}" --arg branch "${5:-main}" \
+    --arg event "${6:-repository_dispatch}" \
+    '{id: $id, path: $caller, run_attempt: 1, event: $event, head_branch: $branch,
+      repository: {id: 10, full_name: $full}, head_repository: {id: 10, full_name: $full},
+      actor: {login: "someone"}, triggering_actor: {login: "someone"},
+      referenced_workflows: [{path: $path, sha: "abc", ref: ($path | sub("^[^@]*@"; ""))}]}' \
+    > "${GH_FIX}/run.$1.json"
 }
 
 # ---------------------------------------------------------------------------
@@ -671,6 +699,136 @@ PY
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: a persona-runner run on the default branch is shipped (no channel tag)" {
+  _persona_repos
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  marker="state/shipper/combsmith/.github-private/301-1.json"
+  [ "$(jq -r .outcome "${AWS_OBJ}/${marker}")" = "shipped" ]
+  cmp "${AWS_OBJ}/raw/source=ci/dt=2026-12-06/signal=logs/combsmith..github-private.301-1.jsonl" \
+    "${FIX}/otel-logs.jsonl"
+}
+
+@test "sweep: the persona caller in another repository is rejected" {
+  _persona_repos
+  _page acme/widget 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301 "" "" acme/widget
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wrong-repository"* ]]
+  run ! grep -q 'artifacts/7/zip' "$GH_LOG"
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+  [ "$(jq -r .outcome "${AWS_OBJ}/state/shipper/acme/widget/301-1.json")" = "rejected" ]
+}
+
+@test "sweep: the persona caller listed in another repository is rejected even if the run says .github-private" {
+  _persona_repos
+  _page acme/widget 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wrong-repository"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: the persona caller on a non-default branch is rejected" {
+  _persona_repos
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301 "${PERSONA_REUSABLE}@refs/heads/evil" "" "" evil
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not-default-branch"* ]]
+  run ! grep -q 'artifacts/7/zip' "$GH_LOG"
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: the persona caller is rejected when the default branch is not known" {
+  _persona_repos ""
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not-default-branch"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: the persona caller from another event is rejected" {
+  _persona_repos
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301 "" "" "" main workflow_dispatch
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"wrong-event"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: the persona caller referencing another reusable is rejected" {
+  _persona_repos
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301 "${SHIP_EXPECTED_REUSABLE}@dev-lead/v1-stable"
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not-persona-run"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: a dev-lead caller without a channel tag is rejected even in the persona context" {
+  _persona_repos
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  # everything the persona rule wants, but the dev-lead caller and reusable at a branch
+  _persona_run 301 "${SHIP_EXPECTED_REUSABLE}@refs/heads/main" .github/workflows/dev-lead.yml
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not-dev-lead-run"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: a dev-lead caller referencing the persona reusable is rejected" {
+  _persona_repos
+  _page combsmith/.github-private 1 "$(_artifact 7 otel-301-1 301)"
+  _persona_run 301 "" .github/workflows/agent-ingress.yml
+  _good_zip "${GH_FIX}/zip.7"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not-dev-lead-run"* ]]
+  run ! grep -q 'raw/source=ci' "$AWS_LOG"
+}
+
+@test "sweep: malformed provenance rules fail the run before any download" {
+  _page acme/widget 1 "$(_artifact 7 otel-201-1 201)"
+  _run 201
+  _good_zip "${GH_FIX}/zip.7"
+  local bad
+  for bad in 'not json' '{}' '[]' '[{"name":"x","caller":".github/workflows/a.yml"}]' \
+      '[{"name":"x","caller":"a","reusable":"o/r/.github/workflows/b.yml","ref":"("}]' \
+      '[{"name":"x","caller":"a","reusable":"o/r/.github/workflows/b.yml","head_branch":"main"}]' \
+      '[{"name":"x","caller":"a","reusable":"o/r/.github/workflows/b.yml","extra":1}]'; do
+    : > "$GH_LOG"
+    SHIP_PROVENANCE_RULES="$bad" run bash "$SCRIPT"
+    [ "$status" -eq 1 ]
+    run ! grep -q 'artifacts' "$GH_LOG"
+  done
 }
 
 @test "sweep: an artifact whose name names another run is rejected" {
