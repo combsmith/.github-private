@@ -211,8 +211,10 @@ jobs:
       TOKEN_WORKFLOW: dev-lead
       # Facts for the job-end outcome record (#2709), read by the "Record dev-lead
       # run outcome" step: engine.sh appends each engine its writer fallback passes
-      # over, and hold-label.sh touches the second file when a hold label lands.
+      # over, and each engine it calls with the outcome (#2747); hold-label.sh
+      # touches the last file when a hold label lands.
       ENGINE_FALLBACK_LOG_FILE: /tmp/dev-lead-engine-fallback-${{ github.run_id }}.tsv
+      ENGINE_INVOCATION_LOG_FILE: /tmp/dev-lead-engine-invocations-${{ github.run_id }}.tsv
       HOLD_LABEL_APPLIED_FILE: /tmp/dev-lead-hold-applied-${{ github.run_id }}
 
     steps:
@@ -880,8 +882,8 @@ jobs:
       # Outcome record (#2709, discussion #2695 gap 2): ONE record per run, keyed
       # by run_id, so session telemetry joins to how the run ended. It holds the
       # job status so far, whether a hold label landed, the engines the run called
-      # (from the token ledger) and whether the writer fell back to another engine
-      # and why (from engine.sh). scripts/lib/dev-lead-outcome.sh builds it (pure).
+      # (from engine.sh's invocation log and the token ledger) and whether the
+      # writer fell back to another engine and why (from engine.sh). scripts/lib/dev-lead-outcome.sh builds it (pure).
       # It goes to the collector as an OTLP log record with the story-4 resource
       # attributes, so it lands next to the session telemetry, and it is sent even
       # when no Claude session ran (a full fallback). It must run before the
@@ -912,10 +914,11 @@ jobs:
           if [ "${HANDOFF:-}" != "true" ] && [ -n "${HOLD_LABEL_APPLIED_FILE:-}" ]; then
             if [ -e "$HOLD_LABEL_APPLIED_FILE" ]; then hold=true; else hold=false; fi
           fi
-          engines=""
-          if [ -n "${TOKEN_LOG_FILE:-}" ] && [ -r "$TOKEN_LOG_FILE" ]; then
-            engines="$(outcome_engines_used < "$TOKEN_LOG_FILE")"
-          fi
+          # Engines called by the writer (failed calls included, #2747), then the
+          # token ledger for the calls outside the writer chain (duck, triage).
+          engines="$(for f in "${ENGINE_INVOCATION_LOG_FILE:-}" "${TOKEN_LOG_FILE:-}"; do
+            if [ -n "$f" ] && [ -r "$f" ]; then cat "$f"; fi
+          done | outcome_engines_used)"
           fallback="" reason=""
           if [ -n "${ENGINE_FALLBACK_LOG_FILE:-}" ]; then
             if [ -r "$ENGINE_FALLBACK_LOG_FILE" ]; then
