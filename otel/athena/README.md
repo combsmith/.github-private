@@ -23,7 +23,7 @@ from the Environment secret of the same name.
 | [`ddl/50-factory_runs.sql`](./ddl/50-factory_runs.sql) | `factory_runs`: one software-factory Run result per row (#2755), read in place from the shipper's JSON lines under `raw/source=factory/`. Partition projection on `dt`; no Parquet copy |
 | [`convert/*.sql`](./convert/) | One `INSERT INTO` per Parquet table. Each reads a window of `raw_otlp` and writes a window of event dates |
 | [`queries/held-runs-skills-cost.sql`](./queries/held-runs-skills-cost.sql) | The saved query |
-| [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for groups of at least 20 Runs |
+| [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for a status group of at least 20 Runs |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 ## How the conversion runs

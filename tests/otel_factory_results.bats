@@ -317,6 +317,8 @@ _expect_sweep_reject() {
   _expect_reject '.usage.model = "claude opus"'
   _expect_reject '.usage.answering_model = "/home/runner/model"'
   _expect_reject '.usage.engine_version = "2.1.310 (beta)"'
+  _expect_reject '.status = "completed\n"'
+  _expect_reject '.release = "factory/v0.4.2\n"'
 }
 
 @test "validate: rejects a type change in a kept field (result/2)" {
@@ -608,7 +610,7 @@ shares = re.findall(r"AS (\w*share\w*)", sql)
 assert shares, "no share column"
 for col in shares:
     expr = sql.split("AS " + col)[0].rsplit("CASE", 1)
-    assert len(expr) == 2 and re.search(r">= 20 THEN", expr[1]), col
+    assert len(expr) == 2 and re.search(r"t\.runs >= 20 THEN", expr[1]), col
     assert "/" not in expr[0].rsplit(",", 1)[-1], col
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }

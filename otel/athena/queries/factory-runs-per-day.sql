@@ -8,8 +8,8 @@
 --                     (AGENTS.md#cost-reporting). NULL when no Run in the group
 --                     reported one: not 0, so a missing cost is not read as free.
 --   day_release_runs  Runs that day on that release, all statuses
---   status_share_pct  runs / day_release_runs, in percent. NULL when that
---                     day's release had fewer than 20 Runs: a share of a small
+--   status_share_pct  runs / day_release_runs, in percent. NULL when this
+--                     status group had fewer than 20 Runs: a share of a small
 --                     group says nothing and is never shown.
 --
 -- day is the partition dt (the artifact's creation date, UTC). A Result's
@@ -44,6 +44,6 @@ SELECT
   t.runs_with_cost,
   t.cost_usd,
   t.day_release_runs,
-  CASE WHEN t.day_release_runs >= 20 THEN round(100.0 * t.runs / t.day_release_runs, 1) END AS status_share_pct
+  CASE WHEN t.runs >= 20 THEN round(100.0 * t.runs / t.day_release_runs, 1) END AS status_share_pct
 FROM totals t
 ORDER BY t.day DESC, t.release, t.status

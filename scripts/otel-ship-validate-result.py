@@ -139,7 +139,7 @@ def _check(where, value, kind, nullable):
     ok = False
     if kind in ("code", "ident", "release", "run", "string"):
         pattern = {"code": CODE, "ident": IDENT, "release": RELEASE, "run": RUN}.get(kind)
-        if isinstance(value, str) and pattern is not None and not pattern.match(value):
+        if isinstance(value, str) and pattern is not None and not pattern.fullmatch(value):
             raise Reject("%s does not match its pattern" % where)
         ok = isinstance(value, str)
     elif kind == "int":
