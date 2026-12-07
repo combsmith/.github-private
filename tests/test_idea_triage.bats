@@ -111,7 +111,7 @@ _write_exec() {
   [[ "$output" == *"::error"*"You've hit your weekly limit · resets 4pm (UTC)"* ]]
   [[ "$output" == *"api_error_status=429"* ]]
   [[ "$output" == *"num_turns=1"* ]]
-  [[ "$output" == *"usage limit"* ]]
+  [[ "$output" == *"usage or rate limit"* ]]
 }
 
 @test "report-engine-error gives no usage-limit hint for a 429 whose text names no limit" {
@@ -120,7 +120,7 @@ _write_exec() {
   EXECUTION_FILE="$EXEC" run bash "$TRIAGE_DIR/report-engine-error.sh"
   [ "$status" -eq 0 ]
   [[ "$output" == *"api_error_status=429"* ]]
-  [[ "$output" != *"usage limit"* ]]
+  [[ "$output" != *"usage or rate limit"* ]]
 }
 
 @test "report-engine-error tolerates a string errors field" {
@@ -137,7 +137,7 @@ _write_exec() {
   run bash "$TRIAGE_DIR/report-engine-error.sh" "$EXEC"
   [ "$status" -eq 0 ]
   [[ "$output" == *"::error"*"issue with the selected model"*"api_error_status=404"* ]]
-  [[ "$output" != *"usage limit"* ]]
+  [[ "$output" != *"usage or rate limit"* ]]
 }
 
 @test "report-engine-error falls back to errors[] when result text is empty" {
