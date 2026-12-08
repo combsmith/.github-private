@@ -833,6 +833,12 @@ _answered_verdict() {
   [ "$output" = $'README.md\t2\nscripts/guard.sh\t5' ]
 }
 
+@test "cdv_answer_citations(#2529): root-level dotfiles and extensionless names are citations" {
+  run bash -c "source '$LIB'; cdv_answer_citations \"\$1\"" _ $'See .gitignore:3 and Makefile:2.'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'.gitignore\t3\nMakefile\t2' ]
+}
+
 @test "cdv_answer_citations(#2529): a path with a .. segment, or no line, is not a citation" {
   run bash -c "source '$LIB'; cdv_answer_citations \"\$1\"" _ $'See ../etc/passwd.txt:1 and scripts/guard.sh with no line.'
   [ "$status" -eq 0 ]

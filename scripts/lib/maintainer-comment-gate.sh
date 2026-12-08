@@ -749,6 +749,23 @@ maintainer_gate_newest_rejection_reason() {
   ' 2>/dev/null
 }
 
+# maintainer_gate_rejection_reasons <comments_array_json> <comment_id> [bot_user]
+#   Every reason on a trusted rejection tag for <comment_id>, oldest first, one
+#   per line (#2529). Lets the resolver see a rejected `fixed` even when a later
+#   `no-evidence` rejection is the newest tag. Same failure contract as
+#   maintainer_gate_newest_rejection_reason.
+maintainer_gate_rejection_reasons() {
+  local comments="${1:-}" cid="${2:-}" bot_user="${3:-donpetry-bot}"
+  [[ -n "$comments" && -n "$cid" ]] || return 1
+  printf '%s' "$comments" | jq -r \
+    --arg botuser "$bot_user" --arg cid "$cid" "$_MAINTAINER_GATE_DISP_JQ_DEFS$_MAINTAINER_GATE_REJ_JQ_DEFS"'
+    . as $all
+    | if type != "array" then error("not an array") else . end
+    | if any(.[]; type != "object") then error("not an object") else . end
+    | [ rejection_tags($all)[] | select(.cid == $cid) ] | sort_by(.at) | .[].reason
+  ' 2>/dev/null
+}
+
 # maintainer_gate_head_committer_date <pr_url>
 #   Echo the committer.date of the PR's head commit via a single GraphQL query.
 #   Uses committer.date (not the deprecated, now-null push timestamp) so a cherry-pick

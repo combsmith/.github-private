@@ -6348,6 +6348,21 @@ _GUARD_QUOTE=$'The null path is guarded at scripts/guard.sh:2:\n\n```bash\n[[ -n
   grep -q 'reason=answered-unverified -->' "$EDITLOG"
 }
 
+@test "resolve_dispositioned_comments(#2529): a later no-evidence rejection does not reset the quote check" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply) \
+    <(_rejected_fixed_reply no-evidence | jq -c '.id="R0b" | .createdAt="2026-09-26T21:30:00Z"') \
+    <(_answered_reply "Looked into it; the null path is fine."))
+  _setup_disposition_pass "$nodes"
+  _commit_guard_file
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG" || false
+  grep -q 'reason=answered-unverified -->' "$EDITLOG"
+}
+
 @test "resolve_dispositioned_comments(#2529): an \`answered\` on a comment with no rejected \`fixed\` keeps today's rule" {
   local nodes
   nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply no-evidence) \

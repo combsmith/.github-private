@@ -648,7 +648,7 @@ $b
 | gsub("<!--.*?-->"; ""; "p")
 | gsub("\\]\\([^)]*\\)"; "] ")
 | gsub("https?://[^\\s)>\"`]+"; " ")
-| [ scan("(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+|[A-Za-z0-9_-][A-Za-z0-9_.-]*[.][A-Za-z0-9]+):([0-9]+)(?![0-9])")
+| [ scan("(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+|[A-Za-z0-9_.-]+):([0-9]+)(?![0-9])")
     | {p: (.[0] | sub("^([.]/)+"; "")), l: (.[1] | tonumber)} ]
 | map(select((.p | split("/") | index("..")) == null and .l > 0 and (.p | length) <= 300))
 | unique_by([.p, .l])
@@ -659,7 +659,7 @@ readonly _CDV_CITATION_JQ
 
 # cdv_answer_citations <reply_body>
 #   Echo each `path:line` the reply cites as "<path>\t<line>", one per line
-#   (sorted, unique). The path has a `/` or a file extension; a leading `./` is
+#   (sorted, unique). The path is any repo-relative name (slashes, dotfiles and extensionless names allowed); a leading `./` is
 #   dropped. HTML comments (the marker), link targets and URLs are ignored, and a
 #   path with a `..` segment never counts. Echoes nothing (rc 0) when there is
 #   none. Pure.
