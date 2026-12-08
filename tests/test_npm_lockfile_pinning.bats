@@ -166,7 +166,7 @@ PY
   [ "$status" -eq 0 ]
   prefixes="$output"
   [ -n "$prefixes" ]
-  run yq -r '.updates[] | select(.["package-ecosystem"] == "npm") | [.directory] + (.directories // []) | .[] | select(. != null)' .github/dependabot.yml
+  run python3 -c 'import yaml; doc = yaml.safe_load(open(".github/dependabot.yml")) or {}; print("\n".join(u["directory"] for u in doc.get("updates", []) if u.get("package-ecosystem") == "npm" and u.get("directory") is not None))'
   [ "$status" -eq 0 ]
   tracked="$output"
   for d in $prefixes; do

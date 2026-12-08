@@ -39,8 +39,7 @@ updates:
   # `npm ci --ignore-scripts --prefix requirements/ci/npm/<tool>`. Dependabot bumps the
   # exact version in package.json and regenerates the lockfile's integrity hashes.
   - package-ecosystem: "npm"
-    directories:
-      - "/requirements/ci/npm/markdownlint-cli2"
+    directory: "/requirements/ci/npm/markdownlint-cli2"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
