@@ -1525,8 +1525,8 @@ _single_repo_fixture() {
   # A retired row is no message pattern: the class loader leaves it out.
   run reviewer_sources_message_class_patterns
   [ "$status" -eq 0 ]
-  run grep -P '\tretired\t' <<<"$output"
-  [ "$status" -ne 0 ]
+  run grep -F $'\tretired\t' <<<"$output"
+  [ "$status" -eq 1 ]
   # Loaded at source time: not tracked, not fetched as a check-run reporter.
   [ "${REVIEWER_RETIRED[graphite-app]}" = "2026-12-04" ]
   run printf '%s\n' "${REVIEWER_BOTS[@]}"
@@ -1564,8 +1564,8 @@ _single_repo_fixture() {
   grep -q 'line 1: a retired row needs kind "bot"' <<<"$out"
   grep -q 'line 2: a retired row needs a login and a date' <<<"$out"
   grep -q 'line 3: login "unknown-bot" not registered' <<<"$out"
-  run grep -qP '^(graphite-app|codeant-ai|unknown-bot)\t' <<<"$out"
-  [ "$status" -ne 0 ]
+  run grep -qE $'^(graphite-app|codeant-ai|unknown-bot)\t' <<<"$out"
+  [ "$status" -eq 1 ]
 }
 
 @test "retired: a silent graphite-app raises no alert and has no row or column in the report" {
