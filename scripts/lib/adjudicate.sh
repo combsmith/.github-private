@@ -13,12 +13,20 @@
 #   - Opt-in: the Actions variable PR_REVIEW_ADJUDICATE=true. Anything else is off.
 #   - The model is `ai_model_for_family fable`, never a hard-pinned id.
 #   - The verdict is read only from $OUTPUT_FILE and validated strictly. It is
-#     never parsed out of the model's discussion text.
+#     never parsed out of the model's discussion text, under the model sandbox
+#     too: there Fable writes one file (model_sandbox_call_file, #2522).
 #   - A rate limit, an error or invalid JSON falls back to today's human
 #     escalation. Tier 4 never approves by default.
-#   - Fable may not approve a PR whose security audit reported HIGH risk.
-#   - One adjudication per head SHA, recorded by a bot-authored marker:
+#   - A 25-minute watchdog stops the whole Fable process tree, sandboxed or not,
+#     before run_adjudication returns, and each run writes its own output file,
+#     so a late write cannot reach a later PR in the same batch (#2522).
+#   - HIGH goes to a human: Fable may neither approve nor send to the automated
+#     fixer (request_changes) a PR that the security audit, the escalating
+#     verdict or Fable itself rated HIGH (#2522).
+#   - One completed adjudication per head SHA, recorded by a bot-authored marker:
 #       <!-- pr-review-agent adjudicate v1 sha=<SHA> trigger=… outcome=… decision=… overrode=… -->
+#     Only `outcome=ok` blocks a re-run at that SHA. A rate-limited or failed run
+#     does not, so tier 4 can run again once a human clears the hold (#2522).
 #     On the cycle-cap path tier 4 also never re-runs itself: once it has run
 #     since the last reset (the same reset events as the cycle cap), the cap goes
 #     straight to a human.
@@ -71,14 +79,17 @@ _adj_bots_json() {
 }
 
 # adjudicate_done_at_sha <items_json> <sha>
-#   0 when an automation-authored review/comment already records an adjudication
-#   at <sha>. A marker pasted by anyone else does not count.
+#   0 when an automation-authored review/comment already records a COMPLETED
+#   adjudication (outcome=ok) at <sha>. A rate-limited, errored or otherwise failed
+#   run does not count, so it can be retried at the same SHA (#2522). A marker
+#   pasted by anyone else does not count either.
 adjudicate_done_at_sha() {
   local items="${1:-[]}" sha="${2:-}"
-  [[ -n "$sha" ]] || return 1
-  jq -e --argjson bots "$(_adj_bots_json)" --arg m "${ADJUDICATE_MARKER_PREFIX}${sha} " \
+  [[ "$sha" =~ ^[0-9A-Fa-f]+$ ]] || return 1
+  jq -e --argjson bots "$(_adj_bots_json)" \
+    --arg re "<!-- pr-review-agent adjudicate v1 sha=${sha} [^>]*outcome=ok[ -]" \
     "$_REVIEW_CYCLE_JQ_DEFS"'
-    any(.[]; is_automation_author($bots) and ((.body // "") | contains($m)))
+    any(.[]; is_automation_author($bots) and ((.body // "") | test($re)))
   ' <<<"$items" >/dev/null 2>&1
 }
 
@@ -147,15 +158,17 @@ adjudicate_validate() {
 }
 
 # adjudicate_guard <decision> [<risk> ...]
-#   Echo the decision after the guardrails: an approve becomes escalate unless
-#   every given risk is empty, LOW or MEDIUM (any case). Callers pass the security
-#   audit's risk (empty when no audit ran), the escalating verdict's own risk and
-#   Fable's risk, so a HIGH from any of them, or a value the guard does not know,
-#   keeps the PR with a human.
+#   Echo the decision after the guardrails: an approve or a request_changes becomes
+#   escalate unless every given risk is empty, LOW or MEDIUM (any case). Callers
+#   pass the security audit's risk (empty when no audit ran), the escalating
+#   verdict's own risk and Fable's risk, so a HIGH from any of them, or a value the
+#   guard does not know, keeps the PR with a human. request_changes is guarded too
+#   (#2522): it posts a fix-request for the automated fixer, and HIGH never
+#   delegates, the same rule adjudicate_escalates_to_human applies without tier 4.
 adjudicate_guard() {
   local decision="${1:-}" r
   shift || true
-  if [ "$decision" = "approve" ]; then
+  if [ "$decision" = "approve" ] || [ "$decision" = "request_changes" ]; then
     for r in "$@"; do
       case "$(printf '%s' "$r" | tr '[:lower:]' '[:upper:]')" in
         ''|LOW|MEDIUM) ;;
@@ -188,6 +201,39 @@ _adj_is_rate_limited() {
   fi
 }
 
+# _adj_sandboxed — 0 when review models run as the sandbox user (model-sandbox.sh).
+_adj_sandboxed() {
+  declare -F model_sandbox_enabled >/dev/null 2>&1 && model_sandbox_enabled
+}
+
+# _adj_stop_tree <pid> — print <pid> and every descendant, parents first,
+# stopping each as it is found so none can fork a child the walk would miss.
+# A process the runner may not signal (the root-owned sudo of the model sandbox
+# and what runs under it) is listed but not stopped; _adj_kill_tree reaps those.
+_adj_stop_tree() {
+  local pid="$1" child
+  kill -STOP "$pid" 2>/dev/null || true
+  printf '%s\n' "$pid"
+  for child in $(pgrep -P "$pid" 2>/dev/null); do
+    _adj_stop_tree "$child"
+  done
+}
+
+# _adj_kill_tree <pid> — the watchdog's kill: stop the whole tree under <pid>,
+# kill everything still running as the sandbox's model user (the runner cannot
+# signal it directly), then SIGKILL the tree. Signalling only direct children
+# would miss the claude CLI, a grandchild (#2522).
+_adj_kill_tree() {
+  local pids p
+  pids="$(_adj_stop_tree "$1")"
+  if _adj_sandboxed; then
+    model_sandbox_reap
+  fi
+  for p in $pids; do
+    kill -KILL "$p" 2>/dev/null || true
+  done
+}
+
 # run_adjudication <trigger> <context_file> <out_file>
 #   Run Fable over the adjudicate prompt plus <context_file>, which writes its
 #   verdict to <out_file> ($OUTPUT_FILE). Sets:
@@ -196,9 +242,11 @@ _adj_is_rate_limited() {
 #   Returns 0 only when <out_file> holds a valid verdict. A failure never exits
 #   the caller and never produces a verdict, so the caller escalates to a human.
 #   Token records go to TOKEN_LOG_FILE through run_agentic under tier `adjudicate`.
+#   The model writes to a per-run file, moved to <out_file> only once valid, so a
+#   process left over from an earlier run cannot supply this one's verdict.
 run_adjudication() {
   local trigger="$1" ctx="$2" out="$3"
-  local dir prompt stdout_f stderr_f rc=0 so se run_pid watchdog_pid
+  local dir prompt stdout_f stderr_f rc=0 so se run_pid watchdog_pid run_out fired
   ADJ_OUTCOME="" ADJ_MODEL=""
   if ! declare -F ai_model_for_family >/dev/null 2>&1; then
     # shellcheck source=engine-models.sh
@@ -230,22 +278,45 @@ run_adjudication() {
     cat "$ctx" 2>/dev/null || true
   } > "$prompt"
   rm -f "$out"
+  if ! run_out="$(mktemp "$dir/adjudicate-run.XXXXXXXX")" || ! fired="$(mktemp -u "$dir/adjudicate-watchdog.XXXXXXXX")"; then
+    echo "::warning::[tier4] could not create the run's output file — not adjudicating"
+    [[ -n "${run_out:-}" ]] && rm -f "$run_out"
+    ADJ_OUTCOME="error"
+    return 1
+  fi
 
-  # A subshell keeps the caller's OUTPUT_FILE untouched.
+  # A subshell keeps the caller's OUTPUT_FILE untouched. Under the model sandbox
+  # the verdict comes only from the one file Fable may write; outside it Fable
+  # writes $OUTPUT_FILE with its shell tool. Neither parses its messages.
   # Bound tier 4 to 25 minutes, reserving ~35 minutes in a 60-minute job for
   # earlier tiers and the fallback human escalation. `timeout` cannot exec a shell
-  # function (run_agentic), so a watchdog terminates the subshell and its children.
-  ( export OUTPUT_FILE="$out"; run_agentic "$prompt" "$ADJ_MODEL" adjudicate ) \
-    >"$stdout_f" 2>"$stderr_f" &
+  # function (run_agentic), so a watchdog stops the subshell's whole process tree.
+  ( export OUTPUT_FILE="$run_out"
+    if _adj_sandboxed; then
+      model_sandbox_call_file _run_agentic_direct "$prompt" "$ADJ_MODEL" adjudicate
+    else
+      run_agentic "$prompt" "$ADJ_MODEL" adjudicate
+    fi ) >"$stdout_f" 2>"$stderr_f" &
   run_pid=$!
-  ( sleep "${ADJUDICATE_TIMEOUT_SECS:-1500}"
-    pkill -TERM -P "$run_pid" 2>/dev/null || true
-    kill -TERM "$run_pid" 2>/dev/null || true ) >/dev/null 2>&1 3>&- &
+  ( _s=""
+    trap '[[ -n "$_s" ]] && kill "$_s" 2>/dev/null; exit 0' TERM
+    sleep "${ADJUDICATE_TIMEOUT_SECS:-1500}" & _s=$!
+    wait "$_s" || exit 0
+    trap - TERM
+    : > "$fired"
+    _adj_kill_tree "$run_pid" ) >/dev/null 2>&1 3>&- &
   watchdog_pid=$!
   wait "$run_pid" || rc=$?
-  pkill -TERM -P "$watchdog_pid" 2>/dev/null || true
-  kill "$watchdog_pid" 2>/dev/null || true
-  wait "$watchdog_pid" 2>/dev/null || true
+  if [[ -e "$fired" ]]; then
+    # The watchdog fired: let it finish, so the tree is gone before we return.
+    wait "$watchdog_pid" 2>/dev/null || true
+    echo "::warning::[tier4] the watchdog stopped Fable after ${ADJUDICATE_TIMEOUT_SECS:-1500}s"
+    [[ "$rc" -ne 0 ]] || rc=124
+  else
+    kill -TERM "$watchdog_pid" 2>/dev/null || true
+    wait "$watchdog_pid" 2>/dev/null || true
+  fi
+  rm -f "$fired"
   so="$(cat "$stdout_f" 2>/dev/null || true)"
   se="$(cat "$stderr_f" 2>/dev/null || true)"
 
@@ -257,15 +328,23 @@ run_adjudication() {
     fi
     echo "::warning::[tier4] adjudication run failed (exit $rc, $ADJ_OUTCOME) — falling back to human escalation"
     [[ -n "$se" ]] && printf '    [tier4] stderr: %s\n' "${se:0:2000}"
+    rm -f "$run_out"
     return 1
   fi
-  if ! adjudicate_validate "$out"; then
-    if [ ! -s "$out" ] && { _adj_is_rate_limited "$so" || _adj_is_rate_limited "$se"; }; then
+  if ! adjudicate_validate "$run_out"; then
+    if [ ! -s "$run_out" ] && { _adj_is_rate_limited "$so" || _adj_is_rate_limited "$se"; }; then
       ADJ_OUTCOME="rate-limited"
     else
       ADJ_OUTCOME="invalid-json"
     fi
     echo "::warning::[tier4] adjudication did not write a valid verdict to OUTPUT_FILE ($ADJ_OUTCOME) — falling back to human escalation"
+    rm -f "$run_out"
+    return 1
+  fi
+  if ! mv -f "$run_out" "$out"; then
+    rm -f "$run_out"
+    ADJ_OUTCOME="error"
+    echo "::warning::[tier4] could not keep the verdict — falling back to human escalation"
     return 1
   fi
   ADJ_OUTCOME="ok"
@@ -313,7 +392,7 @@ adjudicate_note() {
     ok)
       line="**Tier 4 (adjudicate):** ran on \`${m:-unknown}\` (trigger: ${t:-unknown}) — decision: **${dw}**; overrode the human escalation: **${yn}**. FINAL_TIER=adjudicate"
       if [ "$g" = "audit-high" ]; then
-        line="$line"$'\n\n'"Fable returned **approve**, but the escalating verdict, the security audit or Fable itself rated the PR HIGH risk (or gave a risk the guard could not read), so it still escalates to a human (guardrail)."
+        line="$line"$'\n\n'"Fable returned **approve** or **request_changes**, but the escalating verdict, the security audit or Fable itself rated the PR HIGH risk (or gave a risk the guard could not read), so it still escalates to a human (guardrail): a HIGH-risk PR is never approved by tier 4 and never goes to the automated fixer."
       fi
       ;;
     rate-limited) line="**Tier 4 (adjudicate):** ran on \`${m:-unknown}\` but was rate-limited — falling back to human escalation (no override)." ;;
@@ -411,8 +490,8 @@ adjudicate_build_verdict() {
 #   post_cascade_verdict). Rewrites <verdict_file> in place:
 #     - Fable approve / request_changes → the replacement verdict (FINAL_TIER is
 #       exported as `adjudicate`);
-#     - a confirmed escalate, an approve blocked by a HIGH security audit, or any
-#       failure → the original verdict plus an `.adjudication` record, so
+#     - a confirmed escalate, an approve or request_changes blocked by a HIGH
+#       risk (adjudicate_guard), or any failure → the original verdict plus an `.adjudication` record, so
 #       post-pr-review.sh still escalates and states what tier 4 did;
 #     - already adjudicated at this head SHA → untouched (one per head SHA).
 #   <audit_risk> is the security audit's risk, empty when tier 3 did not run. The

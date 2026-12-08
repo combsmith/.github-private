@@ -541,6 +541,22 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   ! grep -q 'ADD_LABEL' "$EVENTS" || false
 }
 
+# #2522: HIGH never delegates. adjudicate_guard already turns a HIGH request_changes
+# into escalate; this pins the posting side's own check on the verdict's risk.
+@test "#2522: an adjudicated request_changes at HIGH risk goes to a human, not the fixer" {
+  export AI_DELEGATION_ENABLED="true"
+  local vf="$TEST_DIR/verdict.json"
+  jq -n '{decision:"escalate", risk:"HIGH", summary:"needs a human", body:"- some finding",
+          adjudication:{trigger:"cascade-escalate", model:"claude-fable-5-2", outcome:"ok",
+                        decision:"request_changes", overrode:true, guard:""}}' > "$vf"
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 101 ]
+  grep -q '<!-- pr-review-agent human-escalation v1 -->' "$COMMENT_OUT"
+  ! grep -q 'decision=fix-requested' "$COMMENT_OUT" || false
+  grep -q 'ADD_LABEL' "$EVENTS"
+}
+
 @test "#2495: a confirmed escalate goes to a human with the tier-4 note in the escalation comment" {
   local vf; vf=$(write_adjudicated_verdict escalate \
     '{"trigger":"cascade-escalate","model":"claude-fable-5-2","outcome":"ok","decision":"escalate","overrode":false,"guard":""}')

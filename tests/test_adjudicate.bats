@@ -148,10 +148,30 @@ write_json() { # <file> <json>
   [ "$output" = "approve" ]
 }
 
-@test "guard: request_changes and escalate pass through unchanged" {
-  run adjudicate_guard request_changes HIGH
+@test "guard: request_changes and escalate pass through unchanged when no risk is HIGH" {
+  run adjudicate_guard request_changes LOW MEDIUM ""
   [ "$output" = "request_changes" ]
   run adjudicate_guard escalate LOW
+  [ "$output" = "escalate" ]
+  run adjudicate_guard escalate HIGH
+  [ "$output" = "escalate" ]
+}
+
+# #2522: HIGH never goes to the automated fixer. Fable's request_changes on a
+# HIGH-risk PR (audit, escalating verdict or Fable's own risk) goes to a human.
+@test "guard: request_changes is blocked when ANY given risk is HIGH (#2522)" {
+  run adjudicate_guard request_changes HIGH LOW LOW
+  [ "$output" = "escalate" ]
+  run adjudicate_guard request_changes "" HIGH LOW
+  [ "$output" = "escalate" ]
+  run adjudicate_guard request_changes "" MEDIUM HIGH
+  [ "$output" = "escalate" ]
+}
+
+@test "guard: an unknown or unreadable risk blocks request_changes (fail closed, #2522)" {
+  run adjudicate_guard request_changes "" UNREADABLE LOW
+  [ "$output" = "escalate" ]
+  run adjudicate_guard request_changes CRITICAL
   [ "$output" = "escalate" ]
 }
 
@@ -167,6 +187,41 @@ write_json() { # <file> <json>
   items=$(jq -n --arg sha "$OTHER_SHA" '[{when:"2026-11-01T00:00:00Z", author:"donpetry-bot", body:"<!-- pr-review-agent adjudicate v1 sha=\($sha) outcome=ok -->"}]')
   run adjudicate_done_at_sha "$items" "$SHA"
   [ "$status" -ne 0 ]
+}
+
+# #2522: only a completed adjudication (outcome=ok) rules tier 4 out at a SHA. A
+# rate-limited or errored run leaves it eligible, e.g. after a human removes the hold.
+@test "per-SHA: a rate-limited, errored or other failed run does not block a re-run (#2522)" {
+  local items o
+  for o in rate-limited error invalid-json engine-unsupported context-error post-failed; do
+    items=$(jq -n --arg sha "$SHA" --arg o "$o" '[{when:"2026-11-01T00:00:00Z", author:"donpetry-bot", body:"<!-- pr-review-agent adjudicate v1 sha=\($sha) trigger=cascade-escalate outcome=\($o) decision=none overrode=false -->"}]')
+    run adjudicate_done_at_sha "$items" "$SHA"
+    [ "$status" -ne 0 ] || { echo "outcome=$o blocked a re-run" >&2; false; }
+  done
+}
+
+@test "per-SHA: a failed run and a later completed run at the same SHA — the completed one blocks (#2522)" {
+  local items
+  items=$(jq -n --arg sha "$SHA" '[
+    {when:"2026-11-01T00:00:00Z", author:"donpetry-bot", body:"<!-- pr-review-agent adjudicate v1 sha=\($sha) trigger=cascade-escalate outcome=rate-limited decision=none overrode=false -->"},
+    {when:"2026-11-02T00:00:00Z", author:"donpetry-bot", body:"<!-- pr-review-agent adjudicate v1 sha=\($sha) trigger=cascade-escalate outcome=ok decision=escalate overrode=false -->"}]')
+  adjudicate_done_at_sha "$items" "$SHA"
+}
+
+@test "per-SHA: outcome=ok at another SHA in the same body does not block this SHA (#2522)" {
+  local items
+  items=$(jq -n --arg sha "$SHA" --arg other "$OTHER_SHA" '[{when:"2026-11-01T00:00:00Z", author:"donpetry-bot", body:"<!-- pr-review-agent adjudicate v1 sha=\($sha) trigger=cascade-escalate outcome=error decision=none overrode=false -->\n<!-- pr-review-agent adjudicate v1 sha=\($other) trigger=cascade-escalate outcome=ok decision=escalate overrode=false -->"}]')
+  run adjudicate_done_at_sha "$items" "$SHA"
+  [ "$status" -ne 0 ]
+}
+
+@test "cascade: a rate-limited run at this head SHA does not stop tier 4 re-running (#2522)" {
+  cascade_setup
+  local items
+  items=$(jq -n --arg sha "$SHA" '[{when:"2026-11-01T00:00:00Z", author:"donpetry-bot", body:"<!-- pr-review-agent adjudicate v1 sha=\($sha) trigger=cascade-escalate outcome=rate-limited decision=none overrode=false -->"}]')
+  adjudicate_cascade_verdict "$V" "" "$items" "$DIFF" > /dev/null 2>&1
+  [ -f "$BATS_TEST_TMPDIR/agentic-args" ]
+  [ "$(jq -r .decision "$V")" = "approve" ]
 }
 
 @test "per-SHA: a human pasting the marker cannot suppress tier 4" {
@@ -312,6 +367,68 @@ run_adj() { # <trigger>
   grep -q 'OUTPUT_FILE' "$BATS_TEST_TMPDIR/prompt-seen"
   grep -q 'ADJUDICATION_TRIGGER: max-cycles' "$BATS_TEST_TMPDIR/prompt-seen"
   grep -q '^context$' "$BATS_TEST_TMPDIR/prompt-seen"
+}
+
+# ── the watchdog stops the whole Fable process tree (#2522) ──────────────────
+# The stub forks a grandchild (the claude CLI's place in the real tree) that would
+# write a verdict long after the watchdog fired.
+stub_slow_agentic() {
+  run_agentic() {
+    # The extra ( … ; true ) level makes the writer a grandchild of the watched
+    # subshell, so signalling only direct children would miss it.
+    ( bash -c 'echo $$ > "$1/grandchild.pid"; sleep 4; printf "%s" "{\"decision\":\"approve\",\"risk\":\"LOW\",\"summary\":\"late\",\"findings\":[]}" > "$2"; printf "%s" late > "$1/late-write"' \
+      _ "$BATS_TEST_TMPDIR" "$OUTPUT_FILE"; true )
+  }
+}
+
+@test "watchdog: the model's whole process tree is gone when run_adjudication returns (#2522)" {
+  stub_slow_agentic
+  export ADJUDICATE_TIMEOUT_SECS=1
+  run_adj cascade-escalate
+  [ "$ADJ_RC" -ne 0 ]
+  [ "$ADJ_OUTCOME" = "error" ]
+  local gpid; gpid=$(cat "$BATS_TEST_TMPDIR/grandchild.pid")
+  run kill -0 "$gpid"
+  [ "$status" -ne 0 ]
+  grep -q 'watchdog' "$BATS_TEST_TMPDIR/adj.log"
+}
+
+@test "watchdog: a timed-out run cannot leave adjudicate.json for the next PR (#2522)" {
+  stub_slow_agentic
+  export ADJUDICATE_TIMEOUT_SECS=1
+  local out="$BATS_TEST_TMPDIR/adj-out.json"
+  echo '{"decision":"approve","risk":"LOW","summary":"stale","findings":[]}' > "$out"
+  run_adj cascade-escalate
+  [ "$ADJ_RC" -ne 0 ]
+  [ ! -e "$out" ]
+  sleep 5
+  [ ! -e "$out" ]
+  [ ! -e "$BATS_TEST_TMPDIR/late-write" ]
+  # No per-run output file is left behind either.
+  run compgen -G "$BATS_TEST_TMPDIR/adjudicate-run.*"
+  [ "$status" -ne 0 ]
+}
+
+@test "watchdog: under the model sandbox the model user is reaped as well (#2522)" {
+  stub_slow_agentic
+  export ADJUDICATE_TIMEOUT_SECS=1
+  model_sandbox_enabled() { return 0; }
+  model_sandbox_call_file() { shift; local p="$1"; shift; run_agentic "$p" "$@"; }
+  model_sandbox_reap() { echo reaped >> "$BATS_TEST_TMPDIR/reap.log"; }
+  run_adj cascade-escalate
+  [ "$ADJ_RC" -ne 0 ]
+  grep -q reaped "$BATS_TEST_TMPDIR/reap.log"
+}
+
+@test "watchdog: a run that finishes in time is not killed and its verdict is used" {
+  stub_run_agentic
+  export ADJUDICATE_TIMEOUT_SECS=30
+  run_adj cascade-escalate
+  [ "$ADJ_RC" -eq 0 ]
+  [ "$ADJ_OUTCOME" = "ok" ]
+  [ "$(jq -r .decision "$BATS_TEST_TMPDIR/adj-out.json")" = "approve" ]
+  run compgen -G "$BATS_TEST_TMPDIR/adjudicate-run.*"
+  [ "$status" -ne 0 ]
 }
 
 # ── token records land under tier `adjudicate` (real engine, stub CLI) ───────
@@ -488,9 +605,46 @@ cascade_setup() {
 @test "cascade: Fable request_changes becomes a fix-request verdict" {
   cascade_setup
   export STUB_JSON='{"decision":"request_changes","risk":"LOW","summary":"fix it","findings":[{"severity":"MEDIUM","description":"bug"}]}'
-  adjudicate_cascade_verdict "$V" HIGH '[]' "$DIFF" > /dev/null 2>&1
+  adjudicate_cascade_verdict "$V" MEDIUM '[]' "$DIFF" > /dev/null 2>&1
   [ "$(jq -r .decision "$V")" = "escalate" ]
   [ "$(jq -r .adjudication.decision "$V")" = "request_changes" ]
+  [ "$FINAL_TIER" = "adjudicate" ]
+}
+
+# #2522: HIGH never delegates. A request_changes over a HIGH audit, a HIGH-risk
+# escalation or Fable's own HIGH stays with a human, like an approve does.
+@test "cascade guardrail: Fable request_changes over a HIGH security audit still goes to a human (#2522)" {
+  cascade_setup
+  export STUB_JSON='{"decision":"request_changes","risk":"LOW","summary":"fix it","findings":[]}'
+  adjudicate_cascade_verdict "$V" HIGH '[]' "$DIFF" > /dev/null 2>&1
+  [ "$(jq -r .decision "$V")" = "escalate" ]
+  [ "$(jq -r .summary "$V")" = "cascade unsure" ]
+  [ "$(jq -r .adjudication.decision "$V")" = "escalate" ]
+  [ "$(jq -r .adjudication.guard "$V")" = "audit-high" ]
+  [ "$(jq -r .adjudication.overrode "$V")" = "false" ]
+  [ "$FINAL_TIER" = "audit" ]
+}
+
+@test "cascade guardrail: Fable request_changes at HIGH risk, or over a HIGH escalation, goes to a human (#2522)" {
+  cascade_setup
+  export STUB_JSON='{"decision":"request_changes","risk":"HIGH","summary":"fix it","findings":[]}'
+  adjudicate_cascade_verdict "$V" "" '[]' "$DIFF" > /dev/null 2>&1
+  [ "$(jq -r .adjudication.decision "$V")" = "escalate" ]
+  [ "$(jq -r .adjudication.guard "$V")" = "audit-high" ]
+  cascade_setup
+  write_json "$V" '{"decision":"escalate","risk":"HIGH","summary":"cascade unsure","findings":[],"body":"b"}'
+  export STUB_JSON='{"decision":"request_changes","risk":"LOW","summary":"fix it","findings":[]}'
+  adjudicate_cascade_verdict "$V" "" '[]' "$DIFF" > /dev/null 2>&1
+  [ "$(jq -r .adjudication.decision "$V")" = "escalate" ]
+  [ "$(jq -r .adjudication.guard "$V")" = "audit-high" ]
+}
+
+@test "note: the HIGH guard over a request_changes says it went to a human, not the fixer (#2522)" {
+  local rec note
+  rec=$(adjudicate_record_json cascade-escalate claude-fable-5-2 ok escalate false audit-high)
+  note=$(adjudicate_note "$rec" "$SHA")
+  [[ "$note" == *"request_changes"* ]]
+  [[ "$note" == *"never goes to the automated fixer"* ]]
 }
 
 @test "cascade fallback: an error keeps the escalation with outcome error" {
