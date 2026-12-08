@@ -201,11 +201,18 @@ Data flows one way only: nothing computed here goes back to the factory or becom
 Kernel input. Nothing changes in software-factory.
 
 - **Token.** Every factory read (the repository's default branch, the artifact
-  listing, the run look-up and the download) uses the `otel-shipper` Environment
-  secret `OTEL_SF_READ_TOKEN`, a fine-grained token with Actions: read on
-  combsmith/software-factory only. The broad org token is never used for it. When
-  the secret is unset, the factory part is skipped: the summary says so in one line,
-  with no WARN.
+  listing, the run look-up and the download) uses `OTEL_SF_READ_TOKEN`. Since #2765
+  this is a 1-hour installation token the workflow mints each run with
+  `actions/create-github-app-token`, from an org-owned GitHub App (Actions: read and
+  Metadata: read, installed on combsmith/software-factory only). The mint asks for
+  `permission-actions: read` on `software-factory` only. No personal token is
+  involved, and there is nothing to rotate yearly. The App is configured by two
+  `otel-shipper` Environment settings (names only; this repository is public): the
+  variable `OTEL_SF_APP_CLIENT_ID` and the secret `OTEL_SF_APP_PRIVATE_KEY`. The
+  broad org token is never used for factory reads. When either setting is unset,
+  the mint is skipped and so is the factory part: the summary says so in one line,
+  with no WARN. A failed mint also skips the factory part and does not fail the
+  CI-artifact sweep.
 - **Artifact.** Only the artifact named exactly `result`. `reader-outcome` and the
   Run's other artifacts are never listed.
 - **Provenance**, the `factory` rule in `SHIP_PROVENANCE_RULES` (`"artifact": "result"`).

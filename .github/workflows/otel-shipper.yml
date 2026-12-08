@@ -20,10 +20,17 @@
 #     It is a broad token, used here only for Actions reads; a fine-grained
 #     Actions-read token is a follow-up. The job runs no model and no artifact content as code.
 #   • Factory Run results (#2755): the `result` artifacts of
-#     combsmith/software-factory Runs are read ONLY with the Environment secret
-#     OTEL_SF_READ_TOKEN (fine-grained, Actions: read on that repository only),
+#     combsmith/software-factory Runs are read ONLY with OTEL_SF_READ_TOKEN,
 #     validated as result/1 (scripts/otel-ship-validate-result.py) and written
-#     under raw/source=factory/. Without the secret that part is skipped.
+#     under raw/source=factory/. That token (#2765) is a 1-hour installation
+#     token minted each run from an org-owned GitHub App (Actions: read and
+#     Metadata: read, installed on combsmith/software-factory only) by
+#     actions/create-github-app-token, asking for permission-actions: read only.
+#     The App is configured by two `otel-shipper` Environment settings, named
+#     here only: the variable OTEL_SF_APP_CLIENT_ID and the secret
+#     OTEL_SF_APP_PRIVATE_KEY. Never write the App ID, installation ID or key.
+#     Without either setting the mint is skipped and so is the factory part; a
+#     failed mint skips the factory part too and never fails the CI sweep.
 #   • Without the role variables, or with dry_run, it runs DRY-RUN: no AWS call.
 #   • Budget response (otel/aws/README.md): disable this workflow.
 # ─────────────────────────────────────────────────────────────────────────────
@@ -96,13 +103,43 @@ jobs:
           role-session-name: otel-shipper-${{ github.run_id }}
           role-duration-seconds: 3600
 
+      # Factory Run results (#2765): the private key is a secret, which `if:`
+      # cannot read, so this step exposes only whether both App settings are set.
+      - name: Check the factory App configuration
+        id: sfapp
+        env:
+          HAS_CLIENT_ID: ${{ vars.OTEL_SF_APP_CLIENT_ID != '' }}
+          HAS_PRIVATE_KEY: ${{ secrets.OTEL_SF_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ "$HAS_CLIENT_ID" = true ] && [ "$HAS_PRIVATE_KEY" = true ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A 1-hour installation token, Actions: read on combsmith/software-factory
+      # only, revoked when the job ends. A failed mint leaves the token empty: the
+      # factory part is then skipped and the CI-artifact sweep still runs.
+      - name: Mint the software-factory read token
+        id: sf_token
+        if: ${{ steps.sfapp.outputs.configured == 'true' }}
+        continue-on-error: true
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        with:
+          client-id: ${{ vars.OTEL_SF_APP_CLIENT_ID }}
+          private-key: ${{ secrets.OTEL_SF_APP_PRIVATE_KEY }}
+          owner: combsmith
+          repositories: software-factory
+          permission-actions: read
+
       - name: Sweep and ship
         env:
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           ORG: ${{ github.repository_owner }}
           SHIP_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
           OTEL_S3_BUCKET: ${{ secrets.OTEL_S3_BUCKET }}
-          # Factory Run results (#2755): Actions read on combsmith/software-factory
-          # only. Unset: the factory sweep is skipped.
-          OTEL_SF_READ_TOKEN: ${{ secrets.OTEL_SF_READ_TOKEN }}
+          # Factory Run results (#2755, #2765): the App installation token,
+          # Actions read on combsmith/software-factory only. Empty (mint skipped
+          # or failed): the factory sweep is skipped.
+          OTEL_SF_READ_TOKEN: ${{ steps.sf_token.outputs.token }}
         run: bash scripts/otel-shipper.sh >> "$GITHUB_STEP_SUMMARY"
