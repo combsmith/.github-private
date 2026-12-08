@@ -495,11 +495,11 @@ MOCK_EOF
     echo \"NOTICE=\${#RATE_LIMIT_NOTICE_BOTS[@]}\"
   "
   # Must NOT exit the sourcing shell; must expose the built-in fallback sets.
-  # BOTS=5 is the post-#1997 advisory-wait set (gemini, sonarqubecloud, codeant-ai,
-  # graphite-app, cubic-dev-ai); copilot/codex/qodo were dropped. NOTICE stays 9 — the
-  # rate-limit notice superset is ALL registered sources, which #1997 did not change.
+  # BOTS=4 is the advisory-wait set (gemini, sonarqubecloud, codeant-ai, cubic-dev-ai):
+  # #1997 dropped copilot/codex/qodo and graphite-app left on retirement (2026-12-04).
+  # NOTICE stays 9 — the rate-limit notice superset is ALL registered sources.
   [ "$status" -eq 0 ]
-  [[ "$output" == *"BOTS=5"* ]]
+  [[ "$output" == *"BOTS=4"* ]]
   [[ "$output" == *"NOTICE=9"* ]]
 }
 
@@ -1013,7 +1013,15 @@ _events_dir() {
     check_advisory_reviews 'https://github.com/owner/repo/pull/123'
   "
   rm -rf "$tmpdir"
-  # If Graphite were unregistered it would be filtered out and never appear in output.
+  # Retired (advisory_gate=no since 2026-12-04): the real registry filters it out.
+  [[ "$output" != *"graphite-app"* ]]
+  # With advisory_gate=yes it is detected, so the filter is what keeps it out.
+  tmpdir=$(_make_mock_gh_dir_recent "$json")
+  run env REVIEWER_SOURCES_MANIFEST="$(_graphite_gate_manifest)" PATH="$tmpdir:$PATH" bash -c "
+    source '$gate_script'
+    check_advisory_reviews 'https://github.com/owner/repo/pull/123'
+  "
+  rm -rf "$tmpdir"
   [[ "$output" == *"graphite-app"* ]]
 }
 
@@ -1021,7 +1029,8 @@ _events_dir() {
   local json; json="$(cat "$(_events_dir)/advisory_graphite_rate_limited.json")"
   local tmpdir; tmpdir=$(_make_mock_gh_dir_recent "$json")
   local gate_script="$SCRIPT_DIR/lib/advisory-review-gate.sh"
-  run env PATH="$tmpdir:$PATH" bash -c "
+  # A registry copy with advisory_gate=yes: the real row is retired (advisory_gate=no).
+  run env REVIEWER_SOURCES_MANIFEST="$(_graphite_gate_manifest)" PATH="$tmpdir:$PATH" bash -c "
     source '$gate_script'
     check_advisory_reviews 'https://github.com/owner/repo/pull/123'
   "
@@ -1141,7 +1150,20 @@ _events_dir() {
 # name matches the registry's check_run_name column as a clean submission from that
 # bot — for the current head SHA only — so a clean PR reaches quorum without waiting
 # out the 1200s head-age timeout.
+#
+# graphite-app retired on 2026-12-04 (advisory_gate=no), so no advisory bot in the
+# real registry reports through a check run any more. These tests keep the mechanism
+# covered with a registry copy that sets graphite-app back to advisory_gate=yes.
 # ────────────────────────────────────────────────────────────────────
+
+# _graphite_gate_manifest — a copy of the real registry with graphite-app's
+# advisory_gate set to yes; prints its path.
+_graphite_gate_manifest() {
+  local m="$BATS_TEST_TMPDIR/reviewer-sources.graphite-gate.tsv"
+  awk -F'\t' -v OFS='\t' '$1 == "graphite-app" { $4 = "yes" } 1' \
+    "$SCRIPT_DIR/lib/reviewer-sources.tsv" > "$m"
+  echo "$m"
+}
 
 # The four non-check-run advisory bots, all submitted (far-future times keep the
 # quiescence fallback disarmed so only the check run can complete the quorum).
@@ -1174,7 +1196,7 @@ MOCK_EOF
 
 _run_gate_with_check_runs() {
   local tmpdir; tmpdir=$(_make_mock_gh_dir_check_runs "$1")
-  run env PATH="$tmpdir:$PATH" bash -c "
+  run env REVIEWER_SOURCES_MANIFEST="$(_graphite_gate_manifest)" PATH="$tmpdir:$PATH" bash -c "
     source '$SCRIPT_DIR/lib/advisory-review-gate.sh'
     check_advisory_reviews 'https://github.com/owner/repo/pull/123'
   "
@@ -1225,7 +1247,7 @@ _graphite_run() { # <status> <conclusion|null> [head_sha]
     "[{\"name\":\"gemini-code-assist\",\"head_sha\":\"$_ADV_HEAD_SHA\",\"status\":\"completed\",\"conclusion\":\"success\",\"completed_at\":\"2099-01-01T00:05:00Z\"},{\"name\":\"Gemini Code Assist\",\"head_sha\":\"$_ADV_HEAD_SHA\",\"status\":\"completed\",\"conclusion\":\"success\",\"completed_at\":\"2099-01-01T00:05:00Z\"},$(_graphite_run completed success | sed 's/^\[//; s/\]$//')]")
   jq -c '.reviews |= map(select(.author.login != "gemini-code-assist"))' "$tmpdir/pr.json" > "$tmpdir/pr2.json"
   mv "$tmpdir/pr2.json" "$tmpdir/pr.json"
-  run env PATH="$tmpdir:$PATH" bash -c "
+  run env REVIEWER_SOURCES_MANIFEST="$(_graphite_gate_manifest)" PATH="$tmpdir:$PATH" bash -c "
     source '$SCRIPT_DIR/lib/advisory-review-gate.sh'
     check_advisory_reviews 'https://github.com/owner/repo/pull/123'
   "
@@ -1238,13 +1260,32 @@ _graphite_run() { # <status> <conclusion|null> [head_sha]
 @test "Gate runtime: a failed check-run fetch degrades to reviews/comments only, never an API error (issue #2005)" {
   local tmpdir; tmpdir=$(_make_mock_gh_dir_check_runs "$(_graphite_run completed success)")
   sed -i 's|cat .*runs.json.*|exit 1|' "$tmpdir/gh"
-  run env PATH="$tmpdir:$PATH" bash -c "
+  run env REVIEWER_SOURCES_MANIFEST="$(_graphite_gate_manifest)" PATH="$tmpdir:$PATH" bash -c "
     source '$SCRIPT_DIR/lib/advisory-review-gate.sh'
     check_advisory_reviews 'https://github.com/owner/repo/pull/123'
   "
   rm -rf "$tmpdir"
   [ "$status" -eq 1 ]
   [[ "$output" != *"graphite-app"* ]]
+}
+
+@test "Gate runtime: retired graphite-app is not waited on — four submissions reach quorum with no check run" {
+  # With the real registry graphite-app is advisory_gate=no (retired 2026-12-04), so
+  # the four non-graphite reviews complete the quorum inside the head-age window and
+  # the gate does not fetch check runs at all (no advisory bot has a check_run_name).
+  local tmpdir; tmpdir=$(_make_mock_gh_dir_check_runs '[]')
+  sed -i 's|cat .*runs.json.*|echo CHECK_RUNS_FETCHED >\&2; exit 1|' "$tmpdir/gh"
+  run env PATH="$tmpdir:$PATH" bash -c "
+    source '$SCRIPT_DIR/lib/advisory-review-gate.sh'
+    [[ -z \"\${ADVISORY_BOTS[graphite-app]+set}\" ]] || { echo 'graphite-app is still an advisory bot'; exit 9; }
+    echo \"BOTS=\${#ADVISORY_BOTS[@]}\"
+    check_advisory_reviews 'https://github.com/owner/repo/pull/123'
+  "
+  rm -rf "$tmpdir"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"BOTS=4"* ]]
+  [[ "$output" != *"CHECK_RUNS_FETCHED"* ]]
+  [[ "$output" != *"timeout fallback"* ]]
 }
 
 @test "Advisory gate: no check-run name is hard-coded — the registry is the source (issue #2005)" {

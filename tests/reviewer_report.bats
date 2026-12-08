@@ -17,15 +17,16 @@ setup() {
 # Registry wiring — bots come from the shared advisory-review-gate list
 # ---------------------------------------------------------------------------
 
-@test "REVIEWER_BOTS: nine tracked reviewers, sourced from the gate registry" {
-  [ "${#REVIEWER_BOTS[@]}" -eq 9 ]
+@test "REVIEWER_BOTS: eight tracked reviewers, sourced from the gate registry less the retired one" {
+  [ "${#REVIEWER_BOTS[@]}" -eq 8 ]
   [[ " ${REVIEWER_BOTS[*]} " == *" coderabbitai "* ]]
   [[ " ${REVIEWER_BOTS[*]} " == *" copilot-pull-request-reviewer "* ]]
   # Qodo Merge + CodeAnt registered via the shared gate registry (issue #1349).
   [[ " ${REVIEWER_BOTS[*]} " == *" qodo-code-review "* ]]
   [[ " ${REVIEWER_BOTS[*]} " == *" codeant-ai "* ]]
-  # Graphite registered via advisory-review-gate (issue #1401).
-  [[ " ${REVIEWER_BOTS[*]} " == *" graphite-app "* ]]
+  # Graphite was registered via advisory-review-gate (issue #1401) and retired on
+  # 2026-12-04; the sidecar's retired row drops it from the scorecard.
+  [[ " ${REVIEWER_BOTS[*]} " != *" graphite-app "* ]]
   # cubic registered via the shared gate registry (issue #1903).
   [[ " ${REVIEWER_BOTS[*]} " == *" cubic-dev-ai "* ]]
 }
@@ -655,7 +656,8 @@ _case_node() {
                     createdAt: "2026-11-10T10:05:00Z"}] else [] end)} }' <<<"$1"
 }
 
-_all_bots_json() { printf '%s\n' "${REVIEWER_BOTS[@]}" | jq -R . | jq -sc .; }
+# Every registered source, retired ones included: their message patterns still classify.
+_all_bots_json() { reviewer_sources_logins | jq -R . | jq -sc .; }
 
 # _normalize_node <node_json> — run _NORMALIZE_JQ over one node; prints a JSON array.
 _normalize_node() {
@@ -1510,4 +1512,84 @@ _single_repo_fixture() {
   _section "$report" "Coverage matrix" | grep -q "could not be computed"
   run grep -qx "none" <<<"$alerts"
   [ "$status" -ne 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# Retired reviewers — the sidecar's `retired` rows (graphite-app, 2026-12-04)
+# ---------------------------------------------------------------------------
+
+@test "retired: the sidecar declares graphite-app retired and the scorecard drops it at load time" {
+  run reviewer_sources_retired_logins
+  [ "$status" -eq 0 ]
+  [ "$output" = $'graphite-app\t2026-12-04' ]
+  # A retired row is no message pattern: the class loader leaves it out.
+  run reviewer_sources_message_class_patterns
+  [ "$status" -eq 0 ]
+  run grep -P '\tretired\t' <<<"$output"
+  [ "$status" -ne 0 ]
+  # Loaded at source time: not tracked, not fetched as a check-run reporter.
+  [ "${REVIEWER_RETIRED[graphite-app]}" = "2026-12-04" ]
+  run printf '%s\n' "${REVIEWER_BOTS[@]}"
+  run grep -qx graphite-app <<<"$output"
+  [ "$status" -ne 0 ]
+  [ -z "${REVIEWER_CHECK_RUN_NAMES[graphite-app]+set}" ]
+}
+
+@test "retired: a retired row drops that bot from REVIEWER_BOTS and the check-run fetch" {
+  local f
+  f="$(mktemp "$BATS_TEST_TMPDIR/ret.XXXXXX")"
+  printf 'codeant-ai\tretired\tbot\t2026-12-01\n' > "$f"
+  run env REVIEWER_MESSAGE_CLASSES_FILE="$f" bash -c "
+    source '${BATS_TEST_DIRNAME}/../scripts/reviewer_report.sh'
+    printf 'bot=%s\n' \"\${REVIEWER_BOTS[@]}\"
+    printf 'crr=%s\n' \"\${!REVIEWER_CHECK_RUN_NAMES[@]}\""
+  [ "$status" -eq 0 ]
+  local out="$output"
+  grep -qx 'bot=cubic-dev-ai' <<<"$out"
+  # Without its retired row graphite-app is tracked and fetched again.
+  grep -qx 'bot=graphite-app' <<<"$out"
+  grep -qx 'crr=graphite-app' <<<"$out"
+  run grep -qx 'bot=codeant-ai' <<<"$out"
+  [ "$status" -ne 0 ]
+}
+
+@test "retired: a malformed retired row is rejected, the valid rows are kept" {
+  local bad
+  bad="$(mktemp "$BATS_TEST_TMPDIR/bad.XXXXXX")"
+  printf 'graphite-app\tretired\trepo\t2026-12-04\ncodeant-ai\tretired\tbot\tDecember\nunknown-bot\tretired\tbot\t2026-12-04\ncubic-dev-ai\tretired\tbot\t2026-12-05\n' > "$bad"
+  REVIEWER_MESSAGE_CLASSES_FILE="$bad" run reviewer_sources_retired_logins
+  [ "$status" -ne 0 ]
+  local out="$output"
+  grep -qx $'cubic-dev-ai\t2026-12-05' <<<"$out"
+  grep -q 'line 1: a retired row needs kind "bot"' <<<"$out"
+  grep -q 'line 2: a retired row needs a login and a date' <<<"$out"
+  grep -q 'line 3: login "unknown-bot" not registered' <<<"$out"
+  run grep -qP '^(graphite-app|codeant-ai|unknown-bot)\t' <<<"$out"
+  [ "$status" -ne 0 ]
+}
+
+@test "retired: a silent graphite-app raises no alert and has no row or column in the report" {
+  local d="$BATS_TEST_TMPDIR/cov"; mkdir -p "$d"
+  # cubic reviews every PR. graphite-app records exist but review nothing: on a
+  # tracked bot that is a 0 / 8 silence that trips both alert rules.
+  local day
+  for day in 08 09 10 11; do
+    _cov_pr "$d" combsmith/markets "1${day}" "2026-11-${day}T08:00:00Z"
+    _cov_bot "$d" combsmith/markets "1${day}" cubic-dev-ai "2026-11-${day}T08:00:00Z" 1
+    _cov_bot "$d" combsmith/markets "1${day}" graphite-app "2026-11-${day}T08:00:00Z" 0
+    _cov_pr "$d" combsmith/broodly "2${day}" "2026-11-${day}T09:00:00Z"
+    _cov_bot "$d" combsmith/broodly "2${day}" cubic-dev-ai "2026-11-${day}T09:00:00Z" 1
+  done
+  # The bot list as loaded from the real sidecar (graphite-app retired).
+  run render_reviewer_report "$d" 7 2 2026-11-12
+  [ "$status" -eq 0 ]
+  local report="$output"
+  run grep -F 'Graphite' <<<"$report"
+  [ "$status" -ne 0 ]
+  grep -qF '| cubic |' <<<"$(_section "$report" "Scorecard")"
+  # The same data with graphite-app tracked alerts on it, so the check above can fail.
+  REVIEWER_BOTS+=(graphite-app)
+  run render_reviewer_report "$d" 7 2 2026-11-12
+  _section "$output" "Outage alerts" | grep -F '**Graphite**' | grep -qF 'consecutive'
+  _section "$output" "Coverage matrix" | grep -qF '| Graphite |'
 }

@@ -144,6 +144,32 @@ if declare -F reviewer_sources_check_run_reporters >/dev/null 2>&1; then
   unset _crr_login _crr_name
 fi
 
+# Retired reviewers from the scorecard-only sidecar's `retired` rows: login → the date
+# it stopped reviewing for good. A retired login is dropped from REVIEWER_BOTS and
+# from the check-run fetch, so the scorecard neither collects it nor shows it: no
+# outage or silence alert, no row and no matrix column. The gates never read this;
+# the bot's registry row still decides dev-lead trust and the approval wait.
+declare -gA REVIEWER_RETIRED=()
+if declare -F reviewer_sources_retired_logins >/dev/null 2>&1; then
+  _ret_rows="$(reviewer_sources_retired_logins)" \
+    || echo "WARN: reviewer-message-classes.tsv has invalid retired rows — they are ignored (see above)" >&2
+  while IFS=$'\t' read -r _ret_login _ret_date; do
+    [[ -n "$_ret_login" ]] && REVIEWER_RETIRED["${_ret_login,,}"]="$_ret_date"
+  done <<<"$_ret_rows"
+  unset _ret_rows _ret_login _ret_date
+fi
+if [[ "${#REVIEWER_RETIRED[@]}" -gt 0 ]]; then
+  _kept_bots=()
+  for _b in "${REVIEWER_BOTS[@]}"; do
+    [[ -n "${REVIEWER_RETIRED[${_b,,}]:-}" ]] || _kept_bots+=("$_b")
+  done
+  REVIEWER_BOTS=("${_kept_bots[@]}")
+  for _b in "${!REVIEWER_CHECK_RUN_NAMES[@]}"; do
+    [[ -z "${REVIEWER_RETIRED[${_b,,}]:-}" ]] || unset 'REVIEWER_CHECK_RUN_NAMES[$_b]'
+  done
+  unset _kept_bots _b
+fi
+
 # cubic-dev-ai login — reuse the gate's if present, else mirror it. Used in the
 # refusal predicate of _NORMALIZE_JQ to scope the cubic clause to cubic's own
 # submissions only (#1903). The mirror is kept in sync with the gate by tests.

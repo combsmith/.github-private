@@ -53,6 +53,18 @@
 # raises an outage alert. Read by reviewer_sources_expected_off_cells; the message-class
 # loader skips these rows. Say why in a comment above the row.
 #
+# Retired reviewers. A row with class `retired` and kind `bot` is not a message pattern
+# either: it declares that the bot stopped reviewing for good (subscription cancelled,
+# app uninstalled), and its last column is the date it stopped, `YYYY-MM-DD`. The
+# scorecard drops that login from every section: it is not collected, never raises an
+# outage or silence alert, and gets no row in the scorecard, details, day grid or quota
+# timing and no column in the coverage matrix. Use it instead of an `off ... *` row when
+# the bot will never come back; `off ... *` keeps a tracked bot visible as `⚪ off`.
+# Read by reviewer_sources_retired_logins; the message-class loader skips these rows.
+# Like the rest of this file it changes the scorecard only: the bot's row in
+# reviewer-sources.tsv still decides dev-lead trust and the approval wait, so set its
+# advisory_gate there too. Delete the retired row together with that registry row.
+#
 # login	class	kind	pattern
 copilot-pull-request-reviewer	finding	review	generated [1-9][0-9]* (new )?comments?
 copilot-pull-request-reviewer	clean	review	generated (no|0) (new )?comments?
@@ -120,3 +132,9 @@ copilot-pull-request-reviewer	off	repo	*
 qodo-code-review	off	repo	*
 # graphite-app is not installed on software-factory-canary (it reviews software-factory, which the canary mirrors).
 graphite-app	off	repo	combsmith/software-factory-canary
+#
+# Retired reviewers: <login>	retired	bot	<YYYY-MM-DD>
+# graphite-app retired on 2026-12-04: the Graphite subscription was cancelled and the app
+# uninstalled. Its registry row stays (trusted, so dev-lead can clear its old threads) until
+# no open PR has an unresolved graphite-app thread; delete this row and its other rows here then.
+graphite-app	retired	bot	2026-12-04
