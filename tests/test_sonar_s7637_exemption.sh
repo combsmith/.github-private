@@ -60,7 +60,7 @@ fi
 # 2) Every channel-pinned first-party reusable ref in a present canonical stub
 #    must carry the inline S7637 marker, with a reason, on the same line.
 #    A full 40-hex SHA pin already satisfies S7637 and needs no marker.
-marker_re="#[[:space:]]*${MARKER_KEYWORD}\(${RULE}\)[[:space:]]+[^[:space:]]"
+marker_re="#[[:space:]]*${MARKER_KEYWORD}[(]${RULE}[)][[:space:]]+[^[:space:]]"
 checked=0
 for stub in "${CANONICAL_STUBS[@]}"; do
   path="${WORKFLOWS_DIR}/${stub}"
