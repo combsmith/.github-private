@@ -15,6 +15,10 @@
 #     and another caller. Every factory call uses OTEL_SF_READ_TOKEN, never
 #     GH_TOKEN. With that token unset the factory sweep is skipped quietly.
 #     reader-outcome is never ingested;
+#   - the workflow (#2765): OTEL_SF_READ_TOKEN is minted from the org GitHub App
+#     by a SHA-pinned actions/create-github-app-token, Actions: read only on
+#     combsmith/software-factory, skipped when either App setting is unset and
+#     never fatal; no App ID or key material in the workflow or the docs;
 #   - the store: the Athena DDL, the saved query and the shipper role's prefix.
 #
 # No network: gh and aws are stubs that read fixtures. Run:
@@ -567,9 +571,71 @@ _expect_sweep_reject() {
 # workflow, store, role
 # ---------------------------------------------------------------------------
 
-@test "workflow: the factory token is the Environment secret OTEL_SF_READ_TOKEN, by name" {
-  grep -q 'OTEL_SF_READ_TOKEN: ${{ secrets.OTEL_SF_READ_TOKEN }}' "$WORKFLOW"
-  run ! grep -Eq 'vars\.OTEL_SF_READ_TOKEN' "$WORKFLOW"
+@test "workflow: create-github-app-token is pinned to a full 40-character commit SHA" {
+  grep -Eq '^ +uses: actions/create-github-app-token@[0-9a-f]{40}( |$)' "$WORKFLOW"
+  run ! grep -Eq 'uses: actions/create-github-app-token@([^0-9a-f]|[0-9a-f]{0,39}( |$))' "$WORKFLOW"
+}
+
+@test "workflow: the App token is minted for combsmith/software-factory with Actions: read only" {
+  run python3 - "$WORKFLOW" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["ship"]["steps"]
+mint = [s for s in steps if str(s.get("uses", "")).startswith("actions/create-github-app-token@")]
+assert len(mint) == 1, mint
+w = mint[0]["with"]
+assert w["owner"] == "combsmith", w
+assert w["repositories"] == "software-factory", w
+perms = {k: v for k, v in w.items() if k.startswith("permission-")}
+assert perms == {"permission-actions": "read"}, perms
+assert w["client-id"] == "${{ vars.OTEL_SF_APP_CLIENT_ID }}", w
+assert w["private-key"] == "${{ secrets.OTEL_SF_APP_PRIVATE_KEY }}", w
+assert "app-id" not in w, w
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "workflow: the mint is skipped when either App setting is unset, and a failed mint is not fatal" {
+  run python3 - "$WORKFLOW" <<'PY'
+import re, sys, yaml
+steps = yaml.safe_load(open(sys.argv[1]))["jobs"]["ship"]["steps"]
+mint = [s for s in steps if str(s.get("uses", "")).startswith("actions/create-github-app-token@")][0]
+# the gate step exposes only whether both settings are set
+m = re.fullmatch(r"\$\{\{\s*steps\.(\w+)\.outputs\.(\w+)\s*==\s*'true'\s*\}\}", mint["if"].strip())
+assert m, mint["if"]
+gate = [s for s in steps if s.get("id") == m.group(1)]
+assert len(gate) == 1, m.group(1)
+gate = gate[0]
+assert steps.index(gate) < steps.index(mint)
+env = gate["env"]
+assert set(env.values()) == {"${{ vars.OTEL_SF_APP_CLIENT_ID != '' }}",
+                             "${{ secrets.OTEL_SF_APP_PRIVATE_KEY != '' }}"}, env
+k_id, k_key = sorted(env, key=lambda k: "PRIVATE_KEY" in env[k])
+run = gate["run"]
+assert f'"${k_id}" = true' in run and f'"${k_key}" = true' in run and "&&" in run, run
+assert f"{m.group(2)}=true" in run and f"{m.group(2)}=false" in run, run
+assert mint.get("continue-on-error") is True, mint
+# the sweep takes the minted token (empty when skipped or failed: the script
+# then skips the factory part with one summary line) and never the PAT secret
+sweep = [s for s in steps if s.get("name") == "Sweep and ship"][0]
+assert sweep["env"]["OTEL_SF_READ_TOKEN"] == "${{ steps.%s.outputs.token }}" % mint["id"], sweep["env"]
+assert "if" not in sweep, sweep
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -Eq '(secrets|vars)\.OTEL_SF_READ_TOKEN' "$WORKFLOW"
+}
+
+@test "workflow and docs: the App is named by its Environment settings, with no ID or key material" {
+  local f
+  for f in "$WORKFLOW" "${REPO_ROOT}/otel/README.md" "${REPO_ROOT}/otel/aws/README.md"; do
+    grep -q 'OTEL_SF_APP_CLIENT_ID' "$f" || { echo "no client id name: $f"; false; }
+    grep -q 'OTEL_SF_APP_PRIVATE_KEY' "$f" || { echo "no key name: $f"; false; }
+    if grep -Eiq 'BEGIN [A-Z ]*PRIVATE KEY|Iv[0-9]\.[0-9a-f]{8,}|Iv23[A-Za-z0-9]{8,}|(app|installation)[-_ ]?id[:=]? *[0-9]{4,}' "$f"; then
+      echo "ID or key material in $f"; false
+    fi
+    if grep -q 'OTEL_SF_READ_TOKEN`, a fine-grained\|secret `OTEL_SF_READ_TOKEN`\|secret OTEL_SF_READ_TOKEN' "$f"; then
+      echo "still describes the PAT secret: $f"; false
+    fi
+  done
 }
 
 @test "ddl: factory_runs reads raw/source=factory/ as JSON with partition projection on dt" {

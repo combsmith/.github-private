@@ -46,9 +46,12 @@ fork or repository does.
 
 On the `otel-shipper` Environment (names only): the **secrets**
 `OTEL_SHIPPER_ROLE_ARN` and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
-The optional secret `OTEL_SF_READ_TOKEN` (#2755) is a fine-grained token with
-Actions: read on combsmith/software-factory only. It is the only token used to read
-the factory's Run results. Without it, that part of the sweep is skipped.
+The optional variable `OTEL_SF_APP_CLIENT_ID` and secret `OTEL_SF_APP_PRIVATE_KEY`
+(#2765) configure the org-owned GitHub App (Actions: read and Metadata: read,
+installed on combsmith/software-factory only) from which each run mints a 1-hour
+installation token, `OTEL_SF_READ_TOKEN`. It is the only token used to read the
+factory's Run results (#2755). Without either setting, that part of the sweep is
+skipped.
 The Parquet conversion (`otel-parquet.yml`, #2710) declares its own Environment,
 `otel-parquet` (main only), holding the secrets `OTEL_PARQUET_ROLE_ARN` (the stack
 output `ParquetRoleArn`) and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
