@@ -158,6 +158,11 @@ if declare -F reviewer_sources_retired_logins >/dev/null 2>&1; then
   done <<<"$_ret_rows"
   unset _ret_rows _ret_login _ret_date
 fi
+# Preserve the original REVIEWER_BOTS before filtering for retirement so the miss-rate
+# collector's trusted set includes retired bots (they're still trusted for validation of
+# accepted findings, even after retirement from the scorecard).
+REVIEWER_BOTS_MISS_RATE=("${REVIEWER_BOTS[@]}")
+
 if [[ "${#REVIEWER_RETIRED[@]}" -gt 0 ]]; then
   _kept_bots=()
   for _b in "${REVIEWER_BOTS[@]}"; do
@@ -1334,8 +1339,11 @@ _collect_one_repo() {
   owner="${repo%%/*}"; name="${repo##*/}"
   out="$(mktemp "${COLLECT_JSONL_DIR}/repo.XXXXXX.jsonl")" || return 0
 
-  local bots_json
+  local bots_json bots_miss_rate_json
   bots_json="$(printf '%s\n' "${REVIEWER_BOTS[@]}" | jq -R . | jq -sc .)"
+  # Unfiltered bot list for miss-rate (includes retired bots for acceptance tracking).
+  mapfile -t REVIEWER_BOTS_MISS_RATE <<< "$REVIEWER_BOTS_MISS_RATE_STR"
+  bots_miss_rate_json="$(printf '%s\n' "${REVIEWER_BOTS_MISS_RATE[@]}" | jq -R . | jq -sc .)"
 
   while :; do
     page=$((page + 1))
@@ -1446,7 +1454,7 @@ _collect_one_repo() {
     # after a pr-review approval, plus caught/partial-evidence counts). A distinct
     # record kind, so it never perturbs the bot scorecard aggregation above.
     if [[ -n "${PR_REVIEW_MISS_COLLECT_JQ:-}" ]] && [[ -n "${_MISS_JQ_DEFS:-}" ]]; then
-      jq -c --arg repo "$repo" --argjson bots "$bots_json" \
+      jq -c --arg repo "$repo" --argjson bots "$bots_miss_rate_json" \
         --arg approver "${PR_REVIEW_APPROVER:-donpetry-bot}" \
         --arg approval_re "${PR_REVIEW_APPROVAL_RE:-}" --arg partial_re "${PR_REVIEW_PARTIAL_RE:-}" \
         --arg cutoff "$CUTOFF" \
@@ -1511,6 +1519,9 @@ collect_org_reviews() {
   # REVIEWER_BOTS is a plain array; export as newline string the workers re-split.
   REVIEWER_BOTS_STR="$(printf '%s\n' "${REVIEWER_BOTS[@]}")"
   export REVIEWER_BOTS_STR
+  # Unfiltered bot list for miss-rate trusted set (includes retired bots).
+  REVIEWER_BOTS_MISS_RATE_STR="$(printf '%s\n' "${REVIEWER_BOTS_MISS_RATE[@]}")"
+  export REVIEWER_BOTS_MISS_RATE_STR
   export -f _collect_one_repo _collect_check_runs_for_page _gh_timeout
 
   printf '%s\n' "$repos_raw" \
