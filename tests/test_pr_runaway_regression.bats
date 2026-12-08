@@ -138,7 +138,7 @@ posted_count() { local n; n=$(grep -c '^----$' "$POSTED" 2>/dev/null) || n=0; ec
 @test "a human comment after the storm resets the budget — no escalation" {
   fill_bot_acks $((MAX_PR_AUTOMATION_CYCLES + 10))
   tmp="$(mktemp)"
-  jq '. + [{created_at:"2026-06-25T09:00:00Z", user:{login:"alice"}, body:"taking a look"}]' \
+  jq '. + [{created_at:"2026-06-25T09:00:00Z", user:{login:"alice"}, author_association:"MEMBER", body:"taking a look"}]' \
     "$FIX/comments.json" > "$tmp" && mv "$tmp" "$FIX/comments.json"
   run enforce_pr_budget 860 "$REPO"
   [ "$status" -ne 0 ]              # not exhausted

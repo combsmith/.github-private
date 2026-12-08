@@ -9,19 +9,20 @@
 # This library bounds the work item (the PR), not each worker script:
 #   compute_pr_automation_cycles <events_json>
 #     Counts agent-authored activity (commits + comments + reviews/acks) that
-#     happened AFTER the most recent HUMAN interaction. A human action resets
-#     the count to zero; a machine action (bot comment, bot commit, machine
-#     approval) never does — so the runaway can't re-arm its own budget.
+#     happened AFTER the most recent HUMAN interaction. A maintainer's action
+#     resets the count to zero; a machine action (bot comment, bot commit,
+#     machine approval) never does — so the runaway can't re-arm its own budget —
+#     and nor does an outside account's (#2591, see "Who may reset" below).
 #   pr_budget_exhausted <events_json>
 #     Exit 0 when the count has reached MAX_PR_AUTOMATION_CYCLES (default 50).
-#   gather_pr_automation_events <pr> <repo>   -> normalized {when, login}[] JSON
+#   gather_pr_automation_events <pr> <repo>   -> normalized {when, login, association}[] JSON
 #   enforce_pr_budget <pr> <repo>
 #     The orchestration entrypoint scripts call before doing automated writes:
 #     on exhaustion it escalates ONCE (deduped marker + needs-human-review label
 #     + auto-merge disabled) and returns 0 so the caller stops. Returns 1 when
 #     there is still budget to proceed.
 #
-# Events are {when, login} objects. `when` is an ISO-8601 timestamp (strings
+# Events are {when, login, association} objects. `when` is an ISO-8601 timestamp (strings
 # compare correctly); items with null/empty `when` are ignored. A login is a
 # bot when it ends in `[bot]` or is listed in AUTOMATION_BOT_LOGINS; an empty /
 # unattributed login is treated as a machine (conservative — it must not reset).
@@ -43,6 +44,20 @@
 #                       resets.
 # Still read as human, because nothing in the event tells them apart: a commit,
 # an unmarked comment, or a review-thread reply an agent makes under a human login.
+#
+# Who may reset (#2591). On a public PR any GitHub account can comment or review,
+# so a login that is not a bot is not enough. Each event carries `association`,
+# and only an event whose association is in PR_BUDGET_RESET_ASSOCIATIONS (owner,
+# member, collaborator) resets the count. Any other non-bot, unmarked event
+# neither counts nor resets, and that includes an event whose association is
+# missing or unreadable. gather_pr_automation_events sets it from:
+#   comments, reviews   REST `author_association`, checked per event.
+#   commits             COLLABORATOR when the PR's head branch is in the base
+#                       repository, because a push there needs write access;
+#                       nothing otherwise. A commit's author login comes from the
+#                       commit's e-mail address, so on a fork's branch it proves
+#                       nothing, and a maintainer's push to a fork PR does not
+#                       reset. Nor does any commit when the PR lookup fails.
 
 # Space-separated bot logins beyond any `*[bot]` GitHub App identity. Includes
 # the agent identity (donpetry-bot) and repair-pr-approvals, whose machine
@@ -63,6 +78,9 @@
 # Set but empty turns the exemption off (hence `=`, not `:=`).
 : "${PR_BUDGET_MECHANICAL_LOGINS=dependabot[bot] combsmith-dependabot-automrg[bot]}"
 _PR_BUDGET_DEPENDABOT_AUTHOR="dependabot[bot]"
+
+# The `author_association` values allowed to reset the count (#2591).
+PR_BUDGET_RESET_ASSOCIATIONS='["OWNER","MEMBER","COLLABORATOR"]'
 
 # Regex (jq `test`) for a body one of our agents wrote. The registered list is
 # scripts/lib/maintainer-comment-gate.sh's _MAINTAINER_GATE_AGENT_MARKERS (kept
@@ -105,20 +123,25 @@ _PR_BUDGET_JQ_DEFS='
       or ($login | endswith("[bot]"))
       or (($bots | index($login)) != null);
   def agent_marked($re): (. // "" | tostring | gsub("`[^`]*`"; "") | test($re));
+  def can_reset($assoc):
+    (.association | if type == "string" then ascii_upcase else "" end) as $a
+    | ($assoc | index($a)) != null;
 '
 
 # compute_pr_automation_cycles <events_json>
 #   Prints the number of automated events newer than the latest human event.
-#   An event is automated when its login is a bot or it is `agent_marked`; every
-#   other event is human. `mechanical` events are left out altogether (#2224).
+#   An event is automated when its login is a bot or it is `agent_marked`. Any
+#   other event is human, and it resets only when its `association` is one of
+#   PR_BUDGET_RESET_ASSOCIATIONS (#2591); a human event that may not reset is
+#   left out like a `mechanical` one (#2224).
 compute_pr_automation_cycles() {
   local events_json="${1:-[]}"
   local bots_json count
   bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS}" \
     | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
-  count=$(jq -r --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
+  count=$(jq -r --argjson bots "$bots_json" --argjson assoc "$PR_BUDGET_RESET_ASSOCIATIONS" "$_PR_BUDGET_JQ_DEFS"'
     map(select(.when != null and .when != "" and .mechanical != true))
-    | ([.[] | select(((.login | is_bot($bots)) | not) and (.agent_marked != true)) | .when]
+    | ([.[] | select(((.login | is_bot($bots)) | not) and (.agent_marked != true) and can_reset($assoc)) | .when]
         | max // "") as $last_human
     | [.[] | select(((.login | is_bot($bots)) or (.agent_marked == true)) and (.when > $last_human))]
     | length
@@ -350,16 +373,16 @@ pr_budget_exhausted() {
 }
 
 # gather_pr_automation_events <pr> <repo>
-#   Assemble {when, login}[] from the PR's commits, issue comments, and reviews,
-#   with the `agent_marked` and `mechanical` flags the header describes (#2224).
-#   Bodies are tested here and not carried in the result.
+#   Assemble {when, login, association}[] from the PR's commits, issue comments,
+#   and reviews, with the `agent_marked` and `mechanical` flags the header
+#   describes (#2224). Bodies are tested here and not carried in the result.
 #   Exits 1 (failure) when any GitHub API call fails so callers can distinguish
 #   an unavailable result from a genuinely empty event list — critical for the
 #   fail-closed budget gate in pr_resume_suppressed. Each gh call is captured
 #   separately from jq so gh failures are not masked by jq succeeding on
-#   empty/partial input. The PR-author lookup is the exception: without it no
-#   event is flagged `mechanical`, which is the count as it was before #2224,
-#   so its failure is not an error.
+#   empty/partial input. The PR lookup is the exception: without it no event is
+#   flagged `mechanical`, which is the count as it was before #2224, and no
+#   commit may reset (#2591), so its failure is not an error.
 gather_pr_automation_events() {
   local pr="$1" repo="$2"
   local comments commits reviews api_error=0 _raw
@@ -367,7 +390,7 @@ gather_pr_automation_events() {
     def flagged($re): if (.body | agent_marked($re)) then {agent_marked: true} else {} end;'
   if _raw=$(gh api --paginate "repos/${repo}/issues/${pr}/comments?per_page=100" 2>/dev/null); then
     comments=$(jq -s --arg re "$PR_BUDGET_AGENT_MARKER_RE" "$mark_defs"'
-      [.[][] | {when: .created_at, login: (.user?.login // "")} + flagged($re)]' \
+      [.[][] | {when: .created_at, login: (.user?.login // ""), association: .author_association} + flagged($re)]' \
       <<< "$_raw" 2>/dev/null) || comments='[]'
   else
     api_error=1; comments='[]'
@@ -380,7 +403,7 @@ gather_pr_automation_events() {
   fi
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews?per_page=100" 2>/dev/null); then
     reviews=$(jq -s --arg re "$PR_BUDGET_AGENT_MARKER_RE" "$mark_defs"'
-      [.[][] | {when: .submitted_at, login: (.user?.login // "")} + flagged($re)]' \
+      [.[][] | {when: .submitted_at, login: (.user?.login // ""), association: .author_association} + flagged($re)]' \
       <<< "$_raw" 2>/dev/null) || reviews='[]'
   else
     api_error=1; reviews='[]'
@@ -389,12 +412,22 @@ gather_pr_automation_events() {
     echo "  [warn] budget event collection incomplete for PR ${pr} in ${repo} — API unavailable" >&2
     return 1
   fi
-  local events pr_author
+  local events pr_author='' same_repo='' pr_info
+  # One PR lookup: the author (Dependabot exemption) and whether the head branch
+  # is in the base repository (commit association, #2591). `|` appears in
+  # neither a login nor a repository name.
+  if pr_info=$(gh api "repos/${repo}/pulls/${pr}" \
+      --jq '"\(.user.login // "")|\((.head.repo.full_name // "") as $h | $h != "" and $h == (.base.repo.full_name // ""))"' \
+      2>/dev/null); then
+    IFS='|' read -r pr_author same_repo <<<"$pr_info"
+  fi
+  if [[ "$same_repo" == "true" ]]; then
+    commits=$(jq -c 'map(. + {association: "COLLABORATOR"})' <<<"${commits:-[]}" 2>/dev/null) || commits='[]'
+  fi
   # Merged on stdin: three --argjson values would put a long PR's whole history
   # on jq's command line.
   events=$(printf '%s\n%s\n%s\n' "${comments:-[]}" "${commits:-[]}" "${reviews:-[]}" \
     | jq -c -s 'add // []' 2>/dev/null) || events='[]'
-  pr_author=$(gh api "repos/${repo}/pulls/${pr}" --jq '.user.login // ""' 2>/dev/null) || pr_author=''
   events=$(pr_budget_flag_mechanical "$events" "$pr_author")
   _pr_budget_log_flags "$pr" "$repo" "$events"
   printf '%s\n' "$events"
@@ -404,18 +437,24 @@ gather_pr_automation_events() {
 #   One stderr line per kind of flagged event, so a run log shows why a count is
 #   not what the logins alone suggest. Silent when nothing is flagged.
 _pr_budget_log_flags() {
-  local pr="$1" repo="$2" events_json="${3:-[]}" bots_json n_mech n_marked
+  local pr="$1" repo="$2" events_json="${3:-[]}" bots_json n_mech n_marked n_outside
   bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS}" \
     | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
-  read -r n_mech n_marked < <(jq -r --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
+  read -r n_mech n_marked n_outside < <(jq -r --argjson bots "$bots_json" \
+      --argjson assoc "$PR_BUDGET_RESET_ASSOCIATIONS" "$_PR_BUDGET_JQ_DEFS"'
     [ ([.[] | select(.mechanical == true)] | length),
-      ([.[] | select(.agent_marked == true and ((.login | is_bot($bots)) | not))] | length) ]
+      ([.[] | select(.agent_marked == true and ((.login | is_bot($bots)) | not))] | length),
+      ([.[] | select(.mechanical != true and .agent_marked != true
+                     and ((.login | is_bot($bots)) | not) and (can_reset($assoc) | not))] | length) ]
     | @tsv' <<<"$events_json" 2>/dev/null) || true
   if [ "${n_mech:-0}" -gt 0 ] 2>/dev/null; then
     echo "  [budget] PR #${pr} in ${repo}: ${n_mech} Dependabot-pipeline event(s) left out of the automation budget (#2224)" >&2
   fi
   if [ "${n_marked:-0}" -gt 0 ] 2>/dev/null; then
     echo "  [budget] PR #${pr} in ${repo}: ${n_marked} marker-carrying agent event(s) under a human login counted as automated (#2224)" >&2
+  fi
+  if [ "${n_outside:-0}" -gt 0 ] 2>/dev/null; then
+    echo "  [budget] PR #${pr} in ${repo}: ${n_outside} event(s) from accounts that are not an owner, member or collaborator (or whose association is unknown) neither count nor reset the budget (#2591)" >&2
   fi
   return 0
 }
@@ -434,8 +473,8 @@ pr_automation_already_escalated() {
 
 # pr_automation_escalate <pr> <repo>
 #   Post one deduped escalation, add needs-human-review, disable auto-merge.
-#   Re-engagement is human-gated: only a human removing the label / acting on
-#   the PR resets the budget (see compute_pr_automation_cycles).
+#   Re-engagement is human-gated: only a maintainer removing the label / acting
+#   on the PR resets the budget (see compute_pr_automation_cycles).
 pr_automation_escalate() {
   local pr="$1" repo="$2"
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || [[ "${DRY_RUN:-false}" = "true" ]]; then
@@ -462,7 +501,7 @@ pr_automation_escalate() {
 
 This PR has reached **${MAX_PR_AUTOMATION_CYCLES}** automated actions (agent commits + review cycles + acks) since the last human interaction, without converging. To prevent a runaway loop (see #926 / the #860 post-mortem), all automated commits, reviews, and acknowledgements on this PR are now **paused**, auto-merge is disabled, and \`needs-human-review\` is applied.
 
-**Re-engaging is human-gated.** A human reviewing, commenting, or pushing to this PR resets the budget; a machine action will not. Removing \`needs-human-review\` after a human has looked is the clean way to resume.${HOLD_LABEL_NOTE}"
+**Re-engaging is human-gated.** A maintainer (owner, member or collaborator) reviewing, commenting, or pushing to this PR resets the budget; a machine action, or activity from any other account, will not. Removing \`needs-human-review\` after a human has looked is the clean way to resume.${HOLD_LABEL_NOTE}"
   if gh pr comment "$pr" --repo "$repo" --body "$body"; then
     PR_AUTOMATION_NEWLY_ESCALATED=true
   else

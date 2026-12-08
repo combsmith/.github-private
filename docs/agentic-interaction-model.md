@@ -574,6 +574,15 @@ The ceiling is therefore the **existing** two controls, and they remain authorit
    includes review-thread replies: the reply text (`/pulls/{pr}/comments`) is not read, but
    each reply arrives as a review with an empty body, and that review is collected.
 
+   Only a maintainer can reset it (#2591). On a public PR any GitHub account can comment or
+   review, so a non-bot, unmarked event resets the count only when its author is an owner,
+   member or collaborator, checked per event: REST `author_association` for comments and
+   reviews; for commits, whether the PR's head branch is in the base repository, since a
+   push there needs write access. Any other such event neither counts nor resets, and so
+   does one whose association cannot be read. A maintainer's push to a fork's branch
+   therefore does not reset: the commit's author login comes from its e-mail address and
+   proves nothing there.
+
    The cap of 50 is set from measurement so that only extreme cases trip it (#2224). Across
    332 agent-authored PRs (2026-09-10 to 2026-10-10, plus those still open), the peak count
    between two human interactions was median 10, p95 25, p99 35; no PR that merged went
