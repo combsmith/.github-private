@@ -702,7 +702,8 @@ readonly _CDV_QUOTE_JQ
 #     excerpt-not-at-head — a cited file exists, but no quote matches it (rc 1)
 #   Pure apart from <reader_fn>.
 cdv_answered_verdict() {
-  local body="${1:-}" reader="${2:-}" citations paths path content lines ex any_path="false" ok
+  local body="${1:-}" reader="${2:-}" citations paths path content lines ex any_path="false" ok p l
+  local -a path_lines
   citations=$(cdv_answer_citations "$body")
   if [[ -z "$citations" ]]; then
     echo "no-citation"; return 1
@@ -716,7 +717,11 @@ cdv_answered_verdict() {
     [[ -z "$path" ]] && continue
     content=$("$reader" "$path" 2>/dev/null) || continue
     any_path="true"
-    lines=$(awk -F'\t' -v p="$path" '$1 == p { print $2 }' <<< "$citations" | jq -cs '.' 2>/dev/null) || lines='[]'
+    path_lines=()
+    while IFS=$'\t' read -r p l; do
+      [[ "$p" == "$path" ]] && path_lines+=("$l")
+    done <<< "$citations"
+    lines="[$(IFS=,; echo "${path_lines[*]}")]"
     ok=$(printf '%s' "$content" | jq -Rsr --argjson ex "$ex" --argjson lines "$lines" \
       --arg b "$body" --argjson min "$_CDV_MIN_EXCERPT_CHARS" "$_CDV_QUOTE_JQ" 2>/dev/null) || ok="false"
     if [[ "$ok" == "true" ]]; then
