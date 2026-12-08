@@ -39,6 +39,10 @@ setup() {
   [[ "$(yq '.updates[] | select(.["package-ecosystem"] == "github-actions") | .["open-pull-requests-limit"]' "$DEPENDABOT_YML")" == "10" ]]
 }
 
+@test "dependabot.yml pip entry has open-pull-requests-limit: 0 (security-only, wrong-limit-pip check)" {
+  [[ "$(yq '.updates[] | select(.["package-ecosystem"] == "pip") | .["open-pull-requests-limit"]' "$DEPENDABOT_YML")" == "0" ]]
+}
+
 @test "dependabot.yml schedule is weekly" {
   grep -qE 'interval:[[:space:]]*("weekly"|'"'"'weekly'"'"'|weekly)' "$DEPENDABOT_YML"
 }
