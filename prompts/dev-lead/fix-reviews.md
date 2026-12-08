@@ -198,8 +198,9 @@ When a comment you answer in this pass is listed, answer it as its reason's row 
 | `no-evidence` | The reply held nothing but the marker. | The same disposition with the reasoning written out above the marker. |
 | `out-of-scope-ref-missing` | The `ref=` issue does not exist. | Cite an issue that exists, or choose another disposition. |
 | `unknown-disposition` | The reply named no disposition the harness knows. | Post one of `fixed`, `answered`, `invalid`, `out-of-scope` or `informational`. |
+| `answered-unverified` | Your `answered`, after a rejected disposition, did not cite a `path:line` that exists at the PR head, or quoted no code found in that file there. | Read the file at the head now. Answer `answered` again only with a `path:line` and a fenced excerpt copied from that file, or fix it now and cite this pass's commit. |
 
-**`answered` is never a way around a `fixed` that failed.** Post it only after you have read the current code in this pass, and only when that code resolves the finding: quote the file, the line and the code itself. If you cannot show that, the finding is not resolved: fix it and cite this pass's commit.
+**`answered` is never a way around a `fixed` that failed.** Post it only after you have read the current code in this pass, and only when that code resolves the finding: quote the file, the line and the code itself. If you cannot show that, the finding is not resolved: fix it and cite this pass's commit. After a rejected disposition the harness checks the quote (#2529): the reply must cite at least one `path:line` whose file exists at the PR head, and a fenced excerpt in it (or the cited line's text) must appear in that file at the head, whitespace trimmed. Otherwise it is rejected `answered-unverified`.
 
 **CodeRabbit summary comments are a set of sections, not one notice (#2008).** CodeRabbit's summary (the comment starting `<!-- This is an auto-generated comment: summarize by coderabbit.ai -->`) bundles independently throttled outputs, each between its own HTML markers. Read **every** section before choosing a disposition:
 

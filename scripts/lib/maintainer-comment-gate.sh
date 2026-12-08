@@ -627,6 +627,38 @@ maintainer_gate_stale_disposition_facts() {
   ' 2>/dev/null
 }
 
+# The trusted rejection tags (#2521), shared by maintainer_gate_rejected_dispositions
+# and maintainer_gate_newest_rejection_reason (#2529). rejection_tags($all) is an
+# array of {cid, reason, at, disposition, sha}, one per tag on a minimized reply
+# that is ours (bot_user, or an OWNER / MEMBER / COLLABORATOR) and that sits on a
+# disposition reply for the same comment. Needs _MAINTAINER_GATE_DISP_JQ_DEFS.
+readonly _MAINTAINER_GATE_REJ_JQ_DEFS='
+  def ours_hidden:
+    (.isMinimized == true)
+    and ((.createdAt // "") | tostring | iso)
+    and (
+      ((.author?.login // "") as $l | $l == $botuser or $l == bot_stripped)
+      or (((.authorAssociation // "") | tostring | ascii_upcase) as $a
+        | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
+    );
+  def checked($re): (. // "") | tostring | if test($re) then . else "" end;
+  def rejection_tags($all):
+    [ $all[] | select(ours_hidden)
+        | (.body // "" | tostring) as $b
+        | .createdAt as $c
+        | ([$b | scan("<!-- dev-lead:comment-disposition ([^>]*?) -->") | .[0]] | first // "") as $d
+        | $b | scan("<!-- dev-lead:disposition-rejected ([^>]*?) -->") | .[0]
+        # Only a tag the resolver wrote counts: it sits on the rejected disposition
+        # reply for the same comment, so a bare marker in any other comment never does.
+        | select(attr("id") == ($d | attr("id")))
+        | {cid: (attr("id") | checked("^[-A-Za-z0-9_+/=]+$")),
+           reason: (attr("reason") | checked("^[a-z][a-z0-9:-]*$")), at: $c,
+           disposition: ($d | attr("disposition")
+                         | checked("^(fixed|answered|invalid|out-of-scope|informational)$")),
+           sha: ($d | attr("sha") | checked("^[0-9a-f]{40}$"))}
+        | select(.cid != "" and .reason != "") ];
+'
+
 # maintainer_gate_rejected_dispositions <comments_array_json> [bot_user]
 #   The open bot comments whose newest disposition reply the resolver rejected
 #   (#2521). The resolver tags a rejected reply
@@ -656,33 +688,11 @@ maintainer_gate_rejected_dispositions() {
   finding_re="$(_maintainer_gate_finding_re)"
   printf '%s' "$comments" | jq -c \
     --arg botuser "$bot_user" \
-    --arg findre "$finding_re" "$_MAINTAINER_GATE_DISP_JQ_DEFS$_MAINTAINER_GATE_NO_FINDING_JQ_DEFS"'
-    def ours_hidden:
-      (.isMinimized == true)
-      and ((.createdAt // "") | tostring | iso)
-      and (
-        ((.author?.login // "") as $l | $l == $botuser or $l == bot_stripped)
-        or (((.authorAssociation // "") | tostring | ascii_upcase) as $a
-            | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
-      );
-    def checked($re): (. // "") | tostring | if test($re) then . else "" end;
+    --arg findre "$finding_re" "$_MAINTAINER_GATE_DISP_JQ_DEFS$_MAINTAINER_GATE_NO_FINDING_JQ_DEFS$_MAINTAINER_GATE_REJ_JQ_DEFS"'
     . as $all
     | if type != "array" then error("not an array") else . end
     | if any(.[]; type != "object") then error("not an object") else . end
-    | [ $all[] | select(ours_hidden)
-        | (.body // "" | tostring) as $b
-        | .createdAt as $c
-        | ([$b | scan("<!-- dev-lead:comment-disposition ([^>]*?) -->") | .[0]] | first // "") as $d
-        | $b | scan("<!-- dev-lead:disposition-rejected ([^>]*?) -->") | .[0]
-        # Only a tag the resolver wrote counts: it sits on the rejected disposition
-        # reply for the same comment, so a bare marker in any other comment never does.
-        | select(attr("id") == ($d | attr("id")))
-        | {cid: (attr("id") | checked("^[-A-Za-z0-9_+/=]+$")),
-           reason: (attr("reason") | checked("^[a-z][a-z0-9:-]*$")), at: $c,
-           disposition: ($d | attr("disposition")
-                         | checked("^(fixed|answered|invalid|out-of-scope|informational)$")),
-           sha: ($d | attr("sha") | checked("^[0-9a-f]{40}$"))}
-        | select(.cid != "" and .reason != "") ] as $rej
+    | rejection_tags($all) as $rej
     | [ $all[]
         | (.author?.login // "" | tostring | if endswith("[bot]") then .[0:-5] else . end) as $lbare
         | select((.author?.__typename // "") == "Bot")
@@ -717,6 +727,25 @@ maintainer_gate_rejected_disposition_facts() {
         | "- `\(.id)` (\(.login)): your `\(if $d == "" then "?" else $d end)` reply"
           + (if $s != "" then " citing `\($s)`" else "" end)
           + ", posted \(.rejectedReplyAt), was rejected: `\(.reason)`."
+  ' 2>/dev/null
+}
+
+# maintainer_gate_newest_rejection_reason <comments_array_json> <comment_id> [bot_user]
+#   The reason on the newest trusted rejection tag for <comment_id> (#2529), by
+#   the tagged reply's createdAt; empty when no tag names it. Unlike
+#   maintainer_gate_rejected_dispositions it ignores later visible dispositions:
+#   the resolver asks this about the very `answered` reply that follows the
+#   rejection. Unreadable input, or a node that is not an object, echoes nothing
+#   and returns non-zero, so the caller can fail closed.
+maintainer_gate_newest_rejection_reason() {
+  local comments="${1:-}" cid="${2:-}" bot_user="${3:-donpetry-bot}"
+  [[ -n "$comments" && -n "$cid" ]] || return 1
+  printf '%s' "$comments" | jq -r \
+    --arg botuser "$bot_user" --arg cid "$cid" "$_MAINTAINER_GATE_DISP_JQ_DEFS$_MAINTAINER_GATE_REJ_JQ_DEFS"'
+    . as $all
+    | if type != "array" then error("not an array") else . end
+    | if any(.[]; type != "object") then error("not an object") else . end
+    | [ rejection_tags($all)[] | select(.cid == $cid) ] | sort_by(.at) | last | .reason // ""
   ' 2>/dev/null
 }
 

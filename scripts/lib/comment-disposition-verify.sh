@@ -631,3 +631,101 @@ cdv_tag_rejected() {
   ') || return 1
   printf '%s\n\n%s' "$body" "$marker"
 }
+
+# ── `answered` after a rejected `fixed` must quote code at the head (#2529) ────
+# Once a `fixed` is rejected, the prompts steer dev-lead to answer `answered`,
+# quoting the current code that resolves the finding. Under the plain rule (any
+# text beyond the marker) a plausible but wrong answer resolved a bot finding
+# with no fix landed. So on such a comment the answer must cite a `path:line`
+# whose path exists at the PR head and quote code found in that file there.
+
+# Excerpts shorter than this, counting non-whitespace characters, never verify:
+# a lone `}` or `fi` occurs in almost any file.
+readonly _CDV_MIN_EXCERPT_CHARS=8
+
+_CDV_CITATION_JQ=$(cat <<'JQ'
+$b
+| gsub("<!--.*?-->"; ""; "p")
+| gsub("\\]\\([^)]*\\)"; "] ")
+| gsub("https?://[^\\s)>\"`]+"; " ")
+| [ scan("(?<![A-Za-z0-9_./-])((?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+|[A-Za-z0-9_-][A-Za-z0-9_.-]*[.][A-Za-z0-9]+):([0-9]+)(?![0-9])")
+    | {p: (.[0] | sub("^([.]/)+"; "")), l: (.[1] | tonumber)} ]
+| map(select((.p | split("/") | index("..")) == null and .l > 0 and (.p | length) <= 300))
+| unique_by([.p, .l])
+| .[] | "\(.p)\t\(.l)"
+JQ
+)
+readonly _CDV_CITATION_JQ
+
+# cdv_answer_citations <reply_body>
+#   Echo each `path:line` the reply cites as "<path>\t<line>", one per line
+#   (sorted, unique). The path has a `/` or a file extension; a leading `./` is
+#   dropped. HTML comments (the marker), link targets and URLs are ignored, and a
+#   path with a `..` segment never counts. Echoes nothing (rc 0) when there is
+#   none. Pure.
+cdv_answer_citations() {
+  local body="${1:-}"
+  [[ -z "$body" ]] && return 0
+  jq -rn --arg b "$body" "$_CDV_CITATION_JQ" 2>/dev/null || true
+}
+
+# The jq program behind the quote check. Input: one file's content at the head
+# (raw). $ex: the reply's fenced excerpts; $lines: the line numbers the reply
+# cites in this file; $b: the reply body. Lines are compared trimmed, and blank
+# lines are dropped from both sides. True when an excerpt is a contiguous run of
+# the file's lines, or when a cited line's trimmed text occurs in the reply.
+_CDV_QUOTE_JQ=$(cat <<'JQ'
+def norm: split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0));
+def big: (gsub("\\s"; "") | length) >= $min;
+(split("\n")) as $raw
+| ("\n" + (norm | join("\n")) + "\n") as $file
+| ([ $ex[] | norm | join("\n") | select(big)
+     | . as $e | select(($file | index("\n" + $e + "\n")) != null) ] | length > 0)
+  or ([ $lines[] | $raw[. - 1] // "" | gsub("^\\s+|\\s+$"; "") | select(big)
+        | . as $l | select(($b | index($l)) != null) ] | length > 0)
+JQ
+)
+readonly _CDV_QUOTE_JQ
+
+# cdv_answered_verdict <reply_body> <reader_fn>
+#   Judge an `answered` reply on a comment whose `fixed` was rejected (#2529).
+#   <reader_fn> is the name of a function that prints a file's content at the PR
+#   head for a repo-relative path, and returns non-zero when the path is not a
+#   file there. The reply verifies when it cites at least one `path:line`
+#   (cdv_answer_citations) whose path exists at the head, and either a fenced
+#   excerpt in the reply, or the text of a cited line, matches that file at the
+#   head, compared trimmed. An excerpt or line with fewer than
+#   _CDV_MIN_EXCERPT_CHARS non-whitespace characters never counts. Echoes:
+#     quoted-at-head      (rc 0)
+#     no-citation         — the reply cites no path:line (rc 1)
+#     path-missing        — no cited path exists at the head (rc 1)
+#     excerpt-not-at-head — a cited file exists, but no quote matches it (rc 1)
+#   Pure apart from <reader_fn>.
+cdv_answered_verdict() {
+  local body="${1:-}" reader="${2:-}" citations paths path content lines ex any_path="false" ok
+  citations=$(cdv_answer_citations "$body")
+  if [[ -z "$citations" ]]; then
+    echo "no-citation"; return 1
+  fi
+  if [[ -z "$reader" ]] || ! declare -F "$reader" >/dev/null 2>&1; then
+    echo "path-missing"; return 1
+  fi
+  ex=$(jq -cn --arg b "$body" '[$b | match("```[^\\n]*\\n(.*?)```"; "gp") | .captures[0].string // ""]' 2>/dev/null) || ex='[]'
+  paths=$(cut -f1 <<< "$citations" | sort -u)
+  while IFS= read -r path; do
+    [[ -z "$path" ]] && continue
+    content=$("$reader" "$path" 2>/dev/null) || continue
+    any_path="true"
+    lines=$(awk -F'\t' -v p="$path" '$1 == p { print $2 }' <<< "$citations" | jq -cs '.' 2>/dev/null) || lines='[]'
+    ok=$(printf '%s' "$content" | jq -Rsr --argjson ex "$ex" --argjson lines "$lines" \
+      --arg b "$body" --argjson min "$_CDV_MIN_EXCERPT_CHARS" "$_CDV_QUOTE_JQ" 2>/dev/null) || ok="false"
+    if [[ "$ok" == "true" ]]; then
+      echo "quoted-at-head"; return 0
+    fi
+  done <<< "$paths"
+  if [[ "$any_path" != "true" ]]; then
+    echo "path-missing"; return 1
+  fi
+  echo "excerpt-not-at-head"
+  return 1
+}
