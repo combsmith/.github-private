@@ -57,23 +57,47 @@ and **Copilot**.
    security audit when it ran, and the final cascade verdict. At the cycle cap it
    means the cascade's verdicts since the last reset. Fable writes structured JSON to
    `$OUTPUT_FILE`: `decision` (`approve`, `request_changes` or `escalate`), `risk`,
-   `summary` and `findings`. Its stdout and discussion are never parsed.
+   `summary` and `findings`. Its stdout and discussion are never parsed. Under the
+   model sandbox (`PR_REVIEW_MODEL_USER`) too: there, and only for tier 4, Fable gets
+   the `Write` tool with a single allow rule for one file in a directory private to
+   the model user, under `--permission-mode dontAsk`, so every other write is
+   refused. The script reads that file back as the model user, and only if it is a
+   regular file, not a symlink, and at most 256 KiB
+   (`model_sandbox_call_file` in `scripts/lib/model-sandbox.sh`). A JSON object
+   quoted from the diff in Fable's message is never the verdict (#2522).
 
    - `approve` posts an approval built by the script with the usual
      `decision=approved` marker.
-   - `request_changes` posts a fix-request comment, even where AI delegation is off.
+   - `request_changes` posts a fix-request comment, even where AI delegation is off,
+     unless the PR is HIGH risk (see the guardrails).
    - `escalate` proceeds to today's human escalation.
 
    Guardrails:
 
-   - Fable may not approve a PR whose security audit reported HIGH risk; that still
-     escalates. At the cycle cap, where no audit runs, a prior verdict with
-     `risk=HIGH` blocks an approve the same way.
-   - One adjudication per head SHA, recorded by the bot-authored marker
+   - **HIGH goes to a human.** Fable may neither approve nor `request_changes` a
+     PR that the security audit, the escalating verdict or Fable itself rated HIGH
+     (or gave a risk the guard cannot read); either still escalates to a human. At
+     the cycle cap, where no audit runs, a prior verdict with `risk=HIGH` blocks
+     both the same way. Delegating a HIGH-risk PR to the automated fixer is not
+     allowed. It is the same "HIGH never delegates" rule the cascade applies
+     without tier 4, and Fable's opinion does not lift it (#2522).
+     `post-pr-review.sh` checks the verdict's risk again before posting a
+     fix-request.
+   - One completed adjudication per head SHA, recorded by the bot-authored marker
      `<!-- pr-review-agent adjudicate v1 sha=<SHA> trigger=… outcome=… decision=… overrode=… -->`.
-     A marker pasted by anyone else is ignored. Tier 4 never re-runs itself: once it
-     has run since the last reset (a human approval or a human escalation), a cycle
-     cap reached later goes straight to a human.
+     Only `outcome=ok` blocks a re-run at that SHA. A rate-limited or failed run
+     still posts its marker, but tier 4 can run again at the same SHA, for example
+     after a human removes the hold label (#2522). A marker pasted by anyone else is
+     ignored. Tier 4 never re-runs itself: once it has run since the last reset (a
+     human approval or a human escalation), a cycle cap reached later goes straight
+     to a human.
+   - A 25-minute watchdog (`ADJUDICATE_TIMEOUT_SECS`, default 1500) bounds tier 4.
+     When it fires, it stops Fable's process and every descendant still linked to it
+     by a parent-child relationship at that moment, and under the sandbox it
+     kills every process the model user runs. A descendant whose parent already
+     exited is reparented and is not reached outside the sandbox. All of this is
+     done before `run_adjudication` returns. Each run writes its own output file, so a later PR
+     in the same batch cannot read a stale `adjudicate.json` (#2522).
    - A rate limit, an error, or invalid JSON falls back to the human escalation. It
      never approves by default.
    - It never runs under `DRY_RUN` on the cap path, so diagnose mode stays model-free.

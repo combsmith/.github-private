@@ -368,8 +368,15 @@ repositories can read.
   org.
 - **Token records.** Each run is recorded in `TOKEN_LOG_FILE` under tier
   `adjudicate`, with the resolved model id.
-- **Failures.** A rate limit, an error, or output that is not the JSON contract
-  falls back to today's human escalation. Tier 4 never approves by default.
+- **Failures.** A rate limit, an error, a 25-minute watchdog timeout, or output
+  that is not the JSON contract falls back to today's human escalation. Tier 4
+  never approves by default. Only a completed run (`outcome=ok`) rules out another
+  run at the same head SHA.
+- **HIGH risk.** A HIGH-risk PR never goes to the automated fixer through tier 4:
+  Fable's `approve` or `request_changes` on it still escalates to a human.
+- **Model sandbox.** Under `PR_REVIEW_MODEL_USER`, tier 4 is the one sandboxed call
+  that may write a file: a single verdict file, which is the only place its verdict
+  is read from (#2522).
 - **Code.** The helpers are in `scripts/lib/adjudicate.sh` and the prompt is
   `prompts/adjudicate.md`. Guardrails and posting are described in
   [`docs/pr-review-agent/pr-review-agent.md`](pr-review-agent/pr-review-agent.md#tier-4-adjudicate).
