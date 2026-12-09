@@ -219,7 +219,7 @@ jobs:
     # See AGENTS.md "Release channel tags & the mutable-ref exception" and
     # docs/release/versioning.md (ring channels; Cross-repo: feature-ideation).
     # Precedent: auto-rebase.yml intentionally pins its reusable @v2 ahead of canon.
-    uses: combsmith/.github/.github/workflows/feature-ideation-reusable.yml@feature-ideation/v1-next
+    uses: combsmith/.github/.github/workflows/feature-ideation-reusable.yml@feature-ideation/v1-next  # NOSONAR(githubactions:S7637) first-party channel ref
     with:
       # Source the reusable's Python tooling (requirements file + collect/validate
       # scripts) from the SAME ring this repo pins the reusable to. The reusable's
