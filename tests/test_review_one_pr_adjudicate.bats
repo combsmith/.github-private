@@ -102,7 +102,7 @@ GHEOF
 printf '%s\n' "$*" >> "$CLAUDE_CALLS"
 case "${CLAUDE_MODE:-approve}" in
   approve|escalate|request_changes)
-    printf '{"decision":"%s","risk":"%s","summary":"fable says %s","findings":[]}' "$CLAUDE_MODE" "${CLAUDE_RISK:-LOW}" "$CLAUDE_MODE" > "$OUTPUT_FILE" ;;
+    printf '{"decision":"%s","risk":"%s","summary":"fable says %s","findings":[]}' "${CLAUDE_MODE:-approve}" "${CLAUDE_RISK:-LOW}" "${CLAUDE_MODE:-approve}" > "$OUTPUT_FILE" ;;
   badjson) printf 'decision: approve' > "$OUTPUT_FILE" ;;
   ratelimit) echo "Claude AI usage limit reached|1767225600"; exit 1 ;;
   error) echo "internal failure" >&2; exit 1 ;;
