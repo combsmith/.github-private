@@ -106,13 +106,14 @@ model_sandbox_reap() {
   return 0
 }
 
-# model_sandbox_render_prompt <prompt_file> <out_file> — the rules, the runtime
-# values the prompt refers to by name, then the prompt. A sandboxed model has no
-# shell to expand a variable with.
+# model_sandbox_render_prompt <prompt_file> <out_file> [extra_rules] — the rules,
+# any extra rules for this call, the runtime values the prompt refers to by name,
+# then the prompt. A sandboxed model has no shell to expand a variable with.
 model_sandbox_render_prompt() {
-  local prompt_file="$1" out_file="$2" name value
+  local prompt_file="$1" out_file="$2" extra="${3:-}" name value
   {
     cat "$MODEL_SANDBOX_LIB_DIR/../../prompts/pr-review/model-sandbox.md"
+    [[ -n "$extra" ]] && printf '\n%s\n' "$extra"
     printf '\n## Runtime values\n\n'
     for name in $MODEL_SANDBOX_PROMPT_VARS; do
       value="${!name-}"
@@ -148,6 +149,75 @@ model_sandbox_call() {
     [[ -s "$OUTPUT_FILE" ]] || rm -f "$OUTPUT_FILE"
   fi
   rm -f "$rendered" "$out"
+  return "$rc"
+}
+
+# Where model_sandbox_call_file makes the model user's per-call output directory.
+MODEL_SANDBOX_VERDICT_PARENT="${MODEL_SANDBOX_VERDICT_PARENT:-/tmp}"
+# The largest verdict file read back, as model_sandbox_validate_verdict allows.
+MODEL_SANDBOX_VERDICT_MAX_BYTES=262144
+
+# model_sandbox_call_file <run_fn> <prompt_file> [args...] — one sandboxed tier
+# whose verdict comes ONLY from a file the model writes (tier 4, #2522). The
+# model's messages are passed through to stdout and never parsed, so a JSON object
+# it quotes from the PR diff cannot become the verdict.
+#   - The model user makes a private directory; the model gets the Write tool and
+#     one allow rule, Edit(//<dir>/verdict.json). Under `--permission-mode
+#     dontAsk` every tool use the allow list does not name is denied, so that file
+#     is the only one it can write. Edit rules cover every built-in file-writing
+#     tool, Write included.
+#   - After a successful call the file is read back AS the model user (the
+#     directory is private to it), only when it is a regular file and not a
+#     symlink, capped at MODEL_SANDBOX_VERDICT_MAX_BYTES, and copied to
+#     $OUTPUT_FILE. No file, no verdict. The directory is removed either way.
+# <run_fn> is called as <run_fn> <rendered_prompt> [args...] <allowed_tools>, the
+# argument order of _run_agentic_direct with <args> = <model> <tier>.
+model_sandbox_call_file() {
+  local run_fn="$1" prompt_file="$2"
+  shift 2
+  local rendered="" wdir target rules rc=0
+  [[ -n "${OUTPUT_FILE:-}" ]] || { echo "::error::model_sandbox_call_file needs OUTPUT_FILE" >&2; return 1; }
+  rm -f "$OUTPUT_FILE"
+  wdir="$(_model_sandbox_as mktemp -d "$MODEL_SANDBOX_VERDICT_PARENT/pr-review-verdict.XXXXXXXX" 2>/dev/null)" || wdir=""
+  if [[ ! "$wdir" =~ ^/[A-Za-z0-9._/-]+/pr-review-verdict\.[A-Za-z0-9]{8}$ ]]; then
+    echo "::error::model sandbox: could not make the model user's output directory" >&2
+    return 1
+  fi
+  target="$wdir/verdict.json"
+  rules="## This call writes one file
+
+This call is the one exception to \"no way to write a file\" and to \"Delivering
+your result\" above. You have the Write tool, and it can write exactly one file:
+\`$target\`. Write your result there with the Write tool: exactly one JSON object,
+with the fields the instructions below say to write to \`\$OUTPUT_FILE\`. Wherever
+they say \`\$OUTPUT_FILE\`, they mean that file. Every other write is refused.
+Your messages are not read: a result that is only in a message is lost, and the PR
+goes to a human."
+  if ! rendered="$(mktemp)" || ! model_sandbox_render_prompt "$prompt_file" "$rendered" "$rules"; then
+    [[ -n "$rendered" ]] && rm -f "$rendered"
+    _model_sandbox_as rm -rf -- "$wdir" 2>/dev/null || true
+    return 1
+  fi
+  # Seen by the run function through dynamic scope.
+  local -a _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS,Write")
+  local _ENGINE_REVIEW_TOOLS="$MODEL_SANDBOX_TOOLS"
+  # shellcheck disable=SC2034 # read by _run_agentic_direct
+  local _ENGINE_PERMISSION_MODE="dontAsk"
+  # shellcheck disable=SC2034 # read by _mcp_review_flags
+  local REVIEW_MCP_CONFIG=""
+  "$run_fn" "$rendered" "$@" "$MODEL_SANDBOX_TOOLS,Edit(/$target)" || rc=$?
+  if [ "$rc" -eq 0 ] \
+     && _model_sandbox_as test -f "$target" 2>/dev/null \
+     && ! _model_sandbox_as test -L "$target" 2>/dev/null; then
+    _model_sandbox_as head -c "$((MODEL_SANDBOX_VERDICT_MAX_BYTES + 1))" -- "$target" > "$OUTPUT_FILE" 2>/dev/null || rm -f "$OUTPUT_FILE"
+    if [[ -f "$OUTPUT_FILE" ]] && [ "$(wc -c < "$OUTPUT_FILE")" -gt "$MODEL_SANDBOX_VERDICT_MAX_BYTES" ]; then
+      echo "::warning::model sandbox: the verdict file is larger than $MODEL_SANDBOX_VERDICT_MAX_BYTES bytes — ignoring it" >&2
+      rm -f "$OUTPUT_FILE"
+    fi
+    [[ -s "$OUTPUT_FILE" ]] || rm -f "$OUTPUT_FILE"
+  fi
+  rm -f "$rendered"
+  _model_sandbox_as rm -rf -- "$wdir" 2>/dev/null || true
   return "$rc"
 }
 
