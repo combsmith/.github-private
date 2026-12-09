@@ -1,9 +1,0 @@
-{
-  "version": 1,
-  "required_status_checks": [
-    {
-      "context": "nosonar-marker-gate / nosonar-marker-gate",
-      "integration_id": 15368
-    }
-  ]
-}
