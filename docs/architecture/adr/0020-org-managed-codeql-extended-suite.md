@@ -93,9 +93,10 @@ terms.
   `.github/workflows/codeql-reusable.yml`, versioned with ADR-0002 releases and channel tags.
 - We will give each repo a thin stub, `.github/workflows/codeql.yml`. It pins the reusable at its
   channel tag, triggers on `push` to the default branch, `pull_request`, `merge_group` and a weekly
-  `schedule`, and carries no logic. The stub is identical in every repo apart from the channel pin.
-- We will keep the required context name `CodeQL`, produced by a final job named `CodeQL` that fails
-  unless every analysis succeeded.
+  `schedule`, and carries no logic. The stub is identical in every repo apart from the channel pin and
+  an optional `suite` input that repos may forward only if they opt down to `default`.
+- We will keep the required context name `CodeQL`, produced by a final aggregation job in the stub
+  that depends on all analysis jobs from the reusable and fails unless every one succeeded.
 - We will set code-scanning default setup to `not-configured` in every repo that runs the stub.
   GitHub rejects advanced-setup uploads while default setup is on.
 
