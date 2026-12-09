@@ -1,0 +1,11 @@
+{
+  "name": "ci-markdownlint-cli2",
+  "private": true,
+  "description": "Lockfile-pinned markdownlint-cli2 for CI. Install with: npm ci --ignore-scripts --prefix requirements/ci/npm/markdownlint-cli2 (#2559)",
+  "dependencies": {
+    "markdownlint-cli2": "0.24.2"
+  },
+  "overrides": {
+    "katex": "0.19.1"
+  }
+}
