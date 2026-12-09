@@ -92,9 +92,11 @@ and **Copilot**.
      human approval or a human escalation), a cycle cap reached later goes straight
      to a human.
    - A 25-minute watchdog (`ADJUDICATE_TIMEOUT_SECS`, default 1500) bounds tier 4.
-     When it fires, it stops Fable's whole process tree, and under the sandbox it
-     kills every process the model user runs. All of this is done before
-     `run_adjudication` returns. Each run writes its own output file, so a later PR
+     When it fires, it stops Fable's process and every descendant still linked to it
+     by a parent-child relationship at that moment, and under the sandbox it
+     kills every process the model user runs. A descendant whose parent already
+     exited is reparented and is not reached outside the sandbox. All of this is
+     done before `run_adjudication` returns. Each run writes its own output file, so a later PR
      in the same batch cannot read a stale `adjudicate.json` (#2522).
    - A rate limit, an error, or invalid JSON falls back to the human escalation. It
      never approves by default.

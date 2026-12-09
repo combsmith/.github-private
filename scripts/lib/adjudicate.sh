@@ -508,6 +508,7 @@ adjudicate_cascade_verdict() {
   # The escalating verdict's own risk, read before the file can be replaced. An
   # unreadable value fails closed in adjudicate_guard.
   vrisk=$(jq -r '.risk // ""' "$verdict" 2>/dev/null) || vrisk="UNREADABLE"
+  [ -n "$vrisk" ] || vrisk="UNREADABLE"
   # Carry a metadata-only classification from the cascade verdict into a
   # request_changes replacement so the fix-request can re-arm on metadata edits.
   meta=$(jq -r 'if .metadata_only == true then "true" else "false" end' "$verdict" 2>/dev/null || echo false)
