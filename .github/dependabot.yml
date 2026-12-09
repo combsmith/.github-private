@@ -18,9 +18,28 @@ updates:
 
   # pip — hash-pinned CI requirements (#1240, OpenSSF Scorecard Pinned-Dependencies).
   # Workflows install Python tooling only via `pip install --require-hashes -r
-  # requirements/ci/<set>.txt`. Dependabot bumps the versions and regenerates the hashes.
+  # requirements/ci/<set>.txt`. Security-only per standards/dependabot-policy.md: the limit
+  # of 0 stops routine version-update PRs. Security-advisory PRs ignore the limit, and in
+  # them Dependabot bumps the versions and regenerates the hashes.
   - package-ecosystem: "pip"
     directory: "/requirements/ci"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0 # suppress version updates; security PRs bypass this
+    labels:
+      - "security"
+      - "dependencies"
+    groups:
+      pip:
+        patterns:
+          - "*"
+
+  # npm — lockfile-pinned CI tools (#2559, OpenSSF Scorecard Pinned-Dependencies).
+  # Workflows install a fixed-version npm tool only via
+  # `npm ci --ignore-scripts --prefix requirements/ci/npm/<tool>`. Dependabot bumps the
+  # exact version in package.json and regenerates the lockfile's integrity hashes.
+  - package-ecosystem: "npm"
+    directory: "/requirements/ci/npm/markdownlint-cli2"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
@@ -28,6 +47,6 @@ updates:
       - "security"
       - "dependencies"
     groups:
-      pip:
+      npm-ci-tools:
         patterns:
           - "*"
