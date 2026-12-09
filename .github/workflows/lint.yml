@@ -128,8 +128,12 @@ jobs:
       - name: Install Python deps (validator tests)
         run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt -r requirements/ci/pyyaml.txt
 
+      # `npm ci` from a committed, integrity-hashed lockfile: Scorecard counts any
+      # `npm install` as unpinned (#2559, OpenSSF Pinned-Dependencies).
       - name: Install markdownlint-cli2 (behavioral regression test)
-        run: npm install -g markdownlint-cli2@0.23.2
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund --prefix requirements/ci/npm/markdownlint-cli2
+          echo "$GITHUB_WORKSPACE/requirements/ci/npm/markdownlint-cli2/node_modules/.bin" >> "$GITHUB_PATH"
 
       - name: Run tests
         env:
@@ -214,6 +218,7 @@ jobs:
             tests/test_oversized_pr.bats \
             tests/test_dependabot.bats \
             tests/test_pip_hash_pinning.bats \
+            tests/test_npm_lockfile_pinning.bats \
             tests/dependency_advisory.bats \
             tests/test_feature_ideation.bats \
             tests/test_apply_repo_settings.bats \

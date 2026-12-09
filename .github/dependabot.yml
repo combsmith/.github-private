@@ -33,3 +33,20 @@ updates:
       pip:
         patterns:
           - "*"
+
+  # npm — lockfile-pinned CI tools (#2559, OpenSSF Scorecard Pinned-Dependencies).
+  # Workflows install a fixed-version npm tool only via
+  # `npm ci --ignore-scripts --prefix requirements/ci/npm/<tool>`. Dependabot bumps the
+  # exact version in package.json and regenerates the lockfile's integrity hashes.
+  - package-ecosystem: "npm"
+    directory: "/requirements/ci/npm/markdownlint-cli2"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    labels:
+      - "security"
+      - "dependencies"
+    groups:
+      npm-ci-tools:
+        patterns:
+          - "*"
