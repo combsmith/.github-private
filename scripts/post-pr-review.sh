@@ -780,8 +780,12 @@ elif [[ "$DECISION" = "escalate" ]]; then
   # Post a fix-request when AI delegation applies (delegation on, cycles left, risk
   # not HIGH — adjudicate_escalates_to_human is that rule, shared with
   # review-one-pr.sh), or when tier 4 adjudicated this verdict to request_changes
-  # (#2495). Everything else escalates to a human.
-  if [[ "$ADJ_DECISION" == "request_changes" ]] || ! adjudicate_escalates_to_human "$DECISION" "$RISK"; then
+  # (#2495) and the risk is not HIGH. HIGH never delegates (#2522):
+  # adjudicate_guard already turns a HIGH request_changes into escalate, and the
+  # risk check here keeps that true for any record that reaches this script.
+  # Everything else escalates to a human.
+  if { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
+     || ! adjudicate_escalates_to_human "$DECISION" "$RISK"; then
     # Post fix-request comment
     COMMENT_FILE="/tmp/pr-comment-$$.txt"
     NEXT_CYCLE=$(( ${REVIEW_CYCLE:-0} + 1 ))
