@@ -192,8 +192,9 @@ adjudicate_max_cycles() {
   rm -f "$diff" "$diff.full"
   adjudicate_prior_reviews "$PR_ITEMS" > "$prior"
   # The cap path has no audit of its own; a prior verdict that carried HIGH risk
-  # blocks an approve all the same (fail toward the human). Check ALL prior verdicts,
-  # not just those in the context (which is limited to 5 for the prompt).
+  # blocks an approve or a request_changes all the same (fail toward the human).
+  # Check ALL prior verdicts, not just those in the context (which is limited to 5
+  # for the prompt).
   adjudicate_prior_high_risk "$PR_ITEMS" && audit_risk="HIGH"
   if gh pr diff "$PR_URL" > "$diff.full" 2>/dev/null && [[ -s "$diff.full" ]]; then
     head -n 3000 "$diff.full" > "$diff"

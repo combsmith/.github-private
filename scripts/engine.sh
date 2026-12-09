@@ -1922,9 +1922,12 @@ _run_agentic_direct() {
       # (they run cheaper models where the extra thinking spend is not warranted).
       local _effort_args=()
       case "$tier" in deep|audit|single) _effort_args=(--effort high) ;; esac
+      # _ENGINE_PERMISSION_MODE (dynamic scope) is set only by
+      # model_sandbox_call_file: `dontAsk` denies every tool use the allow list does
+      # not name, so the one writable file stays the only one (#2522).
       if [[ -n "$_tok_tmp" ]]; then
         _claude_chain_invoke "$_agentic_chain" "$prompt_file" "$DEEP_TIMEOUT_SEC" \
-          --permission-mode acceptEdits \
+          --permission-mode "${_ENGINE_PERMISSION_MODE:-acceptEdits}" \
           --allowed-tools "$_MCP_ALLOWED_TOOLS" \
           ${_ENGINE_TOOL_ARGS[@]+"${_ENGINE_TOOL_ARGS[@]}"} \
           ${_effort_args[@]+"${_effort_args[@]}"} \
@@ -1932,7 +1935,7 @@ _run_agentic_direct() {
           | tee "$_tok_tmp" || rc=${PIPESTATUS[0]}
       else
         _claude_chain_invoke "$_agentic_chain" "$prompt_file" "$DEEP_TIMEOUT_SEC" \
-          --permission-mode acceptEdits \
+          --permission-mode "${_ENGINE_PERMISSION_MODE:-acceptEdits}" \
           --allowed-tools "$_MCP_ALLOWED_TOOLS" \
           ${_ENGINE_TOOL_ARGS[@]+"${_ENGINE_TOOL_ARGS[@]}"} \
           ${_effort_args[@]+"${_effort_args[@]}"} \

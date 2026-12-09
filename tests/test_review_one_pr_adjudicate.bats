@@ -102,7 +102,7 @@ GHEOF
 printf '%s\n' "$*" >> "$CLAUDE_CALLS"
 case "${CLAUDE_MODE:-approve}" in
   approve|escalate|request_changes)
-    printf '{"decision":"%s","risk":"LOW","summary":"fable says %s","findings":[]}' "$CLAUDE_MODE" "$CLAUDE_MODE" > "$OUTPUT_FILE" ;;
+    printf '{"decision":"%s","risk":"%s","summary":"fable says %s","findings":[]}' "${CLAUDE_MODE:-approve}" "${CLAUDE_RISK:-LOW}" "${CLAUDE_MODE:-approve}" > "$OUTPUT_FILE" ;;
   badjson) printf 'decision: approve' > "$OUTPUT_FILE" ;;
   ratelimit) echo "Claude AI usage limit reached|1767225600"; exit 1 ;;
   error) echo "internal failure" >&2; exit 1 ;;
@@ -119,7 +119,7 @@ CEOF
   export LABEL_RETRY_DELAY=0 MQ_READ_ATTEMPTS=1 MQ_READ_RETRY_DELAY_SEC=0
   # A cap of 0 makes the cycle cap fire on the first pass (REVIEW_CYCLE 0 >= 0).
   export MAX_REVIEW_CYCLES=0
-  unset FORCE_REVIEW PR_REVIEW_ADJUDICATE CLAUDE_MODE FAIL_REVIEW_POST
+  unset FORCE_REVIEW PR_REVIEW_ADJUDICATE CLAUDE_MODE CLAUDE_RISK FAIL_REVIEW_POST
 }
 
 write_snapshot() { # <comments-json>
@@ -196,6 +196,18 @@ EOF
   grep -q 'decision=fix-requested' "$POSTED_COMMENTS"
   grep -q 'decision=request_changes overrode=true' "$POSTED_COMMENTS"
   ! grep -q -- '--add-label needs-human-review' "$GH_LOG" || false
+}
+
+@test "#2522: Fable request_changes at HIGH risk at the cap goes to a human, not the fixer" {
+  export PR_REVIEW_ADJUDICATE=true CLAUDE_MODE=request_changes CLAUDE_RISK=HIGH
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2; cat "$POSTED_COMMENTS" >&2
+  [ "$status" -eq 101 ]
+  grep -q '<!-- pr-review-agent escalation -->' "$POSTED_COMMENTS"
+  grep -q 'decision=escalate overrode=false' "$POSTED_COMMENTS"
+  grep -q 'never goes to the automated fixer' "$POSTED_COMMENTS"
+  ! grep -q 'decision=fix-requested' "$POSTED_COMMENTS" || false
+  grep -q 'needs-human-review' "$GH_LOG"
 }
 
 @test "Fable escalate at the cap goes to a human with the tier-4 note" {
