@@ -285,6 +285,11 @@ run_adjudication() {
     return 1
   fi
 
+  # A non-numeric or zero override would make `sleep` fail and kill the watchdog.
+  local adj_timeout="${ADJUDICATE_TIMEOUT_SECS:-1500}"
+  [[ "$adj_timeout" =~ ^[0-9]{1,7}$ ]] && adj_timeout=$((10#$adj_timeout)) || adj_timeout=0
+  [[ "$adj_timeout" -gt 0 ]] || adj_timeout=1500
+
   # A subshell keeps the caller's OUTPUT_FILE untouched. Under the model sandbox
   # the verdict comes only from the one file Fable may write; outside it Fable
   # writes $OUTPUT_FILE with its shell tool. Neither parses its messages.
@@ -300,7 +305,7 @@ run_adjudication() {
   run_pid=$!
   ( _s=""
     trap '[[ -n "$_s" ]] && kill "$_s" 2>/dev/null; exit 0' TERM
-    sleep "${ADJUDICATE_TIMEOUT_SECS:-1500}" & _s=$!
+    sleep "$adj_timeout" & _s=$!
     wait "$_s" || exit 0
     trap - TERM
     : > "$fired"
@@ -310,7 +315,7 @@ run_adjudication() {
   if [[ -e "$fired" ]]; then
     # The watchdog fired: let it finish, so the tree is gone before we return.
     wait "$watchdog_pid" 2>/dev/null || true
-    echo "::warning::[tier4] the watchdog stopped Fable after ${ADJUDICATE_TIMEOUT_SECS:-1500}s"
+    echo "::warning::[tier4] the watchdog stopped Fable after ${adj_timeout}s"
     [[ "$rc" -ne 0 ]] || rc=124
   else
     kill -TERM "$watchdog_pid" 2>/dev/null || true
