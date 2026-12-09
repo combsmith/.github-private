@@ -755,3 +755,15 @@ load_post_adjudicated() {
   [ "$status" -eq 1 ]
   [ "$(wc -l < "$POSTS")" -eq 1 ]
 }
+
+@test "cascade guardrail: an escalating verdict with no risk is unreadable, so a LOW request_changes still goes to a human (#2522)" {
+  cascade_setup
+  write_json "$V" '{"decision":"escalate","summary":"cascade unsure","findings":[],"body":"b"}'
+  export STUB_JSON='{"decision":"request_changes","risk":"LOW","summary":"fix it","findings":[]}'
+  adjudicate_cascade_verdict "$V" "" '[]' "$DIFF" > /dev/null 2>&1
+  [ "$(jq -r .decision "$V")" = "escalate" ]
+  [ "$(jq -r .adjudication.decision "$V")" = "escalate" ]
+  [ "$(jq -r .adjudication.guard "$V")" = "audit-high" ]
+  [ "$(jq -r .adjudication.overrode "$V")" = "false" ]
+  [ "$FINAL_TIER" = "audit" ]
+}
