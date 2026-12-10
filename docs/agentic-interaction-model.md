@@ -248,6 +248,7 @@ keeps its own file) carries **no** job qualifier and remains exactly one row.
 > | `.github/workflows/dependabot-rebase.yml` | Dependabot plumbing — thin caller stub |
 > | `.github/workflows/auto-rebase.yml` | Thin caller stub — all logic in org-level reusable |
 > | `.github/workflows/agent-shield.yml` | Thin caller stub — all logic in org-level reusable |
+> | `.github/workflows/nosonar-marker-gate.yml` | Thin caller stub — all logic in org-level reusable |
 > | `.github/workflows/add-to-project.yml` | Thin caller stub — all logic in org-level reusable |
 > | `.github/workflows/dev-lead-reusable.yml` | Reusable workflow — invoked via `workflow_call`, not a direct entrypoint |
 > | `.github/workflows/ci-failure-analyst-reusable.yml` | Reusable workflow — invoked via `workflow_call`, not a direct entrypoint |
