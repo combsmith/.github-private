@@ -1,0 +1,90 @@
+#!/usr/bin/env bats
+# Tests for the private Grafana dashboards (#2714, epic #2703):
+# otel/grafana/ and scripts/otel-grafana-apply.py.
+#
+# Covers:
+#   - nothing account-specific is committed (public repo): no 12-digit account
+#     ID, ARN, workspace endpoint or bucket name under otel/grafana/;
+#   - every dashboard is valid JSON and every sqlFile names an existing .sql
+#     file inside the repository;
+#   - --render inlines each sqlFile as rawSQL (no trailing semicolon), points
+#     every panel and target at the otel-athena data source, and makes no
+#     network call;
+#   - a sqlFile outside the repository, or not a .sql file, is refused;
+#   - without GRAFANA_URL or GRAFANA_TOKEN the apply refuses to run.
+
+setup() {
+  REPO="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+  APPLY="$REPO/scripts/otel-grafana-apply.py"
+  OUT="$BATS_TEST_TMPDIR/render"
+}
+
+@test "no account ID, ARN, endpoint or bucket name under otel/grafana" {
+  run grep -rEn '[0-9]{12}|arn:aws:|grafana-workspace\.|otel-agent-telemetry-' "$REPO/otel/grafana"
+  [ "$status" -eq 1 ]
+}
+
+@test "dashboards are valid JSON and every sqlFile exists" {
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+n = 0
+for p in sorted((root / "otel/grafana/dashboards").glob("*.json")):
+    d = json.loads(p.read_text())
+    for panel in d["panels"]:
+        for t in panel.get("targets", []):
+            f = t.get("sqlFile")
+            if f:
+                assert f.endswith(".sql") and (root / f).is_file(), f
+                n += 1
+assert n >= 5, n
+print("ok", n)
+PY
+  [ "$status" -eq 0 ]
+  [[ "$output" == ok* ]]
+}
+
+@test "--render inlines the SQL and wires the data source without network" {
+  run env -u GRAFANA_URL -u GRAFANA_TOKEN python3 "$APPLY" --render "$OUT"
+  [ "$status" -eq 0 ]
+  run python3 - "$OUT/otel-agent-cost.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+for panel in d["panels"]:
+    assert panel["datasource"]["uid"] == "otel-athena"
+    for t in panel["targets"]:
+        assert "sqlFile" not in t
+        assert t["rawSQL"].lstrip().startswith(("--", "WITH", "SELECT")), t["rawSQL"][:40]
+        assert not t["rawSQL"].rstrip().endswith(";")
+        assert "otel_agent." in t["rawSQL"]
+        assert t["datasource"]["uid"] == "otel-athena"
+print("ok")
+PY
+  [ "$status" -eq 0 ]
+}
+
+@test "a sqlFile outside the repository or not .sql is refused" {
+  fake="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$fake/scripts" "$fake/otel/grafana/dashboards"
+  cp "$APPLY" "$fake/scripts/"
+  cp "$REPO/otel/grafana/datasource.json" "$fake/otel/grafana/"
+  printf '{"uid":"x","panels":[{"targets":[{"sqlFile":"../../etc/passwd"}]}]}' \
+    > "$fake/otel/grafana/dashboards/x.json"
+  run python3 "$fake/scripts/otel-grafana-apply.py" --render "$OUT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"inside the repository"* ]]
+  printf 'x' > "$fake/notes.txt"
+  printf '{"uid":"x","panels":[{"targets":[{"sqlFile":"notes.txt"}]}]}' \
+    > "$fake/otel/grafana/dashboards/x.json"
+  run python3 "$fake/scripts/otel-grafana-apply.py" --render "$OUT"
+  [ "$status" -ne 0 ]
+}
+
+@test "apply refuses without GRAFANA_URL or GRAFANA_TOKEN" {
+  run env -u GRAFANA_URL -u GRAFANA_TOKEN python3 "$APPLY"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"GRAFANA_URL is not set"* ]]
+  run env -u GRAFANA_TOKEN GRAFANA_URL=https://example.invalid python3 "$APPLY"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"GRAFANA_TOKEN is not set"* ]]
+}

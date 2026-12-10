@@ -1,0 +1,54 @@
+{
+  "uid": "otel-agent-cost",
+  "title": "Agent cost (OTel)",
+  "description": "Claude cost of CI agent runs, factory Runs and laptop sessions, from the otel_agent Athena tables (#2714, epic #2703). List-price estimates, not billed amounts. Shares are NULL for a group of fewer than 20.",
+  "tags": ["otel", "agents"],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "editable": true,
+  "time": { "from": "now-30d", "to": "now" },
+  "refresh": "",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "CI cost per day by persona (USD)",
+      "gridPos": { "x": 0, "y": 0, "w": 12, "h": 9 },
+      "fieldConfig": { "defaults": { "unit": "currencyUSD", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" }, "fillOpacity": 80 } }, "overrides": [] },
+      "targets": [{ "refId": "A", "format": 1, "sqlFile": "otel/grafana/sql/ci-cost-by-persona-day.sql" }],
+      "transformations": [{ "id": "prepareTimeSeries", "options": { "format": "multi" } }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Claude cost per day by source (USD)",
+      "description": "ci = GitHub Actions agents; laptop = maintainer desk sessions. Factory Runs report their own cost (see the factory table).",
+      "gridPos": { "x": 12, "y": 0, "w": 12, "h": 9 },
+      "fieldConfig": { "defaults": { "unit": "currencyUSD", "custom": { "drawStyle": "bars", "stacking": { "mode": "normal" }, "fillOpacity": 80 } }, "overrides": [] },
+      "targets": [{ "refId": "A", "format": 1, "sqlFile": "otel/grafana/sql/cost-by-source-day.sql" }],
+      "transformations": [{ "id": "prepareTimeSeries", "options": { "format": "multi" } }]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Persona cost by day (saved query persona-cost-by-day)",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 9 },
+      "targets": [{ "refId": "A", "format": 1, "sqlFile": "otel/athena/queries/persona-cost-by-day.sql" }]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Expensive runs, last 30 days (saved query expensive-runs)",
+      "description": "One row per CI run attempt, most expensive first. top_decile reads false until a run settles (7 days).",
+      "gridPos": { "x": 0, "y": 18, "w": 24, "h": 10 },
+      "targets": [{ "refId": "A", "format": 1, "sqlFile": "otel/athena/queries/expensive-runs.sql" }]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Factory Runs per day (saved query factory-runs-per-day)",
+      "gridPos": { "x": 0, "y": 28, "w": 24, "h": 9 },
+      "targets": [{ "refId": "A", "format": 1, "sqlFile": "otel/athena/queries/factory-runs-per-day.sql" }]
+    }
+  ]
+}
