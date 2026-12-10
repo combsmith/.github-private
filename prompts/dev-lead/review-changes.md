@@ -160,7 +160,7 @@ Rules for the reply:
 After addressing all threads:
 
 1. Identify the test command this repo uses (check AGENTS.md, `package.json`, `Makefile`, etc.)
-2. Run the **full** test suite — every test must pass, not just the changed areas
+2. Run the suites for the files you changed (the tests that cover them and any test you added), plus the required lint (step 3). The full suite is not run in this session. The full suite and the pre-existing-failure baseline belong to the `test-suite` job in `dev-lead-reusable.yml`, which runs the full suite on your result straight after you finish and, when that is red, on the pre-pass head, then gives the regression verdict (#2143). That verdict is binding. Do not run the suite against the unchanged code to classify failures as pre-existing or flaky; the `test-suite` job does that (#2792). Every test you run must pass.
 3. Run any available lint/format checks
 4. **Do not suppress or delete tests to force a pass — fix the code instead**
 5. **Never rewrite an existing test to make a bot suggestion pass (#2013).** A previously-passing test that turns red is a reason to question the change, not the test. A suggestion that contradicts an existing test is not applied, including "update the older test so the suite can pass". Reply explaining the conflict, **without** the addressed-marker, and leave it for a human. Changing or deleting an existing test line, or adding a `skip`, requires a cited `Test-Change-Justification: <why, with a reference>` commit trailer; without one the harness's test-tamper guard refuses to push and escalates. Adding a new test never needs it. The harness also re-runs the suite before pushing and refuses a pass that breaks a test that passed on the pre-pass head.
