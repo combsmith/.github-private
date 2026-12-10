@@ -9,7 +9,10 @@
 
 PROMPTS_DIR="$(cd "$BATS_TEST_DIRNAME"/../../.. && pwd)/prompts/dev-lead"
 
-RELEVANT_PROMPTS=(fix-issue.md fix-reviews.md review-changes.md fix-bot-comment.md)
+# fix-issue.md is deliberately excluded: scripts/dev-lead-fix-issue.sh pushes without
+# a test-job handoff, so no `test-suite` job runs for issue implementations and the
+# model session keeps the full-suite check there.
+RELEVANT_PROMPTS=(fix-reviews.md review-changes.md fix-bot-comment.md)
 
 @test "scoped test run: no prompt asks for a full-suite run in the session (#2792)" {
   for p in "${RELEVANT_PROMPTS[@]}"; do
@@ -31,12 +34,11 @@ RELEVANT_PROMPTS=(fix-issue.md fix-reviews.md review-changes.md fix-bot-comment.
 
 @test "scoped test run: each prompt names the test-suite job as the binding full-suite and baseline check (#2792)" {
   for p in "${RELEVANT_PROMPTS[@]}"; do
-    body="$(cat "$PROMPTS_DIR/$p")"
-    grep -qF '`test-suite` job' <<<"$body" \
+    grep -qF '`test-suite` job' "$PROMPTS_DIR/$p" \
       || { echo "prompts/dev-lead/$p does not name the test-suite job"; return 1; }
-    grep -qiE 'full suite and the pre-existing-failure baseline' <<<"$body" \
+    grep -qiE 'full suite and the pre-existing-failure baseline' "$PROMPTS_DIR/$p" \
       || { echo "prompts/dev-lead/$p does not assign the full suite and baseline to the job"; return 1; }
-    grep -qiE 'verdict is binding' <<<"$body" \
+    grep -qiE 'verdict is binding' "$PROMPTS_DIR/$p" \
       || { echo "prompts/dev-lead/$p does not say the job's verdict is binding"; return 1; }
   done
 }

@@ -314,6 +314,7 @@ jobs:
             tests/dev-lead/unit/test_auto_rebase_retry_workflow_fetch.bats \
             tests/dev-lead/unit/test_maintainer_comment_gate.bats \
             tests/dev-lead/unit/test_agent_marker_convention.bats \
+            tests/dev-lead/unit/test_scoped_test_run_guardrail.bats \
             tests/dev-lead/unit/test_maintainer_resolve_comment.bats \
             tests/dev-lead/unit/test_toolchain_preflight.bats \
             tests/dev-lead/unit/test_comment_disposition_verify.bats \

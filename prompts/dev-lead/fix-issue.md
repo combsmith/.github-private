@@ -106,7 +106,7 @@ Write tests **before** writing implementation code:
 Follow the checklist from Phase 1:
 
 1. Implement changes using Edit/Write/Bash tools
-2. After each logical unit of work, run the tests for the files you changed to confirm progress:
+2. After each logical unit of work, run the test suite to confirm progress:
    - Tests should move from red → green as implementation progresses
 3. Do not implement more than what the issue requests
 4. Follow platform standards from `${ORG_STANDARDS_HINT}`
@@ -117,7 +117,7 @@ Follow the checklist from Phase 1:
 
 Before declaring done:
 
-1. Run the suites for the files you changed (the tests that cover them and any test you added), plus the required lint. The full suite is not run in this session. The full suite and the pre-existing-failure baseline belong to the `test-suite` job in `dev-lead-reusable.yml`, which runs the full suite on your result straight after you finish and, when that is red, on the pre-pass head, then gives the regression verdict (#2143). That verdict is binding. Do not run the suite against the unchanged code to classify failures as pre-existing or flaky; the `test-suite` job does that (#2792). Every test you run must pass.
+1. Run the **full** test suite — every test must pass, not just the new ones
 2. Run the required repo lint check — this **must** pass before you finish:
    ```bash
    bash "${LINT_SCRIPT}"
@@ -146,7 +146,7 @@ Perform a self-review of all changes as if you are a code reviewer seeing this f
    - Do the tests actually exercise the behavior or do they pass trivially?
    - Is the code consistent with surrounding style and patterns?
    - Would a reviewer request changes to this? If yes, make them now.
-3. Fix anything found, then re-run the Phase 4 checks (the suites for the files you changed, plus the required lint) to confirm
+3. Fix anything found, then re-run the test suite (Phase 4) to confirm
 
 ---
 
