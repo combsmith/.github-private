@@ -14,14 +14,14 @@
 #     approval) never does — so the runaway can't re-arm its own budget.
 #   pr_budget_exhausted <events_json>
 #     Exit 0 when the count has reached MAX_PR_AUTOMATION_CYCLES (default 50).
-#   gather_pr_automation_events <pr> <repo>   -> normalized {when, login}[] JSON
+#   gather_pr_automation_events <pr> <repo>   -> normalized {when, login, association}[] JSON
 #   enforce_pr_budget <pr> <repo>
 #     The orchestration entrypoint scripts call before doing automated writes:
 #     on exhaustion it escalates ONCE (deduped marker + needs-human-review label
 #     + auto-merge disabled) and returns 0 so the caller stops. Returns 1 when
 #     there is still budget to proceed.
 #
-# Events are {when, login} objects. `when` is an ISO-8601 timestamp (strings
+# Events are {when, login, association} objects. `when` is an ISO-8601 timestamp (strings
 # compare correctly); items with null/empty `when` are ignored. A login is a
 # bot when it ends in `[bot]` or is listed in AUTOMATION_BOT_LOGINS; an empty /
 # unattributed login is treated as a machine (conservative — it must not reset).
@@ -350,16 +350,22 @@ pr_budget_exhausted() {
 }
 
 # gather_pr_automation_events <pr> <repo>
-#   Assemble {when, login}[] from the PR's commits, issue comments, and reviews,
-#   with the `agent_marked` and `mechanical` flags the header describes (#2224).
-#   Bodies are tested here and not carried in the result.
+#   Assemble {when, login, association}[] from the PR's commits, issue comments,
+#   and reviews, with the `agent_marked` and `mechanical` flags the header
+#   describes (#2224). Bodies are tested here and not carried in the result.
+#   `association` (#2591) is the REST `author_association` of each comment and
+#   review. A commit gets "COLLABORATOR" only when the PR's head branch is in the
+#   base repository, because a push there needs write access; otherwise, or when
+#   the PR lookup fails, it gets none. A commit's login comes from its e-mail
+#   address, so on a fork's branch it proves nothing. Counting does not read
+#   `association` yet.
 #   Exits 1 (failure) when any GitHub API call fails so callers can distinguish
 #   an unavailable result from a genuinely empty event list — critical for the
 #   fail-closed budget gate in pr_resume_suppressed. Each gh call is captured
 #   separately from jq so gh failures are not masked by jq succeeding on
-#   empty/partial input. The PR-author lookup is the exception: without it no
-#   event is flagged `mechanical`, which is the count as it was before #2224,
-#   so its failure is not an error.
+#   empty/partial input. The PR lookup is the exception: without it no event is
+#   flagged `mechanical`, which is the count as it was before #2224, and no
+#   commit gets an association, so its failure is not an error.
 gather_pr_automation_events() {
   local pr="$1" repo="$2"
   local comments commits reviews api_error=0 _raw
@@ -367,7 +373,7 @@ gather_pr_automation_events() {
     def flagged($re): if (.body | agent_marked($re)) then {agent_marked: true} else {} end;'
   if _raw=$(gh api --paginate "repos/${repo}/issues/${pr}/comments?per_page=100" 2>/dev/null); then
     comments=$(jq -s --arg re "$PR_BUDGET_AGENT_MARKER_RE" "$mark_defs"'
-      [.[][] | {when: .created_at, login: (.user?.login // "")} + flagged($re)]' \
+      [.[][] | {when: .created_at, login: (.user?.login // ""), association: .author_association} + flagged($re)]' \
       <<< "$_raw" 2>/dev/null) || comments='[]'
   else
     api_error=1; comments='[]'
@@ -380,7 +386,7 @@ gather_pr_automation_events() {
   fi
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/reviews?per_page=100" 2>/dev/null); then
     reviews=$(jq -s --arg re "$PR_BUDGET_AGENT_MARKER_RE" "$mark_defs"'
-      [.[][] | {when: .submitted_at, login: (.user?.login // "")} + flagged($re)]' \
+      [.[][] | {when: .submitted_at, login: (.user?.login // ""), association: .author_association} + flagged($re)]' \
       <<< "$_raw" 2>/dev/null) || reviews='[]'
   else
     api_error=1; reviews='[]'
@@ -389,12 +395,25 @@ gather_pr_automation_events() {
     echo "  [warn] budget event collection incomplete for PR ${pr} in ${repo} — API unavailable" >&2
     return 1
   fi
-  local events pr_author
+  local events pr_author='' same_repo='' pr_info
+  # One PR lookup: the author (Dependabot exemption) and whether the head branch
+  # is in the base repository (commit association, #2591). `|` appears in
+  # neither a login nor a repository name.
+  if pr_info=$(gh api "repos/${repo}/pulls/${pr}" \
+      --jq '"\(.user.login // "")|\((.head.repo.full_name // "") as $h | $h != "" and $h == (.base.repo.full_name // ""))"' \
+      2>/dev/null); then
+    IFS='|' read -r pr_author same_repo <<<"$pr_info"
+  fi
+  # On a jq failure the commits keep no association rather than being dropped.
+  local tagged
+  if [[ "$same_repo" == "true" ]] \
+      && tagged=$(jq -c 'map(. + {association: "COLLABORATOR"})' <<<"${commits:-[]}" 2>/dev/null); then
+    commits="$tagged"
+  fi
   # Merged on stdin: three --argjson values would put a long PR's whole history
   # on jq's command line.
   events=$(printf '%s\n%s\n%s\n' "${comments:-[]}" "${commits:-[]}" "${reviews:-[]}" \
     | jq -c -s 'add // []' 2>/dev/null) || events='[]'
-  pr_author=$(gh api "repos/${repo}/pulls/${pr}" --jq '.user.login // ""' 2>/dev/null) || pr_author=''
   events=$(pr_budget_flag_mechanical "$events" "$pr_author")
   _pr_budget_log_flags "$pr" "$repo" "$events"
   printf '%s\n' "$events"
