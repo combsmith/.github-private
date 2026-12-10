@@ -200,7 +200,7 @@ PY
   # top decile within the persona's runs for the period
   grep -Eq "row_number\(\) OVER \(PARTITION BY [a-z]+\.persona ORDER BY [a-z]+\.cost_usd DESC, [a-z]+\.run_id DESC" "$q"
   grep -Eq "cost_rank <= ceil\(" "$q"
-  ! grep -q "cume_dist" "$q"
+  run ! grep -q "cume_dist" "$q"
   # complete run cost: read wider than the window, then filter on the last cost date
   grep -q "HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY" "$q"
   # every column the issue asks for, under one name each
@@ -241,7 +241,7 @@ PY
   grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.9\)" "$q"
   grep -Eq "row_number\(\) OVER \(PARTITION BY [a-z]+\.day, [a-z]+\.persona ORDER BY [a-z]+\.cost_usd DESC, [a-z]+\.run_id DESC" "$q"
   grep -Eq "cost_rank <= ceil\(" "$q"
-  ! grep -q "cume_dist" "$q"
+  run ! grep -q "cume_dist" "$q"
   grep -q "HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY" "$q"
   grep -Eq "avg\(CASE WHEN [a-z]+\.hold_applied THEN [a-z]+\.cost_usd END\)" "$q"
   grep -q "AS held_avg_cost_usd" "$q"

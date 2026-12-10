@@ -92,21 +92,33 @@ runs AS (
     greatest(c.cost_sessions, coalesce(ev.event_sessions, 0)) AS sessions,
     o.hold_applied,
     greatest(c.last_cost_date, coalesce(ev.last_event_date, c.last_cost_date),
-             coalesce(o.outcome_date, c.last_cost_date)) AS last_date
+             coalesce(o.outcome_date, c.last_cost_date)) AS last_date,
+    greatest(c.last_cost_date, coalesce(ev.last_event_date, c.last_cost_date),
+             coalesce(o.outcome_date, c.last_cost_date)) < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
   FROM run_cost c
   LEFT JOIN run_events ev ON ev.run_id = c.run_id AND ev.run_attempt = c.run_attempt
   LEFT JOIN outcomes o ON o.run_id = c.run_id AND o.run_attempt = c.run_attempt
+),
+settled_runs AS (
+  SELECT r.*
+  FROM runs r
+  WHERE r.settled = true
 ),
 numbered AS (
   SELECT
     r.*,
     row_number() OVER (PARTITION BY r.persona ORDER BY r.cost_usd DESC, r.run_id DESC, r.run_attempt DESC) AS cost_rank,
     count(*) OVER (PARTITION BY r.persona) AS persona_runs
-  FROM runs r
+  FROM settled_runs r
 ),
 ranked AS (
   SELECT n.*, n.cost_rank <= ceil(n.persona_runs * 0.1) AS top_decile
   FROM numbered n
+),
+all_with_ranking AS (
+  SELECT r.*, n.top_decile
+  FROM runs r
+  LEFT JOIN ranked n ON n.run_id = r.run_id AND n.run_attempt = r.run_attempt
 )
 SELECT
   k.repository,
@@ -122,7 +134,7 @@ SELECT
   CASE WHEN k.tool_calls > 0 THEN round(100.0 * k.bash_calls / k.tool_calls, 1) END AS bash_share_pct,
   k.sessions,
   k.hold_applied,
-  k.top_decile,
-  k.last_date < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
-FROM ranked k
+  coalesce(k.top_decile, false) AS top_decile,
+  k.settled
+FROM all_with_ranking k
 ORDER BY k.cost_usd DESC, k.repository, k.run_id, k.run_attempt
