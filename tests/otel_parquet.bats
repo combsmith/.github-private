@@ -158,6 +158,17 @@ PY
   grep -q "IS DISTINCT FROM 'dev_lead.run_outcome'" "${ATHENA}/convert/session_events.sql"
 }
 
+@test "convert: session_events takes skill_name from skill.name or skill_name and prefixes the event name (#2790)" {
+  c="${ATHENA}/convert/session_events.sql"
+  # Claude Code 2.1.341 puts the name on skill_activated as skill.name; the
+  # collector lifts skill_name onto the Skill tool's records. Both must land.
+  grep -Fq "coalesce(element_at(att, 'skill.name'), element_at(att, 'skill_name')) AS skill_name" "$c"
+  # event.name arrives bare (skill_activated); the saved query filters on the
+  # claude_code. form
+  grep -Fq "coalesce(element_at(att, 'event.name'), record_event_name, body) AS ev" "$c"
+  grep -Fq "CASE WHEN starts_with(ev, 'claude_code.') THEN ev ELSE concat('claude_code.', ev) END AS event_name" "$c"
+}
+
 @test "saved query: held dev-lead runs, skill_activated in session order, cost.usage, joined on run_id" {
   q="${ATHENA}/queries/held-runs-skills-cost.sql"
   [ -f "$q" ]
