@@ -267,7 +267,8 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   bad PR), it is exempt from the Fleet Monitor's high-failure issue tracking via `FLEET_GATE_WORKFLOWS`
   in `scripts/fleet_report.sh` (#941) — otherwise a guard doing its job produces false-positive trackers.
   `holdout-guard.yml` and `sync-scope-guard.yml` (which fails closed on a sync PR with no declared-paths
-  manifest or an out-of-scope diff, #1700/#2373) are exempt for the same reason. Add new gate workflows of
+  manifest or an out-of-scope diff, #1700/#2373) and `nosonar-marker-gate.yml` (rejects invalid inline
+  SonarCloud suppression markers, combsmith/.github#1669) are exempt for the same reason. Add new gate workflows of
   this class to that list.
 - **Exception:** `pr-review-sweep.yml` (stuck-review sweep, #573/#898) is a documented repo-specific
   workflow with no corresponding org template in `standards/workflows/`. It re-dispatches reviews for PRs
