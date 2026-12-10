@@ -11,7 +11,8 @@
 --   median_cost_usd            approx_percentile 0.5 of the per-run cost
 --   p90_cost_usd               approx_percentile 0.9 of the per-run cost
 --   top_decile_cost_share_pct  cost of the top 10% of the group's runs
---                              (cume_dist > 0.9) / cost_usd, in percent. NULL
+--                              (the ceil(10%) most
+--                             expensive, ties broken by run_id) / cost_usd, in percent. NULL
 --                              when the group had fewer than 20 runs: a share of
 --                              a small group says nothing and is never shown.
 --   held_runs                  runs whose dev-lead outcome had hold_applied true
@@ -27,8 +28,10 @@
 -- A run with no Claude session (a full engine fallback) has no cost and is not
 -- counted. expensive-runs.sql lists the runs behind each row.
 --
--- Partition pruning: both tables are filtered on event_date. Outcomes look one
--- day further back. To change the window, edit the INTERVALs.
+-- Partition pruning: both tables are filtered on event_date. Cost points are read
+-- two days further back than the window, so a run that straddles its start keeps
+-- its full cost; only runs whose last cost point is in the window are reported.
+-- Outcomes look one day further back. To change the window, edit the INTERVALs.
 -- Register it as an Athena saved (named) query: see otel/athena/README.md.
 WITH run_cost AS (
   SELECT
@@ -37,11 +40,12 @@ WITH run_cost AS (
     sum(m.point_value) AS cost_usd,
     max(m.event_date) AS day
   FROM otel_agent.metrics m
-  WHERE m.event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar)
+  WHERE m.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)
     AND m.raw_source = 'ci'
     AND m.metric_name = 'claude_code.cost.usage'
     AND m.aggregation_temporality = 'delta'
   GROUP BY m.run_id, m.run_attempt
+  HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY AS varchar)
 ),
 outcomes AS (
   SELECT o.run_id, o.run_attempt, bool_or(o.hold_applied) AS hold_applied
@@ -49,13 +53,18 @@ outcomes AS (
   WHERE o.event_date >= CAST(current_date - INTERVAL '31' DAY AS varchar)
   GROUP BY o.run_id, o.run_attempt
 ),
-ranked AS (
+numbered AS (
   SELECT
     c.day, c.persona, c.cost_usd,
     coalesce(o.hold_applied, false) AS hold_applied,
-    cume_dist() OVER (PARTITION BY c.day, c.persona ORDER BY c.cost_usd) > 0.9 AS top_decile
+    row_number() OVER (PARTITION BY c.day, c.persona ORDER BY c.cost_usd DESC, c.run_id DESC, c.run_attempt DESC) AS cost_rank,
+    count(*) OVER (PARTITION BY c.day, c.persona) AS group_runs
   FROM run_cost c
   LEFT JOIN outcomes o ON o.run_id = c.run_id AND o.run_attempt = c.run_attempt
+),
+ranked AS (
+  SELECT n.*, n.cost_rank <= ceil(n.group_runs * 0.1) AS top_decile
+  FROM numbered n
 )
 SELECT
   k.day,

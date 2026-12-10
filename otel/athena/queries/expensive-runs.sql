@@ -1,8 +1,10 @@
 -- otel/athena/queries/expensive-runs.sql: what drives the expensive tail of CI
 -- agent runs (#2791, epic #2703).
 --
--- One row per CI run attempt (raw_source = 'ci') with Claude cost in the last
--- 30 days, every persona:
+-- One row per CI run attempt (raw_source = 'ci') whose last Claude cost point is
+-- in the last 30 days, every persona. Its cost is complete: cost points are read
+-- two days further back, so a run that straddles the window start keeps its
+-- earlier cost:
 --   cost_usd          the sum of the run's claude_code.cost.usage delta points,
 --                     rounded to cents (AGENTS.md#cost-reporting). A list-price
 --                     estimate, not a billed amount. scripts/lib/token-metrics.sh
@@ -17,9 +19,11 @@
 --                     with no outcome record (any persona but dev-lead) and for
 --                     a dev-lead run that handed off to the push job.
 --   top_decile        true when the run's cost is in the top 10% of its
---                     persona's runs in this result (cume_dist > 0.9). For a
---                     persona with fewer than 10 runs only its most expensive
---                     run is marked.
+--                     persona's runs in this result: the ceil(10% of the
+--                     count) most expensive, ranked by cost with run_id and
+--                     run_attempt breaking ties, so equal costs never mark the
+--                     whole group. For a persona with fewer than 10 runs only
+--                     its most expensive run is marked.
 --   settled           false while any of the run's partitions is inside the
 --                     7-day rewrite window (ADR-0019 decision 10): those
 --                     partitions can still change. Cost checks use settled rows
@@ -34,7 +38,7 @@
 -- Partition pruning: every table is filtered on event_date. Events and outcomes
 -- look one day further back than the cost, because a session can start the day
 -- before its last cost point and a job can end the day after. To change the
--- window, edit the INTERVALs.
+-- window, edit the INTERVALs (keep the cost read 2 days wider than the window).
 --
 -- Register it as an Athena saved (named) query: see otel/athena/README.md.
 WITH run_cost AS (
@@ -49,11 +53,12 @@ WITH run_cost AS (
     sum(m.point_value) AS cost_usd,
     max(m.event_date) AS last_cost_date
   FROM otel_agent.metrics m
-  WHERE m.event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar)
+  WHERE m.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)
     AND m.raw_source = 'ci'
     AND m.metric_name = 'claude_code.cost.usage'
     AND m.aggregation_temporality = 'delta'
   GROUP BY m.run_id, m.run_attempt
+  HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY AS varchar)
 ),
 run_events AS (
   SELECT
@@ -92,11 +97,16 @@ runs AS (
   LEFT JOIN run_events ev ON ev.run_id = c.run_id AND ev.run_attempt = c.run_attempt
   LEFT JOIN outcomes o ON o.run_id = c.run_id AND o.run_attempt = c.run_attempt
 ),
-ranked AS (
+numbered AS (
   SELECT
     r.*,
-    cume_dist() OVER (PARTITION BY r.persona ORDER BY r.cost_usd) > 0.9 AS top_decile
+    row_number() OVER (PARTITION BY r.persona ORDER BY r.cost_usd DESC, r.run_id DESC, r.run_attempt DESC) AS cost_rank,
+    count(*) OVER (PARTITION BY r.persona) AS persona_runs
   FROM runs r
+),
+ranked AS (
+  SELECT n.*, n.cost_rank <= ceil(n.persona_runs * 0.1) AS top_decile
+  FROM numbered n
 )
 SELECT
   k.repository,

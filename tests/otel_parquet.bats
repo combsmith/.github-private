@@ -198,7 +198,11 @@ PY
   grep -q "FROM otel_agent.run_outcomes" "$q"
   grep -Eq "LEFT JOIN [a-z_]+ [a-z]+ ON [a-z]+\.run_id = [a-z]+\.run_id AND [a-z]+\.run_attempt = [a-z]+\.run_attempt" "$q"
   # top decile within the persona's runs for the period
-  grep -Eq "cume_dist\(\) OVER \(PARTITION BY [a-z]+\.persona ORDER BY [a-z]+\.cost_usd\) > 0\.9" "$q"
+  grep -Eq "row_number\(\) OVER \(PARTITION BY [a-z]+\.persona ORDER BY [a-z]+\.cost_usd DESC, [a-z]+\.run_id DESC" "$q"
+  grep -Eq "cost_rank <= ceil\(" "$q"
+  ! grep -q "cume_dist" "$q"
+  # complete run cost: read wider than the window, then filter on the last cost date
+  grep -q "HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY" "$q"
   # every column the issue asks for, under one name each
   run python3 - "$q" <<'PY'
 import re, sys
@@ -235,7 +239,10 @@ PY
   grep -Eq "GROUP BY [a-z]+\.day, [a-z]+\.persona" "$q"
   grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.5\)" "$q"
   grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.9\)" "$q"
-  grep -Eq "cume_dist\(\) OVER \(PARTITION BY [a-z]+\.day, [a-z]+\.persona ORDER BY [a-z]+\.cost_usd\)" "$q"
+  grep -Eq "row_number\(\) OVER \(PARTITION BY [a-z]+\.day, [a-z]+\.persona ORDER BY [a-z]+\.cost_usd DESC, [a-z]+\.run_id DESC" "$q"
+  grep -Eq "cost_rank <= ceil\(" "$q"
+  ! grep -q "cume_dist" "$q"
+  grep -q "HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY" "$q"
   grep -Eq "avg\(CASE WHEN [a-z]+\.hold_applied THEN [a-z]+\.cost_usd END\)" "$q"
   grep -q "AS held_avg_cost_usd" "$q"
   grep -q "AS settled" "$q"
