@@ -334,7 +334,7 @@ dev-lead"
   local body
   body=$(dlpb_build_body "42" "Some title" "Some body" "scripts/foo.sh" "needs a fresh Scorecard scan to confirm")
   echo "$body" | grep -q '^Refs #42$'
-  ! echo "$body" | grep -qiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #42'
+  ! echo "$body" | grep -qiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #42' || false
   echo "$body" | grep -q 'needs a fresh Scorecard scan to confirm'
   run _missing "$body"
   [ "$output" = "0|" ]
