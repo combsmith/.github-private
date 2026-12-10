@@ -25,7 +25,7 @@
 # src_stub_uses_ref <stub_file>
 #   Echo the ref of the first reusable-workflow caller pin — the token after the
 #   final `@` on a `uses: …/<workflow>.yml@<ref>` line — with the trailing inline
-#   `# NOSONAR …` comment and surrounding whitespace stripped. Returns non-zero
+#   SonarCloud suppression-marker comment and surrounding whitespace stripped. Returns non-zero
 #   if the file has no such pin.
 src_stub_uses_ref() {
   local file="$1" line stripped ref content
