@@ -13,17 +13,18 @@
 --   tool_calls        claude_code.tool_result events: one per finished tool call.
 --   bash_share_pct    Bash tool calls / tool_calls, in percent. NULL for a run
 --                     with no tool call.
---   sessions          distinct Claude session IDs across the cost points and
---                     the events (a retried or resumed engine call adds one).
+--   sessions          distinct Claude session IDs, the union of those on the
+--                     cost points and on the events (a retried or resumed engine call adds one).
 --   hold_applied      from the dev-lead outcome record (#2709). NULL for a run
 --                     with no outcome record (any persona but dev-lead) and for
 --                     a dev-lead run that handed off to the push job.
 --   top_decile        true when the run's cost is in the top 10% of its
---                     persona's runs in this result: the ceil(10% of the
---                     count) most expensive, ranked by cost with run_id and
+--                     persona's settled runs in this result: the ceil(10% of
+--                     the settled count) most expensive, ranked by cost with run_id and
 --                     run_attempt breaking ties, so equal costs never mark the
---                     whole group. For a persona with fewer than 10 runs only
---                     its most expensive run is marked.
+--                     whole group. For a persona with fewer than 10 settled
+--                     runs only its most expensive run is marked. Unsettled
+--                     runs are not ranked and always read false.
 --   settled           false while any of the run's partitions is inside the
 --                     7-day rewrite window (ADR-0019 decision 10): those
 --                     partitions can still change. Cost checks use settled rows
@@ -49,7 +50,7 @@ WITH run_cost AS (
     max(m.persona) AS persona,
     max(m.pr_number) AS pr_number,
     max(m.issue_number) AS issue_number,
-    count(DISTINCT m.session_id) AS cost_sessions,
+    array_distinct(array_agg(m.session_id) FILTER (WHERE m.session_id IS NOT NULL)) AS cost_session_ids,
     sum(m.point_value) AS cost_usd,
     max(m.event_date) AS last_cost_date
   FROM otel_agent.metrics m
@@ -66,7 +67,7 @@ run_events AS (
     count_if(e.event_name = 'claude_code.api_request') AS api_requests,
     count_if(e.event_name = 'claude_code.tool_result') AS tool_calls,
     count_if(e.event_name = 'claude_code.tool_result' AND e.tool_name = 'Bash') AS bash_calls,
-    count(DISTINCT e.session_id) AS event_sessions,
+    array_distinct(array_agg(e.session_id) FILTER (WHERE e.session_id IS NOT NULL)) AS event_session_ids,
     max(e.event_date) AS last_event_date
   FROM otel_agent.session_events e
   WHERE e.event_date >= CAST(current_date - INTERVAL '31' DAY AS varchar)
@@ -89,7 +90,8 @@ runs AS (
     coalesce(ev.api_requests, 0) AS api_requests,
     coalesce(ev.tool_calls, 0) AS tool_calls,
     coalesce(ev.bash_calls, 0) AS bash_calls,
-    greatest(c.cost_sessions, coalesce(ev.event_sessions, 0)) AS sessions,
+    cardinality(array_distinct(concat(coalesce(c.cost_session_ids, CAST(ARRAY[] AS array(varchar))),
+                                      coalesce(ev.event_session_ids, CAST(ARRAY[] AS array(varchar)))))) AS sessions,
     o.hold_applied,
     greatest(c.last_cost_date, coalesce(ev.last_event_date, c.last_cost_date),
              coalesce(o.outcome_date, c.last_cost_date)) AS last_date,

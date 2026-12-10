@@ -21,9 +21,12 @@
 --                              is an anecdote.
 --   unheld_avg_cost_usd        mean cost of the other runs (hold_applied false or
 --                              NULL; NULL also covers every persona but dev-lead)
---   settled                    false while the day is inside the 7-day rewrite
---                              window (ADR-0019 decision 10). Cost checks use
---                              settled rows only.
+--   settled                    false while the day, or the outcome partition of
+--                              any run in the row, is inside the 7-day rewrite
+--                              window (ADR-0019 decision 10). A run with no
+--                              outcome row is assumed to end the day after its
+--                              last cost point. Cost checks use settled rows
+--                              only.
 --
 -- A run with no Claude session (a full engine fallback) has no cost and is not
 -- counted. expensive-runs.sql lists the runs behind each row.
@@ -48,7 +51,8 @@ WITH run_cost AS (
   HAVING max(m.event_date) >= CAST(current_date - INTERVAL '30' DAY AS varchar)
 ),
 outcomes AS (
-  SELECT o.run_id, o.run_attempt, bool_or(o.hold_applied) AS hold_applied
+  SELECT o.run_id, o.run_attempt, bool_or(o.hold_applied) AS hold_applied,
+         max(o.event_date) AS outcome_date
   FROM otel_agent.run_outcomes o
   WHERE o.event_date >= CAST(current_date - INTERVAL '31' DAY AS varchar)
   GROUP BY o.run_id, o.run_attempt
@@ -57,6 +61,11 @@ numbered AS (
   SELECT
     c.day, c.persona, c.cost_usd,
     coalesce(o.hold_applied, false) AS hold_applied,
+    -- the run is settled when its cost day and its outcome partition are both
+    -- outside the rewrite window; with no outcome row yet, assume the outcome
+    -- falls on the day after the cost day
+    greatest(c.day, coalesce(o.outcome_date, CAST(CAST(c.day AS date) + INTERVAL '1' DAY AS varchar)))
+      < CAST(current_date - INTERVAL '7' DAY AS varchar) AS run_settled,
     row_number() OVER (PARTITION BY c.day, c.persona ORDER BY c.cost_usd DESC, c.run_id DESC, c.run_attempt DESC) AS cost_rank,
     count(*) OVER (PARTITION BY c.day, c.persona) AS group_runs
   FROM run_cost c
@@ -77,7 +86,7 @@ SELECT
   count_if(k.hold_applied) AS held_runs,
   round(avg(CASE WHEN k.hold_applied THEN k.cost_usd END), 2) AS held_avg_cost_usd,
   round(avg(CASE WHEN NOT k.hold_applied THEN k.cost_usd END), 2) AS unheld_avg_cost_usd,
-  k.day < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
+  bool_and(k.run_settled) AS settled
 FROM ranked k
 GROUP BY k.day, k.persona
 ORDER BY k.day DESC, k.persona
