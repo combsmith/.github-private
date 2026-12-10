@@ -1,0 +1,44 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github/standards/workflows/nosonar-marker-gate.yml
+# Standard:        combsmith/.github/standards/ci-standards.md#sonarcloud-suppression-policy
+# Reusable:        combsmith/.github/.github/workflows/nosonar-marker-gate-reusable.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • This file is a THIN CALLER STUB. The gate and its scripts live in the
+#     reusable above, which fetches them from combsmith/.github at the pinned
+#     channel — do not copy the scripts into your repo.
+#   • You MUST NOT change: trigger events, the `uses:` line, or the job id
+#     (it is the left half of the required status check
+#     `nosonar-marker-gate / nosonar-marker-gate`). NOTE: `merge_group` is part
+#     of the standard trigger set — it is required so the check reports on a
+#     merge queue's `gh-readonly-queue/*` ref (see standards/ci-standards.md). Do
+#     not drop it on sync and do not flag it as drift.
+#   • There is deliberately NO paths filter: a required check that is
+#     path-skipped never reports and blocks the merge forever.
+#   • If you need different behaviour, open a PR against the reusable in the
+#     central repo.
+# ─────────────────────────────────────────────────────────────────────────────
+#
+# nosonar-marker-gate — thin caller for the org-level reusable (#1669). Fails a
+# change that adds an inline SonarCloud suppression marker without a named rule
+# or a reason, or a deprecated sonar.issue.ignore.* key.
+# To adopt: copy this file to .github/workflows/nosonar-marker-gate.yml in your repo.
+name: nosonar-marker-gate
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  merge_group:
+
+permissions: {}
+
+concurrency:
+  group: nosonar-marker-gate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  nosonar-marker-gate:
+    permissions:
+      contents: read
+    uses: combsmith/.github/.github/workflows/nosonar-marker-gate-reusable.yml@nosonar-marker-gate/v1-next  # NOSONAR(githubactions:S7637) first-party channel ref
