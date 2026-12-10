@@ -285,3 +285,37 @@ partitions of three Parquet tables from `raw/`: `session_events`, `metrics` and
 events and `claude_code.cost.usage` to the held outcome records on `run_id`. See
 [athena/README.md](./athena/README.md) for the tables, the apply steps and the
 cost against the $50 ceiling.
+
+## Known limits
+
+### CI agents invoke no skills, so the saved query's skill column is empty (#2790)
+
+The 2026-12-06 to 12-08 store held no `claude_code.skill_activated` events and
+no `skill_name`. The cause is that the agents never call a skill. The pipeline
+does not lose skill events. Checked with Claude Code 2.1.341 and otelcol-contrib
+0.166.0:
+
+- **Every stage keeps the event.** Claude Code emits `skill_activated` with
+  `skill.name` (also `skill.source` and `invocation_trigger`, which the allowlist
+  drops). The collector keeps `event.name` and `skill.name`, and lifts
+  `skill_name` out of `tool_parameters` onto the `Skill` tool's `tool_decision`
+  and `tool_result`. The shipper's re-validation accepts that output unchanged.
+  `athena/convert/session_events.sql` maps `skill.name` or `skill_name` to
+  `skill_name`. `tests/otel_collector.bats` pushes a `skill_activated` fixture
+  through the collector and the validator.
+- **dev-lead loads no repository or plugin skills.** `scripts/engine.sh` runs every
+  Claude hop with `--setting-sources user`, so project skills (`.claude/skills`)
+  are not loaded. A `Skill` call for one fails with "Unknown skill", and Claude
+  Code then emits **no** `tool_decision`, `tool_result` or `skill_activated`.
+  Runners have no user skills. The persona runner does not pass the flag, but it
+  runs in a checkout of this repository, which has no `.claude/skills`. The five plugins every CI run loads (the
+  `plugin_loaded` events) ship no skills (`skill_path_count` 0; that attribute is
+  not on the allowlist).
+- **Only bundled skills remain.** They do emit `skill_activated` under
+  `--setting-sources user` (`skill.source` `bundled`), but no dev-lead or persona
+  prompt asks for one.
+
+So `held-runs-skills-cost.sql` returns empty `skills_in_order` for CI runs. That
+is correct, not a fault. It will fill in once the agents load and call skills.
+Laptop sessions emit the event whenever a skill is used; the 15 sessions in the
+window used none.

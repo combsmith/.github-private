@@ -12,7 +12,7 @@
 #   static     the config's shape: loopback-only receiver, allowlist (not
 #              denylist) redaction, delta temporality, no traces pipeline, the
 #              exporter chosen by config, the installer's pins.
-#   in-the-loop  tests/fixtures/otel-collector/{logs,metrics}.json are POSTed to
+#   in-the-loop  tests/fixtures/otel-collector/{logs,skill-activated,metrics}.json are POSTed to
 #              the running collector over OTLP/HTTP-JSON and the file exporter's
 #              output is checked: every value marked SECRET is gone, every
 #              attribute key left is on the allowlist, and the allowlisted fields
@@ -84,6 +84,10 @@ _run_collector_pipeline() {
 
   curl -sf -o /dev/null -H 'Content-Type: application/json' \
     --data-binary "@${FIX}/logs.json" "http://127.0.0.1:${port}/v1/logs" || { kill "$pid"; return 1; }
+  # A Skill call as Claude Code 2.1.341 emits it (#2790), with arguments added.
+  # Its records use event.sequence 101-103 so they never collide with logs.json.
+  curl -sf -o /dev/null -H 'Content-Type: application/json' \
+    --data-binary "@${FIX}/skill-activated.json" "http://127.0.0.1:${port}/v1/logs" || { kill "$pid"; return 1; }
   curl -sf -o /dev/null -H 'Content-Type: application/json' \
     --data-binary "@${FIX}/metrics.json" "http://127.0.0.1:${port}/v1/metrics" || { kill "$pid"; return 1; }
   # Traces are not accepted (no traces pipeline): record the status for a test.
@@ -392,6 +396,55 @@ _resource_attr() {
   [ "$(_log_attr 4 mcp_tool_name)" = "get_issue" ]
   # a value that is not a plain identifier (here a path) is not lifted
   [ -z "$(_log_attr 5 skill_name)" ]
+}
+
+# #2790: tests/fixtures/otel-collector/skill-activated.json is one Skill call
+# with the attribute set Claude Code 2.1.341 emitted in a local session
+# (tool_decision 101, skill_activated 102, tool_result 103), plus skill
+# arguments in tool_parameters, tool_input and a skill.args attribute.
+@test "collector: skill_activated keeps its event name and skill name, never the skill's arguments" {
+  _require_collector
+  # the fixture really carries the arguments (no trivial pass)
+  grep -q 'SECRET-SKILL-ARGS' "$FIX/skill-activated.json"
+  grep -q '"skill.args"' "$FIX/skill-activated.json"
+
+  [ "$(_log_attr 102 event.name)" = "skill_activated" ]
+  [ "$(_log_attr 102 skill.name)" = "probe-hello" ]
+  [ "$(_log_attr 102 session.id)" = "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d" ]
+  run jq -r '.resourceLogs[]?.scopeLogs[]?.logRecords[]?
+    | select(any(.attributes[]?; .key == "event.sequence" and .value.intValue == "102")) | .body.stringValue' "$OUT"
+  [ "$output" = "claude_code.skill_activated" ]
+  # the Skill tool's decision and result carry the name too (lifted from
+  # tool_parameters), and the tool name stays countable
+  [ "$(_log_attr 101 skill_name)" = "probe-hello" ]
+  [ "$(_log_attr 103 skill_name)" = "probe-hello" ]
+  [ "$(_log_attr 103 tool_name)" = "Skill" ]
+  # only the name: arguments, parameters, inputs and unlisted skill fields are gone
+  local seq key
+  for seq in 101 102 103; do
+    for key in skill.args skill.source invocation_trigger tool_parameters tool_input user.id user.email; do
+      [ -z "$(_log_attr "$seq" "$key")" ] || { echo "seq $seq kept $key"; false; }
+    done
+  done
+  run ! grep -q 'SECRET-SKILL' "$OUT"
+}
+
+@test "collector → shipper: output carrying skill_activated passes re-validation with its content unchanged" {
+  _require_collector
+  local zip="${BATS_TEST_TMPDIR}/otel.zip" out="${BATS_TEST_TMPDIR}/shipped" f
+  (cd "$OUT_DIR" && python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    for n in ("otel-logs.jsonl", "otel-metrics.jsonl"):
+        z.write(n)' "$zip")
+  run python3 -I "${REPO_ROOT}/scripts/otel-ship-validate.py" --config "$CONFIG" --out-dir "$out" "$zip"
+  [ "$status" -eq 0 ]
+  # Same JSON (the validator may re-format a float, e.g. 3.5e-06).
+  for f in otel-logs.jsonl otel-metrics.jsonl; do
+    [ "$(jq -S -c . "$OUT_DIR/$f")" = "$(jq -S -c . "$out/$f")" ] || { echo "$f changed"; false; }
+  done
+  run jq -r '.resourceLogs[]?.scopeLogs[]?.logRecords[]? | .attributes[]?
+    | select(.key == "skill.name") | .value.stringValue' "$out/otel-logs.jsonl"
+  [[ "$output" == *probe-hello* ]]
 }
 
 @test "collector: an email inside an allowlisted value is masked" {
