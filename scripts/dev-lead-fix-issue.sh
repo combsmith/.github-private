@@ -64,7 +64,7 @@ PLG_DEFER_MARKER="<!-- dev-lead-issue-deferred -->"
 check_existing_pr() {
   local existing rc=0
   existing=$(gh api "repos/${REPO}/pulls?state=open" \
-    --jq "[.[] | select(.head.ref | startswith(\"dev-lead/issue-${ISSUE_NUMBER}\"))] | length" 2>/dev/null) || rc=$?
+    --jq "[.[] | select(.head.ref | startswith(\"dev-lead/issue-${ISSUE_NUMBER}-\"))] | length" 2>/dev/null) || rc=$?
   if (( rc != 0 )) || [[ ! "$existing" =~ ^[0-9]+$ ]]; then
     return 2
   fi
@@ -108,15 +108,26 @@ stop_preflight_retryable() {
 - **Cause:** \`${reason}\`
 - **Run:** ${run_url}
 
-Check the GitHub API quota and token for this repository. To retry, remove the \`${NEEDS_HUMAN_LABEL}\` label and re-apply the \`dev-lead\` label."
+Check the GitHub API quota and token for this repository. To retry, remove the \`${NEEDS_HUMAN_LABEL}\` label and re-apply the \`dev-lead\` label." 1 1
   fi
-  gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} status=failed attempt=${attempt} reason=${reason} run=${GITHUB_RUN_ID:-} -->
+  # The marker is the only thing dev-lead-retry.sh can discover, and the write can
+  # fail for the same reason as the read (exhausted quota), so retry it a bounded
+  # number of times before giving up with a loud error.
+  local marker_body post_try
+  marker_body="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} status=failed attempt=${attempt} reason=${reason} run=${GITHUB_RUN_ID:-} -->
 ## Dev-Lead: could not read ${what} — will retry
 
 dev-lead could not read ${what} from the GitHub API (for example, the hourly API quota was used up), so it stopped before running any engine. This was **attempt ${attempt} of ${MAX_ATTEMPTS}**; dev-lead will retry automatically. You can also re-apply the \`dev-lead\` label to retry now.
 
 - **Cause:** \`${reason}\`
-- **Run:** ${run_url}" 2>/dev/null || true
+- **Run:** ${run_url}"
+  for post_try in 1 2 3; do
+    if gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$marker_body" >/dev/null 2>&1; then
+      exit 1
+    fi
+    [ "$post_try" -lt 3 ] && sleep "${PREFLIGHT_POST_RETRY_DELAY:-5}"
+  done
+  echo "::error::Could not post the retry marker on issue #${ISSUE_NUMBER}; the retry sweep cannot discover this failure — re-apply the dev-lead label to retry"
   exit 1
 }
 
@@ -178,7 +189,7 @@ escalate_needs_human() {
     echo "::error::escalate_needs_human requires 5 args (reason attempt snippet error_line cause_markdown); got $#" >&2
     exit 1
   fi
-  local reason="$1" attempt="$2" snippet="$3" error_line="$4" cause_markdown="$5" exit_code="${6:-1}"
+  local reason="$1" attempt="$2" snippet="$3" error_line="$4" cause_markdown="$5" exit_code="${6:-1}" skip_retract="${7:-}"
   echo "::error::${error_line}"
   ensure_needs_human_label
   gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "<!-- dev-lead-issue ${ISSUE_NUMBER} status=needs-human attempt=${attempt} reason=${reason} run=${GITHUB_RUN_ID:-} -->
@@ -191,7 +202,9 @@ ${snippet}" 2>/dev/null || true
   # was durable is now false — supersede it in place so the issue never reads as
   # delivered while nothing landed. Runs on every needs-human branch (missing-
   # binary / timeout / retries-exhausted), never on the retryable path.
-  retract_prior_completion_claims "$reason"
+  # A preflight read failure made no changes, so it passes skip_retract=1: a valid
+  # completion record (e.g. an open PR's) must stand.
+  [[ -n "$skip_retract" ]] || retract_prior_completion_claims "$reason"
   exit "$exit_code"
 }
 

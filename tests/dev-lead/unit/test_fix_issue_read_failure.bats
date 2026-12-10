@@ -132,9 +132,9 @@ GHEOF
   grep -q '<!-- dev-lead-issue 167 status=failed attempt=1 reason=issue-read-failed run=48136131753 -->' "$COMMENT_FILE"
   grep -q 'will retry' "$COMMENT_FILE"
   # The error body never stands in for the issue text anywhere.
-  ! grep -q 'implement issue #167 — {' "$COMMENT_FILE"
+  ! grep -q 'implement issue #167 — {' "$COMMENT_FILE" || false
   # A retryable outcome, not a human escalation.
-  ! grep -q 'needs-human' "$LABEL_FILE"
+  ! grep -q 'needs-human' "$LABEL_FILE" || false
   [[ "$output" == *"issue-read-failed"* ]] || [[ "$output" == *"could not read issue #167"* ]]
 }
 
@@ -156,7 +156,7 @@ GHEOF
 
   [ "$status" -ne 0 ]
   [ ! -s "$ENGINE_LOG" ]
-  ! grep -q 'dev-lead-issue 167 status=' "$COMMENT_FILE"
+  ! grep -q 'dev-lead-issue 167 status=' "$COMMENT_FILE" || false
   [[ "$output" == *"[dry-run]"* ]]
 }
 
@@ -169,7 +169,7 @@ GHEOF
   [ "$status" -ne 0 ]
   [ ! -s "$ENGINE_LOG" ]
   grep -q 'status=needs-human attempt=3 reason=issue-read-failed' "$COMMENT_FILE"
-  ! grep -q 'status=failed attempt=3' "$COMMENT_FILE"
+  ! grep -q 'status=failed attempt=3' "$COMMENT_FILE" || false
   grep -q 'dev-lead:needs-human' "$LABEL_FILE"
 }
 
@@ -200,11 +200,11 @@ EOF
 
   [ "$status" -ne 0 ]
   [ ! -s "$ENGINE_LOG" ]
-  ! grep -q 'pr create' "$GH_LOG"
+  ! grep -q 'pr create' "$GH_LOG" || false
   [[ "$output" != *"integer expected"* ]]
   grep -q '<!-- dev-lead-issue 167 status=failed attempt=1 reason=pr-check-failed run=48136131753 -->' "$COMMENT_FILE"
   # Not mistaken for the dedup "already working on this" path either.
-  ! grep -q 'dev-lead-issue-dedup' "$COMMENT_FILE"
+  ! grep -q 'dev-lead-issue-dedup' "$COMMENT_FILE" || false
 }
 
 @test "open-PR check returns a non-numeric count (exit 0) → stops, no engine, no PR" {
@@ -214,6 +214,6 @@ EOF
 
   [ "$status" -ne 0 ]
   [ ! -s "$ENGINE_LOG" ]
-  ! grep -q 'pr create' "$GH_LOG"
+  ! grep -q 'pr create' "$GH_LOG" || false
   grep -q 'status=failed attempt=1 reason=pr-check-failed' "$COMMENT_FILE"
 }
