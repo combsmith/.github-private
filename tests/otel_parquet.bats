@@ -11,7 +11,9 @@
 #     conversion reads only the raw dt window and writes only the event-date
 #     window; the saved query joins skill_activated events and cost.usage to
 #     held dev-lead outcomes on run_id and orders skills by session, timestamp
-#     and event.sequence;
+#     and event.sequence; the cost-tail queries (#2791) rank CI run attempts by
+#     cost with their drivers, and give per-persona cost by day with no share
+#     under 20 runs; every saved query is listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
 #     under parquet/<table>/event_date=<date>/, insert), a failed or stuck query,
@@ -176,6 +178,93 @@ PY
   grep -q "LEFT JOIN" "$q"
   # partition pruning on every table
   [ "$(grep -c "event_date >=" "$q")" -ge 3 ]
+}
+
+@test "saved query: expensive runs, one row per CI run attempt with its cost drivers (#2791)" {
+  q="${ATHENA}/queries/expensive-runs.sql"
+  [ -f "$q" ]
+  # cost from the delta cost.usage points, CI runs only
+  grep -q "FROM otel_agent.metrics" "$q"
+  grep -q "metric_name = 'claude_code.cost.usage'" "$q"
+  grep -q "aggregation_temporality = 'delta'" "$q"
+  [ "$(grep -c "raw_source = 'ci'" "$q")" -ge 2 ]
+  grep -q "GROUP BY m.run_id, m.run_attempt" "$q"
+  # API requests, tool calls and the Bash share come from the session events
+  grep -q "FROM otel_agent.session_events" "$q"
+  grep -q "event_name = 'claude_code.api_request'" "$q"
+  grep -q "event_name = 'claude_code.tool_result'" "$q"
+  grep -q "tool_name = 'Bash'" "$q"
+  # hold applied from the outcome records, LEFT JOINed so non-dev-lead runs stay
+  grep -q "FROM otel_agent.run_outcomes" "$q"
+  grep -Eq "LEFT JOIN [a-z_]+ [a-z]+ ON [a-z]+\.run_id = [a-z]+\.run_id AND [a-z]+\.run_attempt = [a-z]+\.run_attempt" "$q"
+  # top decile within the persona's runs for the period
+  grep -Eq "cume_dist\(\) OVER \(PARTITION BY [a-z]+\.persona ORDER BY [a-z]+\.cost_usd\) > 0\.9" "$q"
+  # every column the issue asks for, under one name each
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+want = ["repository", "workflow", "persona", "run_id", "run_attempt", "pr_number",
+        "issue_number", "cost_usd", "api_requests", "tool_calls", "bash_share_pct",
+        "sessions", "hold_applied", "top_decile", "settled"]
+missing = [c for c in want if c not in cols]
+assert not missing, (missing, cols)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # a share of no tool calls is NULL, not a division by zero
+  grep -Eq "CASE WHEN [a-z]+\.tool_calls > 0 THEN round\(100\.0 \* [a-z]+\.bash_calls / [a-z]+\.tool_calls, 1\) END AS bash_share_pct" "$q"
+  # cost rounded to cents; rows in the 7-day rewrite window are unsettled
+  grep -Eq "round\(.*cost_usd, 2\)" "$q"
+  grep -q "< CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled" "$q"
+  # partition pruning on every table
+  [ "$(grep -c "event_date >=" "$q")" -ge 3 ]
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "saved query: persona cost by day, median, p90, top-decile share under the 20-run rule, held average (#2791)" {
+  q="${ATHENA}/queries/persona-cost-by-day.sql"
+  [ -f "$q" ]
+  grep -q "FROM otel_agent.metrics" "$q"
+  grep -q "metric_name = 'claude_code.cost.usage'" "$q"
+  grep -q "aggregation_temporality = 'delta'" "$q"
+  grep -q "raw_source = 'ci'" "$q"
+  grep -q "FROM otel_agent.run_outcomes" "$q"
+  grep -q "LEFT JOIN" "$q"
+  grep -Eq "GROUP BY [a-z]+\.day, [a-z]+\.persona" "$q"
+  grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.5\)" "$q"
+  grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.9\)" "$q"
+  grep -Eq "cume_dist\(\) OVER \(PARTITION BY [a-z]+\.day, [a-z]+\.persona ORDER BY [a-z]+\.cost_usd\)" "$q"
+  grep -Eq "avg\(CASE WHEN [a-z]+\.hold_applied THEN [a-z]+\.cost_usd END\)" "$q"
+  grep -q "AS held_avg_cost_usd" "$q"
+  grep -q "AS settled" "$q"
+  # every share is computed under the 20-run guard: no ratio appears outside a
+  # CASE WHEN count(*) >= 20 THEN
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+shares = re.findall(r"AS (\w*share\w*)", sql)
+assert shares, "no share column"
+for col in shares:
+    # the column's whole expression: from the previous select-list line to AS
+    expr = re.split(r"AS " + col + r"\b", sql)[0].rsplit(",\n", 1)[1].strip()
+    assert expr.startswith("CASE WHEN count(*) >= 20 THEN"), (col, expr)
+    assert "/" in expr, (col, expr)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c "event_date >=" "$q")" -ge 2 ]
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "readme: every saved query is listed and registered" {
+  local q name
+  for q in "${ATHENA}"/queries/*.sql; do
+    name="$(basename "$q")"
+    grep -q "(./queries/${name})" "${ATHENA}/README.md" || { echo "not listed: $name"; false; }
+    grep -q "render otel/athena/queries/${name})" "${ATHENA}/README.md" || { echo "not registered: $name"; false; }
+  done
 }
 
 # ===========================================================================

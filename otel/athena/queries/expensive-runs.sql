@@ -1,0 +1,118 @@
+-- otel/athena/queries/expensive-runs.sql: what drives the expensive tail of CI
+-- agent runs (#2791, epic #2703).
+--
+-- One row per CI run attempt (raw_source = 'ci') with Claude cost in the last
+-- 30 days, every persona:
+--   cost_usd          the sum of the run's claude_code.cost.usage delta points,
+--                     rounded to cents (AGENTS.md#cost-reporting). A list-price
+--                     estimate, not a billed amount. scripts/lib/token-metrics.sh
+--                     is still the source of truth (ADR-0019 decision 7).
+--   api_requests      claude_code.api_request events: one per model turn.
+--   tool_calls        claude_code.tool_result events: one per finished tool call.
+--   bash_share_pct    Bash tool calls / tool_calls, in percent. NULL for a run
+--                     with no tool call.
+--   sessions          distinct Claude session IDs across the cost points and
+--                     the events (a retried or resumed engine call adds one).
+--   hold_applied      from the dev-lead outcome record (#2709). NULL for a run
+--                     with no outcome record (any persona but dev-lead) and for
+--                     a dev-lead run that handed off to the push job.
+--   top_decile        true when the run's cost is in the top 10% of its
+--                     persona's runs in this result (cume_dist > 0.9). For a
+--                     persona with fewer than 10 runs only its most expensive
+--                     run is marked.
+--   settled           false while any of the run's partitions is inside the
+--                     7-day rewrite window (ADR-0019 decision 10): those
+--                     partitions can still change. Cost checks use settled rows
+--                     only.
+--
+-- A run with no Claude session (a full engine fallback) has no cost point and is
+-- not listed: this query ranks Claude spend. held-runs-skills-cost.sql lists
+-- fallback runs. Joined on run_id and run_attempt: a re-run attempt is its own
+-- row. repository, workflow, persona, pr_number and issue_number are the run's
+-- resource attributes (scripts/lib/otel-attrs.sh).
+--
+-- Partition pruning: every table is filtered on event_date. Events and outcomes
+-- look one day further back than the cost, because a session can start the day
+-- before its last cost point and a job can end the day after. To change the
+-- window, edit the INTERVALs.
+--
+-- Register it as an Athena saved (named) query: see otel/athena/README.md.
+WITH run_cost AS (
+  SELECT
+    m.run_id, m.run_attempt,
+    max(m.repository) AS repository,
+    max(m.workflow) AS workflow,
+    max(m.persona) AS persona,
+    max(m.pr_number) AS pr_number,
+    max(m.issue_number) AS issue_number,
+    count(DISTINCT m.session_id) AS cost_sessions,
+    sum(m.point_value) AS cost_usd,
+    max(m.event_date) AS last_cost_date
+  FROM otel_agent.metrics m
+  WHERE m.event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar)
+    AND m.raw_source = 'ci'
+    AND m.metric_name = 'claude_code.cost.usage'
+    AND m.aggregation_temporality = 'delta'
+  GROUP BY m.run_id, m.run_attempt
+),
+run_events AS (
+  SELECT
+    e.run_id, e.run_attempt,
+    count_if(e.event_name = 'claude_code.api_request') AS api_requests,
+    count_if(e.event_name = 'claude_code.tool_result') AS tool_calls,
+    count_if(e.event_name = 'claude_code.tool_result' AND e.tool_name = 'Bash') AS bash_calls,
+    count(DISTINCT e.session_id) AS event_sessions,
+    max(e.event_date) AS last_event_date
+  FROM otel_agent.session_events e
+  WHERE e.event_date >= CAST(current_date - INTERVAL '31' DAY AS varchar)
+    AND e.raw_source = 'ci'
+  GROUP BY e.run_id, e.run_attempt
+),
+outcomes AS (
+  SELECT
+    o.run_id, o.run_attempt,
+    bool_or(o.hold_applied) AS hold_applied,
+    max(o.event_date) AS outcome_date
+  FROM otel_agent.run_outcomes o
+  WHERE o.event_date >= CAST(current_date - INTERVAL '31' DAY AS varchar)
+  GROUP BY o.run_id, o.run_attempt
+),
+runs AS (
+  SELECT
+    c.repository, c.workflow, c.persona, c.run_id, c.run_attempt,
+    c.pr_number, c.issue_number, c.cost_usd,
+    coalesce(ev.api_requests, 0) AS api_requests,
+    coalesce(ev.tool_calls, 0) AS tool_calls,
+    coalesce(ev.bash_calls, 0) AS bash_calls,
+    greatest(c.cost_sessions, coalesce(ev.event_sessions, 0)) AS sessions,
+    o.hold_applied,
+    greatest(c.last_cost_date, coalesce(ev.last_event_date, c.last_cost_date),
+             coalesce(o.outcome_date, c.last_cost_date)) AS last_date
+  FROM run_cost c
+  LEFT JOIN run_events ev ON ev.run_id = c.run_id AND ev.run_attempt = c.run_attempt
+  LEFT JOIN outcomes o ON o.run_id = c.run_id AND o.run_attempt = c.run_attempt
+),
+ranked AS (
+  SELECT
+    r.*,
+    cume_dist() OVER (PARTITION BY r.persona ORDER BY r.cost_usd) > 0.9 AS top_decile
+  FROM runs r
+)
+SELECT
+  k.repository,
+  k.workflow,
+  k.persona,
+  k.run_id,
+  k.run_attempt,
+  k.pr_number,
+  k.issue_number,
+  round(k.cost_usd, 2) AS cost_usd,
+  k.api_requests,
+  k.tool_calls,
+  CASE WHEN k.tool_calls > 0 THEN round(100.0 * k.bash_calls / k.tool_calls, 1) END AS bash_share_pct,
+  k.sessions,
+  k.hold_applied,
+  k.top_decile,
+  k.last_date < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
+FROM ranked k
+ORDER BY k.cost_usd DESC, k.repository, k.run_id, k.run_attempt
