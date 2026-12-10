@@ -28,19 +28,23 @@ workspace ID, URL or ARN is committed.
 
 ## Dashboards
 
-`Agent cost (OTel)`, uid `otel-agent-cost`. Every query has a fixed 30-day window
-(it prunes partitions on `event_date`), so the dashboard hides the time picker
-rather than offer ranges the queries ignore:
+Three dashboards, linked to each other by the `otel` tag. Laptop sessions have
+no persona and show as `(none)`.
 
-1. CI cost per day by persona (stacked bars).
-2. Claude cost per day by source, `ci` vs `laptop`.
-3. Persona cost by day: the `persona-cost-by-day` saved query.
-4. Expensive runs: the `expensive-runs` saved query.
-5. Factory Runs per day: the `factory-runs-per-day` saved query.
+| Dashboard (uid) | Time range | Panels |
+|---|---|---|
+| Agent KPIs (OTel) (`otel-agent-kpis`) | Time picker; `source` and `persona` variables | KPI tiles (cost, sessions, model turns, tool calls, cache hit ratio, p95 turn latency, tool success, lines added); output (lines removed, commits, PRs); cost per day by persona; cost by model (donut); tokens per day by type; turn latency p50/p95; a scatter of each session's turns against its cost (log axes); the session cost distribution; a weekday by hour heatmap table |
+| Tools, flows and external calls (OTel) (`otel-tools-flows`) | Time picker; same variables | An interaction-flow node graph (which step follows which inside a session); per-tool calls, failure share, latency and result size; tool calls per day; web and MCP calls per day; subagents, skills, hooks, compactions and MCP connections per day (log scale); subagent runs by model |
+| Agent cost (OTel) (`otel-agent-cost`) | Fixed 30 days (time picker hidden) | CI cost per day by persona and by source, plus the `persona-cost-by-day`, `expensive-runs` and `factory-runs-per-day` saved queries |
 
-All costs are list-price estimates, not billed amounts. A share is NULL for a
-group of fewer than 20, as in the saved queries. Factory panels stay in this
-private view; publishing factory data anywhere needs the Factory Builder
+Dashboard queries use the Athena plugin macros `$__rawTimeFrom('yyyy-MM-dd')`
+and `$__rawTimeTo('yyyy-MM-dd')` against `event_date`, so the time picker also
+prunes partitions. Money columns are shown with a `$` unit; column names carry
+no currency suffix. All costs are list-price estimates, not billed amounts. A
+share is empty for a group of fewer than 20, as in the saved queries. Web
+fetch and search URLs are redacted at the collector, so external calls are
+counted, not attributed to a destination. Factory panels stay in this private
+view; publishing factory data anywhere needs the Factory Builder
 Orchestrator's agreement first.
 
 ## Apply a change

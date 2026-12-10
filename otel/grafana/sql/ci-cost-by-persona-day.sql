@@ -4,7 +4,7 @@
 SELECT
   date_parse(m.event_date, '%Y-%m-%d') AS time,
   coalesce(m.persona, 'unknown') AS persona,
-  round(sum(m.point_value), 2) AS cost_usd
+  round(sum(m.point_value), 2) AS cost
 FROM otel_agent.metrics m
 WHERE m.event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar)
   AND m.raw_source = 'ci'
