@@ -29,8 +29,8 @@ workspace ID, URL or ARN is committed.
 
 ## Dashboards
 
-Five dashboards, linked to each other by the `otel` tag. Laptop sessions have
-no persona and show as `(none)`.
+Five dashboards, linked to each other by the `otel` tag. Laptop (desk) sessions have
+no persona and show as `desk`; Agent KPIs splits desk cost by agent type.
 
 | Dashboard (uid) | Time range | Panels |
 |---|---|---|
