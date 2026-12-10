@@ -1273,18 +1273,23 @@ _graphite_run() { # <status> <conclusion|null> [head_sha]
   # With the real registry graphite-app is advisory_gate=no (retired 2026-12-04), so
   # the four non-graphite reviews complete the quorum inside the head-age window and
   # the gate does not fetch check runs at all (no advisory bot has a check_run_name).
+  # The mock records a check-run fetch in a sentinel file, not on stderr: the gate sends
+  # that fetch's stderr to /dev/null, so a stderr marker would never be seen.
   local tmpdir; tmpdir=$(_make_mock_gh_dir_check_runs '[]')
-  sed -i 's|cat .*runs.json.*|echo CHECK_RUNS_FETCHED >\&2; exit 1|' "$tmpdir/gh"
+  local sentinel="$tmpdir/check_runs_fetched"
+  sed -i "s|cat .*runs.json.*|touch '$sentinel'; exit 1|" "$tmpdir/gh"
+  grep -qF "touch '$sentinel'" "$tmpdir/gh"
   run env PATH="$tmpdir:$PATH" bash -c "
     source '$SCRIPT_DIR/lib/advisory-review-gate.sh'
     [[ -z \"\${ADVISORY_BOTS[graphite-app]+set}\" ]] || { echo 'graphite-app is still an advisory bot'; exit 9; }
     echo \"BOTS=\${#ADVISORY_BOTS[@]}\"
     check_advisory_reviews 'https://github.com/owner/repo/pull/123'
   "
+  local fetched=no; [[ -e "$sentinel" ]] && fetched=yes
   rm -rf "$tmpdir"
   [ "$status" -eq 0 ]
   [[ "$output" == *"BOTS=4"* ]]
-  [[ "$output" != *"CHECK_RUNS_FETCHED"* ]]
+  [ "$fetched" = no ]
   [[ "$output" != *"timeout fallback"* ]]
 }
 
