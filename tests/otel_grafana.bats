@@ -88,3 +88,32 @@ PY
   [ "$status" -ne 0 ]
   [[ "$output" == *"GRAFANA_TOKEN is not set"* ]]
 }
+
+@test "the dashboard hides the time picker (queries use a fixed 30-day window)" {
+  run python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d["timepicker"]["hidden"] is True; print("ok")' \
+    "$REPO/otel/grafana/dashboards/agent-cost.json"
+  [ "$status" -eq 0 ]
+}
+
+@test "a non-JSON error answer is reported, and only a 404 creates the data source" {
+  run python3 - "$APPLY" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("apply", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+assert m.parse_body(b"<html>502 Bad Gateway</html>")["message"].startswith("<html>")
+assert m.parse_body(b"") == {}
+calls = []
+def fake(method, path, body=None):
+    calls.append(method)
+    return (503, {"message": "unavailable"}) if method == "GET" else (200, {})
+m.request = fake
+import os
+os.environ.update(GRAFANA_URL="https://example.invalid", GRAFANA_TOKEN="t")
+sys.argv = ["apply"]
+assert m.main() == 1
+assert calls == ["GET"], calls
+print("ok")
+PY
+  [ "$status" -eq 0 ]
+  [[ "$output" == *ok* ]]
+}

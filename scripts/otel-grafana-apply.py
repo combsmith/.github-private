@@ -54,9 +54,18 @@ def request(method, path, body=None):
     })
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
-            return resp.status, json.loads(resp.read() or b"{}")
+            return resp.status, parse_body(resp.read())
     except urllib.error.HTTPError as err:
-        return err.code, json.loads(err.read() or b"{}")
+        return err.code, parse_body(err.read())
+
+
+def parse_body(raw):
+    """A proxy or gateway may answer with HTML; keep its text as the message."""
+    try:
+        body = json.loads(raw or b"{}")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return {"message": raw[:200].decode("utf-8", "replace")}
+    return body if isinstance(body, dict) else {"message": str(body)[:200]}
 
 
 def main():
@@ -82,11 +91,12 @@ def main():
         if not os.environ.get(var):
             raise SystemExit(f"{var} is not set")
 
-    status, _ = request("GET", f"/api/datasources/uid/{datasource['uid']}")
+    status, body = request("GET", f"/api/datasources/uid/{datasource['uid']}")
     if status == 200:
         status, body = request("PUT", f"/api/datasources/uid/{datasource['uid']}", datasource)
-    else:
+    elif status == 404:
         status, body = request("POST", "/api/datasources", datasource)
+    # Any other answer (5xx, 401, 403) is an error, never a reason to create.
     if status not in (200, 201):
         print(f"data source {datasource['uid']}: HTTP {status} {body.get('message', '')}", file=sys.stderr)
         return 1

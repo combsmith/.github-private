@@ -8,6 +8,7 @@
   "editable": true,
   "time": { "from": "now-30d", "to": "now" },
   "refresh": "",
+  "timepicker": { "hidden": true },
   "panels": [
     {
       "id": 1,

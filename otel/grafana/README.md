@@ -21,14 +21,16 @@ workspace ID, URL or ARN is committed.
 
 | Piece | Where |
 |---|---|
-| Workspace and its role | An admin-deployed stack outside this repository, like the provisioner bootstrap. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*` and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read `raw/` or `state/`. The provisioner role gets no Identity Center permissions. |
+| Workspace and its role | An admin-deployed stack outside this repository, like the provisioner bootstrap. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*`, `raw/source=factory/*` (the `factory_runs` table reads the factory Run results in place, #2755: codes and counts only) and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read the CI or laptop `raw/` prefixes or `state/`. The provisioner role gets no Identity Center permissions. |
 | Data source | [`datasource.json`](datasource.json): Athena, workgroup `otel`, database `otel_agent`, the workspace IAM role. |
 | Dashboards | [`dashboards/`](dashboards/). A panel target may name an `sqlFile` instead of `rawSQL`; the apply script inlines it, so the tables run exactly the saved queries in [`../athena/queries/`](../athena/queries/). Dashboard-only queries live in [`sql/`](sql/). |
 | Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. |
 
 ## Dashboards
 
-`Agent cost (OTel)`, uid `otel-agent-cost`, last 30 days:
+`Agent cost (OTel)`, uid `otel-agent-cost`. Every query has a fixed 30-day window
+(it prunes partitions on `event_date`), so the dashboard hides the time picker
+rather than offer ranges the queries ignore:
 
 1. CI cost per day by persona (stacked bars).
 2. Claude cost per day by source, `ci` vs `laptop`.
