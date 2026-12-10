@@ -7,6 +7,7 @@ SELECT
   sum(point_value) / 3600.0 AS hours
 FROM otel_agent.metrics
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+  AND $__timeFilter(point_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
   AND metric_name = 'claude_code.active_time.total'

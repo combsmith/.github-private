@@ -29,6 +29,7 @@ SELECT
   count_if(hour(event_ts) = 23) AS "23"
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+  AND $__timeFilter(event_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
   AND event_name = 'claude_code.api_request'

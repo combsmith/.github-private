@@ -8,6 +8,7 @@ SELECT
   approx_percentile(duration_ms, 0.95) / 1000.0 AS p95_seconds
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+  AND $__timeFilter(event_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
   AND event_name = 'claude_code.subagent_completed'

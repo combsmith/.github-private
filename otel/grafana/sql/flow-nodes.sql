@@ -7,6 +7,7 @@ WITH ev AS (
          WHEN tool_name = 'mcp_tool' THEN 'MCP' ELSE tool_name END AS step
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+    AND $__timeFilter(event_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
     AND event_name IN ('claude_code.user_prompt', 'claude_code.tool_result')

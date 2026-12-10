@@ -59,7 +59,7 @@
         },
         "multi": true,
         "includeAll": true,
-        "refresh": 1,
+        "refresh": 2,
         "current": {
           "text": [
             "All"
@@ -71,14 +71,14 @@
         "query": {
           "refId": "persona",
           "format": 1,
-          "rawSQL": "SELECT DISTINCT coalesce(persona, 'desk') AS persona FROM otel_agent.metrics WHERE event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar) ORDER BY 1",
+          "rawSQL": "SELECT DISTINCT coalesce(persona, 'desk') AS persona FROM (SELECT persona FROM otel_agent.metrics WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') UNION ALL SELECT persona FROM otel_agent.session_events WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')) ORDER BY 1",
           "connectionArgs": {
             "region": "__default",
             "catalog": "__default",
             "database": "__default"
           }
         },
-        "definition": "distinct persona, last 30 days",
+        "definition": "distinct persona in the dashboard range",
         "sort": 1
       },
       {
@@ -102,7 +102,7 @@
             "database": "__default"
           }
         },
-        "definition": "recent sessions (14 days)"
+        "definition": "sessions in the dashboard range"
       }
     ]
   },

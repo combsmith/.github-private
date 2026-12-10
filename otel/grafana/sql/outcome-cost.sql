@@ -6,6 +6,7 @@ WITH run_cost AS (
          sum(point_value) AS cost
   FROM otel_agent.metrics
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+    AND $__timeFilter(point_ts)
     AND raw_source = 'ci'
     AND metric_name = 'claude_code.cost.usage'
     AND aggregation_temporality = 'delta'
@@ -23,6 +24,7 @@ j AS (
     CASE WHEN o.run_id IS NULL THEN 'no outcome record'
          WHEN o.held THEN 'held for a human'
          WHEN o.conclusion = 'failure' THEN 'failed'
+         WHEN o.conclusion <> 'success' THEN coalesce(o.conclusion, 'unknown')
          WHEN o.fallback THEN 'succeeded on fallback'
          ELSE 'succeeded' END AS outcome,
     c.cost

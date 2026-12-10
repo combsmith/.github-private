@@ -9,8 +9,8 @@ workspace ID, URL or ARN is committed.
 
 - **Host: Amazon Managed Grafana**, private view only. About $9 per active
   editor per month after the 90-day trial; viewers $5.
-- Managed Grafana signs users in only through an **organization** instance of
-  IAM Identity Center, so the telemetry account is now the management account
+- Managed Grafana signs users in through SAML or IAM Identity Center. We chose
+  Identity Center, which works only with an **organization** instance, so the telemetry account is now the management account
   of an AWS Organization, with Identity Center enabled there.
 - Rejected: Langfuse, Arize Phoenix, OpenLIT and SigNoz (trace-centric,
   always-on servers, and they keep per-session content); QuickSight (a public

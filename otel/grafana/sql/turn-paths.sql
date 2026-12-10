@@ -2,30 +2,31 @@
 -- Dashboard query (#2714). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 WITH ev AS (
-  SELECT session_id, prompt_id, event_sequence,
+  SELECT session_id, prompt_id, event_ts, event_sequence,
     CASE WHEN tool_name = 'mcp_tool' THEN 'MCP' ELSE tool_name END AS step
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+    AND $__timeFilter(event_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
     AND event_name = 'claude_code.tool_result'
 ),
 dedup AS (
-  SELECT session_id, prompt_id, event_sequence, step
-  FROM (SELECT *, lag(step) OVER (PARTITION BY session_id, prompt_id ORDER BY event_sequence) AS prev FROM ev)
+  SELECT session_id, prompt_id, event_ts, event_sequence, step
+  FROM (SELECT *, lag(step) OVER (PARTITION BY session_id, prompt_id ORDER BY event_ts, event_sequence) AS prev FROM ev)
   WHERE prev IS NULL OR prev <> step
 ),
 ranked AS (
   SELECT session_id, prompt_id, step,
-         row_number() OVER (PARTITION BY session_id, prompt_id ORDER BY event_sequence) AS n
+         row_number() OVER (PARTITION BY session_id, prompt_id ORDER BY event_ts, event_sequence) AS n
   FROM dedup
 ),
 paths AS (
   SELECT
     max(CASE WHEN n = 1 THEN '1 ' || step END) AS step_1,
-    coalesce(max(CASE WHEN n = 2 THEN '2 ' || step END), '2 (end)') AS step_2,
-    coalesce(max(CASE WHEN n = 3 THEN '3 ' || step END), '3 (end)') AS step_3,
-    coalesce(max(CASE WHEN n = 4 THEN '4 ' || step END), '4 (end)') AS step_4
+    coalesce(max(CASE WHEN n = 2 THEN '2 ' || step END), '2 (no other tool)') AS step_2,
+    coalesce(max(CASE WHEN n = 3 THEN '3 ' || step END), '3 (no other tool)') AS step_3,
+    coalesce(max(CASE WHEN n = 4 THEN '4 ' || step END), '4 (no other tool)') AS step_4
   FROM ranked
   GROUP BY session_id, prompt_id
 )

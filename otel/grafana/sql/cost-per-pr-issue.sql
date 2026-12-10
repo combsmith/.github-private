@@ -6,6 +6,7 @@ WITH run_cost AS (
          sum(point_value) AS cost
   FROM otel_agent.metrics
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+    AND $__timeFilter(point_ts)
     AND raw_source = 'ci'
     AND metric_name = 'claude_code.cost.usage'
     AND aggregation_temporality = 'delta'

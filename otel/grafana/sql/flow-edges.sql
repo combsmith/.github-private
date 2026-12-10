@@ -2,18 +2,19 @@
 -- Dashboard query (#2714). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 WITH ev AS (
-  SELECT session_id, event_sequence,
+  SELECT session_id, event_ts, event_sequence,
     CASE WHEN event_name = 'claude_code.user_prompt' THEN 'prompt'
          WHEN tool_name = 'mcp_tool' THEN 'MCP' ELSE tool_name END AS step
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+    AND $__timeFilter(event_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
     AND event_name IN ('claude_code.user_prompt', 'claude_code.tool_result')
 ),
 pairs AS (
   SELECT step AS target,
-         lag(step) OVER (PARTITION BY session_id ORDER BY event_sequence) AS source
+         lag(step) OVER (PARTITION BY session_id ORDER BY event_ts, event_sequence) AS source
   FROM ev
 )
 SELECT source || '>' || target AS id, source, target, count(*) AS mainstat

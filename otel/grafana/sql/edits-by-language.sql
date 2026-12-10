@@ -3,12 +3,13 @@
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 SELECT
   coalesce(attributes['language'], 'unknown') AS language,
-  count_if(attributes['decision'] = 'accept') AS accepted,
-  count_if(attributes['decision'] = 'reject') AS rejected
+  sum(CASE WHEN attributes['decision'] = 'accept' THEN point_value ELSE 0 END) AS accepted,
+  sum(CASE WHEN attributes['decision'] = 'reject' THEN point_value ELSE 0 END) AS rejected
 FROM otel_agent.metrics
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+  AND $__timeFilter(point_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
   AND metric_name = 'claude_code.code_edit_tool.decision'
 GROUP BY 1
-ORDER BY 2 + 3 DESC
+ORDER BY accepted + rejected DESC

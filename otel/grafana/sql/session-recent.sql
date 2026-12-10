@@ -10,15 +10,15 @@ SELECT
   max(repository) AS repository,
   max(pr_number) AS pr,
   max(issue_number) AS issue,
-  count(*) AS model_turns,
+  count_if(event_name = 'claude_code.api_request') AS model_turns,
   round(sum(cost_usd), 2) AS cost,
   to_unixtime(min(event_ts)) * 1000 - 60000 AS from_ms,
   to_unixtime(max(event_ts)) * 1000 + 60000 AS to_ms
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+  AND $__timeFilter(event_ts)
   AND raw_source IN (${source:singlequote})
   AND coalesce(persona, 'desk') IN (${persona:singlequote})
-  AND event_name = 'claude_code.api_request'
 GROUP BY session_id
 HAVING sum(cost_usd) > 0
 ORDER BY min(event_ts) DESC
