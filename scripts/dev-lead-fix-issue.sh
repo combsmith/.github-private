@@ -627,6 +627,10 @@ main() {
   git checkout -b "$branch"
   local pre_engine_sha
   pre_engine_sha=$(git rev-parse HEAD)
+  # Run start (#2777): the plan / progress notes the engine posts on the issue
+  # from here on are this run's, and decide `Refs #N` vs `Closes #N` below.
+  local run_started_at
+  run_started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
   local engine_rc=0
   run_writer_with_fallback "$prompt_file" "fix-issue" || engine_rc=$?
@@ -706,13 +710,26 @@ ${lint_output}
   head_sha=$(git rev-parse HEAD)
 
   # Structured PR body (#1805): fill all five required description sections
-  # (Problem / Risk / Test plan / Rollback / Monitoring) followed by Closes #N,
+  # (Problem / Risk / Test plan / Rollback / Monitoring) followed by Closes #N
+  # (or Refs #N, see below),
   # derived from the issue and the files this branch changed, so triage does not
   # escalate the PR for a missing description. Section content stays truthful —
   # the test plan reflects only the checks this run actually performed.
-  local changed_files pr_body pr_body_file
+  #
+  # Refs vs Closes (#2777): a PR that only partly fixes the issue, depends on an
+  # org or repo setting, or needs an external re-scan to confirm says `Refs #N`,
+  # and so does any PR for an umbrella / summary audit issue — otherwise merging
+  # closes a finding that is still open. The decision reads this run's plan and
+  # progress notes plus the issue labels; a gh failure falls back to `Closes`.
+  local changed_files pr_body pr_body_file issue_labels run_notes refs_reason
   changed_files=$(git diff --name-only "$pre_engine_sha" HEAD 2>/dev/null || true)
-  pr_body=$(dlpb_build_body "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" "$changed_files")
+  issue_labels=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.labels[].name' 2>/dev/null) || issue_labels=""
+  run_notes=$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null | dlpb_run_notes "$run_started_at") || run_notes=""
+  refs_reason=$(dlpb_refs_reason "$ISSUE_TITLE" "$issue_labels" "$run_notes") || refs_reason=""
+  if [[ -n "$refs_reason" ]]; then
+    echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: ${refs_reason}"
+  fi
+  pr_body=$(dlpb_build_body "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" "$changed_files" "$refs_reason")
   pr_body_file=$(mktemp "/tmp/dev-lead-pr-body-XXXXXX.md") || { echo "Failed to create temp file" >&2; exit 1; }
   printf '%s\n' "$pr_body" > "$pr_body_file"
 

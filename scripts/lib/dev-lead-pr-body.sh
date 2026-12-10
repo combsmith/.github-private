@@ -161,12 +161,102 @@ ${monitoring}
 EOF
 }
 
-# dlpb_build_body <issue_number> <issue_title> <issue_body> <files-newline>
+# ---------------------------------------------------------------------------
+# Refs vs Closes (#2777)
+# ---------------------------------------------------------------------------
+# `Closes #N` is right only when the PR fully resolves the issue by itself. When
+# the fix is partial, depends on an org or repo setting, or needs an external
+# re-scan to confirm, merging would close a finding that is still open, so
+# pr-review holds the PR for a body-only fix. Those PRs say `Refs #N`. Umbrella
+# and summary audit issues are never closed by a PR.
+#
+# The signal is what dev-lead itself wrote this run (its plan and progress
+# notes) plus the issue's title and labels. A false Refs only leaves an issue
+# open for a human to close; a false Closes closes an open finding. So any
+# matching signal picks Refs, and there is no "Closes" override.
+
+# dlpb_is_umbrella_issue <title> <labels-newline> — exit 0 when the issue is an
+# umbrella / summary issue that a single PR must never close: the compliance
+# audit summary ("Org Standards Compliance Audit Summary — <date>"), the dated
+# audit issue ("Compliance audit — <date>"), an audit tracking issue, or an
+# issue labelled `tracking` / `umbrella`.
+dlpb_is_umbrella_issue() {
+  local title="${1:-}" labels="${2:-}"
+  if printf '%s\n' "$title" | grep -qiE 'compliance audit summary|^[[:space:]]*compliance audit[[:space:]]+(—|–|-)|audit tracking'; then
+    return 0
+  fi
+  printf '%s\n' "$labels" | grep -qiE '^[[:space:]]*(tracking|umbrella|tracking-issue|audit-tracking)[[:space:]]*$'
+}
+
+# dlpb_notes_refs_reason <notes> — when dev-lead's notes say the PR does not
+# fully resolve the issue, print a one-line reason and exit 0; otherwise print
+# nothing and exit 1. An explicit `Closure: Refs — <reason>` line (the form the
+# fix-issue prompt asks for) wins and supplies its own reason; failing that,
+# wording about a partial fix, an org/repo setting dependency, or an external
+# re-scan (Scorecard, CodeQL, SonarCloud, the compliance audit) counts.
+dlpb_notes_refs_reason() {
+  local notes="${1:-}" line reason
+  [[ -n "$(printf '%s' "$notes" | tr -d '[:space:]')" ]] || return 1
+
+  # Last explicit marker wins (a later progress note refines the plan).
+  line=$(printf '%s\n' "$notes" | grep -iE '^[[:space:]*>_`-]*closure:[[:space:]*_]*refs\b' | tail -n1 || true)
+  if [[ -n "$line" ]]; then
+    reason=$(printf '%s' "$line" | sed -E 's/^[^:]*:[[:space:]*_]*[Rr][Ee][Ff][Ss][[:space:]*_]*//; s/^(—|–|-|:)[[:space:]]*//; s/[[:space:]`*_]+$//')
+    printf '%s\n' "${reason:-dev-lead marked this fix as not closing the issue}"
+    return 0
+  fi
+
+  local flat
+  flat=$(printf '%s\n' "$notes" | tr '\n' ' ')
+  if printf '%s' "$flat" | grep -qiE '\bpartial(ly)? (fix|fixes|resolution|implementation|solution)\b|\bpartially (fix|fixe[sd]|resolve[sd]?|address(es|ed)?|implement(s|ed)?)\b|\bnot fully (resolve|fix|close|address)|\b(does|will|can)n.t fully (resolve|fix|close|address)|\bonly (half|part) of\b'; then
+    echo "dev-lead's notes say this is a partial fix"
+    return 0
+  fi
+  if printf '%s' "$flat" | grep -qiE '\b(org|organi[sz]ation|repo|repository|admin)[- ](level )?settings?\b'; then
+    echo "the fix depends on an org or repo setting this PR cannot change"
+    return 0
+  fi
+  if printf '%s' "$flat" | grep -qiE '\bre-?scan|\b(fresh|next|later) (scorecard |codeql |sonar(cloud|qube)? |compliance |security )*(scan|audit|analysis)\b|\b(scorecard|codeql|sonar(cloud|qube)?|compliance audit)\b[^.]{0,60}\bre-?runs?\b|\b(until|once|after) (the )?(next )?(scorecard|codeql|sonar(cloud|qube)?|compliance audit)\b'; then
+    echo "an external re-scan (Scorecard, CodeQL, SonarCloud or the compliance audit) is needed to confirm the fix"
+    return 0
+  fi
+  return 1
+}
+
+# dlpb_refs_reason <title> <labels-newline> <notes> — print why the PR must say
+# `Refs #N` and exit 0, or print nothing and exit 1 when `Closes #N` is right.
+dlpb_refs_reason() {
+  local title="${1:-}" labels="${2:-}" notes="${3:-}"
+  if dlpb_is_umbrella_issue "$title" "$labels"; then
+    echo "this is an umbrella / summary issue, which a single PR never closes"
+    return 0
+  fi
+  dlpb_notes_refs_reason "$notes"
+}
+
+# dlpb_run_notes <since-iso8601> — reads the issue comments JSON (one page array
+# or `gh api --paginate` concatenated arrays) on stdin and prints the bodies of
+# dev-lead's plan and progress comments created at or after <since>, i.e. the
+# notes of this run. Malformed input prints nothing; never fails.
+dlpb_run_notes() {
+  local since="${1:-}"
+  jq -s -r --arg since "$since" '
+    [ .[] | if type == "array" then .[] else empty end
+      | select(type == "object")
+      | select((.created_at // "") >= $since)
+      | (.body // "")
+      | select(test("^## Dev-Lead( Implementation Plan|: Progress)"; "m"))
+    ] | join("\n\n")' 2>/dev/null || true
+}
+
+# dlpb_build_body <issue_number> <issue_title> <issue_body> <files-newline> [refs_reason]
 #   The full structured PR body dev-lead posts on `gh pr create`: the five
 #   sections (content derived from the issue + changed files) followed by
-#   `Closes #N`. Passes sc_description_missing with "0|".
+#   `Closes #N` — or, when <refs_reason> is set (#2777), `Refs #N` and a line
+#   saying why the PR does not close the issue. Passes sc_description_missing
+#   with "0|".
 dlpb_build_body() {
-  local issue="${1:-}" title="${2:-}" body="${3:-}" files="${4:-}"
+  local issue="${1:-}" title="${2:-}" body="${3:-}" files="${4:-}" refs_reason="${5:-}"
   local problem risk test_plan rollback monitoring sections
   problem=$(dlpb_problem_line "$title" "$body")
   risk=$(dlpb_risk_line "$files")
@@ -174,6 +264,10 @@ dlpb_build_body() {
   rollback=$(dlpb_rollback_line "$files")
   monitoring=$(dlpb_monitoring_line "$files")
   sections=$(dlpb_sections "$problem" "$risk" "$test_plan" "$rollback" "$monitoring")
+  if [[ -n "$refs_reason" ]]; then
+    printf '%s\n\nRefs #%s\n\nThis PR does not close the issue: %s.\n' "$sections" "$issue" "${refs_reason%.}"
+    return 0
+  fi
   printf '%s\n\nCloses #%s\n' "$sections" "$issue"
 }
 

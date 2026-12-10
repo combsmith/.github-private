@@ -216,3 +216,154 @@ tests/test_dev_lead_pr_body.bats'
   run _missing "$(cat "$tmpl")"
   [ "$output" = "$(_missing "")" ]
 }
+
+# ---------------------------------------------------------------------------
+# Refs vs Closes (#2777)
+# ---------------------------------------------------------------------------
+# A PR that only partly fixes its issue, depends on an org or repo setting, or
+# needs an external re-scan to confirm must say `Refs #N`: `Closes #N` would
+# close a finding that is still open, and pr-review rightly holds the PR for it.
+# Umbrella / summary audit issues are never closed by a PR.
+
+@test "refs_reason: a note saying the fix is partial picks Refs" {
+  run dlpb_refs_reason "Fix the thing" "dev-lead" "This PR is a partial fix: it covers the workflow half only."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"partial"* ]]
+}
+
+@test "refs_reason: a note saying the PR does not fully resolve the issue picks Refs" {
+  run dlpb_refs_reason "Fix the thing" "" "Notes: this does not fully resolve the issue."
+  [ "$status" -eq 0 ]
+}
+
+@test "refs_reason: a fix that depends on an org setting picks Refs" {
+  run dlpb_refs_reason "Enable push protection" "" "The finding clears only once the org setting is turned on by an admin."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"setting"* ]]
+}
+
+@test "refs_reason: a fix that needs a repo setting the PR cannot change picks Refs" {
+  run dlpb_refs_reason "Require signed commits" "" "Requires a repository setting change that this PR cannot make."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"setting"* ]]
+}
+
+@test "refs_reason: a fix that needs a Scorecard re-scan to confirm picks Refs" {
+  run dlpb_refs_reason "Scorecard: Vulnerabilities (0/10)" "scorecard
+dev-lead" "Bumped the vulnerable deps. A fresh Scorecard scan is needed to confirm the score."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"scan"* ]]
+}
+
+@test "refs_reason: a fix that waits on the next CodeQL run to confirm picks Refs" {
+  run dlpb_refs_reason "CodeQL alert" "" "The alert should close after CodeQL re-runs on main; verify then."
+  [ "$status" -eq 0 ]
+}
+
+@test "refs_reason: a fix confirmed only by the next compliance audit picks Refs" {
+  run dlpb_refs_reason "Compliance: sonar-issue-ignore-deprecated" "compliance-audit" "Confirm on the next compliance audit run."
+  [ "$status" -eq 0 ]
+}
+
+@test "refs_reason: an explicit Closure: Refs line picks Refs and carries its reason" {
+  local notes
+  notes=$(printf '## Dev-Lead Implementation Plan\n\nClosure: Refs — the alert needs a manual dismissal\n')
+  run dlpb_refs_reason "Fix the thing" "" "$notes"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"manual dismissal"* ]]
+}
+
+@test "refs_reason: a backtick-wrapped Closure: Refs line is still read" {
+  run dlpb_refs_reason "Fix the thing" "" '`Closure: Refs — needs the org setting flipped`'
+  [ "$status" -eq 0 ]
+  [ "$output" = "needs the org setting flipped" ]
+}
+
+@test "refs_reason: a full fix keeps Closes" {
+  run dlpb_refs_reason "Fix the widget" "bug
+dev-lead" "## Dev-Lead Implementation Plan
+
+### Scope
+Fix the widget parser and add a bats test."
+  [ "$status" -eq 1 ]
+  [ -z "$output" ]
+}
+
+@test "refs_reason: ordinary CI wording (CodeQL check, partial match) keeps Closes" {
+  run dlpb_refs_reason "Fix the matcher" "" "Fix the partial match bug in the parser. CI (lint, bats, CodeQL) will verify the change."
+  [ "$status" -eq 1 ]
+}
+
+@test "refs_reason: no notes at all keeps Closes" {
+  run dlpb_refs_reason "Fix the widget" "" ""
+  [ "$status" -eq 1 ]
+}
+
+@test "umbrella: the compliance audit summary issue is never closed" {
+  run dlpb_refs_reason "Org Standards Compliance Audit Summary — 2026-12-04" "compliance-audit
+dev-lead" "Fixed every finding."
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"umbrella"* ]]
+}
+
+@test "umbrella: the dated compliance audit tracking issue is never closed" {
+  run dlpb_refs_reason "Compliance audit — 2026-12-04" "compliance-audit" ""
+  [ "$status" -eq 0 ]
+}
+
+@test "umbrella: an audit tracking issue is never closed" {
+  run dlpb_is_umbrella_issue "Security audit tracking issue" ""
+  [ "$status" -eq 0 ]
+}
+
+@test "umbrella: a tracking or umbrella label is never closed" {
+  run dlpb_is_umbrella_issue "Roll out X" "dev-lead
+tracking"
+  [ "$status" -eq 0 ]
+  run dlpb_is_umbrella_issue "Roll out X" "umbrella"
+  [ "$status" -eq 0 ]
+}
+
+@test "umbrella: a single compliance finding is not an umbrella" {
+  run dlpb_is_umbrella_issue "Compliance: secret_scanning_ai_detection" "compliance-audit
+dev-lead"
+  [ "$status" -eq 1 ]
+}
+
+@test "build_body: with a Refs reason writes Refs #N, never Closes #N, and still passes the gate" {
+  local body
+  body=$(dlpb_build_body "42" "Some title" "Some body" "scripts/foo.sh" "needs a fresh Scorecard scan to confirm")
+  echo "$body" | grep -q '^Refs #42$'
+  ! echo "$body" | grep -qiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #42'
+  echo "$body" | grep -q 'needs a fresh Scorecard scan to confirm'
+  run _missing "$body"
+  [ "$output" = "0|" ]
+}
+
+@test "build_body: without a Refs reason still writes Closes #N" {
+  local body
+  body=$(dlpb_build_body "42" "Some title" "Some body" "scripts/foo.sh" "")
+  echo "$body" | grep -q '^Closes #42$'
+  ! echo "$body" | grep -q 'Refs #42'
+}
+
+@test "run_notes: keeps only this run's plan and progress comments" {
+  local json out
+  json='[
+    {"created_at":"2026-12-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nOLD partial plan"},
+    {"created_at":"2026-12-10T01:00:00Z","body":"## Dev-Lead Implementation Plan\n\nNEW plan"},
+    {"created_at":"2026-12-10T01:10:00Z","body":"Some human chatter about a partial fix"},
+    {"created_at":"2026-12-10T01:20:00Z","body":"## Dev-Lead: Progress (in progress — not yet durable)\n\nNEW progress"}
+  ]'
+  out=$(printf '%s' "$json" | dlpb_run_notes "2026-12-10T00:00:00Z")
+  [[ "$out" == *"NEW plan"* ]]
+  [[ "$out" == *"NEW progress"* ]]
+  [[ "$out" != *"OLD"* ]]
+  [[ "$out" != *"chatter"* ]]
+}
+
+@test "run_notes: malformed input yields nothing and does not fail" {
+  run bash -c 'source "$1"; printf "%s" "{\"title\":\"x\"}" | dlpb_run_notes "2026-12-10T00:00:00Z"' _ "$(dirname "$BATS_TEST_FILENAME")/../scripts/lib/dev-lead-pr-body.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
