@@ -16,17 +16,20 @@ set -euo pipefail
 # otel/exporter-s3.yaml overlay. There is no laptop copy of the config.
 #
 # Usage: otel-laptop-setup.sh <command> [args]
-#   settings          print the managed-settings JSON ({"env": {...}}) on stdout
+#   settings          print the managed-settings JSON ({"env": {...},
+#                     "otelHeadersHelper": <path>}) on stdout
 #   path              print the managed-settings.json path for this platform
 #   write-settings [--dry-run]
-#                     merge the env block into managed-settings.json (keeps the
-#                     file's other keys; backs up an existing file first), then
-#                     run `check`. Needs root for the system path:
+#                     merge the env block and otelHeadersHelper into
+#                     managed-settings.json (keeps the file's other keys; backs
+#                     up an existing file first), install the desk-persona
+#                     helper beside it (#2714), then run `check`. Needs root for the system path:
 #                     sudo OTELCOL_OTLP_PORT=4318 otel-laptop-setup.sh write-settings
 #                     --dry-run prints the target path and the merged document,
 #                     and writes nothing
 #   uninstall-settings  remove only the generated keys from the managed file's env
-#                     block (backs the file up first)
+#                     block, and our otelHeadersHelper and its helper file
+#                     (backs the file up first)
 #   check [FILE...]   the endpoint guard. Inspects the managed file, ~/.claude/settings.json,
 #                     any FILE given, and the process env
 #   install [--dry-run]
@@ -63,6 +66,9 @@ readonly LAPTOP_SOURCE="claude-code-laptop"
 readonly LAPTOP_S3_PREFIX="raw/source=laptop"
 readonly INGEST_ROLE="otel-laptop-ingest"
 readonly AGENT_LABEL="dev.combsmith.otel-laptop-collector"
+# Claude Code otelHeadersHelper that labels each desk session (#2714). Installed
+# beside the managed file, so it is as root-owned as the settings that name it.
+readonly PERSONA_HELPER_NAME="otel-desk-persona.sh"
 # Every endpoint variable an OTLP exporter reads. A per-signal value overrides
 # the base one, so the guard checks all four.
 readonly ENDPOINT_VARS=(
@@ -116,13 +122,19 @@ managed_settings_path() {
 # developer's, but without managed selectors a developer could still turn a
 # signal off or switch it to the console. user.email is NOT handled here: Claude
 # Code emits it and the collector allowlist drops it.
+persona_helper_path() {
+  printf '%s/%s\n' "$(dirname "$(managed_settings_path)")" "$PERSONA_HELPER_NAME"
+}
+
 settings_json() {
-  local port base attrs
+  local port base attrs helper
   port="$(otlp_port)" || return $?
+  helper="$(persona_helper_path)"
   base="http://127.0.0.1:${port}"
   # Only the laptop source, never the GitHub env of the maintainer's shell.
   attrs="$(otel_attrs_encode source "$LAPTOP_SOURCE")"
-  jq -n --arg base "$base" --arg attrs "$attrs" '{
+  jq -n --arg base "$base" --arg attrs "$attrs" --arg helper "$helper" '{
+    otelHeadersHelper: $helper,
     env: {
       CLAUDE_CODE_ENABLE_TELEMETRY: "1",
       OTEL_LOG_TOOL_DETAILS: "1",
@@ -271,7 +283,8 @@ merged_settings() {
   local managed="$1" generated
   generated="$(settings_json)" || return $?
   if [[ -e "$managed" ]]; then
-    jq --argjson gen "$generated" '.env = ((.env // {}) + $gen.env)' "$managed"
+    jq --argjson gen "$generated" \
+      '.env = ((.env // {}) + $gen.env) | .otelHeadersHelper = $gen.otelHeadersHelper' "$managed"
   else
     printf '%s\n' "$generated"
   fi
@@ -301,6 +314,18 @@ prepare_managed_tmp() {
   trap "rm -f '${MANAGED_TMP}'" EXIT
 }
 
+# install_persona_helper
+#   Copy scripts/otel-desk-persona.sh beside the managed file (mode 0755), via a
+#   temp file and an atomic rename.
+install_persona_helper() {
+  local dest tmp
+  dest="$(persona_helper_path)"
+  tmp="$(mktemp "$(dirname "$dest")/.${PERSONA_HELPER_NAME}.XXXXXX")"
+  cp "${SCRIPT_DIR}/${PERSONA_HELPER_NAME}" "$tmp"
+  chmod 0755 "$tmp"
+  mv -f "$tmp" "$dest"
+}
+
 cmd_write_settings() {
   local dry=0 managed
   [[ "${1:-}" != "--dry-run" ]] || dry=1
@@ -318,6 +343,7 @@ cmd_write_settings() {
   fi
   prepare_managed_tmp "$managed" write-settings
   merged_settings "$managed" > "$MANAGED_TMP"
+  install_persona_helper
   replace_managed "$managed" "$MANAGED_TMP"
   echo "otel-laptop-setup: wrote ${managed}; takes effect at the next Claude Code launch" >&2
   cmd_check
@@ -336,10 +362,12 @@ cmd_uninstall_settings() {
   generated="$(settings_json)"
   prepare_managed_tmp "$managed" uninstall-settings
   jq --argjson gen "$generated" \
-    'if (.env | type) == "object" then .env |= del(.[$gen.env | keys[]]) else . end' \
+    'if (.env | type) == "object" then .env |= del(.[$gen.env | keys[]]) else . end
+     | if .otelHeadersHelper == $gen.otelHeadersHelper then del(.otelHeadersHelper) else . end' \
     "$managed" > "$MANAGED_TMP"
   replace_managed "$managed" "$MANAGED_TMP"
-  echo "otel-laptop-setup: removed the generated env keys from ${managed}" >&2
+  rm -f "$(persona_helper_path)"
+  echo "otel-laptop-setup: removed the generated env keys and the persona helper from ${managed}" >&2
 }
 
 xml_escape() {

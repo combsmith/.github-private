@@ -69,12 +69,37 @@ sets, at Claude Code startup. `write-settings` merges the block into an existing
 file and keeps its other keys and other `env` entries. It first copies an
 existing file to `managed-settings.json.bak.<timestamp>`.
 
+### Desk-session persona (`otelHeadersHelper`, #2714)
+
+CI runs carry a persona (`dev-lead`, `qa-lead`…); desk sessions used to carry
+none. The generated document also sets the top-level key `otelHeadersHelper` to
+`otel-desk-persona.sh`, which `write-settings` installs beside the managed file
+(root-owned like it; `uninstall-settings` removes both). Claude Code runs the
+helper at startup and periodically, in the session's working directory, and
+sends its output as the OTLP request header `x-otel-persona`. The collector
+copies that header into the `persona` resource attribute only when the session
+did not set a persona itself (`resource/desk_persona`, action `insert`), and
+then sanitizes it like any persona.
+
+The label, first match wins:
+
+| Source | Example |
+|---|---|
+| `CLAUDE_OTEL_PERSONA` in the session's environment | `CLAUDE_OTEL_PERSONA=factory-orchestrator claude` |
+| The first line of the nearest `.claude/otel-persona` file, walking up from the working directory | `echo factory-orchestrator > ~/repos/software-factory/.claude/otel-persona` |
+| `desk:<repository>`: the main repository's directory name (a worktree reports its parent) | `desk:.github-private` |
+| Otherwise | `desk` |
+
+A label keeps only `[A-Za-z0-9._:-]`, at most 64 characters, so it can never
+carry a path. The helper never fails: on any error the label is `desk`. Subagents
+inherit their session's label; the `agent.name` attribute tells them apart.
+
 **`user.email` is left alone on purpose.** Claude Code emits it, and the shared
 collector's allowlist drops it (`user.email` is not in `allowed_keys`, and
 `tests/otel_laptop.bats` checks that it stays out). The setup does not try to
 suppress or rewrite it.
 
-**OTel exporter changes take effect at the next Claude Code launch.** Restart
+**OTel exporter changes, and the persona helper, take effect at the next Claude Code launch.** Restart
 any running sessions after `write-settings`.
 
 ## One-time setup
