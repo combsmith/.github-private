@@ -1,0 +1,401 @@
+{
+ "resourceLogs": [
+  {
+   "resource": {
+    "attributes": [
+     {
+      "key": "service.name",
+      "value": {
+       "stringValue": "claude-code"
+      }
+     },
+     {
+      "key": "service.version",
+      "value": {
+       "stringValue": "2.1.341"
+      }
+     },
+     {
+      "key": "os.type",
+      "value": {
+       "stringValue": "linux"
+      }
+     },
+     {
+      "key": "host.arch",
+      "value": {
+       "stringValue": "amd64"
+      }
+     },
+     {
+      "key": "host.name",
+      "value": {
+       "stringValue": "SECRET-HOSTNAME-runner"
+      }
+     },
+     {
+      "key": "source",
+      "value": {
+       "stringValue": "claude-code-ci"
+      }
+     },
+     {
+      "key": "persona",
+      "value": {
+       "stringValue": "dev-lead"
+      }
+     },
+     {
+      "key": "ring",
+      "value": {
+       "stringValue": "ring0"
+      }
+     },
+     {
+      "key": "github.repository",
+      "value": {
+       "stringValue": "combsmith/widget"
+      }
+     },
+     {
+      "key": "github.workflow",
+      "value": {
+       "stringValue": "Dev Lead"
+      }
+     },
+     {
+      "key": "github.run_id",
+      "value": {
+       "stringValue": "123456789"
+      }
+     },
+     {
+      "key": "github.run_attempt",
+      "value": {
+       "stringValue": "2"
+      }
+     }
+    ]
+   },
+   "scopeLogs": [
+    {
+     "scope": {
+      "name": "com.anthropic.claude_code.events",
+      "version": "2.1.341"
+     },
+     "logRecords": [
+      {
+       "timeUnixNano": "1796922481101000000",
+       "observedTimeUnixNano": "1796922481101000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "body": {
+        "stringValue": "claude_code.tool_decision"
+       },
+       "attributes": [
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "SECRET-USER-ID-0123456789abcdef"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "SECRET-skill-person@example.invalid"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "non-interactive"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_decision"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-10T17:08:01.100Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "101"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
+         }
+        },
+        {
+         "key": "decision",
+         "value": {
+          "stringValue": "accept"
+         }
+        },
+        {
+         "key": "source",
+         "value": {
+          "stringValue": "config"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Skill"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_probe1"
+         }
+        },
+        {
+         "key": "tool_source",
+         "value": {
+          "stringValue": "builtin"
+         }
+        },
+        {
+         "key": "permission_mode",
+         "value": {
+          "stringValue": "default"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"skill_name\": \"probe-hello\", \"args\": \"SECRET-SKILL-ARGS --token x\"}"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796922481102000000",
+       "observedTimeUnixNano": "1796922481102000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "body": {
+        "stringValue": "claude_code.skill_activated"
+       },
+       "attributes": [
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "SECRET-USER-ID-0123456789abcdef"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "SECRET-skill-person@example.invalid"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "non-interactive"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "skill_activated"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-10T17:08:01.200Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "102"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
+         }
+        },
+        {
+         "key": "skill.name",
+         "value": {
+          "stringValue": "probe-hello"
+         }
+        },
+        {
+         "key": "skill.source",
+         "value": {
+          "stringValue": "projectSettings"
+         }
+        },
+        {
+         "key": "invocation_trigger",
+         "value": {
+          "stringValue": "claude-proactive"
+         }
+        },
+        {
+         "key": "skill.args",
+         "value": {
+          "stringValue": "SECRET-SKILL-ARGS-ATTR"
+         }
+        }
+       ]
+      },
+      {
+       "timeUnixNano": "1796922481103000000",
+       "observedTimeUnixNano": "1796922481103000000",
+       "severityNumber": 9,
+       "severityText": "INFO",
+       "body": {
+        "stringValue": "claude_code.tool_result"
+       },
+       "attributes": [
+        {
+         "key": "user.id",
+         "value": {
+          "stringValue": "SECRET-USER-ID-0123456789abcdef"
+         }
+        },
+        {
+         "key": "user.email",
+         "value": {
+          "stringValue": "SECRET-skill-person@example.invalid"
+         }
+        },
+        {
+         "key": "session.id",
+         "value": {
+          "stringValue": "7a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d"
+         }
+        },
+        {
+         "key": "terminal.type",
+         "value": {
+          "stringValue": "non-interactive"
+         }
+        },
+        {
+         "key": "anthropic.provider",
+         "value": {
+          "stringValue": "firstParty"
+         }
+        },
+        {
+         "key": "event.name",
+         "value": {
+          "stringValue": "tool_result"
+         }
+        },
+        {
+         "key": "event.timestamp",
+         "value": {
+          "stringValue": "2026-12-10T17:08:01.300Z"
+         }
+        },
+        {
+         "key": "event.sequence",
+         "value": {
+          "intValue": "103"
+         }
+        },
+        {
+         "key": "prompt.id",
+         "value": {
+          "stringValue": "0f1e2d3c-4b5a-4968-8778-695a4b3c2d1e"
+         }
+        },
+        {
+         "key": "tool_name",
+         "value": {
+          "stringValue": "Skill"
+         }
+        },
+        {
+         "key": "tool_use_id",
+         "value": {
+          "stringValue": "toolu_probe1"
+         }
+        },
+        {
+         "key": "success",
+         "value": {
+          "stringValue": "true"
+         }
+        },
+        {
+         "key": "duration_ms",
+         "value": {
+          "stringValue": "2"
+         }
+        },
+        {
+         "key": "tool_parameters",
+         "value": {
+          "stringValue": "{\"skill_name\": \"probe-hello\", \"args\": \"SECRET-SKILL-ARGS --token x\"}"
+         }
+        },
+        {
+         "key": "tool_input",
+         "value": {
+          "stringValue": "{\"skill\": \"probe-hello\", \"args\": \"SECRET-SKILL-INPUT-ARGS\"}"
+         }
+        },
+        {
+         "key": "tool_input_size_bytes",
+         "value": {
+          "stringValue": "23"
+         }
+        },
+        {
+         "key": "tool_result_size_bytes",
+         "value": {
+          "stringValue": "28"
+         }
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}
