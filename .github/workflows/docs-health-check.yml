@@ -90,7 +90,7 @@ jobs:
           if command -v claude >/dev/null 2>&1; then
             echo "claude-code cache hit: $(claude --version)"
           else
-            npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" # NOSONAR
+            npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" # NOSONAR(githubactions:S6505) install scripts required for the native binary setup; version pinned via CLAUDE_CODE_VERSION
           fi
 
       - name: Run docs health check
