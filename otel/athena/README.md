@@ -1,4 +1,4 @@
-# otel/athena: Parquet conversion, Athena tables and the saved query
+# otel/athena: Parquet conversion, Athena tables and the saved queries
 
 Story #2710 of epic #2703, built to
 [ADR-0019](../../docs/architecture/adr/0019-agent-session-observability-pipeline-on-aws.md)
@@ -24,6 +24,8 @@ from the Environment secret of the same name.
 | [`convert/*.sql`](./convert/) | One `INSERT INTO` per Parquet table. Each reads a window of `raw_otlp` and writes a window of event dates |
 | [`queries/held-runs-skills-cost.sql`](./queries/held-runs-skills-cost.sql) | The saved query |
 | [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for a status group of at least 20 Runs |
+| [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
+| [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 ## How the conversion runs
@@ -124,6 +126,20 @@ confirmation on #2710:
      --name factory-runs-per-day \
      --description "Factory Runs and cost per day by status and release (#2755)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/factory-runs-per-day.sql)"
+   ```
+
+   And the two cost-tail queries (#2791). Both mark rows in the 7-day rewrite
+   window `settled = false`:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name expensive-runs \
+     --description "CI run attempts by cost, with their cost drivers (#2791)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/expensive-runs.sql)"
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name persona-cost-by-day \
+     --description "CI cost per persona per day: median, p90, top-decile share (#2791)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/persona-cost-by-day.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
