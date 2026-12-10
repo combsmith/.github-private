@@ -43,7 +43,10 @@ if [[ -z "$label" ]]; then
 fi
 
 if [[ -z "$label" ]]; then
-  common="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  # --git-common-dir may print a path relative to the working directory, and
+  # --path-format=absolute needs git 2.31, so resolve it with cd instead.
+  common="$(git rev-parse --git-common-dir 2>/dev/null || true)"
+  [[ -z "$common" ]] || common="$(cd "$common" 2>/dev/null && pwd -P || true)"
   if [[ -n "$common" ]]; then
     # .../<repo>/.git for a checkout or a worktree; a bare repository is <repo>.git.
     if [[ "$(basename "$common")" == ".git" ]]; then

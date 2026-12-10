@@ -90,6 +90,10 @@ The label, first match wins:
 | `desk:<repository>`: the main repository's directory name (a worktree reports its parent) | `desk:.github-private` |
 | Otherwise | `desk` |
 
+`.claude/otel-persona` is a local file: keep it out of git. This repository
+ignores it in `.gitignore`; in any other repository add it to
+`.git/info/exclude` (local to the clone, never committed).
+
 A label keeps only `[A-Za-z0-9._:-]`, at most 64 characters, so it can never
 carry a path. The helper never fails: on any error the label is `desk`. Subagents
 inherit their session's label; the `agent.name` attribute tells them apart.

@@ -423,3 +423,6 @@ coverage/
 
 # Editor/tooling backup artifacts — never committed (see #1378)
 *.backup
+
+# Local desk-session persona label for telemetry (#2714, docs/otel-laptop-setup.md)
+.claude/otel-persona

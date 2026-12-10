@@ -320,10 +320,12 @@ prepare_managed_tmp() {
 install_persona_helper() {
   local dest tmp
   dest="$(persona_helper_path)"
-  tmp="$(mktemp "$(dirname "$dest")/.${PERSONA_HELPER_NAME}.XXXXXX")"
-  cp "${SCRIPT_DIR}/${PERSONA_HELPER_NAME}" "$tmp"
-  chmod 0755 "$tmp"
-  mv -f "$tmp" "$dest"
+  tmp="$(mktemp "$(dirname "$dest")/.${PERSONA_HELPER_NAME}.XXXXXX")" \
+    || die 3 "cannot create a temp file beside ${dest}"
+  if ! { cp "${SCRIPT_DIR}/${PERSONA_HELPER_NAME}" "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$dest"; }; then
+    rm -f "$tmp"
+    die 3 "cannot install ${dest}"
+  fi
 }
 
 cmd_write_settings() {
