@@ -84,6 +84,14 @@ def main():
         for p in sorted((GRAFANA_DIR / "dashboards").glob("*.json"))
     ]
 
+    if not args.render:
+        # Extract region from GRAFANA_URL to match the Athena workgroup region.
+        url = os.environ.get("GRAFANA_URL", "")
+        region_match = url.split(".grafana-workspace.")
+        if len(region_match) == 2 and "." in region_match[1]:
+            region = region_match[1].split(".")[0]
+            datasource.setdefault("jsonData", {})["defaultRegion"] = region
+
     if args.render:
         out = pathlib.Path(args.render)
         out.mkdir(parents=True, exist_ok=True)
