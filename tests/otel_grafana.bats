@@ -7,7 +7,7 @@
 #     ID, ARN, workspace endpoint or bucket name under otel/grafana/;
 #   - every dashboard is valid JSON and every sqlFile names an existing .sql
 #     file inside the repository;
-#   - --render inlines each sqlFile as rawSQL (no trailing semicolon), points
+#   - --render inlines each sqlFile (panels and query variables) as rawSQL (no trailing semicolon), points
 #     every panel and target at the otel-athena data source, and makes no
 #     network call;
 #   - a sqlFile outside the repository, or not a .sql file, is refused;
@@ -31,13 +31,14 @@ root = pathlib.Path(sys.argv[1])
 n = 0
 for p in sorted((root / "otel/grafana/dashboards").glob("*.json")):
     d = json.loads(p.read_text())
-    for panel in d["panels"]:
-        for t in panel.get("targets", []):
-            f = t.get("sqlFile")
-            if f:
-                assert f.endswith(".sql") and (root / f).is_file(), f
-                n += 1
-assert n >= 5, n
+    queries = [t for panel in d["panels"] for t in panel.get("targets", [])]
+    queries += [v["query"] for v in d.get("templating", {}).get("list", []) if isinstance(v.get("query"), dict)]
+    for t in queries:
+        f = t.get("sqlFile")
+        if f:
+            assert f.endswith(".sql") and (root / f).is_file(), f
+            n += 1
+assert n >= 30, n
 print("ok", n)
 PY
   [ "$status" -eq 0 ]
@@ -58,6 +59,28 @@ for panel in d["panels"]:
         assert not t["rawSQL"].rstrip().endswith(";")
         assert "otel_agent." in t["rawSQL"]
         assert t["datasource"]["uid"] == "otel-athena"
+print("ok")
+PY
+  [ "$status" -eq 0 ]
+}
+
+@test "--render inlines a query variable's sqlFile too" {
+  run python3 "$APPLY" --render "$OUT"
+  [ "$status" -eq 0 ]
+  run python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=[x for x in d["templating"]["list"] if x["name"]=="session"][0]["query"]; assert "sqlFile" not in v and "__value" in v["rawSQL"]; print("ok")' "$OUT/otel-session.json"
+  [ "$status" -eq 0 ]
+}
+
+@test "time-picker dashboards prune partitions with the range macros" {
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+for name in ("agent-kpis", "tools-flows", "outcomes"):
+    d = json.loads((root / f"otel/grafana/dashboards/{name}.json").read_text())
+    for panel in d["panels"]:
+        for t in panel["targets"]:
+            sql = (root / t["sqlFile"]).read_text()
+            assert "$__rawTimeFrom('yyyy-MM-dd')" in sql, (name, t["sqlFile"])
 print("ok")
 PY
   [ "$status" -eq 0 ]

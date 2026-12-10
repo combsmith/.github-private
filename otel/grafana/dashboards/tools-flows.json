@@ -95,30 +95,36 @@
   ],
   "panels": [
     {
-      "id": 2,
-      "type": "nodeGraph",
-      "title": "Interaction flow: which step follows which",
-      "description": "Nodes are steps (the user prompt and each tool), sized by count; arrows show what came next inside a session, labelled with how often. Repeats of the same tool are counted on the node, not drawn.",
+      "id": 7,
+      "type": "netsage-sankey-panel",
+      "title": "Turn paths: the first four distinct steps after each prompt",
+      "description": "Read left to right: the first tool each prompt used, then the next different tool, and so on (repeats like Bash, Bash collapsed). Band width = number of prompts. (end) = the turn stopped there.",
       "gridPos": {
         "x": 0,
         "y": 0,
         "w": 24,
-        "h": 14
+        "h": 13
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          }
+        },
+        "overrides": []
       },
       "options": {
-        "layoutAlgorithm": "layered",
-        "zoomMode": "cooperative"
+        "monochrome": false,
+        "nodePadding": 20,
+        "nodeWidth": 20,
+        "iteration": 7,
+        "valueField": "turns"
       },
       "targets": [
         {
           "refId": "A",
           "format": 1,
-          "sqlFile": "otel/grafana/sql/flow-nodes.sql"
-        },
-        {
-          "refId": "B",
-          "format": 1,
-          "sqlFile": "otel/grafana/sql/flow-edges.sql"
+          "sqlFile": "otel/grafana/sql/turn-paths.sql"
         }
       ]
     },
@@ -128,7 +134,7 @@
       "title": "Tools: calls, failures, latency, result size",
       "gridPos": {
         "x": 0,
-        "y": 14,
+        "y": 26,
         "w": 24,
         "h": 10
       },
@@ -250,7 +256,7 @@
       "title": "Tool calls per day by tool",
       "gridPos": {
         "x": 0,
-        "y": 24,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -301,7 +307,7 @@
       "title": "External calls per day: web and MCP",
       "gridPos": {
         "x": 12,
-        "y": 24,
+        "y": 36,
         "w": 12,
         "h": 8
       },
@@ -353,7 +359,7 @@
       "title": "Subagents, skills, hooks, compactions, MCP connections",
       "gridPos": {
         "x": 0,
-        "y": 32,
+        "y": 44,
         "w": 12,
         "h": 8
       },
@@ -406,7 +412,7 @@
       "title": "Subagent runs by model",
       "gridPos": {
         "x": 12,
-        "y": 32,
+        "y": 44,
         "w": 12,
         "h": 8
       },

@@ -24,17 +24,20 @@ workspace ID, URL or ARN is committed.
 | Workspace and its role | An admin-deployed stack outside this repository, like the provisioner bootstrap. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*`, `raw/source=factory/*` (the `factory_runs` table reads the factory Run results in place, #2755: codes and counts only) and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read the CI or laptop `raw/` prefixes or `state/`. The provisioner role gets no Identity Center permissions. |
 | Data source | [`datasource.json`](datasource.json): Athena, workgroup `otel`, database `otel_agent`, the workspace IAM role. |
 | Dashboards | [`dashboards/`](dashboards/). A panel target may name an `sqlFile` instead of `rawSQL`; the apply script inlines it, so the tables run exactly the saved queries in [`../athena/queries/`](../athena/queries/). Dashboard-only queries live in [`sql/`](sql/). |
-| Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. |
+| Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. A query variable may name an `sqlFile` too. |
+| Plugins | `grafana-athena-datasource` and `netsage-sankey-panel`, installed once per workspace (Administration, Plugins, or `POST /api/plugins/<id>/install`). |
 
 ## Dashboards
 
-Three dashboards, linked to each other by the `otel` tag. Laptop sessions have
+Five dashboards, linked to each other by the `otel` tag. Laptop sessions have
 no persona and show as `(none)`.
 
 | Dashboard (uid) | Time range | Panels |
 |---|---|---|
 | Agent KPIs (OTel) (`otel-agent-kpis`) | Time picker; `source` and `persona` variables | KPI tiles (cost, sessions, model turns, tool calls, cache hit ratio, p95 turn latency, tool success, lines added); output (lines removed, commits, PRs); cost per day by persona; cost by model (donut); tokens per day by type; turn latency p50/p95; a scatter of each session's turns against its cost (log axes); the session cost distribution; a weekday by hour heatmap table |
-| Tools, flows and external calls (OTel) (`otel-tools-flows`) | Time picker; same variables | An interaction-flow node graph (which step follows which inside a session); per-tool calls, failure share, latency and result size; tool calls per day; web and MCP calls per day; subagents, skills, hooks, compactions and MCP connections per day (log scale); subagent runs by model |
+| Tools, flows and external calls (OTel) (`otel-tools-flows`) | Time picker; same variables | A Sankey of turn paths (the first four distinct steps after each prompt; needs the `netsage-sankey-panel` plugin); per-tool calls, failure share, latency and result size; tool calls per day; web and MCP calls per day; subagents, skills, hooks, compactions and MCP connections per day (log scale); subagent runs by model |
+| Outcomes and value (OTel) (`otel-outcomes`) | Time picker; same variables | Median cost per PR and per issue, passes per PR; CI cost by run outcome (succeeded, on fallback, held, failed, no outcome record); the most expensive PRs and issues; code edits by language, acceptance and auto-decided share; active hours per day |
+| Session drill-down (OTel) (`otel-session`) | `session` variable (last 14 days) | A clickable recent-sessions table that opens a session with the time range fitted to it; summary; a state timeline of model turns, tools and prompts; cumulative cost by elapsed seconds; time by step; every step in order |
 | Agent cost (OTel) (`otel-agent-cost`) | Fixed 30 days (time picker hidden) | CI cost per day by persona and by source, plus the `persona-cost-by-day`, `expensive-runs` and `factory-runs-per-day` saved queries |
 
 Dashboard queries use the Athena plugin macros `$__rawTimeFrom('yyyy-MM-dd')`

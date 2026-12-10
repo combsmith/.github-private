@@ -42,6 +42,11 @@ def render(dashboard, ds_uid):
             target.setdefault("connectionArgs", {
                 "region": "__default", "catalog": "__default", "database": "__default",
             })
+    # A query variable may also name an sqlFile.
+    for var in dashboard.get("templating", {}).get("list", []):
+        query = var.get("query")
+        if isinstance(query, dict) and query.get("sqlFile"):
+            query["rawSQL"] = load_sql(query.pop("sqlFile"))
     return dashboard
 
 
