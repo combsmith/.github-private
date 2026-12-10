@@ -100,7 +100,7 @@ stop_preflight_retryable() {
   local attempt run_url
   attempt=$(( $(count_prior_attempts) + 1 ))
   run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$REPO}/actions/runs/${GITHUB_RUN_ID:-}"
-  if [ "$attempt" -ge "$MAX_ATTEMPTS" ]; then
+  if [[ "$attempt" -ge "$MAX_ATTEMPTS" ]]; then
     escalate_needs_human "$reason" "$attempt" "" \
       "Could not read ${what} for issue #${ISSUE_NUMBER} (reason=${reason}); retries exhausted (attempt ${attempt}/${MAX_ATTEMPTS}) — escalating to human" \
       "dev-lead could not read ${what} from the GitHub API, and automatic retries are exhausted (**attempt ${attempt} of ${MAX_ATTEMPTS}**). No engine ran.
@@ -125,7 +125,7 @@ dev-lead could not read ${what} from the GitHub API (for example, the hourly API
     if gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$marker_body" >/dev/null 2>&1; then
       exit 1
     fi
-    [ "$post_try" -lt 3 ] && sleep "${PREFLIGHT_POST_RETRY_DELAY:-5}"
+    [[ "$post_try" -lt 3 ]] && sleep "${PREFLIGHT_POST_RETRY_DELAY:-5}"
   done
   echo "::error::Could not post the retry marker on issue #${ISSUE_NUMBER}; the retry sweep cannot discover this failure — re-apply the dev-lead label to retry"
   exit 1
@@ -135,15 +135,22 @@ dev-lead could not read ${what} from the GitHub API (for example, the hourly API
 # marker on this issue (0 if none). The next attempt is this value + 1.
 # --paginate keeps the count accurate on issues with >30 comments.
 count_prior_attempts() {
-  local prefix="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} "
-  gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null \
-    | jq -s -r --arg p "$prefix" '
+  local prefix="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} " resp rc=0 n
+  # Capture the response and its status separately: a failed request must yield
+  # exactly one value (0 = no known history), never two from a fallback echo.
+  resp=$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null) || rc=$?
+  if (( rc != 0 )); then
+    echo 0
+    return 0
+  fi
+  n=$(printf '%s' "$resp" | jq -s -r --arg p "$prefix" '
         [ .[] | .[]? | .body // ""
           | select(contains($p))
           | capture("attempt=(?<a>[0-9]+)").a
           | tonumber
-        ] | max // 0' 2>/dev/null \
-    || echo 0
+        ] | max // 0' 2>/dev/null) || n=0
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  echo "$n"
 }
 
 # html_escape: escape &, <, > so a redacted snippet cannot break the wrapping
