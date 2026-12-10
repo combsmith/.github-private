@@ -29,7 +29,7 @@ SELECT
   round(sum(c.cost) / count(*), 2) AS cost_per_pass
 FROM run_cost c LEFT JOIN outcome o ON o.run_id = c.run_id AND o.run_attempt = c.run_attempt
 WHERE (c.pr_number IS NOT NULL OR c.issue_number IS NOT NULL)
-  AND coalesce(c.persona, '(none)') IN (${persona:singlequote})
+  AND coalesce(c.persona, 'desk') IN (${persona:singlequote})
 GROUP BY 1, 2
 ORDER BY 6 DESC
 LIMIT 30

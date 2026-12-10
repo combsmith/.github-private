@@ -19,7 +19,7 @@ outcome AS (
   GROUP BY run_id, run_attempt
 ),
 j AS (
-  SELECT coalesce(c.persona, '(none)') AS persona,
+  SELECT coalesce(c.persona, 'desk') AS persona,
     CASE WHEN o.run_id IS NULL THEN 'no outcome record'
          WHEN o.held THEN 'held for a human'
          WHEN o.conclusion = 'failure' THEN 'failed'
@@ -27,7 +27,7 @@ j AS (
          ELSE 'succeeded' END AS outcome,
     c.cost
   FROM run_cost c LEFT JOIN outcome o ON o.run_id = c.run_id AND o.run_attempt = c.run_attempt
-  WHERE coalesce(c.persona, '(none)') IN (${persona:singlequote})
+  WHERE coalesce(c.persona, 'desk') IN (${persona:singlequote})
 )
 SELECT persona, outcome, count(*) AS runs, round(sum(cost), 2) AS cost, round(avg(cost), 2) AS avg_cost,
        CASE WHEN sum(count(*)) OVER (PARTITION BY persona) >= 20

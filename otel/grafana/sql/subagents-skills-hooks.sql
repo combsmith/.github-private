@@ -14,7 +14,7 @@ SELECT
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
   AND raw_source IN (${source:singlequote})
-  AND coalesce(persona, '(none)') IN (${persona:singlequote})
+  AND coalesce(persona, 'desk') IN (${persona:singlequote})
   AND event_name IN ('claude_code.subagent_completed', 'claude_code.skill_activated',
                      'claude_code.hook_execution_complete', 'claude_code.compaction',
                      'claude_code.mcp_server_connection')

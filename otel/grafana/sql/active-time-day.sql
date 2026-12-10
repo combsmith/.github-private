@@ -3,12 +3,12 @@
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 SELECT
   date_parse(event_date, '%Y-%m-%d') AS time,
-  coalesce(persona, '(none)') AS persona,
+  coalesce(persona, 'desk') AS persona,
   sum(point_value) / 3600.0 AS hours
 FROM otel_agent.metrics
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
   AND raw_source IN (${source:singlequote})
-  AND coalesce(persona, '(none)') IN (${persona:singlequote})
+  AND coalesce(persona, 'desk') IN (${persona:singlequote})
   AND metric_name = 'claude_code.active_time.total'
   AND aggregation_temporality = 'delta'
 GROUP BY 1, 2

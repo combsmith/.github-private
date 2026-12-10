@@ -71,7 +71,7 @@
         "query": {
           "refId": "persona",
           "format": 1,
-          "rawSQL": "SELECT DISTINCT coalesce(persona, '(none)') AS persona FROM otel_agent.metrics WHERE event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar) ORDER BY 1",
+          "rawSQL": "SELECT DISTINCT coalesce(persona, 'desk') AS persona FROM otel_agent.metrics WHERE event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar) ORDER BY 1",
           "connectionArgs": {
             "region": "__default",
             "catalog": "__default",

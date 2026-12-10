@@ -8,7 +8,7 @@ WITH t AS (
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
   AND raw_source IN (${source:singlequote})
-  AND coalesce(persona, '(none)') IN (${persona:singlequote})
+  AND coalesce(persona, 'desk') IN (${persona:singlequote})
     AND event_name = 'claude_code.tool_result'
 )
 SELECT date_parse(event_date, '%Y-%m-%d') AS time, tool, count(*) AS calls

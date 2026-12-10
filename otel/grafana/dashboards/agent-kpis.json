@@ -71,7 +71,7 @@
         "query": {
           "refId": "persona",
           "format": 1,
-          "rawSQL": "SELECT DISTINCT coalesce(persona, '(none)') AS persona FROM otel_agent.metrics WHERE event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar) ORDER BY 1",
+          "rawSQL": "SELECT DISTINCT coalesce(persona, 'desk') AS persona FROM otel_agent.metrics WHERE event_date >= CAST(current_date - INTERVAL '30' DAY AS varchar) ORDER BY 1",
           "connectionArgs": {
             "region": "__default",
             "catalog": "__default",
@@ -492,7 +492,7 @@
           }
         }
       ],
-      "description": "Laptop sessions have no persona and show as (none)."
+      "description": "Laptop sessions have no persona and show as desk."
     },
     {
       "id": 11,
@@ -894,6 +894,60 @@
             "regex": "(.*)_usd$",
             "renamePattern": "$1"
           }
+        }
+      ]
+    },
+    {
+      "id": 18,
+      "type": "barchart",
+      "title": "Desk sessions: cost by agent type",
+      "description": "Laptop sessions have no persona; they show as 'desk'. This splits desk cost between the main sessions (orchestrators and other desk work) and the subagents they spawned. Sessions are not labelled by name or repository in the telemetry.",
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "decimals": 2,
+          "custom": {
+            "fillOpacity": 80
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(sessions|model_turns)$/"
+            },
+            "properties": [
+              {
+                "id": "custom.hideFrom",
+                "value": {
+                  "viz": true,
+                  "legend": true,
+                  "tooltip": false
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "agent",
+        "orientation": "horizontal",
+        "showValue": "auto",
+        "legend": {
+          "showLegend": false
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/desk-cost-by-agent.sql"
         }
       ]
     }

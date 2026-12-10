@@ -23,7 +23,7 @@ items AS (
          repository, coalesce(pr_number, issue_number) AS num, sum(cost) AS cost, count(*) AS passes
   FROM run_cost
   WHERE (pr_number IS NOT NULL OR issue_number IS NOT NULL)
-    AND coalesce(persona, '(none)') IN (${persona:singlequote})
+    AND coalesce(persona, 'desk') IN (${persona:singlequote})
   GROUP BY 1, 2, 3
 )
 SELECT
