@@ -1277,8 +1277,12 @@ _ndg_issue_setup() {
   NDG_PR_CREATE_FILE="$BATS_TEST_TMPDIR/pr_create_file"
   NDG_PUSH_FILE="$BATS_TEST_TMPDIR/push_file"
   NDG_SENTINEL="$BATS_TEST_TMPDIR/engine_ran"
+  # PR body as posted, and the issue comments JSON the gh stub serves (#2777).
+  NDG_PR_BODY_FILE="$BATS_TEST_TMPDIR/pr_body_file"
+  NDG_COMMENTS_JSON="$BATS_TEST_TMPDIR/comments.json"
   mkdir -p "$NDG_REPO"
   : > "$NDG_COMMENT_FILE"; : > "$NDG_LABEL_FILE"
+  [ -f "$NDG_COMMENTS_JSON" ] || echo "[]" > "$NDG_COMMENTS_JSON"
   : > "$NDG_PR_CREATE_FILE"; : > "$NDG_PUSH_FILE"
 
   git -C "$NDG_REPO" init -q
@@ -1320,7 +1324,13 @@ cmd="\$1"; shift || true
 case "\$cmd" in
   pr)
     case "\$*" in
-      create*) echo "\$*" >> "${NDG_PR_CREATE_FILE}"; echo "https://github.com/combsmith/.github-private/pull/77" ;;
+      create*)
+        echo "\$*" >> "${NDG_PR_CREATE_FILE}"
+        while [ \$# -gt 0 ]; do
+          if [ "\$1" = "--body-file" ]; then cat "\$2" > "${NDG_PR_BODY_FILE}"; shift 2; continue; fi
+          shift
+        done
+        echo "https://github.com/combsmith/.github-private/pull/77" ;;
       *) exit 0 ;;
     esac ;;
   label) exit 0 ;;
@@ -1344,7 +1354,7 @@ case "\$cmd" in
       *"pulls?state=open"*) echo "0" ;;
       *"-X POST"*"/labels"*) printf '%s\n' "\$*" >> "${NDG_LABEL_FILE}"; echo '[]' ;;
       *"users/"*)           echo '{"id":12345}' ;;
-      *comments*)           echo "[]" ;;
+      *comments*)           cat "${NDG_COMMENTS_JSON}" ;;
       *"issues/"*)          echo '{"title":"Test","body":"body"}' ;;
       *)                    echo "{}" ;;
     esac ;;
@@ -1410,4 +1420,43 @@ GHEOF
   # The claim states the file count and net line change (AC2).
   grep -q "1 file(s)" "$NDG_COMMENT_FILE"
   grep -q "+1/-0 lines" "$NDG_COMMENT_FILE"
+}
+
+# ── Refs vs Closes in the PR body (#2777) ─────────────────────────────────────
+
+_ndg_run_fix_issue() {
+  cd "$NDG_REPO"
+  run bash -c "
+    export ISSUE_NUMBER=100 REPO='combsmith/.github-private' GITHUB_REPOSITORY='combsmith/.github-private'
+    export REVIEW_ENGINE=claude DEV_LEAD_DRY_RUN=false GITHUB_RUN_ID=99
+    export PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    export LINT_SCRIPT='$STUB_BIN_DIR/dev-lead-lint.sh'
+    export PLG_STANDARDS_DIR='/nonexistent-plg'
+    export PATH="$STUB_BIN_DIR:\$PATH"
+    bash '$FIX_ISSUE_SCRIPT'
+  " 2>&1
+}
+
+@test "fix-issue: this run's plan says the fix needs a re-scan → PR body says Refs #N, not Closes (#2777)" {
+  cat > "$BATS_TEST_TMPDIR/comments.json" <<'JSON'
+[{"created_at":"2099-01-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nBump the deps. A fresh Scorecard scan is needed to confirm."}]
+JSON
+  _ndg_issue_setup '  printf "base\nfeature\n" > file.txt'
+  _ndg_run_fix_issue
+
+  [ "$status" -eq 0 ]
+  grep -q '^Refs #100$' "$NDG_PR_BODY_FILE"
+  ! grep -q 'Closes #100' "$NDG_PR_BODY_FILE"
+}
+
+@test "fix-issue: no partial or verify-later note → PR body keeps Closes #N (#2777)" {
+  cat > "$BATS_TEST_TMPDIR/comments.json" <<'JSON'
+[{"created_at":"2099-01-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nFix the parser and add a bats test."}]
+JSON
+  _ndg_issue_setup '  printf "base\nfeature\n" > file.txt'
+  _ndg_run_fix_issue
+
+  [ "$status" -eq 0 ]
+  grep -q '^Closes #100$' "$NDG_PR_BODY_FILE"
+  ! grep -q 'Refs #100' "$NDG_PR_BODY_FILE"
 }
