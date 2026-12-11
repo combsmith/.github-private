@@ -105,6 +105,32 @@ TSV
   [[ "$csv" == *"chatgpt-codex-connector[bot]"* ]]
 }
 
+# ── graphite-app retired 2026-12-04 ──────────────────────────────────────────
+
+@test "registry: retired graphite-app leaves the advisory gate but stays a trusted thread creator" {
+  # The app is uninstalled and never posts again, so the gate must not wait for it.
+  # It stays trusted so dev-lead can clear its unresolved threads on open PRs.
+  run grep -qx 'graphite-app' <<<"$(reviewer_sources_advisory_gate_logins)"
+  [ "$status" -ne 0 ]
+  grep -qx 'graphite-app' <<<"$(reviewer_sources_thread_creator_logins)"
+  grep -qx 'graphite-app' <<<"$(reviewer_sources_trusted_logins)"
+  # The scorecard sidecar declares it retired, and the rationale says when to delete it.
+  grep -qxF $'graphite-app\t2026-12-04' <<<"$(reviewer_sources_retired_logins)"
+  local row
+  row="$(grep $'^graphite-app\t' "$REG_TSV")"
+  [[ "$row" == *"Retired 2026-12-04"* ]]
+  [[ "$row" == *"Delete this row"* ]]
+  [[ "$row" != *"re-drop"* ]]
+}
+
+@test "consistency: neither gate reads the scorecard's retired rows" {
+  run grep -l 'reviewer_sources_retired_logins\|REVIEWER_RETIRED' \
+    "$REPO_ROOT/scripts/lib/advisory-review-gate.sh" \
+    "$REPO_ROOT/scripts/lib/maintainer-comment-gate.sh" \
+    "$REPO_ROOT/scripts/dev-lead-intent.sh"
+  [ "$status" -ne 0 ]
+}
+
 # ── Check-run reporters (issue #1908) ────────────────────────────────────────
 
 @test "check-run: graphite-app reports through the 'Graphite / AI Reviews' check run" {
@@ -621,12 +647,14 @@ _has_findings() {
   [ "$from_gate" = "$from_reg" ]
 }
 
-@test "consistency: scorecard REVIEWER_BOTS == registry (all sources)" {
+@test "consistency: scorecard REVIEWER_BOTS == registry (all sources) less the sidecar's retired logins" {
   # shellcheck source=scripts/reviewer_report.sh
   source "$REPO_ROOT/scripts/reviewer_report.sh"
-  local from_report from_reg
+  local from_report from_reg retired
+  retired="$(reviewer_sources_retired_logins | cut -f1)"
+  [ -n "$retired" ]
   from_report="$(_sorted "${REVIEWER_BOTS[@]}")"
-  from_reg="$(reviewer_sources_logins | sort)"
+  from_reg="$(reviewer_sources_logins | grep -vxF "$retired" | sort)"
   [ "$from_report" = "$from_reg" ]
 }
 
