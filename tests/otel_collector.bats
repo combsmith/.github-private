@@ -214,7 +214,17 @@ _resource_attr() {
     [[ "$procs" = *"redaction"*"batch" ]]
   done
   procs="$(yq -r '.service.pipelines.logs.processors | join(" ")' "$CONFIG")"
-  [[ "$procs" = "transform/extract redaction transform/sanitize batch" ]]
+  [[ "$procs" = "resource/desk_persona transform/extract redaction transform/sanitize batch" ]]
+}
+
+@test "config: the desk-persona header only fills an unset persona, first in both pipelines (#2714)" {
+  [ "$(yq -r '.receivers.otlp.protocols.http.include_metadata' "$CONFIG")" = "true" ]
+  [ "$(yq -r '.processors["resource/desk_persona"].attributes | length' "$CONFIG")" = "1" ]
+  [ "$(yq -r '.processors["resource/desk_persona"].attributes[0] | .key + " " + .from_context + " " + .action' "$CONFIG")" \
+    = "persona metadata.x-otel-persona insert" ]
+  for p in logs metrics; do
+    [ "$(yq -r ".service.pipelines.${p}.processors[0]" "$CONFIG")" = "resource/desk_persona" ]
+  done
 }
 
 @test "config: metrics are normalised to delta temporality" {
@@ -603,6 +613,44 @@ _free_text_case() {
   [ -z "$output" ]
   run grep -F "$marker" "$dir/otel-logs.jsonl" "$dir/otel-metrics.jsonl"
   [ "$status" -eq 1 ]
+}
+
+@test "collector: x-otel-persona labels a desk session, never overrides a set persona, and is sanitized (#2714)" {
+  _require_collector
+  local port pid i dir body
+  port="$(_free_port)"
+  dir="${BATS_TEST_TMPDIR}/desk-persona"
+  mkdir -p "$dir"
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$dir" "$OTELCOL_BIN" --config "$CONFIG" > "$dir/log" 2>&1 3>&- &
+  pid=$!
+  for i in $(seq 1 60); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/logs" || true)" = "200" ]] && break
+    sleep 0.5
+  done
+  _log() {  # <tag> [extra resource attribute JSON]
+    printf '{"resourceLogs":[{"resource":{"attributes":[{"key":"source","value":{"stringValue":"claude-code-laptop"}},{"key":"session.id","value":{"stringValue":"%s"}}%s]},"scopeLogs":[{"logRecords":[{"timeUnixNano":"1","body":{"stringValue":"claude_code.api_request"}}]}]}]}' "$1" "${2:-}"
+  }
+  curl -sf -o /dev/null -H 'Content-Type: application/json' -H 'x-otel-persona: desk:software-factory' \
+    --data "$(_log header)" "http://127.0.0.1:${port}/v1/logs"
+  curl -sf -o /dev/null -H 'Content-Type: application/json' --data "$(_log noheader)" "http://127.0.0.1:${port}/v1/logs"
+  curl -sf -o /dev/null -H 'Content-Type: application/json' -H 'x-otel-persona: desk:spoof' \
+    --data "$(_log ci ',{"key":"persona","value":{"stringValue":"dev-lead"}}')" "http://127.0.0.1:${port}/v1/logs"
+  curl -sf -o /dev/null -H 'Content-Type: application/json' -H 'x-otel-persona: /Users/someone/secret' \
+    --data "$(_log pathy)" "http://127.0.0.1:${port}/v1/logs"
+  kill -TERM "$pid"
+  wait "$pid" || true
+  _persona() {  # persona of the resource whose session.id is $1, or "none"
+    jq -r --arg s "$1" '.resourceLogs[] | .resource.attributes as $a
+      | select(any($a[]; .key == "session.id" and .value.stringValue == $s))
+      | ([$a[] | select(.key == "persona") | .value.stringValue] | first // "none")' "$dir/otel-logs.jsonl"
+  }
+  [ "$(_persona header)" = "desk:software-factory" ]
+  [ "$(_persona noheader)" = "none" ]
+  [ "$(_persona ci)" = "dev-lead" ]
+  # a path never survives: deleted, or masked whole by blocked_values
+  [[ "$(_persona pathy)" != */* ]]
+  run grep -c 'someone' "$dir/otel-logs.jsonl"
+  [ "$output" = "0" ]
 }
 
 @test "collector: a map value on a free-text allowlisted key is deleted" {
