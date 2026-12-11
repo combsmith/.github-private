@@ -810,3 +810,79 @@ _tag() {
   [ "$status" -eq 1 ]
   [ -z "$output" ]
 }
+
+# ── #2529: an `answered` after a rejected `fixed` must quote code at the head ──
+# The reader stands in for the PR head: FILE_<n> holds a path and its content.
+# A path it does not know is missing at the head (rc 1).
+_answered_verdict() {
+  run bash -c "
+    source '$LIB'
+    head_file() {
+      case \"\$1\" in
+        scripts/guard.sh) printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' '' 'check_input() {' '  [[ -n \"\${1:-}\" ]] || return 1' '  printf \"%s\" \"\$1\" | jq -e . >/dev/null' '}' ;;
+        docs/notes.md) printf '%s\n' '# Notes' 'Nothing here.' ;;
+        *) return 1 ;;
+      esac
+    }
+    cdv_answered_verdict \"\$1\" head_file" _ "$1"
+}
+
+@test "cdv_answer_citations(#2529): lists each path:line once, outside the marker and URLs" {
+  run bash -c "source '$LIB'; cdv_answer_citations \"\$1\"" _ $'See `scripts/guard.sh:5` and ./scripts/guard.sh:5, also README.md:2.\nhttps://example.com/a/b.sh:9\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'README.md\t2\nscripts/guard.sh\t5' ]
+}
+
+@test "cdv_answer_citations(#2529): root-level dotfiles and extensionless names are citations" {
+  run bash -c "source '$LIB'; cdv_answer_citations \"\$1\"" _ $'See .gitignore:3 and Makefile:2.'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'.gitignore\t3\nMakefile\t2' ]
+}
+
+@test "cdv_answer_citations(#2529): a path with a .. segment, or no line, is not a citation" {
+  run bash -c "source '$LIB'; cdv_answer_citations \"\$1\"" _ $'See ../etc/passwd.txt:1 and scripts/guard.sh with no line.'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "cdv_answered_verdict(#2529): a fenced excerpt present in the cited file verifies, whitespace trimmed" {
+  _answered_verdict $'The guard already exists at `scripts/guard.sh:5`:\n\n```bash\ncheck_input() {\n      [[ -n "${1:-}" ]] || return 1\n```\n\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 0 ]
+  [ "$output" = "quoted-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): quoting the cited line inline verifies" {
+  _answered_verdict $'Line scripts/guard.sh:6 reads `printf "%s" "$1" | jq -e . >/dev/null`, which rejects bad JSON.\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 0 ]
+  [ "$output" = "quoted-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): an excerpt absent from the cited file is rejected" {
+  _answered_verdict $'Fixed at scripts/guard.sh:5:\n\n```bash\n[[ "$1" =~ ^[0-9]+$ ]] || exit 2\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "excerpt-not-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): an excerpt found only in another, uncited file is rejected" {
+  _answered_verdict $'See docs/notes.md:1:\n\n```\ncheck_input() {\n  [[ -n "${1:-}" ]] || return 1\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "excerpt-not-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): a citation of a path missing at the head is rejected" {
+  _answered_verdict $'See scripts/gone.sh:5:\n\n```\ncheck_input() {\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "path-missing" ]
+}
+
+@test "cdv_answered_verdict(#2529): an answer citing no path:line is rejected" {
+  _answered_verdict $'The code handles it:\n\n```\ncheck_input() {\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "no-citation" ]
+}
+
+@test "cdv_answered_verdict(#2529): a trivial excerpt (a lone brace) never verifies" {
+  _answered_verdict $'See scripts/guard.sh:7:\n\n```\n}\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "excerpt-not-at-head" ]
+}

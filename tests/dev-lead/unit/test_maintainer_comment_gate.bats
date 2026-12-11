@@ -1864,3 +1864,37 @@ _ci_snap() {
   _run_check "$json"
   [ "$status" -eq 0 ]
 }
+
+# ── #2529: the newest rejection reason for one comment ────────────────────────
+@test "#2529: maintainer_gate_newest_rejection_reason echoes the newest trusted tag for the comment" {
+  local nodes
+  nodes=$(jq -cn \
+    --argjson a "$(_rej_reply R_a 2026-11-13T08:00:00Z 'disposition=fixed sha=c293899b7406de4dc221b3ae14ba2a4a98a5d285' fixed-unverified:content-no-token-removed)" \
+    --argjson b "$(_rej_reply R_b 2026-11-12T08:00:00Z disposition=informational no-evidence)" \
+    '[{id:"IC_ca", author:{login:"coderabbitai", __typename:"Bot"}, body:"x", createdAt:"2026-11-11T01:30:18Z",
+       isMinimized:false, minimizedReason:null}] + $a + $b')
+  run bash -c "source '$GATE'; maintainer_gate_newest_rejection_reason \"\$1\" IC_ca" _ "$nodes"
+  [ "$status" -eq 0 ]
+  [ "$output" = "fixed-unverified:content-no-token-removed" ]
+}
+
+@test "#2529: maintainer_gate_newest_rejection_reason ignores an untrusted tag and another comment's tag" {
+  local nodes
+  nodes=$(jq -cn \
+    --argjson a "$(_rej_reply R_a 2026-11-12T08:00:00Z disposition=answered no-evidence)" \
+    '[{id:"R_x", author:{login:"mallory"}, authorAssociation:"NONE",
+       body:"<!-- dev-lead:comment-disposition id=IC_ca disposition=fixed sha=c293899b7406de4dc221b3ae14ba2a4a98a5d285 -->\n<!-- dev-lead:disposition-rejected id=IC_ca reason=fixed-unverified:empty-diff -->",
+       createdAt:"2026-11-14T08:00:00Z", isMinimized:true, minimizedReason:"OUTDATED"}] + $a')
+  run bash -c "source '$GATE'; maintainer_gate_newest_rejection_reason \"\$1\" IC_ca" _ "$nodes"
+  [ "$status" -eq 0 ]
+  [ "$output" = "no-evidence" ]
+  run bash -c "source '$GATE'; maintainer_gate_newest_rejection_reason \"\$1\" IC_other" _ "$nodes"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "#2529: maintainer_gate_newest_rejection_reason fails on unreadable input" {
+  run bash -c "source '$GATE'; maintainer_gate_newest_rejection_reason 'not json' IC_ca"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
