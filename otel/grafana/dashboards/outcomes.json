@@ -71,7 +71,7 @@
         "query": {
           "refId": "persona",
           "format": 1,
-          "rawSQL": "SELECT DISTINCT coalesce(persona, 'desk') AS persona FROM (SELECT persona FROM otel_agent.metrics WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') UNION ALL SELECT persona FROM otel_agent.session_events WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')) ORDER BY 1",
+          "rawSQL": "SELECT DISTINCT coalesce(persona, 'desk') AS persona FROM (SELECT persona FROM otel_agent.metrics WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') UNION ALL SELECT persona FROM otel_agent.session_events WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') UNION ALL SELECT persona FROM otel_agent.run_outcomes WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')) ORDER BY 1",
           "connectionArgs": {
             "region": "__default",
             "catalog": "__default",
