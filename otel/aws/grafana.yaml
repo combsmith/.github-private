@@ -47,12 +47,16 @@ Resources:
                 Action:
                   - athena:ListWorkGroups
                   - athena:ListDataCatalogs
+                Resource: '*'
+              - Sid: AthenaCatalogMetadata
+                Effect: Allow
+                Action:
                   - athena:GetDataCatalog
                   - athena:ListDatabases
                   - athena:GetDatabase
                   - athena:ListTableMetadata
                   - athena:GetTableMetadata
-                Resource: '*'
+                Resource: !Sub arn:aws:athena:${AWS::Region}:${AWS::AccountId}:datacatalog/AwsDataCatalog
               - Sid: AthenaQueryOtelWorkgroup
                 Effect: Allow
                 Action:
@@ -84,13 +88,25 @@ Resources:
                 Condition:
                   StringLike:
                     s3:prefix:
-                      - ''
                       - parquet/*
                       - athena-results/*
                       - raw/source=factory/*
+              # The bucket root only one level deep (top-level prefixes), never a
+              # recursive listing that would name keys under state/ or other raw/.
+              - Sid: BucketRootOneLevel
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:aws:s3:::${BucketName}
+                Condition:
+                  StringEquals:
+                    s3:prefix: ''
+                    s3:delimiter: /
               - Sid: BucketLocation
                 Effect: Allow
-                Action: s3:GetBucketLocation
+                Action:
+                  - s3:GetBucketLocation
+                  # Athena lists in-progress multipart uploads when it writes large results.
+                  - s3:ListBucketMultipartUploads
                 Resource: !Sub arn:aws:s3:::${BucketName}
               - Sid: ReadParquet
                 Effect: Allow

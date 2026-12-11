@@ -56,7 +56,7 @@ reads, writes = [], []
 for s in st:
     assert s["Effect"] == "Allow", s
     a = actions(s)
-    assert not any(x.endswith("*") and x.split(":")[1] == "*" for x in a), s
+    assert not any(x == "*" or x.endswith(":*") for x in a), s
     if "s3:GetObject" in a:
         reads += resources(s)
     if any(x in a for x in ("s3:PutObject", "s3:DeleteObject")):
@@ -66,6 +66,26 @@ suffixes = sorted(r.split("}", 1)[-1] for r in reads)
 assert suffixes == ["/athena-results/*", "/parquet/*", "/raw/source=factory/*"], suffixes
 assert [w.split("}", 1)[-1] for w in writes] == ["/athena-results/*"], writes
 assert not any("state/" in r for s in st for r in resources(s)), "state/ must stay unreadable"
+print("ok")
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "ok" ]
+}
+
+@test "the bucket root lists one level only, and catalog metadata is limited to the Athena data catalog" {
+  run python3 - "$STACK" <<PY
+${_load}
+for s in st:
+    if "s3:ListBucket" not in actions(s):
+        continue
+    c = s.get("Condition", {})
+    prefixes = c.get("StringLike", {}).get("s3:prefix") or [c.get("StringEquals", {}).get("s3:prefix")]
+    prefixes = prefixes if isinstance(prefixes, list) else [prefixes]
+    assert None not in prefixes, s
+    if "" in prefixes:
+        assert c["StringEquals"].get("s3:delimiter") == "/", s
+star = [s for s in st if "*" in resources(s)]
+assert sorted(a for s in star for a in actions(s)) == ["athena:ListDataCatalogs", "athena:ListWorkGroups"], star
 print("ok")
 PY
   [ "$status" -eq 0 ]
