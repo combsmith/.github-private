@@ -238,7 +238,7 @@ For **every other** comment (bot or human alike — a bot conflict report or tri
 After addressing all threads, run the test suite to ensure no regressions were introduced:
 
 1. Identify the test command this repo uses (check AGENTS.md, `package.json`, `Makefile`, etc.)
-2. Run the **full** test suite, not only the tests near your change. All tests must pass.
+2. Run the suites for the files you changed (the tests that cover them and any test you added), plus the required lint (the repo's lint/format checks named in AGENTS.md or its config). The full suite is not run in this session. The full suite and the pre-existing-failure baseline belong to the `test-suite` job in `dev-lead-reusable.yml`, which runs the full suite on your result straight after you finish and, when that is red, on the pre-pass head, then gives the regression verdict (#2143). That verdict is binding. Do not run the suite against the unchanged code to classify failures as pre-existing or flaky; the `test-suite` job does that (#2792). Every test you run must pass.
 3. If a thread fix required adding new behavior, **add** a test to cover it
 4. **Do not suppress or delete tests to force a pass — fix the code instead**
 5. **A previously-passing test that turns red is a signal about your change, not about the test.** Question the change first. An existing test often encodes a deliberate behavior. On combsmith/.github#1220 a "success precedence" test that encoded deliberate recovery semantics was rewritten to "failure precedence" to match a bot's suggestion, which inverted that behavior.
