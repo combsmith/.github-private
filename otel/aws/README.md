@@ -94,6 +94,46 @@ The provisioning role itself comes from a one-time bootstrap stack outside this
 repository. It may manage only `otel-*` resources and must attach the boundary
 to every role it creates.
 
+## Grafana workspace (`grafana.yaml`, #2714)
+
+A private Amazon Managed Grafana workspace reads the Athena tables through its
+own role. The dashboards, the data source and the script that loads them are in
+[`../grafana/`](../grafana/README.md).
+
+| Resource | Purpose |
+|---|---|
+| Workspace `otel-agent` | Grafana 12.4, current-account access, sign-in through IAM Identity Center (`AWS_SSO`), the Athena data source. Customer-managed permissions: the workspace uses the role below, and nothing else. |
+| Role `desk-otel-grafana` | Trusted only by `grafana.amazonaws.com` from this account. Runs queries in the `otel` workgroup, reads the `otel_agent` Glue catalog, `parquet/*` and `raw/source=factory/*`, and writes `athena-results/*`. It cannot read other `raw/` data or `state/`. |
+
+`raw/source=factory/*` is readable because the `factory_runs` table reads the
+software-factory Run results in place (Run codes and counts only, no session or
+content). Don approved that read for this private view on 2026-12-11 (#2714).
+Publishing Factory panels outside the private view needs the Factory Builder
+Orchestrator's agreement.
+
+The role carries no `desk-otel-boundary`. An admin creates it, not the
+provisioner, and the boundary lacks the Athena and Glue listing calls the Grafana
+Athena plugin makes. Its inline policy is the cap.
+
+**Prerequisites**, done once by hand with an admin session: an AWS Organization
+with an organization instance of IAM Identity Center (Managed Grafana does not
+accept an account instance), and the maintainer's Identity Center user. No names
+or emails are committed.
+
+**Deploy** with an admin session (the provisioner has no Grafana or Identity
+Center permissions, on purpose):
+
+```sh
+aws cloudformation deploy --profile <admin-profile> --stack-name desk-otel-grafana \
+  --template-file otel/aws/grafana.yaml --capabilities CAPABILITY_NAMED_IAM \
+  --parameter-overrides "BucketName=<telemetry bucket>"
+```
+
+Then grant the maintainer's user the workspace Admin role
+(`aws grafana update-permissions`), create a service account for the apply
+script, and load the dashboards as [`../grafana/README.md`](../grafana/README.md)
+describes. Deleting the stack removes the workspace and its dashboards.
+
 ## Response when the budget alert fires
 
 1. Disable the shipper and Parquet-conversion schedules: the workflows
