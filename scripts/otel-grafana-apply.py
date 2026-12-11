@@ -51,6 +51,17 @@ def render(dashboard, ds_uid):
     return dashboard
 
 
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect: urllib would resend the Authorization header to the new
+    location, even over plain HTTP or to another host. A 3xx comes back as an error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+OPENER = urllib.request.build_opener(NoRedirect)
+
+
 def request(method, path, body=None):
     url = os.environ["GRAFANA_URL"].rstrip("/") + path
     data = json.dumps(body).encode() if body is not None else None
@@ -59,7 +70,7 @@ def request(method, path, body=None):
         "Content-Type": "application/json",
     })
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with OPENER.open(req, timeout=30) as resp:
             return resp.status, parse_body(resp.read())
     except urllib.error.HTTPError as err:
         return err.code, parse_body(err.read())

@@ -121,6 +121,34 @@ PY
   [[ "$output" == *"must start with https://"* ]]
 }
 
+@test "apply never follows a redirect, so the token cannot be resent elsewhere" {
+  run python3 - "$APPLY" <<'PY'
+import http.server, importlib.util, os, sys, threading
+spec = importlib.util.spec_from_file_location("apply", sys.argv[1])
+m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+seen = []
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        seen.append((self.path, self.headers.get("Authorization")))
+        if self.path.startswith("/api/"):
+            self.send_response(302); self.send_header("Location", "/stolen"); self.end_headers()
+        else:
+            self.send_response(200); self.end_headers(); self.wfile.write(b"{}")
+    def log_message(self, *a): pass
+srv = http.server.HTTPServer(("127.0.0.1", 0), H)
+threading.Thread(target=srv.serve_forever, daemon=True).start()
+os.environ["GRAFANA_URL"] = "http://127.0.0.1:%d" % srv.server_port
+os.environ["GRAFANA_TOKEN"] = "t"
+status, _ = m.request("GET", "/api/datasources/uid/x")
+srv.shutdown()
+assert status == 302, status
+assert [p for p, _ in seen] == ["/api/datasources/uid/x"], seen
+print("ok")
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "ok" ]
+}
+
 @test "session queries pass the session variable through sqlstring escaping" {
   run grep -rlF "'\${session}'" "$REPO/otel/grafana/sql"
   [ "$status" -eq 1 ]
