@@ -72,7 +72,9 @@ case "$cmd" in
           *)          echo "0" ;;
         esac ;;
       *"-X POST"*"/labels"*) printf '%s\n' "$*" >> "$LABEL_FILE"; echo '[]' ;;
-      *"/comments"*) printf '%s' "$PRIOR_COMMENTS_JSON" ;;
+      *"/comments"*)
+        if [[ "${COMMENTS_READ_MODE:-ok}" == "fail" ]]; then exit 1; fi
+        printf '%s' "$PRIOR_COMMENTS_JSON" ;;
       *"users/"*)    echo '{"id":12345}' ;;
       *"issues/"*)
         case "$ISSUE_READ_MODE" in
@@ -171,6 +173,18 @@ GHEOF
   grep -q 'status=needs-human attempt=3 reason=issue-read-failed' "$COMMENT_FILE"
   ! grep -q 'status=failed attempt=3' "$COMMENT_FILE" || false
   grep -q 'dev-lead:needs-human' "$LABEL_FILE"
+}
+
+@test "issue read and attempt-history read both fail (empty stdout) → one marker, attempt=1" {
+  export ISSUE_READ_MODE="fail"
+  export COMMENTS_READ_MODE="fail"
+
+  run bash "$FIX_ISSUE_SCRIPT"
+
+  [ "$status" -ne 0 ]
+  [ ! -s "$ENGINE_LOG" ]
+  [[ "$output" != *"syntax error"* ]]
+  grep -q 'status=failed attempt=1 reason=issue-read-failed' "$COMMENT_FILE"
 }
 
 @test "successful issue read → title and body reach the rendered prompt" {
