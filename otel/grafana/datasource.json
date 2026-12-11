@@ -1,0 +1,13 @@
+{
+  "uid": "otel-athena",
+  "name": "otel-athena",
+  "type": "grafana-athena-datasource",
+  "access": "proxy",
+  "isDefault": true,
+  "jsonData": {
+    "authType": "ec2_iam_role",
+    "catalog": "AwsDataCatalog",
+    "database": "otel_agent",
+    "workgroup": "otel"
+  }
+}
