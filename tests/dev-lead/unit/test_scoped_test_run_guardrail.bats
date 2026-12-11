@@ -16,10 +16,17 @@ RELEVANT_PROMPTS=(fix-reviews.md review-changes.md fix-bot-comment.md)
 
 @test "scoped test run: no prompt asks for a full-suite run in the session (#2792)" {
   for p in "${RELEVANT_PROMPTS[@]}"; do
-    if grep -niE 'run the (\*\*)?full(\*\*)? test suite' "$PROMPTS_DIR/$p"; then
+    if grep -niE 'run (the |all |every )?(\*\*)?(full|entire|whole|complete|all)(\*\*)?( (the|of the))? (test )?(suite|tests)|go test \./\.\.\.|npm (run )?test\b|run every test|run all (the )?tests' "$PROMPTS_DIR/$p"; then
       echo "prompts/dev-lead/$p still asks for a full-suite run"
       return 1
     fi
+  done
+}
+
+@test "scoped test run: each prompt states the full suite is not run in the session (#2792)" {
+  for p in "${RELEVANT_PROMPTS[@]}"; do
+    grep -qiE 'the full suite is not run in this session' "$PROMPTS_DIR/$p" \
+      || { echo "prompts/dev-lead/$p does not say the full suite is not run in the session"; return 1; }
   done
 }
 
