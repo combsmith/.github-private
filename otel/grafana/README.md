@@ -1,0 +1,68 @@
+# otel/grafana — private dashboards over the OTel store
+
+Issue #2714 (epic #2703, [ADR-0019](../../docs/architecture/adr/0019-agent-session-observability-pipeline-on-aws.md)).
+A private Amazon Managed Grafana workspace reads the `otel_agent` Athena tables.
+Nothing here is public: there is no public dashboard, and no account ID,
+workspace ID, URL or ARN is committed.
+
+## Decision (2026-12-10)
+
+- **Host: Amazon Managed Grafana**, private view only. About $9 per active
+  editor per month after the 90-day trial; viewers $5.
+- Managed Grafana signs users in through SAML or IAM Identity Center. We chose
+  Identity Center, which works only with an **organization** instance, so the telemetry account is now the management account
+  of an AWS Organization, with Identity Center enabled there.
+- Rejected: Langfuse, Arize Phoenix, OpenLIT and SigNoz (trace-centric,
+  always-on servers, and they keep per-session content); QuickSight (a public
+  embed needs capacity pricing); CloudWatch dashboards (poor fit for Athena);
+  a public static site (deferred: Don chose a private view only).
+
+## What is where
+
+| Piece | Where |
+|---|---|
+| Workspace and its role | An admin-deployed stack outside this repository, like the provisioner bootstrap. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*`, `raw/source=factory/*` (the `factory_runs` table reads the factory Run results in place, #2755: codes and counts only) and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read the CI or laptop `raw/` prefixes or `state/`. The provisioner role gets no Identity Center permissions. |
+| Data source | [`datasource.json`](datasource.json): Athena, workgroup `otel`, database `otel_agent`, the workspace IAM role. |
+| Dashboards | [`dashboards/`](dashboards/). A panel target may name an `sqlFile` instead of `rawSQL`; the apply script inlines it, so the tables run exactly the saved queries in [`../athena/queries/`](../athena/queries/). Dashboard-only queries live in [`sql/`](sql/). |
+| Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. A query variable may name an `sqlFile` too. |
+| Plugins | `grafana-athena-datasource` and `netsage-sankey-panel`, installed once per workspace (Administration, Plugins, or `POST /api/plugins/<id>/install`). |
+
+## Dashboards
+
+Five dashboards, linked to each other by the `otel` tag. Laptop (desk) sessions have
+no persona and show as `desk`; Agent KPIs splits desk cost by agent type.
+
+| Dashboard (uid) | Time range | Panels |
+|---|---|---|
+| Agent KPIs (OTel) (`otel-agent-kpis`) | Time picker; `source` and `persona` variables | KPI tiles (cost, sessions, model turns, tool calls, cache hit ratio, p95 turn latency, tool success, lines added); output (lines removed, commits, PRs); cost per day by persona; cost by model (donut); tokens per day by type; turn latency p50/p95; a scatter of each session's turns against its cost (log axes); the session cost distribution; a weekday by hour heatmap table |
+| Tools, flows and external calls (OTel) (`otel-tools-flows`) | Time picker; same variables | A Sankey of turn paths (the first four distinct steps after each prompt; needs the `netsage-sankey-panel` plugin); per-tool calls, failure share, latency and result size; tool calls per day; web and MCP calls per day; subagents, skills, hooks, compactions and MCP connections per day (log scale); subagent runs by model |
+| Outcomes and value (OTel) (`otel-outcomes`) | Time picker; same variables | Median cost per PR and per issue, passes per PR; CI cost by run outcome (succeeded, on fallback, held, failed, no outcome record); the most expensive PRs and issues; code edits by language, acceptance and auto-decided share; active hours per day |
+| Session drill-down (OTel) (`otel-session`) | `session` variable (last 14 days) | A clickable recent-sessions table that opens a session with the time range fitted to it; summary; a state timeline of model turns, tools and prompts; cumulative cost by elapsed seconds; time by step; every step in order |
+| Agent cost (OTel) (`otel-agent-cost`) | Fixed 30 days (time picker hidden) | CI cost per day by persona and by source, plus the `persona-cost-by-day`, `expensive-runs` and `factory-runs-per-day` saved queries |
+
+Dashboard queries use the Athena plugin macros `$__rawTimeFrom('yyyy-MM-dd')`
+and `$__rawTimeTo('yyyy-MM-dd')` against `event_date`, so the time picker also
+prunes partitions. Money columns are shown with a `$` unit; column names carry
+no currency suffix. All costs are list-price estimates, not billed amounts. A
+share is empty for a group of fewer than 20, as in the saved queries. Web
+fetch and search URLs are redacted at the collector, so external calls are
+counted, not attributed to a destination. Factory panels stay in this private
+view; publishing factory data anywhere needs the Factory Builder
+Orchestrator's agreement first.
+
+## Apply a change
+
+Mint a short-lived Admin token for a workspace service account (run by an
+admin; the IDs come from the stack outputs, never from this repository), then:
+
+```sh
+export GRAFANA_URL=https://<workspace-endpoint>
+export GRAFANA_TOKEN=<service-account token>   # expires; never commit it
+scripts/otel-grafana-apply.py
+```
+
+`scripts/otel-grafana-apply.py --render DIR` writes the rendered dashboards to
+`DIR` without touching the network, to review the inlined SQL.
+
+Users sign in through IAM Identity Center and are given a workspace role
+(Admin, Editor or Viewer) with `aws grafana update-permissions`.

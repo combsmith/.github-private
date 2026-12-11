@@ -1,0 +1,46 @@
+-- otel/grafana/sql/session-state.sql: one session's steps as intervals over time, for the state timeline.
+-- Dashboard query (#2714). ${session} is the dashboard's session variable; reads the dashboard
+-- range (the session table's link fits it to the session). Costs are list-price estimates.
+-- A tool result or API request is logged when it completes, so a step runs from
+-- event_ts - duration_ms to event_ts; a prompt is a one-second marker. The state timeline
+-- shows each value until the next row, so each start emits its step and each end emits
+-- 'idle' only when no other step is still running; otherwise it restores the most recently
+-- started step that is still running.
+WITH iv AS (
+  SELECT event_sequence AS seq,
+    CASE WHEN event_name = 'claude_code.api_request' THEN 'model'
+         WHEN event_name = 'claude_code.user_prompt' THEN 'prompt'
+         WHEN (tool_name = 'mcp_tool' OR starts_with(tool_name, 'mcp__')) THEN 'MCP'
+         ELSE coalesce(tool_name, regexp_replace(event_name, '^claude_code\.', '')) END AS step,
+    CASE WHEN event_name = 'claude_code.user_prompt' THEN event_ts
+         ELSE event_ts - greatest(coalesce(duration_ms, 0), 1) * INTERVAL '0.001' SECOND END AS start_ts,
+    CASE WHEN event_name = 'claude_code.user_prompt' THEN event_ts + INTERVAL '1' SECOND
+         ELSE event_ts END AS end_ts
+  FROM otel_agent.session_events
+  WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
+    AND session_id = ${session:sqlstring}
+    AND event_name IN ('claude_code.user_prompt', 'claude_code.api_request', 'claude_code.tool_result')
+),
+edges AS (
+  SELECT start_ts AS t, 1 AS delta, step, seq FROM iv
+  UNION ALL
+  SELECT end_ts AS t, -1 AS delta, 'idle' AS step, seq FROM iv
+),
+counted AS (
+  -- at one instant, ends sort before starts, so back-to-back steps do not overlap
+  SELECT t, delta, step, seq,
+         sum(delta) OVER (ORDER BY t, delta, seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running
+  FROM edges
+),
+resumed AS (
+  SELECT c.t, c.seq, max_by(i.step, i.start_ts) AS step
+  FROM counted c JOIN iv i ON i.start_ts <= c.t AND i.end_ts > c.t
+  WHERE c.delta = -1 AND c.running > 0
+  GROUP BY c.t, c.seq
+)
+SELECT c.t AS time,
+  CASE WHEN c.delta = 1 THEN c.step
+       WHEN c.running = 0 THEN 'idle'
+       ELSE coalesce(r.step, 'idle') END AS step
+FROM counted c LEFT JOIN resumed r ON r.t = c.t AND r.seq = c.seq AND c.delta = -1
+ORDER BY c.t, c.delta, c.seq
