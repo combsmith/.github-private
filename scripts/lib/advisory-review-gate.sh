@@ -38,16 +38,14 @@ set -euo pipefail
 # (advisory_gate=yes) by tests/test_reviewer_sources.bats.
 _advisory_gate_load_fallback_bots() {
   # shellcheck disable=SC2034
-  # Advisory-wait set is 5 since #1997 dropped copilot-pull-request-reviewer,
+  # Advisory-wait set is 4. #1997 dropped copilot-pull-request-reviewer,
   # chatgpt-codex-connector and qodo-code-review (zero countable reviews across eight
-  # consecutive PRs, measured 2026-09-23). They stay dev-lead-trusted and on the
-  # scorecard (see RATE_LIMIT_NOTICE_BOTS below — still ALL sources); they leave only
-  # this approval-wait set.
+  # consecutive PRs, measured 2026-09-23); graphite-app retired on 2026-12-04. They stay
+  # dev-lead-trusted (RATE_LIMIT_NOTICE_BOTS below is still ALL sources).
   declare -gA ADVISORY_BOTS=(
     [gemini-code-assist]="Gemini Code Assist (advisory)"
     [sonarqubecloud]="SonarCloud (advisory)"
     [codeant-ai]="CodeAnt (advisory)"
-    [graphite-app]="Graphite (advisory)"
     [cubic-dev-ai]="cubic (advisory)"
   )
 }
@@ -190,6 +188,7 @@ log_success() {
 #   ONLY as that check run, so without this a clean PR could never reach quorum and
 #   always waited out the head-age timeout. Failed/neutral/pending runs and runs on
 #   a stale SHA are not clean. Names come only from the registry (no hard-coding).
+#   No advisory_gate=yes row has a check_run_name since graphite-app retired: "[]", no call.
 #   Best-effort: no registry, no reporter, no head SHA, or a failed fetch → "[]"
 #   (reviews/comments are still counted exactly as before; never an API error).
 _advisory_check_run_states() {
