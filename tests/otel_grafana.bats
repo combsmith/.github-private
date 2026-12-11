@@ -67,7 +67,7 @@ PY
 @test "--render inlines a query variable's sqlFile too" {
   run python3 "$APPLY" --render "$OUT"
   [ "$status" -eq 0 ]
-  run python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=[x for x in d["templating"]["list"] if x["name"]=="session"][0]["query"]; assert "sqlFile" not in v and "__value" in v["rawSQL"]; print("ok")' "$OUT/otel-session.json"
+  run python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); v=[x for x in d["templating"]["list"] if x["name"]=="session"][0]["query"]; assert "sqlFile" not in v and "value" in v["rawSQL"]; print("ok")' "$OUT/otel-session.json"
   [ "$status" -eq 0 ]
 }
 

@@ -107,7 +107,7 @@
       "fieldConfig": {
         "defaults": {
           "unit": "currencyUSD",
-          "decimals": 0,
+          "decimals": 2,
           "color": {
             "mode": "fixed",
             "fixedColor": "blue"

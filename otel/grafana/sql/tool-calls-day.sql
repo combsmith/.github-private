@@ -4,7 +4,7 @@
 WITH t AS (
   SELECT event_date,
     CASE WHEN tool_name IN ('Bash', 'Read', 'Edit', 'Write', 'Grep', 'Glob', 'Agent', 'WebFetch', 'WebSearch', 'ToolSearch')
-         THEN tool_name WHEN tool_name = 'mcp_tool' THEN 'MCP' ELSE 'other' END AS tool
+         THEN tool_name WHEN (tool_name = 'mcp_tool' OR starts_with(tool_name, 'mcp__')) THEN 'MCP' ELSE 'other' END AS tool
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
     AND $__timeFilter(event_ts)

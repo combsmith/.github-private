@@ -2,8 +2,8 @@
 -- Dashboard query (#2714). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 WITH ev AS (
-  SELECT session_id, prompt_id, event_ts, event_sequence,
-    CASE WHEN tool_name = 'mcp_tool' THEN 'MCP' ELSE tool_name END AS step
+  SELECT session_id, prompt_id, time_unix_nano, event_sequence,
+    CASE WHEN (tool_name = 'mcp_tool' OR starts_with(tool_name, 'mcp__')) THEN 'MCP' ELSE tool_name END AS step
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
     AND $__timeFilter(event_ts)
@@ -12,13 +12,13 @@ WITH ev AS (
     AND event_name = 'claude_code.tool_result'
 ),
 dedup AS (
-  SELECT session_id, prompt_id, event_ts, event_sequence, step
-  FROM (SELECT *, lag(step) OVER (PARTITION BY session_id, prompt_id ORDER BY event_ts, event_sequence) AS prev FROM ev)
+  SELECT session_id, prompt_id, time_unix_nano, event_sequence, step
+  FROM (SELECT *, lag(step) OVER (PARTITION BY session_id, prompt_id ORDER BY time_unix_nano, event_sequence) AS prev FROM ev)
   WHERE prev IS NULL OR prev <> step
 ),
 ranked AS (
   SELECT session_id, prompt_id, step,
-         row_number() OVER (PARTITION BY session_id, prompt_id ORDER BY event_ts, event_sequence) AS n
+         row_number() OVER (PARTITION BY session_id, prompt_id ORDER BY time_unix_nano, event_sequence) AS n
   FROM dedup
 ),
 paths AS (

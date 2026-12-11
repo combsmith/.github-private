@@ -4,7 +4,7 @@
 SELECT event_ts AS time,
   CASE WHEN event_name = 'claude_code.api_request' THEN 'model'
        WHEN event_name = 'claude_code.user_prompt' THEN 'prompt'
-       WHEN tool_name = 'mcp_tool' THEN 'MCP'
+       WHEN (tool_name = 'mcp_tool' OR starts_with(tool_name, 'mcp__')) THEN 'MCP'
        ELSE coalesce(tool_name, regexp_replace(event_name, '^claude_code\.', '')) END AS step
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')

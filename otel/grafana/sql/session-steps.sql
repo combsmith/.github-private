@@ -2,7 +2,7 @@
 -- Dashboard query (#2714). ${session} is the dashboard's session variable; reads the dashboard
 -- range (the session table's link fits it to the session). Costs are list-price estimates.
 SELECT event_ts AS time,
-  CASE WHEN event_name = 'claude_code.tool_result' THEN coalesce(CASE WHEN tool_name = 'mcp_tool' THEN 'MCP: ' || mcp_server_name END, tool_name)
+  CASE WHEN event_name = 'claude_code.tool_result' THEN coalesce(CASE WHEN (tool_name = 'mcp_tool' OR starts_with(tool_name, 'mcp__')) THEN 'MCP: ' || mcp_server_name END, tool_name)
        ELSE regexp_replace(event_name, '^claude_code\.', '') END AS step,
   duration_ms / 1000.0 AS seconds,
   success,
