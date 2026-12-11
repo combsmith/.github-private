@@ -27,7 +27,7 @@ j AS (
     CASE WHEN o.run_id IS NULL THEN 'no outcome record'
          WHEN o.held THEN 'held for a human'
          WHEN o.conclusion = 'failure' THEN 'failed'
-         WHEN o.conclusion <> 'success' THEN coalesce(o.conclusion, 'unknown')
+         WHEN o.conclusion IS DISTINCT FROM 'success' THEN coalesce(o.conclusion, 'unknown')
          WHEN o.fallback THEN 'succeeded on fallback'
          ELSE 'succeeded' END AS outcome,
     c.cost

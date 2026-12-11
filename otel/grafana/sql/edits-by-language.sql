@@ -2,9 +2,9 @@
 -- Dashboard query (#2714). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 SELECT
-  coalesce(attributes['language'], 'unknown') AS language,
-  sum(CASE WHEN attributes['decision'] = 'accept' THEN point_value ELSE 0 END) AS accepted,
-  sum(CASE WHEN attributes['decision'] = 'reject' THEN point_value ELSE 0 END) AS rejected
+  coalesce(element_at(attributes, 'language'), 'unknown') AS language,
+  sum(CASE WHEN element_at(attributes, 'decision') = 'accept' THEN point_value ELSE 0 END) AS accepted,
+  sum(CASE WHEN element_at(attributes, 'decision') = 'reject' THEN point_value ELSE 0 END) AS rejected
 FROM otel_agent.metrics
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
   AND $__timeFilter(point_ts)
