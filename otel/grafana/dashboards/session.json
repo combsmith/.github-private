@@ -265,7 +265,7 @@
       "id": 3,
       "type": "state-timeline",
       "title": "What the agent was doing",
-      "description": "Each band is a step: model turn, tool call or prompt. Uses the dashboard time range; open a session from the table above to fit it.",
+      "description": "Each tool call and model turn as the interval it ran (logged at completion, so it starts duration_ms earlier). Gaps are idle time; a prompt is a one-second marker. Parallel tool calls overlap, so a short gap can hide a call still running.",
       "gridPos": {
         "x": 0,
         "y": 12,
@@ -337,6 +337,10 @@
                 "ToolSearch": {
                   "color": "text",
                   "index": 12
+                },
+                "idle": {
+                  "color": "transparent",
+                  "index": 13
                 }
               }
             }
@@ -542,7 +546,7 @@
             "properties": [
               {
                 "id": "decimals",
-                "value": 2
+                "value": 4
               }
             ]
           },

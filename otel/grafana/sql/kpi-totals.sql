@@ -28,7 +28,8 @@ SELECT
           / nullif(sum(point_value) FILTER (WHERE attr_type IN ('cacheRead', 'cacheCreation', 'input')), 0)
    FROM m WHERE metric_name = 'claude_code.token.usage') AS cache_hit_ratio,
   (SELECT approx_percentile(duration_ms, 0.95) / 1000.0 FROM e WHERE event_name = 'claude_code.api_request') AS p95_turn_seconds,
-  (SELECT CASE WHEN count(*) >= 20 THEN avg(CASE WHEN success THEN 1.0 ELSE 0.0 END) END
+  -- known outcomes only: a NULL success is unknown, so it is neither a success nor a failure
+  (SELECT CASE WHEN count_if(success IS NOT NULL) >= 20 THEN avg(CASE WHEN success THEN 1.0 WHEN NOT success THEN 0.0 END) END
    FROM e WHERE event_name = 'claude_code.tool_result') AS tool_success_ratio,
   (SELECT sum(point_value) FROM m WHERE metric_name = 'claude_code.lines_of_code.count' AND attr_type = 'added') AS lines_added,
   (SELECT sum(point_value) FROM m WHERE metric_name = 'claude_code.lines_of_code.count' AND attr_type = 'removed') AS lines_removed,

@@ -1,5 +1,5 @@
 -- otel/grafana/sql/session-list.sql: the session picker: recent sessions, labelled by source, repo, run or PR, and cost.
--- Dashboard query (#2714). lists sessions in the dashboard range. Costs are list-price estimates.
+-- Dashboard query (#2714). lists sessions in the dashboard range, under the Source and Persona filters. Costs are list-price estimates.
 SELECT
   session_id AS value,
   date_format(min(event_ts), '%m-%d %H:%i') || '  ' || max(raw_source) || '  ' ||

@@ -1,7 +1,8 @@
 -- otel/grafana/sql/turn-paths.sql: Sankey of turn paths: the first four distinct steps after each prompt (repeats collapsed).
 -- Dashboard query (#2714). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
--- Events without prompt_id are excluded so prompts do not merge across boundaries.
+-- A tool result without prompt.id (missing, or removed by the collector's pattern check) has no
+-- prompt to belong to, so it is left out rather than merged with other prompts' steps.
 WITH ev AS (
   SELECT session_id, prompt_id, time_unix_nano, event_sequence,
     CASE WHEN (tool_name = 'mcp_tool' OR starts_with(tool_name, 'mcp__')) THEN 'MCP' ELSE tool_name END AS step

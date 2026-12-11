@@ -98,7 +98,7 @@
       "id": 7,
       "type": "netsage-sankey-panel",
       "title": "Turn paths: the first four distinct steps after each prompt",
-      "description": "Read left to right: the first tool each prompt used, then the next different tool, and so on (repeats like Bash, Bash collapsed). Band width = number of prompts. '(no other tool)' means no further distinct tool was recorded for that prompt in the selected range, not a confirmed end of the turn.",
+      "description": "Read left to right: the first tool each prompt used, then the next different tool, and so on (repeats like Bash, Bash collapsed). Band width = number of prompts. '(no other tool)' means no further distinct tool was recorded for that prompt in the selected range, not a confirmed end of the turn. Tool results without a prompt.id are left out, so no path joins steps from different prompts.",
       "gridPos": {
         "x": 0,
         "y": 0,
