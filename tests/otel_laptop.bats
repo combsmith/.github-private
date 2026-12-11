@@ -3,7 +3,8 @@
 # (#2712, epic #2703, ADR-0019 "Laptop redaction can be bypassed").
 #
 # Covers:
-#   - the managed-settings `env` generator (`settings`, `write-settings`);
+#   - the managed-settings `env` generator (`settings`, `write-settings`), and
+#     the desk-persona otelHeadersHelper it installs (#2714);
 #   - the endpoint guard (`check`): any OTLP endpoint that is not loopback fails,
 #     so a direct export to the cloud, which would skip redaction, is refused
 #     before Claude Code starts;
@@ -91,10 +92,11 @@ EOF
 # settings — the managed-settings env block generator
 # ---------------------------------------------------------------------------
 
-@test "settings: prints valid JSON with an env object only" {
+@test "settings: prints valid JSON with an env object and the persona helper only" {
   run bash "$SCRIPT" settings
   [ "$status" -eq 0 ]
-  [ "$(jq -r 'keys | join(",")' <<<"$output")" = "env" ]
+  [ "$(jq -r 'keys | join(",")' <<<"$output")" = "env,otelHeadersHelper" ]
+  [ "$(jq -r '.otelHeadersHelper' <<<"$output")" = "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")/otel-desk-persona.sh" ]
   [ "$(jq -r '.env | type' <<<"$output")" = "object" ]
 }
 
@@ -477,6 +479,7 @@ EOF
   run bash "$SCRIPT" uninstall-settings
   [ "$status" -eq 0 ]
   [ "$(jq -c . "$CLAUDE_MANAGED_SETTINGS_FILE")" = '{"env":{"MINE":"x"},"keep":1}' ]
+  [ ! -e "$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")/otel-desk-persona.sh" ]
   ls "${CLAUDE_MANAGED_SETTINGS_FILE}".bak.* >/dev/null
 }
 
@@ -581,4 +584,56 @@ _agent_env() {
   [[ "$output" == *"collector port 4318"* ]]
   OTELCOL_OTLP_PORT=14318 run bash "$SCRIPT" check
   [ "$status" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# desk persona: otelHeadersHelper (#2714)
+# ---------------------------------------------------------------------------
+
+@test "write-settings: installs the persona helper beside the managed file, executable" {
+  run bash "$SCRIPT" write-settings
+  [ "$status" -eq 0 ]
+  helper="$(dirname "$CLAUDE_MANAGED_SETTINGS_FILE")/otel-desk-persona.sh"
+  [ -x "$helper" ]
+  cmp -s "$helper" "${REPO_ROOT}/scripts/otel-desk-persona.sh"
+  [ "$(jq -r '.otelHeadersHelper' "$CLAUDE_MANAGED_SETTINGS_FILE")" = "$helper" ]
+}
+
+@test "uninstall-settings: keeps an otelHeadersHelper that is not ours" {
+  _managed '.otelHeadersHelper = "/opt/other-helper"'
+  run bash "$SCRIPT" uninstall-settings
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.otelHeadersHelper' "$CLAUDE_MANAGED_SETTINGS_FILE")" = "/opt/other-helper" ]
+}
+
+_persona_label() {  # run the helper in dir $1, print the label
+  (cd "$1" && bash "${REPO_ROOT}/scripts/otel-desk-persona.sh") | jq -r '.["x-otel-persona"]'
+}
+
+@test "persona helper: desk:<repo> in a repository, the parent repo from a worktree" {
+  repo="${BATS_TEST_TMPDIR}/my-repo"
+  git init -q "$repo"
+  git -C "$repo" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m init
+  git -C "$repo" worktree add -q "${repo}/.claude/worktrees/wt"
+  mkdir -p "${repo}/sub"
+  [ "$(_persona_label "$repo/sub")" = "desk:my-repo" ]
+  [ "$(_persona_label "${repo}/.claude/worktrees/wt")" = "desk:my-repo" ]
+}
+
+@test "persona helper: the nearest .claude/otel-persona file names the folder's sessions" {
+  mkdir -p "${BATS_TEST_TMPDIR}/orch/.claude" "${BATS_TEST_TMPDIR}/orch/a/b"
+  printf 'factory-orchestrator\nignored\n' > "${BATS_TEST_TMPDIR}/orch/.claude/otel-persona"
+  [ "$(_persona_label "${BATS_TEST_TMPDIR}/orch/a/b")" = "factory-orchestrator" ]
+}
+
+@test "persona helper: CLAUDE_OTEL_PERSONA wins, sanitized to a safe label" {
+  mkdir -p "${BATS_TEST_TMPDIR}/plain"
+  [ "$(cd "${BATS_TEST_TMPDIR}/plain" && CLAUDE_OTEL_PERSONA='my/orch estrator!' bash "${REPO_ROOT}/scripts/otel-desk-persona.sh" | jq -r '.["x-otel-persona"]')" = "myorchestrator" ]
+  long="$(printf 'x%.0s' $(seq 1 100))"
+  [ "$(CLAUDE_OTEL_PERSONA="$long" bash "${REPO_ROOT}/scripts/otel-desk-persona.sh" | jq -r '.["x-otel-persona"] | length')" = "64" ]
+}
+
+@test "persona helper: outside any repository it falls back to desk, and always prints valid JSON" {
+  mkdir -p "${BATS_TEST_TMPDIR}/nowhere"
+  [ "$(GIT_CEILING_DIRECTORIES="${BATS_TEST_TMPDIR}" _persona_label "${BATS_TEST_TMPDIR}/nowhere")" = "desk" ]
 }
