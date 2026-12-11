@@ -2,7 +2,8 @@
 
 Org-wide, **deterministic** visibility into the agentic third-party code reviewers that
 participate in PR review across `combsmith` — GitHub Copilot, Gemini Code Assist,
-Codex, CodeRabbit, SonarCloud, Qodo Merge, CodeAnt, Graphite, and cubic. Every figure is computed with `jq`/`awk` from GitHub's
+Codex, CodeRabbit, SonarCloud, Qodo Merge, CodeAnt, and cubic (Graphite until it retired on
+2026-12-04; see [Retiring a reviewer](#retiring-a-reviewer)). Every figure is computed with `jq`/`awk` from GitHub's
 own review data. **No LLM is involved** in this pipeline: a narrative / quality-scoring
 layer is a deliberately separate, human-approved add-on (see [Roadmap](#roadmap-v2--llm-optional-human-approved)).
 
@@ -31,7 +32,7 @@ drift from the approval gate's notion of who these bots are.
 | SonarCloud | `sonarqubecloud` |
 | Qodo Merge | `qodo-code-review` |
 | CodeAnt | `codeant-ai` |
-| Graphite | `graphite-app` |
+| Graphite (retired 2026-12-04, left out of the report) | `graphite-app` |
 | cubic | `cubic-dev-ai` |
 
 The org's own Claude reviewer (`donpetry-bot`) is intentionally **out of scope** here — its
@@ -320,6 +321,34 @@ reports a malformed one on stderr; `tests/reviewer_report.bats` fails on it. An 
 `off (by design)` in the matrix, its PRs are left out of rule 1 for that bot, and rule 2 never
 fires for it. Like the rest of the sidecar, this changes the scorecard only, never a gate.
 
+#### Retiring a reviewer
+
+An `off` row with `*` keeps a bot in every table, shown as `⚪ off` and `off (by design)`.
+That suits a bot that is tracked but switched off for now. A bot that will never review
+again, because its subscription was cancelled and its app uninstalled, is declared
+**retired** in the same sidecar, with class `retired`, kind `bot` and the date it stopped:
+
+```
+# graphite-app retired on 2026-12-04: the Graphite subscription was cancelled and the app uninstalled.
+graphite-app<TAB>retired<TAB>bot<TAB>2026-12-04
+```
+
+`reviewer_sources_retired_logins` reads these rows; the message-class loader skips them. A
+malformed row (wrong kind, no `YYYY-MM-DD` date, unregistered login) is reported on stderr and
+left out, and `tests/reviewer_report.bats` fails on it. The scorecard removes a retired login
+from its bot list at load time, so it is not collected (no check-run fetch either), never raises
+an outage or silence alert, and gets no row in the scorecard, details, day grid, quota timing or
+unclassified samples and no column in the coverage matrix.
+
+The retired row changes the scorecard only. Neither gate reads it, so retiring a bot takes a
+second edit in `scripts/lib/reviewer-sources.tsv`: set its `advisory_gate` to `no`, or the
+approval gate keeps waiting for it on every PR until a timeout. Keep `creates_threads=yes` and
+`dev_lead_trusted=yes` while any open PR still has an unresolved review thread from the bot, so
+dev-lead can clear it (the #1425 invariant). Once none is left, delete the registry row and the
+bot's sidecar rows together.
+
+graphite-app is retired this way since 2026-12-04.
+
 #### Quota timing
 
 For each bot with `refused` messages in the window, the **Quota timing** section lists the
@@ -428,7 +457,7 @@ ORG=combsmith LOOKBACK_DAYS=7 GH_TOKEN="$(gh auth token)" \
 | File | Role |
 |---|---|
 | `scripts/lib/reviewer-sources.tsv` + `scripts/lib/reviewer-sources.sh` | The reviewer-source registry ([#1425](https://github.com/combsmith/.github-private/issues/1425)) + its sourced lookup helpers — the single source of truth for bot logins and the `check_run_name` map, projected by the gate and this report. |
-| `scripts/lib/reviewer-message-classes.tsv` | Scorecard-only per-bot message-class patterns ([#2504](https://github.com/combsmith/.github-private/issues/2504)), read through `reviewer_sources_message_class_patterns`, and the expected-off bot × repo cells ([#2506](https://github.com/combsmith/.github-private/issues/2506)), read through `reviewer_sources_expected_off_cells`. Neither gate reads it. |
+| `scripts/lib/reviewer-message-classes.tsv` | Scorecard-only per-bot message-class patterns ([#2504](https://github.com/combsmith/.github-private/issues/2504)), read through `reviewer_sources_message_class_patterns`, the expected-off bot × repo cells ([#2506](https://github.com/combsmith/.github-private/issues/2506)), read through `reviewer_sources_expected_off_cells`, and the retired reviewers, read through `reviewer_sources_retired_logins`. Neither gate reads it. |
 | `scripts/lib/advisory-review-gate.sh` | Advisory approval gate; rate-limit body patterns (reused, not forked). Its bot list is a registry projection. |
 | `scripts/lib/comment-noise.sh` | Pure no-action agent-comment classifier + `cn_render_noise_section` (the noise metric). Unit-tested in `tests/comment_noise.bats`. |
 | `scripts/reviewer_report.sh` | Org-wide GraphQL collection (`main` / `collect_org_reviews`) + pure normalization, aggregation, and rendering (`aggregate_snapshot`, `render_reviewer_report`). |
