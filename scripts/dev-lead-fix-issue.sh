@@ -82,6 +82,22 @@ read_issue() {
   jq -e '.title | type == "string"' "$dest" >/dev/null 2>&1
 }
 
+# mark_preflight_failed_discoverable <reason> <attempt>
+# Record a durable signal when marker posting fails, so dev-lead-retry.sh can
+# still discover the issue (#2793). Best-effort: if labeling also fails, we exit
+# with a loud error but have at least tried to record recovery signals.
+mark_preflight_failed_discoverable() {
+  local reason="$1" attempt="$2"
+  # Apply a label to mark the issue as needing preflight retry. This survives
+  # marker-posting failure and gives dev-lead-retry.sh a discoverable signal.
+  gh label create "dev-lead:preflight-failed" --repo "$REPO" \
+    --color "FFA500" --description "dev-lead preflight (issue read/PR check) failed; needs retry" \
+    2>/dev/null || true
+  if add_label_rest "$REPO" "$ISSUE_NUMBER" "dev-lead:preflight-failed" 2>/dev/null; then
+    echo "::notice::Applied dev-lead:preflight-failed label to issue #${ISSUE_NUMBER} (reason=${reason} attempt=${attempt}); dev-lead-retry.sh will discover and retry this"
+  fi
+}
+
 # stop_preflight_retryable <reason> <what>
 # A GitHub read the run depends on failed before any engine call (#2793). Stop
 # here, with no engine call, and record a retryable outcome: a
@@ -112,7 +128,8 @@ Check the GitHub API quota and token for this repository. To retry, remove the \
   fi
   # The marker is the only thing dev-lead-retry.sh can discover, and the write can
   # fail for the same reason as the read (exhausted quota), so retry it a bounded
-  # number of times before giving up with a loud error.
+  # number of times before giving up. If posting fails, record a durable label
+  # signal so the retry sweep can still discover the issue (#2793).
   local marker_body post_try
   marker_body="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} status=failed attempt=${attempt} reason=${reason} run=${GITHUB_RUN_ID:-} -->
 ## Dev-Lead: could not read ${what} — will retry
@@ -127,7 +144,8 @@ dev-lead could not read ${what} from the GitHub API (for example, the hourly API
     fi
     [[ "$post_try" -lt 3 ]] && sleep "${PREFLIGHT_POST_RETRY_DELAY:-5}"
   done
-  echo "::error::Could not post the retry marker on issue #${ISSUE_NUMBER}; the retry sweep cannot discover this failure — re-apply the dev-lead label to retry"
+  echo "::error::Could not post the retry marker on issue #${ISSUE_NUMBER}; recording durable signal for discovery"
+  mark_preflight_failed_discoverable "$reason" "$attempt"
   exit 1
 }
 
