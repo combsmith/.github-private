@@ -39,8 +39,24 @@ receivers:
       # http/json). No gRPC listener. Loopback only: never 0.0.0.0.
       http:
         endpoint: 127.0.0.1:${env:OTELCOL_OTLP_PORT:-4318}
+        # Keeps request headers as client metadata, for resource/desk_persona.
+        include_metadata: true
 
 processors:
+  # Desk-session persona (#2714). On a maintainer laptop Claude Code's
+  # otelHeadersHelper (scripts/otel-desk-persona.sh) sends an x-otel-persona
+  # header with a label such as desk:software-factory. Copy it into the persona
+  # resource attribute, but only when the session did not set one itself
+  # (insert): a CI run's persona from OTEL_RESOURCE_ATTRIBUTES always wins, and
+  # CI sends no such header, so there this is a no-op. The value is then checked
+  # like any persona by transform/sanitize (no path separators, at most 128
+  # characters). Runs first, before batch, while the request context is there.
+  resource/desk_persona:
+    attributes:
+      - key: persona
+        from_context: metadata.x-otel-persona
+        action: insert
+
   # Runs BEFORE the allowlist. tool_parameters is dropped by the allowlist because
   # it holds full Bash commands, but it is also where Claude Code puts the skill
   # and MCP names. Copy those three fields out first, under the names Claude Code
@@ -437,9 +453,9 @@ service:
   pipelines:
     logs:
       receivers: [otlp]
-      processors: [transform/extract, redaction, transform/sanitize, batch]
+      processors: [resource/desk_persona, transform/extract, redaction, transform/sanitize, batch]
       exporters: [file/logs]
     metrics:
       receivers: [otlp]
-      processors: [filter/exemplars, redaction, cumulative_to_delta, transform/sanitize, batch]
+      processors: [resource/desk_persona, filter/exemplars, redaction, cumulative_to_delta, transform/sanitize, batch]
       exporters: [file/metrics]
