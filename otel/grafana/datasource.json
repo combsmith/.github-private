@@ -6,7 +6,6 @@
   "isDefault": true,
   "jsonData": {
     "authType": "ec2_iam_role",
-    "defaultRegion": "us-east-1",
     "catalog": "AwsDataCatalog",
     "database": "otel_agent",
     "workgroup": "otel"
