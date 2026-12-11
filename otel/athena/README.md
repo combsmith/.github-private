@@ -28,6 +28,13 @@ from the Environment secret of the same name.
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
+The tables are also read by private Grafana dashboards (#2714): the workspace and
+its read-only role are in [`../aws/grafana.yaml`](../aws/grafana.yaml) (see
+[`../aws/README.md`](../aws/README.md#grafana-workspace-grafanayaml-2714)), and the
+dashboards are defined in `otel/grafana/`. They query through the same `otel`
+workgroup, so its 10 GiB scan limit and the 7-day expiry of `athena-results/`
+apply to every panel.
+
 ## How the conversion runs
 
 [`.github/workflows/otel-parquet.yml`](../../.github/workflows/otel-parquet.yml)

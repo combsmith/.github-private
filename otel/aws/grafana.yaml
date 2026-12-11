@@ -1,0 +1,131 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Private Amazon Managed Grafana workspace over the otel_agent Athena tables
+  (combsmith/.github-private#2714). Deployed by an admin session, not the
+  provisioner, so the provisioner never needs Identity Center permissions.
+  Requires an organization instance of IAM Identity Center. This repository is
+  public: the bucket name is a parameter; no account ID or ARN appears here.
+
+Parameters:
+  BucketName:
+    Type: String
+    Description: The otel telemetry bucket (otel-agent-telemetry-<account>-<region>).
+  WorkGroup:
+    Type: String
+    Default: otel
+  Database:
+    Type: String
+    Default: otel_agent
+
+Resources:
+  # Read-only over curated data: parquet/, raw/source=factory/ (factory_runs)
+  # and the Glue catalog; write only athena-results/. No other raw/ and no state/.
+  # No desk-otel-boundary: an admin creates this role, and the boundary (which
+  # caps the provisioner-made pipeline roles) lacks the Athena and Glue listing
+  # calls the Grafana Athena plugin makes. The inline policy below is the cap.
+  GrafanaRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: desk-otel-grafana
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: grafana.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: athena-otel-read
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: AthenaList
+                Effect: Allow
+                Action:
+                  - athena:ListWorkGroups
+                  - athena:ListDataCatalogs
+                  - athena:GetDataCatalog
+                  - athena:ListDatabases
+                  - athena:GetDatabase
+                  - athena:ListTableMetadata
+                  - athena:GetTableMetadata
+                Resource: '*'
+              - Sid: AthenaQueryOtelWorkgroup
+                Effect: Allow
+                Action:
+                  - athena:GetWorkGroup
+                  - athena:StartQueryExecution
+                  - athena:GetQueryExecution
+                  - athena:BatchGetQueryExecution
+                  - athena:GetQueryResults
+                  - athena:StopQueryExecution
+                Resource: !Sub arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${WorkGroup}
+              - Sid: GlueRead
+                Effect: Allow
+                Action:
+                  - glue:GetDatabase
+                  - glue:GetDatabases
+                  - glue:GetTable
+                  - glue:GetTables
+                  - glue:GetPartition
+                  - glue:GetPartitions
+                  - glue:BatchGetPartition
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/${Database}
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/${Database}/*
+              - Sid: BucketList
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub arn:aws:s3:::${BucketName}
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - ''
+                      - parquet/*
+                      - athena-results/*
+                      - raw/source=factory/*
+              - Sid: BucketLocation
+                Effect: Allow
+                Action: s3:GetBucketLocation
+                Resource: !Sub arn:aws:s3:::${BucketName}
+              - Sid: ReadParquet
+                Effect: Allow
+                Action: s3:GetObject
+                Resource:
+                  - !Sub arn:aws:s3:::${BucketName}/parquet/*
+                  # factory_runs reads the factory Run results in place (#2755):
+                  # codes and counts only, no session or content.
+                  - !Sub arn:aws:s3:::${BucketName}/raw/source=factory/*
+              - Sid: AthenaResults
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub arn:aws:s3:::${BucketName}/athena-results/*
+
+  Workspace:
+    Type: AWS::Grafana::Workspace
+    Properties:
+      Name: otel-agent
+      Description: Private dashboards over otel_agent (combsmith/.github-private#2714)
+      AccountAccessType: CURRENT_ACCOUNT
+      AuthenticationProviders:
+        - AWS_SSO
+      PermissionType: CUSTOMER_MANAGED
+      RoleArn: !GetAtt GrafanaRole.Arn
+      DataSources:
+        - ATHENA
+      GrafanaVersion: '12.4'
+      PluginAdminEnabled: true
+
+Outputs:
+  WorkspaceId:
+    Value: !Ref Workspace
+  WorkspaceEndpoint:
+    Value: !GetAtt Workspace.Endpoint
