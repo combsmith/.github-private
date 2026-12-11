@@ -5,12 +5,12 @@ WITH t0 AS (
   SELECT min(event_ts) AS start
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
-    AND session_id = '${session}'
+    AND session_id = ${session:sqlstring}
 )
 SELECT date_diff('millisecond', (SELECT start FROM t0), event_ts) / 1000.0 AS elapsed_s,
   sum(cost_usd) OVER (ORDER BY event_ts, event_sequence ROWS UNBOUNDED PRECEDING) AS cost
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
-  AND session_id = '${session}'
+  AND session_id = ${session:sqlstring}
   AND event_name = 'claude_code.api_request'
 ORDER BY 1

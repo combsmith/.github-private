@@ -11,4 +11,4 @@ SELECT
   round(sum(cost_usd), 2) AS cost
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
-  AND session_id = '${session}'
+  AND session_id = ${session:sqlstring}

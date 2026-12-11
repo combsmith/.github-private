@@ -8,7 +8,7 @@ SELECT
   round(sum(duration_ms) / 1000.0, 1) AS seconds
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
-  AND session_id = '${session}'
+  AND session_id = ${session:sqlstring}
   AND event_name IN ('claude_code.api_request', 'claude_code.tool_result')
 GROUP BY 1
 ORDER BY 3 DESC

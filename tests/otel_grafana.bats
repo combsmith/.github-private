@@ -19,8 +19,11 @@ setup() {
   OUT="$BATS_TEST_TMPDIR/render"
 }
 
-@test "no account ID, ARN, endpoint or bucket name under otel/grafana" {
+@test "no account ID, ARN, endpoint or bucket name under otel/grafana or in the apply script" {
   run grep -rEn '[0-9]{12}|arn:aws:|grafana-workspace\.|otel-agent-telemetry-' "$REPO/otel/grafana"
+  [ "$status" -eq 1 ]
+  # the apply script names the workspace host pattern on purpose, but never a real ID, ARN or bucket
+  run grep -En '[0-9]{12}|arn:aws:|otel-agent-telemetry-|g-[0-9a-f]{10}' "$REPO/scripts/otel-grafana-apply.py"
   [ "$status" -eq 1 ]
 }
 
@@ -110,6 +113,19 @@ PY
   run env -u GRAFANA_TOKEN GRAFANA_URL=https://example.invalid python3 "$APPLY"
   [ "$status" -ne 0 ]
   [[ "$output" == *"GRAFANA_TOKEN is not set"* ]]
+}
+
+@test "apply refuses a GRAFANA_URL that is not https, before sending the token" {
+  run env GRAFANA_URL=http://example.invalid GRAFANA_TOKEN=t python3 "$APPLY"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"must start with https://"* ]]
+}
+
+@test "session queries pass the session variable through sqlstring escaping" {
+  run grep -rlF "'\${session}'" "$REPO/otel/grafana/sql"
+  [ "$status" -eq 1 ]
+  run grep -rlF '${session:sqlstring}' "$REPO/otel/grafana/sql"
+  [ "$status" -eq 0 ]
 }
 
 @test "the dashboard hides the time picker (queries use a fixed 30-day window)" {

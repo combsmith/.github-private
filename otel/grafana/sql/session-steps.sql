@@ -11,7 +11,7 @@ SELECT event_ts AS time,
   output_tokens
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
-  AND session_id = '${session}'
+  AND session_id = ${session:sqlstring}
   AND event_name IN ('claude_code.user_prompt', 'claude_code.api_request', 'claude_code.tool_result',
                      'claude_code.subagent_completed', 'claude_code.compaction', 'claude_code.skill_activated')
 ORDER BY event_ts, event_sequence

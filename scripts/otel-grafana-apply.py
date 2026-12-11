@@ -18,6 +18,7 @@ import os
 import pathlib
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -84,14 +85,6 @@ def main():
         for p in sorted((GRAFANA_DIR / "dashboards").glob("*.json"))
     ]
 
-    if not args.render:
-        # Extract region from GRAFANA_URL to match the Athena workgroup region.
-        url = os.environ.get("GRAFANA_URL", "")
-        region_match = url.split(".grafana-workspace.")
-        if len(region_match) == 2 and "." in region_match[1]:
-            region = region_match[1].split(".")[0]
-            datasource.setdefault("jsonData", {})["defaultRegion"] = region
-
     if args.render:
         out = pathlib.Path(args.render)
         out.mkdir(parents=True, exist_ok=True)
@@ -103,6 +96,18 @@ def main():
     for var in ("GRAFANA_URL", "GRAFANA_TOKEN"):
         if not os.environ.get(var):
             raise SystemExit(f"{var} is not set")
+    url = os.environ["GRAFANA_URL"]
+    # The Admin token goes in a header: never send it over plain HTTP.
+    if not url.startswith("https://"):
+        raise SystemExit("GRAFANA_URL must start with https://")
+    # The Athena workgroup lives in the workspace's region: take it from the workspace URL.
+    host = urllib.parse.urlparse(url).hostname or ""
+    parts = host.split(".grafana-workspace.")
+    if len(parts) == 2 and "." in parts[1]:
+        datasource.setdefault("jsonData", {})["defaultRegion"] = parts[1].split(".")[0]
+    else:
+        print(f"warning: no region in {host or url!r}; the data source keeps the plugin's default region",
+              file=sys.stderr)
 
     status, body = request("GET", f"/api/datasources/uid/{datasource['uid']}")
     if status == 200:
