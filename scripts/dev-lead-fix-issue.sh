@@ -88,13 +88,13 @@ read_issue() {
 # with a loud error but have at least tried to record recovery signals.
 mark_preflight_failed_discoverable() {
   local reason="$1" attempt="$2"
-  # Apply a label to mark the issue as needing preflight retry. This survives
-  # marker-posting failure and gives dev-lead-retry.sh a discoverable signal.
+  # Record a label after marker-posting failure. dev-lead-retry.sh does not read
+  # this label, so the label does not schedule a retry.
   gh label create "dev-lead:preflight-failed" --repo "$REPO" \
     --color "FFA500" --description "dev-lead preflight (issue read/PR check) failed; needs retry" \
     2>/dev/null || true
   if add_label_rest "$REPO" "$ISSUE_NUMBER" "dev-lead:preflight-failed" 2>/dev/null; then
-    echo "::notice::Applied dev-lead:preflight-failed label to issue #${ISSUE_NUMBER} (reason=${reason} attempt=${attempt}); dev-lead-retry.sh will discover and retry this"
+    echo "::notice::Applied dev-lead:preflight-failed label to issue #${ISSUE_NUMBER} (reason=${reason} attempt=${attempt}); dev-lead-retry.sh does not read this label, so no retry is scheduled"
   fi
 }
 
