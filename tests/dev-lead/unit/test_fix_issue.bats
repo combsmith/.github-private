@@ -19,13 +19,14 @@ setup() {
   export PATH="$STUB_BIN_DIR:$PATH"
   export STUB_BIN_DIR
 
-  # Default gh stub that returns no existing PRs (no dedup)
+  # Default gh stub that returns no existing PRs (no dedup). The open-PR check
+  # reads a --jq `length`, so real gh prints a bare integer (#2793).
   cat > "$STUB_BIN_DIR/gh" <<'GHEOF'
 #!/usr/bin/env bash
 ARGS="$*"
 case "$ARGS" in
   *"pulls?state=open"*)
-    echo "[]" ;;
+    echo "0" ;;
   *"api"*"repos/"*"issues/"*)
     echo '{"title":"Test Issue","body":"Test issue body"}' ;;
   *"issue comment"*)
@@ -105,7 +106,7 @@ GHEOF
 ARGS="$*"
 case "$ARGS" in
   *"pulls?state=open"*)
-    echo "[]" ;;
+    echo "0" ;;
   *"api"*"repos/"*"issues/"*)
     echo '{"title":"My Known Title","body":"My Known Body"}' ;;
   *) echo "{}" ;;
