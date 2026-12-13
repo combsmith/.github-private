@@ -35,14 +35,15 @@ iv AS (
   WHERE end_ts > w0 AND start_ts < w1
 ),
 edges AS (
-  SELECT start_ts AS t, 1 AS delta, step, seq FROM iv
+  SELECT start_ts AS t, 1 AS delta, step, seq, orig_start FROM iv
   UNION ALL
-  SELECT end_ts AS t, -1 AS delta, 'idle' AS step, seq FROM iv
+  SELECT end_ts AS t, -1 AS delta, 'idle' AS step, seq, orig_start FROM iv
 ),
 counted AS (
-  -- at one instant, ends sort before starts, so back-to-back steps do not overlap
-  SELECT t, delta, step, seq,
-         sum(delta) OVER (ORDER BY t, delta, seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running
+  -- at one instant, ends sort before starts, so back-to-back steps do not overlap; starts
+  -- clipped to the window edge sort by their real start, so the latest-started step shows
+  SELECT t, delta, step, seq, orig_start,
+         sum(delta) OVER (ORDER BY t, delta, orig_start, seq ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running
   FROM edges
 ),
 resumed AS (
@@ -56,4 +57,4 @@ SELECT c.t AS time,
        WHEN c.running = 0 THEN 'idle'
        ELSE coalesce(r.step, 'idle') END AS step
 FROM counted c LEFT JOIN resumed r ON r.t = c.t AND r.seq = c.seq AND c.delta = -1
-ORDER BY c.t, c.delta, c.seq
+ORDER BY c.t, c.delta, c.orig_start, c.seq
