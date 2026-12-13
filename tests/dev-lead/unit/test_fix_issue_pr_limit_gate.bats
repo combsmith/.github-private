@@ -50,7 +50,9 @@ done
 case "$cmd" in
   api)
     case "$*" in
-      *"pulls?state=open"*) echo "[]" ;;
+      # Real gh prints the --jq `length` result, a bare integer (#2793 fails closed
+      # on anything else).
+      *"pulls?state=open"*) echo "0" ;;
       *comments*)
         # Emit a single page so the script's `jq -s 'add // 0'` sums correctly.
         # Tolerates a leading --paginate flag (extracted via the --jq loop above).

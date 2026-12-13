@@ -521,6 +521,15 @@ Exit codes are unchanged (`2` rate-limit, `1` otherwise). The retryable marker i
 `dev-lead-retry` cron scans for to re-dispatch a `dev-lead-issue-retry`; an issue carrying the
 `dev-lead:needs-human` label is skipped by the cron.
 
+**Pre-engine read failures (`stop_preflight_retryable`, #2793).** The open-PR dedup check and
+the issue read fail closed. On a failed call `gh` still prints the error body on stdout, so the
+script goes by the exit status, not the output. The issue is read once, and the run stops if
+that read fails or the response has no `.title`. The open-PR count must be a plain integer. When
+either read fails, no engine runs. The run posts the same retryable marker with `status=failed`
+and `reason=issue-read-failed` or `reason=pr-check-failed`, then exits `1`. On the last attempt
+it escalates to `dev-lead:needs-human` instead. It uses `status=failed`, not `rate-limited`, so a
+GitHub API quota error is not counted as an engine quota refusal by the budget breaker.
+
 **Standards injection (always prepended to prompt):**
 
 The prompt includes instructions to:
