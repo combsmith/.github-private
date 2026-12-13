@@ -1,0 +1,197 @@
+# shellcheck shell=bash
+# scripts/lib/alert-adapters.sh — the blocked-session alert adapter framework
+# (#2815, epic #2812). Doc: docs/otel-laptop-setup.md, "Blocked-session phone
+# alerts".
+#
+# A harness (Claude Code, Antigravity, ...) reaches the maintainer's phone through
+# its OWN native alert channel. There is no shared transport: each harness has one
+# adapter file, scripts/hooks/alerts/<name>.sh, that turns its channel on. The
+# adapter is sourced in a subshell and sets four things:
+#
+#   ALERT_ADAPTER_STATUS   onboarded | experimental
+#   alert_detect           exit 0 when the harness is installed on this machine
+#   alert_configure [1]    turn the native channel on, idempotently, touching no
+#                          unrelated key; "1" means dry run (print, write nothing)
+#   alert_verify_steps     print the exit-check steps for the maintainer
+#
+# `otel-laptop-setup.sh alerts` is the only caller of the selection; adapters use
+# the settings helpers below. Selection is pure (ADR-0004): it takes the choice
+# and an inventory and prints a plan, and touches nothing.
+
+# alert_name_valid <name>
+#   A plain adapter name: lower-case letters, digits, '-' and '_'. Anything else
+#   (a '/', '..', upper case) is never looked up as a file.
+alert_name_valid() {
+  [[ "$1" =~ ^[a-z0-9][a-z0-9_-]*$ ]]
+}
+
+# alert_select <choice> <inventory>
+#   <choice>     the ALERT_HARNESSES value: comma-separated names, spaces allowed.
+#                Empty means the default: every detected onboarded adapter.
+#   <inventory>  one line per adapter file: NAME<TAB>STATUS<TAB>DETECTED(1|0)
+#   Prints one line per decision, in inventory order for the default and in the
+#   order given for a named list:
+#     run<TAB>NAME
+#     skip<TAB>NAME<TAB>REASON
+#   An experimental adapter runs only when named. A named harness with no
+#   adapter, or one that is not installed, is skipped with a reason.
+alert_select() {
+  local choice="$1" inventory="$2" name status detected raw
+  local -a names=() seen=()
+  if [[ -z "${choice//[[:space:],]/}" ]]; then
+    while IFS=$'\t' read -r name status detected; do
+      [[ -n "$name" ]] || continue
+      _alert_decide "$name" "$status" "$detected" default
+    done <<<"$inventory"
+    return 0
+  fi
+  IFS=',' read -r -a names <<<"$choice"
+  for raw in "${names[@]}"; do
+    name="${raw//[[:space:]]/}"
+    [[ -n "$name" ]] || continue
+    # A name given twice is decided once.
+    if [[ " ${seen[*]-} " == *" ${name} "* ]]; then
+      continue
+    fi
+    seen+=("$name")
+    if ! alert_name_valid "$name"; then
+      printf 'skip\t%s\tno adapter (not a valid adapter name)\n' "$name"
+      continue
+    fi
+    if ! IFS=$'\t' read -r _ status detected < <(awk -F'\t' -v n="$name" '$1 == n' <<<"$inventory"); then
+      printf 'skip\t%s\tno adapter in scripts/hooks/alerts/\n' "$name"
+      continue
+    fi
+    _alert_decide "$name" "$status" "$detected" named
+  done
+}
+
+# _alert_decide <name> <status> <detected> <default|named>
+_alert_decide() {
+  local name="$1" status="$2" detected="$3" mode="$4"
+  case "$status" in
+    onboarded|experimental) ;;
+    *) printf 'skip\t%s\tinvalid status %s (want onboarded or experimental)\n' "$name" "'${status}'"; return 0 ;;
+  esac
+  if [[ "$mode" == default && "$status" == experimental ]]; then
+    printf 'skip\t%s\texperimental; name it in ALERT_HARNESSES to run it\n' "$name"
+  elif [[ "$detected" != 1 ]]; then
+    printf 'skip\t%s\tnot installed on this machine\n' "$name"
+  else
+    printf 'run\t%s\n' "$name"
+  fi
+}
+
+# _alert_settings_doc <file>
+#   The file's JSON object, or {} when it does not exist. Fails when the file
+#   exists but is not a JSON object.
+_alert_settings_doc() {
+  local file="$1"
+  if [[ ! -e "$file" ]]; then
+    echo '{}'
+    return 0
+  fi
+  if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+    echo "alerts: ${file} exists but is not a JSON object; fix or move it, then rerun" >&2
+    return 3
+  fi
+  jq . "$file"
+}
+
+# alert_merge_keys <file> <json-object>
+#   Print the file's document with the object's top-level keys set. Every other
+#   key is kept as it was.
+alert_merge_keys() {
+  local file="$1" add="$2" doc
+  jq -e 'type == "object"' <<<"$add" >/dev/null 2>&1 \
+    || { echo "alerts: keys to merge must be a JSON object" >&2; return 2; }
+  doc="$(_alert_settings_doc "$file")" || return $?
+  jq --argjson add "$add" '. + $add' <<<"$doc"
+}
+
+# alert_merge_hooks <file> <hooks-json>
+#   Print the file's document with hook entries merged into its `hooks` key.
+#   <hooks-json> has the settings shape: {"<Event>": [{"matcher": "...",
+#   "hooks": [{"type": "command", "command": "..."}]}]}. A group whose matcher is
+#   already present gains only the hook entries it lacks; any other group is
+#   appended. An entry already present is never added twice, so a re-run is a
+#   no-op. Other events, groups, hooks and keys are kept.
+alert_merge_hooks() {
+  local file="$1" add="$2" doc
+  jq -e 'type == "object" and all(.[]; type == "array" and all(.[]; type == "object" and ((.hooks // []) | type) == "array"))' \
+    <<<"$add" >/dev/null 2>&1 \
+    || { echo "alerts: hooks must be an object of event arrays of matcher groups" >&2; return 2; }
+  doc="$(_alert_settings_doc "$file")" || return $?
+  jq --argjson add "$add" '
+    def merge_group($g):
+      (first(range(length) as $k | select((.[$k].matcher // "") == ($g.matcher // "")) | $k) // null) as $i
+      | if $i == null then . + [$g]
+        else .[$i].hooks = ((.[$i].hooks // []) as $have
+          | $have + [($g.hooks // [])[] | select(. as $h | any($have[]; . == $h) | not)])
+        end;
+    .hooks = (reduce ($add | to_entries[]) as $e ((.hooks // {});
+      .[$e.key] = reduce $e.value[] as $g ((.[$e.key] // []); merge_group($g))))
+  ' <<<"$doc"
+}
+
+# alert_write_settings <file> <document> [dry-run: 1]
+#   Write <document> to <file>, idempotently. When the file already holds the
+#   same JSON, nothing is written and no backup is made. Otherwise an existing
+#   file is backed up to <file>.bak.<timestamp> and replaced atomically, keeping
+#   its mode; a symlink is written through, so it stays a link. A dry run prints the target and the document and writes nothing.
+alert_write_settings() {
+  local file="$1" doc="$2" dry="${3:-0}" dir tmp
+  if [[ "$dry" == 1 ]]; then
+    echo "# target: ${file}"
+    printf '%s\n' "$doc"
+    return 0
+  fi
+  if [[ -e "$file" ]] && [[ "$(jq -S . "$file" 2>/dev/null)" == "$(jq -S . <<<"$doc")" ]]; then
+    echo "alerts: ${file} unchanged (already configured)" >&2
+    return 0
+  fi
+  if [[ -L "$file" ]]; then
+    # A symlinked settings file (a dotfiles checkout, say) is written through
+    # the link, so the link survives; an atomic rename would replace it.
+    if ! { cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)" && printf '%s\n' "$doc" > "$file"; }; then
+      echo "alerts: cannot write ${file}" >&2
+      return 3
+    fi
+    echo "alerts: wrote ${file} (through its symlink)" >&2
+    return 0
+  fi
+  dir="$(dirname "$file")"
+  mkdir -p "$dir" || { echo "alerts: cannot create ${dir}" >&2; return 3; }
+  tmp="$(mktemp "${dir}/.$(basename "$file").XXXXXX")" || { echo "alerts: cannot write ${dir}" >&2; return 3; }
+  if [[ -e "$file" ]]; then
+    # cp -p first, then truncate-and-write, so the new file keeps the old mode.
+    if ! { cp -p "$file" "$tmp" && cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)"; }; then
+      rm -f "$tmp"
+      echo "alerts: cannot back up ${file}" >&2
+      return 3
+    fi
+  fi
+  if ! { printf '%s\n' "$doc" > "$tmp" && mv -f "$tmp" "$file"; }; then
+    rm -f "$tmp"
+    echo "alerts: cannot write ${file}" >&2
+    return 3
+  fi
+  echo "alerts: wrote ${file}" >&2
+}
+
+# alert_install_keys <file> <json-object> [dry-run: 1]
+#   Merge top-level keys into a harness settings file and write it idempotently.
+alert_install_keys() {
+  local doc
+  doc="$(alert_merge_keys "$1" "$2")" || return $?
+  alert_write_settings "$1" "$doc" "${3:-0}"
+}
+
+# alert_install_hooks <file> <hooks-json> [dry-run: 1]
+#   The installer for hook entries (groundwork for #2816): merge them into a
+#   harness settings file without duplicating any, and write it idempotently.
+alert_install_hooks() {
+  local doc
+  doc="$(alert_merge_hooks "$1" "$2")" || return $?
+  alert_write_settings "$1" "$doc" "${3:-0}"
+}

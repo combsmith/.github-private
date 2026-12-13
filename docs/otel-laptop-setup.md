@@ -220,15 +220,122 @@ optional port and an optional path. It refuses everything else, including
 look-alike hosts (`127.0.0.1.example.com`), userinfo (`http://127.0.0.1@host`),
 queries, fragments and `0.0.0.0`.
 
+## Blocked-session phone alerts (`alerts`, #2815)
+
+An unattended session that waits on you should reach your phone within a
+minute, whichever agent harness it runs in. Each harness has its own phone
+channel, and no hook can trigger it (Claude Code pushes only through Remote
+Control; Antigravity's hooks have no permission or notification event). So the
+alert is a **per-harness adapter** that turns the harness's native channel on.
+There is no shared transport, and none is added without a maintainer decision.
+
+```sh
+scripts/otel-laptop-setup.sh alerts --dry-run     # review the targets first
+scripts/otel-laptop-setup.sh alerts               # default: installed, onboarded harnesses
+ALERT_HARNESSES=claude scripts/otel-laptop-setup.sh alerts
+```
+
+Run it as yourself, not with `sudo`: the adapters write your user settings. It
+refuses to run as root and under `GITHUB_ACTIONS=true`, because it is for laptops
+only. Re-running it is safe. A file that already holds the keys is not rewritten.
+Otherwise the existing file is first copied to `<file>.bak.<timestamp>`, and only
+the adapter's keys change.
+
+### Selection
+
+| `ALERT_HARNESSES` | Runs |
+|---|---|
+| unset or empty | Every adapter whose status is `onboarded` and whose harness is installed |
+| `claude,agy` | The named adapters, in that order. An `experimental` adapter runs only when it is named here |
+
+A named harness with no adapter, or one not installed on this machine, is
+reported and skipped. The other harnesses still run. A harness that has not been
+onboarded is never configured by default.
+
+### Adapter contract
+
+One file per harness: `scripts/hooks/alerts/<name>.sh`, where the name is lower
+case (`a-z0-9_-`). The setup sources each file in its own subshell. The file sets
+four things:
+
+| Part | Meaning |
+|---|---|
+| `ALERT_ADAPTER_STATUS` | `onboarded` or `experimental` |
+| `alert_detect` | Exit 0 when the harness is installed |
+| `alert_configure [1]` | Turn the native channel on, idempotently, touching no unrelated key. `1` means a dry run: print, write nothing |
+| `alert_verify_steps` | Print the exit-check steps, with the harness CLI version |
+
+The framework, [`scripts/lib/alert-adapters.sh`](../scripts/lib/alert-adapters.sh),
+gives adapters `alert_install_keys` (merge top-level keys into a settings file)
+and `alert_install_hooks` (merge hook entries without duplicating them; the
+groundwork for #2816).
+
+### Onboarding checklist
+
+An adapter moves from `experimental` to `onboarded` only when:
+
+- [ ] the native channel is documented, or proven by the exit check;
+- [ ] the permission-prompt and idle-prompt results are recorded below, with the
+      CLI version;
+- [ ] the adapter has bats tests in `tests/alert_adapters.bats`;
+- [ ] a maintainer has confirmed delivery on their phone.
+
+Each further harness is its own onboarding story (Antigravity: #2831).
+
+### Claude Code adapter (`claude`, onboarded)
+
+The adapter sets three documented keys
+([settings reference](https://code.claude.com/docs/en/settings-reference)) in
+`~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR/settings.json`). It sets them
+in the user file because Claude Code ignores a project or local `true` for
+`remoteControlAtStartup`.
+
+| Key | `/config` name | Effect |
+|---|---|---|
+| `remoteControlAtStartup` | Enable Remote Control for all sessions | Remote Control connects at session start |
+| `inputNeededNotifEnabled` | Push when actions required | Push for permission prompts and questions |
+| `agentPushNotifEnabled` | Push when Claude decides | Push when Claude judges one worth sending |
+
+A push needs all of the following:
+
+- the Claude phone app is signed in to the same account and organization as the
+  CLI;
+- Remote Control is connected;
+- the session uses api.anthropic.com.
+
+Pushes are skipped while you type in the connected terminal.
+
+**Launchd Remote Control hosts.** Sessions served by a `claude remote-control`
+server already run under Remote Control. They follow the value saved to your
+**account** for "Push when Claude decides", not the settings key. The adapter
+leaves launchd plists and server flags alone and prints a one-time step instead:
+in a terminal session, run `/config` and turn **Push when Claude decides** on. If
+it already shows on, toggle it off and on so that the value is saved to the
+account.
+
+### Exit check (recorded per harness)
+
+The exit check is passed when a forced **permission prompt** and a forced **idle
+prompt** each reach the phone in under 60 s. `alerts` prints the steps. Record
+each result here with the harness and CLI version it ran on. Record a gap (for
+example, idle prompts not pushed) as a gap; do not work around it. Record the
+machine as "Mac 1" and "Mac 2", never by hostname, serial or account. This
+repository is public.
+
+| Harness | Machine | CLI version | Permission prompt | Idle prompt | Date | Notes |
+|---|---|---|---|---|---|---|
+| Claude Code | Mac 1 | pending | pending | pending | | Not yet run |
+| Claude Code | Mac 2 | pending | pending | pending | | Not yet run |
+
 ## Tests
 
 ```sh
-scripts/test-local.sh tests/otel_laptop.bats
-shellcheck scripts/otel-laptop-setup.sh
+scripts/test-local.sh tests/otel_laptop.bats tests/alert_adapters.bats
+shellcheck -x scripts/otel-laptop-setup.sh scripts/lib/alert-adapters.sh scripts/hooks/alerts/*.sh
 ```
 
-The suite stubs the collector and the `aws` CLI, so it needs no network and no
-AWS access. On macOS, run it through `scripts/test-local.sh` after
+The suites stub the collector, the `aws` CLI and `claude`, so they need no
+network and no AWS access. On macOS, run it through `scripts/test-local.sh` after
 `brew bundle --file=Brewfile`.
 
 Antigravity sessions are out of scope (v2).
