@@ -245,9 +245,11 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   syncs. If the org template gains a token-report equivalent, remove this exception and defer to the
   template instead.
 - **Exception:** `otel-shipper.yml` (#2728, ADR-0019 decision 9, option b) is a documented repo-specific
-  workflow with no org template. It is the central OTel shipper, one of exactly **two** OIDC principals of the
-  observability pipeline (the other is `otel-parquet.yml`, #2710, whose `convert` job declares its own
-  `otel-parquet` Environment, main only, and assumes the separate `otel-parquet` role). Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
+  workflow with no org template. It is the central OTel shipper, one of exactly **three** OIDC principals of the
+  observability pipeline (the others are `otel-parquet.yml`, #2710, whose `convert` job declares its own
+  `otel-parquet` Environment, main only, and assumes the separate `otel-parquet` role, and
+  `otel-grafana-apply.yml`, #2841, below; ADR-0019 amendment of 2026-12-13). Only the shipper and the Parquet
+  conversion touch telemetry storage. Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
   only job of the shipper with `id-token: write`. Every 3 hours it sweeps the redacted `otel-<run_id>-<attempt>` artifacts
   across the org, using the org PAT `token-report.yml` uses (a broad token, used here only for Actions reads), and writes them to S3 under
   `raw/source=ci/`. It accepts an artifact only when the Actions API shows a same-repo `dev-lead-reusable`
@@ -259,10 +261,11 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   On a push to `main` touching `otel/grafana/**`, `otel/athena/queries/**` or `scripts/otel-grafana-apply.py`
   (and on dispatch) it assumes the `otel-grafana-deployer` role (`otel/aws/grafana.yaml`) through GitHub OIDC,
   mints a 10-minute workspace service-account token, runs `scripts/otel-grafana-apply.py`, and always deletes
-  the token. The role's trust is `<repository subject prefix>:ref:refs/heads/main`, so the job must declare
-  **no** Environment. It holds only Grafana token and describe permissions on the one workspace, no storage
-  access. Without the repository secrets `OTEL_GRAFANA_ROLE_ARN`, `OTEL_GRAFANA_WORKSPACE_ID`,
-  `OTEL_GRAFANA_SA_ID` and the variable `OTEL_AWS_REGION` it skips with a notice (tests:
+  the token. Its single `apply` job declares the `otel-grafana` Environment (main only), and the role's trust is
+  `<repository subject prefix>:environment:otel-grafana`, so only that Environment's jobs can assume it. It is the
+  pipeline's third OIDC principal (ADR-0019 amendment of 2026-12-13). It holds only Grafana token and describe
+  permissions on the one workspace, no storage access. Without the Environment secrets `OTEL_GRAFANA_ROLE_ARN`,
+  `OTEL_GRAFANA_WORKSPACE_ID`, `OTEL_GRAFANA_SA_ID` and the Environment variable `OTEL_AWS_REGION` it skips with a notice (tests:
   `tests/otel_grafana_apply_workflow.bats`, `tests/otel_aws_grafana.bats`). It must not be removed by template
   syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.

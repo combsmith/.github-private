@@ -56,8 +56,8 @@ Orchestrator's agreement first.
 Merge it. On a push to `main` that touches `otel/grafana/**`,
 `otel/athena/queries/**` or `scripts/otel-grafana-apply.py`,
 [`otel-grafana-apply.yml`](../../.github/workflows/otel-grafana-apply.yml)
-(#2841) assumes the least-privilege `otel-grafana-deployer` role through GitHub
-OIDC, mints a 10-minute token for the apply service account, runs the apply
+(#2841) runs in the `otel-grafana` Environment (main only), assumes the
+least-privilege `otel-grafana-deployer` role through GitHub OIDC, mints a 10-minute token for the apply service account, runs the apply
 script, and always deletes the token. Re-run it by hand with
 `gh workflow run otel-grafana-apply.yml --ref main`. Until an admin has done the
 one-time setup in [`../aws/README.md`](../aws/README.md#deploy-on-merge-one-time-setup-2841),

@@ -16,6 +16,13 @@ Parameters:
   Database:
     Type: String
     Default: otel_agent
+  DeployEnvironment:
+    Type: String
+    Default: otel-grafana
+    Description: >-
+      GitHub Environment the apply job declares (deployment rule: main only).
+      Only jobs in this Environment get the matching subject claim. It must
+      differ from the shipper's and the Parquet conversion's Environments.
   GithubSubjectPrefix:
     Type: String
     AllowedPattern: '^repo:combsmith(@[0-9]+)?/\.github-private(@[0-9]+)?$'
@@ -151,10 +158,11 @@ Resources:
 
   # The deploy-on-merge role (#2841): .github/workflows/otel-grafana-apply.yml
   # assumes it through the GitHub OIDC provider foundation.yaml creates (named
-  # by its derived ARN, so no second provider and no account literal). Its
-  # trust pins the subject to this repository's main branch, for both push and
-  # workflow_dispatch runs (the subject is the same); the apply job declares no
-  # Environment, which would change the subject. It may describe the workspace
+  # by its derived ARN, so no second provider and no account literal). Like the
+  # shipper and Parquet roles, its trust pins the subject to its own GitHub
+  # Environment (otel-grafana), whose deployment rule allows only main: no
+  # other Environment, branch, fork or repository gets the subject, and neither
+  # storage role's Environment can assume it. It may describe the workspace
   # and list, mint and delete service-account tokens on this workspace only.
   # IAM cannot scope a token call to one service account, so the workspace is
   # the narrowest resource. No storage access: the OTel storage roles are not
@@ -175,7 +183,7 @@ Resources:
             Condition:
               StringEquals:
                 token.actions.githubusercontent.com:aud: sts.amazonaws.com
-                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:ref:refs/heads/main'
+                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:environment:${DeployEnvironment}'
       Policies:
         - PolicyName: grafana-apply-token
           PolicyDocument:

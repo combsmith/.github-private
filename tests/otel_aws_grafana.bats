@@ -108,7 +108,7 @@ PY
 # The deploy-on-merge role (#2841)
 # ---------------------------------------------------------------------------
 
-@test "the deploy role trusts only GitHub OIDC from this repository's main branch" {
+@test "the deploy role trusts only GitHub OIDC from this repository's otel-grafana Environment" {
   run python3 - "$STACK" <<PY
 ${_load}
 role = res["GrafanaDeployerRole"]["Properties"]
@@ -124,8 +124,11 @@ assert list(t["Condition"]) == ["StringEquals"], t
 c = t["Condition"]["StringEquals"]
 assert c == {
     "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
-    "token.actions.githubusercontent.com:sub": "\${GithubSubjectPrefix}:ref:refs/heads/main",
+    "token.actions.githubusercontent.com:sub": "\${GithubSubjectPrefix}:environment:\${DeployEnvironment}",
 }, c
+# Its own Environment, never a storage role's, and no ref pin.
+assert doc["Parameters"]["DeployEnvironment"]["Default"] == "otel-grafana", doc["Parameters"]["DeployEnvironment"]
+assert "ref:refs/heads" not in str(t), t
 # The prefix parameter admits only this repository (plain or immutable format).
 import re
 pat = re.compile(doc["Parameters"]["GithubSubjectPrefix"]["AllowedPattern"])

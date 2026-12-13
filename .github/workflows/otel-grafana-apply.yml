@@ -7,18 +7,19 @@
 #     private workspace from otel/aws/grafana.yaml. Tests:
 #     tests/otel_grafana_apply_workflow.bats (this file) and
 #     tests/otel_aws_grafana.bats (the role).
-#   • Identity: the job assumes otel-grafana-deployer (grafana.yaml
+#   • Identity: the job declares its OWN `otel-grafana` Environment (deployment
+#     rule: main only) and assumes otel-grafana-deployer (grafana.yaml
 #     GrafanaDeployerRole) through GitHub OIDC. Its trust requires the subject
-#     <repository subject prefix>:ref:refs/heads/main, so the job declares NO
-#     Environment (an Environment would change the subject). The role can only
+#     <repository subject prefix>:environment:otel-grafana, so only jobs in that
+#     Environment can assume it, and the storage roles' Environments cannot. The role can only
 #     describe the workspace and list, mint and delete service-account tokens on
 #     it. It has no storage access.
 #   • Each run mints a 10-minute token for the apply service account, masks it,
 #     passes it to the script in-process (never through GITHUB_ENV or a file),
 #     and deletes it by ID in an always() step.
-#   • The role ARN, workspace ID and service-account ID are the repository
+#   • The role ARN, workspace ID and service-account ID are the Environment
 #     SECRETS OTEL_GRAFANA_ROLE_ARN, OTEL_GRAFANA_WORKSPACE_ID and
-#     OTEL_GRAFANA_SA_ID; the region is the repository variable OTEL_AWS_REGION.
+#     OTEL_GRAFANA_SA_ID; the region is the Environment variable OTEL_AWS_REGION.
 #     This repository and its logs are public: never write their values here.
 #   • Without them it skips with a notice and makes no AWS call.
 #   • No model call, so AGENTS_PAUSED does not gate it.
@@ -45,6 +46,7 @@ jobs:
   apply:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    environment: otel-grafana
     permissions:
       contents: read
       id-token: write

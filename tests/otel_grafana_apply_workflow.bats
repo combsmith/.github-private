@@ -37,14 +37,14 @@ PY
   [ "$output" = "ok" ]
 }
 
-@test "one apply job: id-token write, no Environment, 10-minute timeout, serialized" {
+@test "one apply job: Environment otel-grafana, id-token write, 10-minute timeout, serialized" {
   run python3 - "$WORKFLOW" <<PY
 ${_load}
 assert w["permissions"] == {}, w["permissions"]
 assert list(w["jobs"]) == ["apply"], list(w["jobs"])
 assert job["permissions"] == {"contents": "read", "id-token": "write"}, job["permissions"]
-# An Environment would change the OIDC subject away from ref:refs/heads/main.
-assert "environment" not in job, job.get("environment")
+# The role trusts only the subject of this Environment (main only).
+assert job["environment"] == "otel-grafana", job.get("environment")
 assert job["timeout-minutes"] == 10, job.get("timeout-minutes")
 assert w["concurrency"]["cancel-in-progress"] is False, w["concurrency"]
 print("ok")

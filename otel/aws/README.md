@@ -68,7 +68,7 @@ user named by the `LaptopPrincipalUserName` parameter (default `sf-desk`).
 
 ## Deploy
 
-**Prerequisite:** the `otel-shipper` and `otel-parquet` Environments must each exist with a deployment
+**Prerequisite:** the `otel-shipper` and `otel-parquet` Environments (and, for the Grafana deploy role, `otel-grafana`) must each exist with a deployment
 branch rule that allows only `main`. GitHub creates a referenced Environment
 that does not exist, with no rules, so a missing rule would let any branch get
 the subject. Check each before enabling its workflow:
@@ -104,7 +104,7 @@ own role. The dashboards, the data source and the script that loads them are in
 |---|---|
 | Workspace `otel-agent` | Grafana 12.4, current-account access, sign-in through IAM Identity Center (`AWS_SSO`), the Athena data source. Customer-managed permissions: the workspace uses the role below, and nothing else. |
 | Role `desk-otel-grafana` | Trusted only by `grafana.amazonaws.com` from this account. Runs queries in the `otel` workgroup, reads the `otel_agent` Glue catalog, `parquet/*` and `raw/source=factory/*`, and writes `athena-results/*`. It cannot read other `raw/` data or `state/`. |
-| Role `otel-grafana-deployer` | The deploy-on-merge role (#2841), assumed by `.github/workflows/otel-grafana-apply.yml`. Trusted only through the GitHub OIDC provider from `foundation.yaml`, with `aud = sts.amazonaws.com` and `sub = <repository subject prefix>:ref:refs/heads/main` (pushes and manual dispatches on `main`; the job declares no Environment). It may describe the workspace and list, mint and delete service-account tokens on this workspace only. IAM cannot narrow a token call to one service account, so the workflow names the apply service account itself. No storage access. |
+| Role `otel-grafana-deployer` | The deploy-on-merge role (#2841), assumed by `.github/workflows/otel-grafana-apply.yml`. Trusted only through the GitHub OIDC provider from `foundation.yaml`, with `aud = sts.amazonaws.com` and `sub = <repository subject prefix>:environment:otel-grafana`: only jobs in its own Environment, `otel-grafana` (main only), can assume it, and neither storage role's Environment can. It may describe the workspace and list, mint and delete service-account tokens on this workspace only. IAM cannot narrow a token call to one service account, so the workflow names the apply service account itself. No storage access. |
 
 `raw/source=factory/*` is readable because the `factory_runs` table reads the
 software-factory Run results in place (Run codes and counts only, no session or
@@ -151,35 +151,50 @@ set, it skips with a notice and makes no AWS call.
 
 An admin does this once, after the change that adds the role is merged:
 
-1. Update the stack with the new role, using the deploy command above (same
-   stack name and parameters, from an up-to-date `main`).
-2. Read the role ARN and workspace ID from the stack outputs:
+1. Create the `otel-grafana` Environment with a deployment-branch policy that
+   allows only `main`, **before** the role exists. The first merge that runs
+   the workflow creates the Environment with no rules if it is missing, so check
+   the policy even if the Environment is already there:
+
+   ```sh
+   gh api -X PUT repos/combsmith/.github-private/environments/otel-grafana \
+     -F 'deployment_branch_policy[protected_branches]=false' \
+     -F 'deployment_branch_policy[custom_branch_policies]=true'
+   gh api -X POST repos/combsmith/.github-private/environments/otel-grafana/deployment-branch-policies \
+     -f name=main -f type=branch
+   gh api repos/combsmith/.github-private/environments/otel-grafana/deployment-branch-policies \
+     --jq '[.branch_policies[].name]'   # must print ["main"]
+   ```
+
+2. Update the stack with the new role, using the deploy command above (same
+   stack name and parameters, from an up-to-date `main`). The parameter
+   `DeployEnvironment` defaults to `otel-grafana`.
+3. Read the role ARN and workspace ID from the stack outputs:
 
    ```sh
    aws cloudformation describe-stacks --profile <admin-profile> --stack-name desk-otel-grafana \
      --query 'Stacks[0].Outputs[?OutputKey==`GrafanaDeployerRoleArn` || OutputKey==`WorkspaceId`]'
    ```
 
-3. Find the apply service account's ID (the one with the Admin role that the
+4. Find the apply service account's ID (the one with the Admin role that the
    apply script uses), from the console (the workspace, Service accounts) or:
 
    ```sh
    aws grafana list-workspace-service-accounts --profile <admin-profile> --workspace-id <workspace-id>
    ```
 
-4. Set the repository secrets and the region variable. `gh secret set` reads the
-   value from the prompt, so it lands in no shell history or file. The job
-   declares no Environment, so these are repository-level, not on the
-   `otel-shipper` or `otel-parquet` Environments:
+5. Set the secrets and the region variable on the `otel-grafana` Environment.
+   `gh secret set` reads the value from the prompt, so it lands in no shell
+   history or file:
 
    ```sh
-   gh secret set OTEL_GRAFANA_ROLE_ARN -R combsmith/.github-private        # GrafanaDeployerRoleArn
-   gh secret set OTEL_GRAFANA_WORKSPACE_ID -R combsmith/.github-private    # WorkspaceId
-   gh secret set OTEL_GRAFANA_SA_ID -R combsmith/.github-private           # the service account ID
-   gh variable set OTEL_AWS_REGION -R combsmith/.github-private --body <region>
+   gh secret set OTEL_GRAFANA_ROLE_ARN --env otel-grafana -R combsmith/.github-private      # GrafanaDeployerRoleArn
+   gh secret set OTEL_GRAFANA_WORKSPACE_ID --env otel-grafana -R combsmith/.github-private  # WorkspaceId
+   gh secret set OTEL_GRAFANA_SA_ID --env otel-grafana -R combsmith/.github-private         # the service account ID
+   gh variable set OTEL_AWS_REGION --env otel-grafana -R combsmith/.github-private --body <region>
    ```
 
-5. Run it once by hand and check the summary:
+6. Run it once by hand and check the summary:
    `gh workflow run otel-grafana-apply.yml -R combsmith/.github-private --ref main`.
 
 Never commit or paste these values: this repository and its Actions logs are
