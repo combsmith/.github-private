@@ -55,7 +55,7 @@ docs/otel-laptop-setup.md with this version; record a gap, do not work around it
      "Push when Claude decides" on, and no "No mobile registered" warning (if it
      shows, open the phone app once and reconnect).
   2. Forced permission prompt: ask Claude to run a command it must ask about
-     (for example \`touch /tmp/alert-check\` with no allow rule). Leave the
+     (for example \`touch /etc/alert-check\` with no allow rule). Leave the
      terminal alone: pushes are skipped while you type in it. Time until the
      push reaches the phone: PASS if under 60 s.
   3. Forced idle prompt: let a session finish its turn and wait, untouched.
