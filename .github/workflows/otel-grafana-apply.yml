@@ -37,9 +37,11 @@ on:
 
 permissions: {}
 
-# One apply at a time; a queued run applies the newer main after it.
+# One apply at a time per ref; a queued run applies the newer main after it. Keyed on the ref
+# so a manual dispatch from another branch (refused by the Environment) cannot displace a
+# queued main run.
 concurrency:
-  group: otel-grafana-apply
+  group: otel-grafana-apply-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
