@@ -56,26 +56,119 @@ PLG_SOURCE_REPO="${PLG_SOURCE_REPO:-combsmith/.github}"
 PLG_SOURCE_REF="${PLG_SOURCE_REF:-main}"
 PLG_DEFER_MARKER="<!-- dev-lead-issue-deferred -->"
 
+# check_existing_pr: 0 = an open dev-lead PR exists for this issue, 1 = none,
+# 2 = the open-PR list could not be read. Fail closed (#2793): on a failed call
+# gh still prints the error body on stdout, so a non-zero exit or a count that is
+# not a plain integer is "unknown", never "no PR" — reading it as zero risks a
+# duplicate PR.
 check_existing_pr() {
-  local existing
+  local existing rc=0
   existing=$(gh api "repos/${REPO}/pulls?state=open" \
-    --jq "[.[] | select(.head.ref | startswith(\"dev-lead/issue-${ISSUE_NUMBER}\"))] | length" 2>/dev/null || echo "0")
-  [ "$existing" -gt 0 ]
+    --jq "[.[] | select(.head.ref | startswith(\"dev-lead/issue-${ISSUE_NUMBER}-\"))] | length" 2>/dev/null) || rc=$?
+  if (( rc != 0 )) || [[ ! "$existing" =~ ^[0-9]+$ ]]; then
+    return 2
+  fi
+  (( existing > 0 )) && return 0
+  return 1
+}
+
+# read_issue <dest>: fetch the issue JSON into <dest> ONCE. Returns non-zero when
+# the call fails or the response is not an issue (no string .title). gh writes
+# the error response body to stdout on failure, so the exit status — not the
+# output — decides (#2793).
+read_issue() {
+  local dest="$1"
+  gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" > "$dest" 2>/dev/null || return 1
+  jq -e '.title | type == "string"' "$dest" >/dev/null 2>&1
+}
+
+# mark_preflight_failed_discoverable <reason> <attempt>
+# Record a durable signal when marker posting fails, so dev-lead-retry.sh can
+# still discover the issue (#2793). Best-effort: if labeling also fails, we exit
+# with a loud error but have at least tried to record recovery signals.
+mark_preflight_failed_discoverable() {
+  local reason="$1" attempt="$2"
+  # Record a label after marker-posting failure. dev-lead-retry.sh does not read
+  # this label, so the label does not schedule a retry.
+  gh label create "dev-lead:preflight-failed" --repo "$REPO" \
+    --color "FFA500" --description "dev-lead preflight (issue read/PR check) failed; needs retry" \
+    2>/dev/null || true
+  if add_label_rest "$REPO" "$ISSUE_NUMBER" "dev-lead:preflight-failed" 2>/dev/null; then
+    echo "::notice::Applied dev-lead:preflight-failed label to issue #${ISSUE_NUMBER} (reason=${reason} attempt=${attempt}); dev-lead-retry.sh does not read this label, so no retry is scheduled"
+  fi
+}
+
+# stop_preflight_retryable <reason> <what>
+# A GitHub read the run depends on failed before any engine call (#2793). Stop
+# here, with no engine call, and record a retryable outcome: a
+# `status=failed` dev-lead-issue marker that dev-lead-retry.sh (#781) requeues.
+# It is `status=failed`, not `status=rate-limited`: a GitHub API quota error is
+# not an engine quota refusal, and the budget breaker counts only the latter.
+# On the last attempt it escalates to a human like an engine failure. In dry-run
+# it posts nothing. Never returns — exits 1.
+stop_preflight_retryable() {
+  local reason="$1" what="$2"
+  echo "::error::Could not read ${what} for issue #${ISSUE_NUMBER} (reason=${reason}) — stopping before any engine call"
+  if [[ "$DEV_LEAD_DRY_RUN" = "true" ]]; then
+    echo "[dry-run] fix-issue: would record a retryable ${reason} outcome on issue #${ISSUE_NUMBER}"
+    exit 1
+  fi
+  local attempt run_url
+  attempt=$(( $(count_prior_attempts) + 1 ))
+  run_url="${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$REPO}/actions/runs/${GITHUB_RUN_ID:-}"
+  if [[ "$attempt" -ge "$MAX_ATTEMPTS" ]]; then
+    escalate_needs_human "$reason" "$attempt" "" \
+      "Could not read ${what} for issue #${ISSUE_NUMBER} (reason=${reason}); retries exhausted (attempt ${attempt}/${MAX_ATTEMPTS}) — escalating to human" \
+      "dev-lead could not read ${what} from the GitHub API, and automatic retries are exhausted (**attempt ${attempt} of ${MAX_ATTEMPTS}**). No engine ran.
+
+- **Cause:** \`${reason}\`
+- **Run:** ${run_url}
+
+Check the GitHub API quota and token for this repository. To retry, remove the \`${NEEDS_HUMAN_LABEL}\` label and re-apply the \`dev-lead\` label." 1 1
+  fi
+  # The marker is the only thing dev-lead-retry.sh can discover, and the write can
+  # fail for the same reason as the read (exhausted quota), so retry it a bounded
+  # number of times before giving up. If posting fails, record a durable label
+  # signal so the retry sweep can still discover the issue (#2793).
+  local marker_body post_try
+  marker_body="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} status=failed attempt=${attempt} reason=${reason} run=${GITHUB_RUN_ID:-} -->
+## Dev-Lead: could not read ${what} — will retry
+
+dev-lead could not read ${what} from the GitHub API (for example, the hourly API quota was used up), so it stopped before running any engine. This was **attempt ${attempt} of ${MAX_ATTEMPTS}**; dev-lead will retry automatically. You can also re-apply the \`dev-lead\` label to retry now.
+
+- **Cause:** \`${reason}\`
+- **Run:** ${run_url}"
+  for post_try in 1 2 3; do
+    if gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$marker_body" >/dev/null 2>&1; then
+      exit 1
+    fi
+    [[ "$post_try" -lt 3 ]] && sleep "${PREFLIGHT_POST_RETRY_DELAY:-5}"
+  done
+  echo "::error::Could not post the retry marker on issue #${ISSUE_NUMBER}; recording durable signal for discovery"
+  mark_preflight_failed_discoverable "$reason" "$attempt"
+  exit 1
 }
 
 # count_prior_attempts: highest attempt= recorded in any prior dev-lead-issue
 # marker on this issue (0 if none). The next attempt is this value + 1.
 # --paginate keeps the count accurate on issues with >30 comments.
 count_prior_attempts() {
-  local prefix="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} "
-  gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null \
-    | jq -s -r --arg p "$prefix" '
+  local prefix="${ISSUE_MARKER_PREFIX}${ISSUE_NUMBER} " resp rc=0 n
+  # Capture the response and its status separately: a failed request must yield
+  # exactly one value (0 = no known history), never two from a fallback echo.
+  resp=$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null) || rc=$?
+  if (( rc != 0 )); then
+    echo 0
+    return 0
+  fi
+  n=$(printf '%s' "$resp" | jq -s -r --arg p "$prefix" '
         [ .[] | .[]? | .body // ""
           | select(contains($p))
           | capture("attempt=(?<a>[0-9]+)").a
           | tonumber
-        ] | max // 0' 2>/dev/null \
-    || echo 0
+        ] | max // 0' 2>/dev/null) || n=0
+  [[ "$n" =~ ^[0-9]+$ ]] || n=0
+  echo "$n"
 }
 
 # html_escape: escape &, <, > so a redacted snippet cannot break the wrapping
@@ -121,7 +214,7 @@ escalate_needs_human() {
     echo "::error::escalate_needs_human requires 5 args (reason attempt snippet error_line cause_markdown); got $#" >&2
     exit 1
   fi
-  local reason="$1" attempt="$2" snippet="$3" error_line="$4" cause_markdown="$5" exit_code="${6:-1}"
+  local reason="$1" attempt="$2" snippet="$3" error_line="$4" cause_markdown="$5" exit_code="${6:-1}" skip_retract="${7:-}"
   echo "::error::${error_line}"
   ensure_needs_human_label
   gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "<!-- dev-lead-issue ${ISSUE_NUMBER} status=needs-human attempt=${attempt} reason=${reason} run=${GITHUB_RUN_ID:-} -->
@@ -134,7 +227,9 @@ ${snippet}" 2>/dev/null || true
   # was durable is now false — supersede it in place so the issue never reads as
   # delivered while nothing landed. Runs on every needs-human branch (missing-
   # binary / timeout / retries-exhausted), never on the retryable path.
-  retract_prior_completion_claims "$reason"
+  # A preflight read failure made no changes, so it passes skip_retract=1: a valid
+  # completion record (e.g. an open PR's) must stand.
+  [[ -n "$skip_retract" ]] || retract_prior_completion_claims "$reason"
   exit "$exit_code"
 }
 
@@ -562,18 +657,32 @@ main() {
     exit 1
   fi
 
-  if check_existing_pr; then
+  local pr_check_rc=0
+  check_existing_pr || pr_check_rc=$?
+  if (( pr_check_rc == 0 )); then
     echo "::notice::Existing open PR found for issue #${ISSUE_NUMBER} — skipping (dedup)"
     gh issue comment "$ISSUE_NUMBER" --repo "$REPO" \
       --body "<!-- dev-lead-issue-dedup -->Already working on this: an open PR exists for issue #${ISSUE_NUMBER}." 2>/dev/null || true
     exit 0
   fi
+  if (( pr_check_rc != 1 )); then
+    stop_preflight_retryable "pr-check-failed" "the open pull requests"
+  fi
 
   # Gather issue context
   export ISSUE_NUMBER ISSUE_URL="https://github.com/${REPO}/issues/${ISSUE_NUMBER}"
   export REPO
-  ISSUE_TITLE=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.title' 2>/dev/null || echo "Unknown")
-  ISSUE_BODY=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.body // ""' 2>/dev/null || echo "")
+  # Read the issue once and fail closed (#2793): a failed read must never put the
+  # error body in the prompt, the commit message or the PR title.
+  local issue_json
+  issue_json=$(mktemp "${DEV_LEAD_SIDECAR_DIR:-/tmp}/dev-lead-issue-json.XXXXXX")
+  if ! read_issue "$issue_json"; then
+    rm -f "$issue_json"
+    stop_preflight_retryable "issue-read-failed" "the issue"
+  fi
+  ISSUE_TITLE=$(jq -r '.title' "$issue_json")
+  ISSUE_BODY=$(jq -r '.body // ""' "$issue_json")
+  rm -f "$issue_json"
   # Issue comments (#1566): human clarifications/answers posted after filing must
   # reach the prompt. render_issue_comments filters bot/dev-lead noise, keeps the
   # rest chronological, and size-bounds them. `|| ISSUE_COMMENTS=""` keeps a gh or
