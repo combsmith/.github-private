@@ -43,10 +43,17 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=scripts/lib/hooks-probe.sh
 source "${SCRIPT_DIR}/lib/hooks-probe.sh"
+# shellcheck source=scripts/lib/engine-models.sh
+source "${SCRIPT_DIR}/lib/engine-models.sh"
 
 MANAGED_FILE="/etc/claude-code/managed-settings.json"
 STUB="${SCRIPT_DIR}/hooks-probe-stub.py"
 MODEL="${HOOKS_PROBE_MODEL:-haiku}"
+# A family name resolves through the fleet's model config (AGENTS.md model
+# selection); a concrete model id passes through unchanged.
+case "$MODEL" in
+  opus|sonnet|haiku|fable) MODEL="$(ai_model_for_family "$MODEL")" || exit 2 ;;
+esac
 HOP_TIMEOUT="${HOOKS_PROBE_TIMEOUT:-300}"
 KILL_AFTER="${HOOKS_PROBE_KILL_AFTER:-30}"
 COPILOT="${HOOKS_PROBE_COPILOT:-copilot}"
@@ -74,8 +81,11 @@ cleanup() {
 
 _remove_managed() {
   if (( MANAGED_WRITTEN )); then
-    sudo -n rm -f "$MANAGED_FILE" || echo "::warning::hooks-probe: could not remove ${MANAGED_FILE}" >&2
-    MANAGED_WRITTEN=0
+    if sudo -n rm -f "$MANAGED_FILE"; then
+      MANAGED_WRITTEN=0
+    else
+      echo "::warning::hooks-probe: could not remove ${MANAGED_FILE}" >&2
+    fi
   fi
   if (( MANAGED_DIR_CREATED )); then
     sudo -n rmdir "$(dirname "$MANAGED_FILE")" 2>/dev/null || true
@@ -147,12 +157,13 @@ cmd_managed() {
     fi
     MANAGED_DIR_CREATED=1
   fi
+  # Set before install so a failed, partial write is still removed.
+  MANAGED_WRITTEN=1
   if ! sudo -n install -m 0644 "$doc" "$MANAGED_FILE"; then
     _remove_managed
     hooks_probe_result b unknown "could not write ${MANAGED_FILE} through sudo"
     return 0
   fi
-  MANAGED_WRITTEN=1
 
   rc="$(probe_claude "$dir" "$WORK/b.log")"
   _remove_managed
@@ -188,7 +199,7 @@ stop_failure_case() {
     rc="$(
       # No real credential may reach the stub, and no provider switch may route
       # around it: the hop sees only a dummy key and the loopback base URL.
-      unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX
+      unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_AUTH_TOKEN CLAUDE_CODE_USE_BEDROCK CLAUDE_CODE_USE_VERTEX CLAUDE_CODE_USE_FOUNDRY
       export ANTHROPIC_BASE_URL="http://127.0.0.1:${port}"
       export ANTHROPIC_API_KEY="hooks-probe-dummy-key"
       export CLAUDE_CODE_MAX_RETRIES=0
@@ -226,6 +237,10 @@ cmd_stop_failure() {
 }
 
 cmd_copilot() {
+  if [[ "${HOOKS_PROBE_COPILOT_DISABLED:-}" == "true" ]]; then
+    hooks_probe_result d skipped "skipped: copilot input not enabled"
+    return 0
+  fi
   if ! command -v "$COPILOT" >/dev/null 2>&1; then
     hooks_probe_result d skipped "skipped: copilot not installed"
     return 0
