@@ -1,6 +1,6 @@
 -- otel/grafana/sql/session-summary.sql: one session's totals.
 -- Dashboard query (#2714). ${session} is the dashboard's session variable; reads the dashboard
--- range (the session table's link fits it to the session). Costs are list-price estimates.
+-- range, to the event (the session table's link fits it to the session, a prompt link to the prompt). Costs are list-price estimates.
 SELECT
   max(raw_source) AS source, coalesce(max(persona), 'desk') AS persona, max(repository) AS repository,
   max(pr_number) AS pr, max(issue_number) AS issue, max(run_id) AS run_id,
@@ -16,3 +16,4 @@ SELECT
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
   AND session_id = ${session:sqlstring}
+  AND $__timeFilter(event_ts)

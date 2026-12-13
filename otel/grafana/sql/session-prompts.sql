@@ -2,7 +2,7 @@
 -- is everything one user message (or background notification) set off: its model turns,
 -- subagent runs, compactions and tool calls. The link opens the drill-down on that window.
 -- Dashboard query (#2703). ${session} is the dashboard's session variable; reads the dashboard
--- range (the session table's link fits it to the session). Costs are list-price estimates.
+-- range, to the event (the session table's link fits it to the session, a prompt link to the prompt). Costs are list-price estimates.
 SELECT
   date_format(min(event_ts), '%m-%d %H:%i:%s') AS started,
   round(date_diff('millisecond', min(event_ts), max(event_ts)) / 60000.0, 1) AS minutes,
@@ -20,6 +20,7 @@ SELECT
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
   AND session_id = ${session:sqlstring}
+  AND $__timeFilter(event_ts)
   AND prompt_id IS NOT NULL
 GROUP BY prompt_id
 HAVING sum(cost_usd) > 0

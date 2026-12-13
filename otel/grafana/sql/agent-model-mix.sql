@@ -8,7 +8,7 @@ SELECT coalesce(agent_name, 'main thread') AS agent, model,
   round(sum(cost_usd), 2) AS cost,
   round(sum(cost_usd) / count(*), 3) AS cost_per_turn,
   approx_percentile(coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0), 0.5) AS p50_context,
-  round(100.0 * sum(cache_creation_tokens) / nullif(sum(cache_creation_tokens) + sum(cache_read_tokens), 0), 1) AS cache_write_pct,
+  round(100.0 * coalesce(sum(cache_creation_tokens), 0) / nullif(coalesce(sum(cache_creation_tokens), 0) + coalesce(sum(cache_read_tokens), 0), 0), 1) AS cache_write_pct,
   round(avg(output_tokens)) AS avg_output_tokens,
   count(DISTINCT session_id) AS sessions
 FROM otel_agent.session_events
