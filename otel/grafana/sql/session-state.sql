@@ -23,15 +23,16 @@ WITH raw AS (
     AND (${prompt:sqlstring} = 'all' OR prompt_id = ${prompt:sqlstring})
     AND event_name IN ('claude_code.user_prompt', 'claude_code.api_request', 'claude_code.tool_result')
 ),
--- keep every step that overlaps the window (a step is logged when it ends), clipped to it
+-- keep every step that overlaps the window (a step is logged when it ends), clipped to it;
+-- a step that only touches the window edge is left out, and resuming orders by the real start
 win AS (
   SELECT CAST(from_unixtime(${__from} / 1000e0) AS timestamp) AS w0,
          CAST(from_unixtime(${__to} / 1000e0) AS timestamp) AS w1
 ),
 iv AS (
-  SELECT seq, step, greatest(start_ts, w0) AS start_ts, least(end_ts, w1) AS end_ts
+  SELECT seq, step, start_ts AS orig_start, greatest(start_ts, w0) AS start_ts, least(end_ts, w1) AS end_ts
   FROM raw CROSS JOIN win
-  WHERE end_ts >= w0 AND start_ts <= w1
+  WHERE end_ts > w0 AND start_ts < w1
 ),
 edges AS (
   SELECT start_ts AS t, 1 AS delta, step, seq FROM iv
@@ -45,7 +46,7 @@ counted AS (
   FROM edges
 ),
 resumed AS (
-  SELECT c.t, c.seq, max_by(i.step, i.start_ts) AS step
+  SELECT c.t, c.seq, max_by(i.step, ROW(i.orig_start, i.seq)) AS step
   FROM counted c JOIN iv i ON i.start_ts <= c.t AND i.end_ts > c.t
   WHERE c.delta = -1 AND c.running > 0
   GROUP BY c.t, c.seq
