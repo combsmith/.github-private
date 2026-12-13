@@ -1,6 +1,7 @@
 -- otel/grafana/sql/session-state.sql: one session's steps as intervals over time, for the state timeline.
 -- Dashboard query (#2714). ${session} is the dashboard's session variable; reads the dashboard
--- range (the session table's link fits it to the session). Costs are list-price estimates.
+-- range, to the event (the session table's link fits it to the session, a prompt link to the prompt;
+-- ${prompt} keeps only that prompt's events). Costs are list-price estimates.
 -- A tool result or API request is logged when it completes, so a step runs from
 -- event_ts - duration_ms to event_ts; a prompt is a one-second marker. The state timeline
 -- shows each value until the next row, so each start emits its step and each end emits
@@ -19,6 +20,8 @@ WITH iv AS (
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
     AND session_id = ${session:sqlstring}
+    AND $__timeFilter(event_ts)
+    AND (${prompt:sqlstring} = 'all' OR prompt_id = ${prompt:sqlstring})
     AND event_name IN ('claude_code.user_prompt', 'claude_code.api_request', 'claude_code.tool_result')
 ),
 edges AS (
