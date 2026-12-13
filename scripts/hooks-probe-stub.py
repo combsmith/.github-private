@@ -85,17 +85,17 @@ def main():
     fd = os.open(args.hits, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     os.close(fd)
 
-    server = ThreadingHTTPServer(
+    with ThreadingHTTPServer(
         ("127.0.0.1", 0), make_handler(args.status, args.hits, threading.Lock())
-    )
-    tmp = args.port_file + ".tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        fh.write(str(server.server_address[1]))
-    os.replace(tmp, args.port_file)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
+    ) as server:
+        tmp = args.port_file + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(str(server.server_address[1]))
+        os.replace(tmp, args.port_file)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

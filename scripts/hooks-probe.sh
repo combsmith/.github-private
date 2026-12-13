@@ -178,7 +178,11 @@ stop_failure_case() {
   hooks_probe_settings_json "$marker" "c${status}" StopFailure Stop > "$settings"
   python3 "$STUB" --status "$status" --port-file "$portf" --hits "$hits" &
   STUB_PID=$!
-  for _ in $(seq 1 50); do [[ -s "$portf" ]] && break; sleep 0.1; done
+  for _ in {1..50}; do
+    [[ -s "$portf" ]] && break
+    kill -0 "$STUB_PID" 2>/dev/null || break
+    sleep 0.1
+  done
   [[ -s "$portf" ]] && port="$(cat "$portf")"
   if [[ -n "$port" ]]; then
     rc="$(
