@@ -103,6 +103,23 @@
           }
         },
         "definition": "sessions in the dashboard range"
+      },
+      {
+        "name": "prompt",
+        "label": "Prompt (all = whole session)",
+        "type": "textbox",
+        "query": "all",
+        "current": {
+          "text": "all",
+          "value": "all"
+        },
+        "options": [
+          {
+            "text": "all",
+            "value": "all",
+            "selected": true
+          }
+        ]
       }
     ]
   },
@@ -157,7 +174,7 @@
                 "value": [
                   {
                     "title": "Open this session",
-                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
+                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&var-prompt=all&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
                   }
                 ]
               },
@@ -170,7 +187,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^(from_ms|to_ms)$/"
+              "options": "/^(from_ms|to_ms|prompt_id)$/"
             },
             "properties": [
               {
@@ -382,7 +399,7 @@
                 "value": [
                   {
                     "title": "Open this prompt's window",
-                    "url": "/d/otel-session?var-session=${session}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
+                    "url": "/d/otel-session?var-session=${session}&var-prompt=${__data.fields.prompt_id}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
                   }
                 ]
               }
@@ -391,7 +408,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^(from_ms|to_ms)$/"
+              "options": "/^(from_ms|to_ms|prompt_id)$/"
             },
             "properties": [
               {

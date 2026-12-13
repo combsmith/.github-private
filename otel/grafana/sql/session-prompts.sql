@@ -15,6 +15,7 @@ SELECT
   max(CASE WHEN event_name = 'claude_code.api_request'
            THEN coalesce(input_tokens, 0) + coalesce(cache_read_tokens, 0) + coalesce(cache_creation_tokens, 0) END) AS max_context,
   round(sum(cost_usd), 2) AS cost,
+  prompt_id,
   to_unixtime(min(event_ts)) * 1000 - 30000 AS from_ms,
   to_unixtime(max(event_ts)) * 1000 + 30000 AS to_ms
 FROM otel_agent.session_events

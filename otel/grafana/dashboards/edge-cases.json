@@ -135,7 +135,7 @@
                 "value": [
                   {
                     "title": "Open in the session drill-down",
-                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
+                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&var-prompt=all&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
                   }
                 ]
               },
@@ -148,7 +148,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^(from_ms|to_ms)$/"
+              "options": "/^(from_ms|to_ms|prompt_id)$/"
             },
             "properties": [
               {
@@ -247,7 +247,7 @@
                 "value": [
                   {
                     "title": "Open in the session drill-down",
-                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
+                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&var-prompt=${__data.fields.prompt_id}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
                   }
                 ]
               },
@@ -260,7 +260,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^(from_ms|to_ms)$/"
+              "options": "/^(from_ms|to_ms|prompt_id)$/"
             },
             "properties": [
               {
