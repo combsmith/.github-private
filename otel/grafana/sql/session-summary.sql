@@ -8,6 +8,10 @@ SELECT
   count_if(event_name = 'claude_code.user_prompt') AS prompts,
   count_if(event_name = 'claude_code.api_request') AS model_turns,
   count_if(event_name = 'claude_code.tool_result') AS tool_calls,
+  count_if(event_name = 'claude_code.subagent_completed') AS subagent_runs,
+  count_if(event_name = 'claude_code.compaction') AS compactions,
+  round(100 * sum(CASE WHEN agent_name IS NOT NULL THEN cost_usd ELSE 0 END) / nullif(sum(cost_usd), 0), 0) AS subagent_cost_pct,
+  round(100 * sum(CASE WHEN model LIKE '%opus%' THEN cost_usd ELSE 0 END) / nullif(sum(cost_usd), 0), 0) AS opus_cost_pct,
   round(sum(cost_usd), 2) AS cost
 FROM otel_agent.session_events
 WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')

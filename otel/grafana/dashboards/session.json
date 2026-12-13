@@ -262,13 +262,162 @@
       ]
     },
     {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Who spent it: cost per hour, main thread vs each subagent type",
+      "gridPos": {
+        "x": 0,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "description": "API cost per hour by agent.name: the main thread, or the subagent type (for example a lane or a reader) that made the call.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "drawStyle": "bars",
+            "stacking": {
+              "mode": "normal"
+            },
+            "fillOpacity": 80
+          },
+          "displayName": "${__field.labels.agent}"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/session-cost-by-agent.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "prepareTimeSeries",
+          "options": {
+            "format": "multi"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "timeseries",
+      "title": "Context size on every model turn",
+      "gridPos": {
+        "x": 12,
+        "y": 12,
+        "w": 12,
+        "h": 9
+      },
+      "description": "Input + cache read + cache write tokens per API request. A sawtooth is context filling and being compacted; a high flat line means every turn re-reads a large context, which is where cost per turn comes from.",
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "drawStyle": "points",
+            "pointSize": 3,
+            "showPoints": "always"
+          },
+          "displayName": "${__field.labels.agent}"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/session-context.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "prepareTimeSeries",
+          "options": {
+            "format": "multi"
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Prompts, most expensive first (click a time to open that window)",
+      "gridPos": {
+        "x": 0,
+        "y": 21,
+        "w": 24,
+        "h": 11
+      },
+      "description": "One row per prompt: a user message or a background notification, and everything it set off. Open a row to see just that window in the panels below.",
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_per_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "started"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open this prompt's window",
+                    "url": "/d/otel-session?var-session=${session}&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&${source:queryparam}&${persona:queryparam}"
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(from_ms|to_ms)$/"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/session-prompts.sql"
+        }
+      ]
+    },
+    {
       "id": 3,
       "type": "state-timeline",
       "title": "What the agent was doing",
       "description": "Each tool call and model turn as the interval it ran (logged at completion, so it starts duration_ms earlier). Gaps are idle time; a prompt is a one-second marker. Parallel tool calls overlap, so a short gap can hide a call still running.",
       "gridPos": {
         "x": 0,
-        "y": 12,
+        "y": 32,
         "w": 24,
         "h": 5
       },
@@ -373,7 +522,7 @@
       "description": "Cumulative cost against seconds since the session started. A steepening curve means each turn costs more: the context is growing.",
       "gridPos": {
         "x": 0,
-        "y": 17,
+        "y": 37,
         "w": 14,
         "h": 9
       },
@@ -439,7 +588,7 @@
       "title": "Time by step",
       "gridPos": {
         "x": 14,
-        "y": 17,
+        "y": 37,
         "w": 10,
         "h": 9
       },
@@ -491,7 +640,7 @@
       "title": "Every step, in order",
       "gridPos": {
         "x": 0,
-        "y": 26,
+        "y": 46,
         "w": 24,
         "h": 12
       },
