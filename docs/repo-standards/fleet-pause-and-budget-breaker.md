@@ -214,6 +214,7 @@ gated (with the one upstream exception above), and a test keeps it that way.
 | `stale-manager.yml` | Job condition | `stale` |  |
 | `skill-eval-report.yml` | Job condition | `eval-report` | The discover job makes no model call and still runs. |
 | `model-ab.yml` | Job condition | `model-ab` | Manual dispatch only; paused like the rest, so resume the fleet to run an A/B. |
+| `hooks-probe.yml` | Job condition | `probe` | Manual dispatch only; paused like the rest, so resume the fleet to run the probe. |
 | `daily-pr-review-health.yml` | Step condition | `health-check:Run health check\|Assert MCP connectivity` | A monitor: the runaway, stall and merge-ready scans make no model call and keep running. The three CLI setup steps are skipped too. |
 | `dev-lead-retry.yml` | Job condition | `retry` | No model call. Gated because a sweep records a retry attempt before it dispatches, and a paused dev-lead skips the run, so attempts would be spent on nothing. |
 | `pr-review-sweep.yml` | Job condition | `sweep` | No model call. Gated because it would re-dispatch up to 20 reviews every 15 minutes into a paused pr-review. |
