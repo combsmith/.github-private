@@ -7,7 +7,7 @@
 -- shows each value until the next row, so each start emits its step and each end emits
 -- 'idle' only when no other step is still running; otherwise it restores the most recently
 -- started step that is still running.
-WITH iv AS (
+WITH raw AS (
   SELECT event_sequence AS seq,
     CASE WHEN event_name = 'claude_code.api_request' THEN 'model'
          WHEN event_name = 'claude_code.user_prompt' THEN 'prompt'
@@ -20,9 +20,18 @@ WITH iv AS (
   FROM otel_agent.session_events
   WHERE event_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd')
     AND session_id = ${session:sqlstring}
-    AND $__timeFilter(event_ts)
     AND (${prompt:sqlstring} = 'all' OR prompt_id = ${prompt:sqlstring})
     AND event_name IN ('claude_code.user_prompt', 'claude_code.api_request', 'claude_code.tool_result')
+),
+-- keep every step that overlaps the window (a step is logged when it ends), clipped to it
+win AS (
+  SELECT CAST(from_unixtime(${__from} / 1000e0) AS timestamp) AS w0,
+         CAST(from_unixtime(${__to} / 1000e0) AS timestamp) AS w1
+),
+iv AS (
+  SELECT seq, step, greatest(start_ts, w0) AS start_ts, least(end_ts, w1) AS end_ts
+  FROM raw CROSS JOIN win
+  WHERE end_ts >= w0 AND start_ts <= w1
 ),
 edges AS (
   SELECT start_ts AS t, 1 AS delta, step, seq FROM iv

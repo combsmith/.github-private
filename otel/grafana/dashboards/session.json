@@ -107,19 +107,30 @@
       {
         "name": "prompt",
         "label": "Prompt (all = whole session)",
-        "type": "textbox",
-        "query": "all",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-athena-datasource",
+          "uid": "otel-athena"
+        },
+        "refresh": 2,
+        "multi": false,
+        "includeAll": false,
+        "sort": 0,
         "current": {
           "text": "all",
           "value": "all"
         },
-        "options": [
-          {
-            "text": "all",
-            "value": "all",
-            "selected": true
+        "query": {
+          "refId": "prompt",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/session-prompt-ids.sql",
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default"
           }
-        ]
+        },
+        "definition": "all, then the selected session's prompts; changing the session resets it to all"
       }
     ]
   },
@@ -299,7 +310,8 @@
             },
             "fillOpacity": 80
           },
-          "displayName": "${__field.labels.agent}"
+          "displayName": "${__field.labels.agent}",
+          "decimals": 2
         },
         "overrides": []
       },
