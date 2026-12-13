@@ -1,0 +1,131 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github-private/.github/workflows/otel-grafana-apply.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • Deploys the OTel Grafana data source and dashboards on merge (#2841, epic
+#     #2703). It runs scripts/otel-grafana-apply.py, unchanged, against the
+#     private workspace from otel/aws/grafana.yaml. Tests:
+#     tests/otel_grafana_apply_workflow.bats (this file) and
+#     tests/otel_aws_grafana.bats (the role).
+#   • Identity: the job assumes otel-grafana-deployer (grafana.yaml
+#     GrafanaDeployerRole) through GitHub OIDC. Its trust requires the subject
+#     <repository subject prefix>:ref:refs/heads/main, so the job declares NO
+#     Environment (an Environment would change the subject). The role can only
+#     describe the workspace and list, mint and delete service-account tokens on
+#     it. It has no storage access.
+#   • Each run mints a 10-minute token for the apply service account, masks it,
+#     passes it to the script in-process (never through GITHUB_ENV or a file),
+#     and deletes it by ID in an always() step.
+#   • The role ARN, workspace ID and service-account ID are the repository
+#     SECRETS OTEL_GRAFANA_ROLE_ARN, OTEL_GRAFANA_WORKSPACE_ID and
+#     OTEL_GRAFANA_SA_ID; the region is the repository variable OTEL_AWS_REGION.
+#     This repository and its logs are public: never write their values here.
+#   • Without them it skips with a notice and makes no AWS call.
+#   • No model call, so AGENTS_PAUSED does not gate it.
+# ─────────────────────────────────────────────────────────────────────────────
+name: OTel Grafana apply
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'otel/grafana/**'
+      - 'otel/athena/queries/**'
+      - 'scripts/otel-grafana-apply.py'
+  workflow_dispatch:
+
+permissions: {}
+
+# One apply at a time; a queued run applies the newer main after it.
+concurrency:
+  group: otel-grafana-apply
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      # Secrets cannot be read in `if:`, so this step exposes only whether they
+      # are set.
+      - name: Check the live configuration
+        id: cfg
+        env:
+          HAS_ROLE: ${{ secrets.OTEL_GRAFANA_ROLE_ARN != '' }}
+          HAS_WORKSPACE: ${{ secrets.OTEL_GRAFANA_WORKSPACE_ID != '' }}
+          HAS_SA: ${{ secrets.OTEL_GRAFANA_SA_ID != '' }}
+          HAS_REGION: ${{ vars.OTEL_AWS_REGION != '' }}
+        run: |
+          if [ "$HAS_ROLE" = true ] && [ "$HAS_WORKSPACE" = true ] && [ "$HAS_SA" = true ] && [ "$HAS_REGION" = true ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice title=OTel Grafana apply skipped::OTEL_GRAFANA_ROLE_ARN, OTEL_GRAFANA_WORKSPACE_ID, OTEL_GRAFANA_SA_ID or OTEL_AWS_REGION is not set; nothing applied (otel/aws/README.md)."
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.cfg.outputs.live == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Assume the Grafana deploy role
+        if: steps.cfg.outputs.live == 'true'
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.OTEL_GRAFANA_ROLE_ARN }}
+          aws-region: ${{ vars.OTEL_AWS_REGION }}
+          mask-aws-account-id: true
+          role-session-name: otel-grafana-apply-${{ github.run_id }}
+          role-duration-seconds: 900
+
+      # The token ID goes to the step output before the script runs, so the
+      # cleanup step can delete it even when the apply fails. The key stays in
+      # this step's process: masked at once, never echoed, written to no file
+      # and never to GITHUB_ENV.
+      - name: Mint a 10-minute token and apply
+        id: mint
+        if: steps.cfg.outputs.live == 'true'
+        env:
+          WORKSPACE_ID: ${{ secrets.OTEL_GRAFANA_WORKSPACE_ID }}
+          SA_ID: ${{ secrets.OTEL_GRAFANA_SA_ID }}
+          TOKEN_NAME: ci-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          endpoint=$(aws grafana describe-workspace --workspace-id "$WORKSPACE_ID" \
+            --query workspace.endpoint --output text)
+          echo "::add-mask::$endpoint"
+          if [ -z "$endpoint" ] || [ "$endpoint" = None ]; then
+            echo "::error::describe-workspace returned no endpoint"
+            exit 1
+          fi
+          token_json=$(aws grafana create-workspace-service-account-token \
+            --workspace-id "$WORKSPACE_ID" --service-account-id "$SA_ID" \
+            --name "$TOKEN_NAME" --seconds-to-live 600 --output json)
+          key=$(jq -r '.serviceAccountToken.key // empty' <<<"$token_json")
+          [ -n "$key" ] && echo "::add-mask::$key"
+          token_id=$(jq -r '.serviceAccountToken.id // empty' <<<"$token_json")
+          unset token_json
+          # The ID is not a credential (it cannot authenticate), and a masked
+          # value cannot pass through a step output.
+          echo "token_id=$token_id" >> "$GITHUB_OUTPUT"
+          if [ -z "$key" ] || [ -z "$token_id" ]; then
+            echo "::error::create-workspace-service-account-token returned no key or ID"
+            exit 1
+          fi
+          GRAFANA_URL="https://${endpoint%/}" GRAFANA_TOKEN="$key" python3 scripts/otel-grafana-apply.py
+
+      - name: Delete the token
+        if: ${{ always() && steps.mint.outputs.token_id != '' }}
+        env:
+          WORKSPACE_ID: ${{ secrets.OTEL_GRAFANA_WORKSPACE_ID }}
+          SA_ID: ${{ secrets.OTEL_GRAFANA_SA_ID }}
+          TOKEN_ID: ${{ steps.mint.outputs.token_id }}
+        run: |
+          aws grafana delete-workspace-service-account-token \
+            --workspace-id "$WORKSPACE_ID" --service-account-id "$SA_ID" \
+            --token-id "$TOKEN_ID" --output text > /dev/null
+          echo "Deleted the apply token."

@@ -103,3 +103,67 @@ PY
   [ "$status" -eq 0 ]
   [ "$output" = "ok" ]
 }
+
+# ---------------------------------------------------------------------------
+# The deploy-on-merge role (#2841)
+# ---------------------------------------------------------------------------
+
+@test "the deploy role trusts only GitHub OIDC from this repository's main branch" {
+  run python3 - "$STACK" <<PY
+${_load}
+role = res["GrafanaDeployerRole"]["Properties"]
+assert role["RoleName"] == "otel-grafana-deployer", role
+trust = role["AssumeRolePolicyDocument"]["Statement"]
+assert len(trust) == 1, trust
+t = trust[0]
+assert t["Effect"] == "Allow" and t["Action"] == "sts:AssumeRoleWithWebIdentity", t
+# The provider foundation.yaml creates, by its derived ARN: no second provider.
+assert t["Principal"] == {"Federated": "arn:aws:iam::\${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com"}, t
+assert not any(r["Type"] == "AWS::IAM::OIDCProvider" for r in res.values())
+assert list(t["Condition"]) == ["StringEquals"], t
+c = t["Condition"]["StringEquals"]
+assert c == {
+    "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+    "token.actions.githubusercontent.com:sub": "\${GithubSubjectPrefix}:ref:refs/heads/main",
+}, c
+# The prefix parameter admits only this repository (plain or immutable format).
+import re
+pat = re.compile(doc["Parameters"]["GithubSubjectPrefix"]["AllowedPattern"])
+for ok in ("repo:combsmith/.github-private", "repo:combsmith@1/.github-private@2"):
+    assert pat.fullmatch(ok), ok
+for bad in ("repo:combsmith/.github", "repo:combsmith/.github-privateX", "repo:other/.github-private",
+            "repo:combsmith/.github-private:ref:refs/heads/x", "repo:combsmith/*", "repo:combsmith/.github-private*"):
+    assert not pat.fullmatch(bad), bad
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ok" ]
+}
+
+@test "the deploy role holds exactly the five token and describe actions, on the workspace only" {
+  run python3 - "$STACK" <<PY
+${_load}
+role = res["GrafanaDeployerRole"]["Properties"]
+assert "ManagedPolicyArns" not in role, role
+pols = role["Policies"]
+assert len(pols) == 1, pols
+stmts = pols[0]["PolicyDocument"]["Statement"]
+assert all(s["Effect"] == "Allow" for s in stmts), stmts
+acts = sorted(a for s in stmts for a in actions(s))
+assert acts == sorted([
+    "grafana:DescribeWorkspace",
+    "grafana:ListWorkspaceServiceAccounts",
+    "grafana:CreateWorkspaceServiceAccountToken",
+    "grafana:DeleteWorkspaceServiceAccountToken",
+    "grafana:ListWorkspaceServiceAccountTokens",
+]), acts
+rs = [r for s in stmts for r in resources(s)]
+assert set(rs) == {"arn:aws:grafana:\${AWS::Region}:\${AWS::AccountId}:/workspaces/\${Workspace}"}, rs
+assert not any("*" in r for r in rs), rs
+out = doc["Outputs"]["GrafanaDeployerRoleArn"]["Value"]
+assert out == "GrafanaDeployerRole.Arn", out
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ok" ]
+}

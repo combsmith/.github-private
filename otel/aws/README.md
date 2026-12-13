@@ -104,6 +104,7 @@ own role. The dashboards, the data source and the script that loads them are in
 |---|---|
 | Workspace `otel-agent` | Grafana 12.4, current-account access, sign-in through IAM Identity Center (`AWS_SSO`), the Athena data source. Customer-managed permissions: the workspace uses the role below, and nothing else. |
 | Role `desk-otel-grafana` | Trusted only by `grafana.amazonaws.com` from this account. Runs queries in the `otel` workgroup, reads the `otel_agent` Glue catalog, `parquet/*` and `raw/source=factory/*`, and writes `athena-results/*`. It cannot read other `raw/` data or `state/`. |
+| Role `otel-grafana-deployer` | The deploy-on-merge role (#2841), assumed by `.github/workflows/otel-grafana-apply.yml`. Trusted only through the GitHub OIDC provider from `foundation.yaml`, with `aud = sts.amazonaws.com` and `sub = <repository subject prefix>:ref:refs/heads/main` (pushes and manual dispatches on `main`; the job declares no Environment). It may describe the workspace and list, mint and delete service-account tokens on this workspace only. IAM cannot narrow a token call to one service account, so the workflow names the apply service account itself. No storage access. |
 
 `raw/source=factory/*` is readable because the `factory_runs` table reads the
 software-factory Run results in place (Run codes and counts only, no session or
@@ -124,15 +125,66 @@ or emails are committed.
 Center permissions, on purpose):
 
 ```sh
+prefix=$(gh api repos/combsmith/.github-private/actions/oidc/customization/sub --jq .sub_claim_prefix)
 aws cloudformation deploy --profile <admin-profile> --stack-name desk-otel-grafana \
   --template-file otel/aws/grafana.yaml --capabilities CAPABILITY_NAMED_IAM \
-  --parameter-overrides "BucketName=<telemetry bucket>"
+  --parameter-overrides "BucketName=<telemetry bucket>" "GithubSubjectPrefix=$prefix"
 ```
+
+`GithubSubjectPrefix` is the value `foundation.yaml` takes; the template accepts
+only this repository's prefix. The deploy role relies on the OIDC provider
+`foundation.yaml` creates, so deploy that stack first.
 
 Then grant the maintainer's user the workspace Admin role
 (`aws grafana update-permissions`), create a service account for the apply
 script, and load the dashboards as [`../grafana/README.md`](../grafana/README.md)
 describes. Deleting the stack removes the workspace and its dashboards.
+
+### Deploy on merge: one-time setup (#2841)
+
+`.github/workflows/otel-grafana-apply.yml` applies the dashboards on every
+merge to `main` that touches `otel/grafana/**`, `otel/athena/queries/**` or
+`scripts/otel-grafana-apply.py`, and on manual dispatch. Each run assumes
+`otel-grafana-deployer`, mints a 10-minute token for the apply service account,
+runs the apply script, and always deletes the token. Until the values below are
+set, it skips with a notice and makes no AWS call.
+
+An admin does this once, after the change that adds the role is merged:
+
+1. Update the stack with the new role, using the deploy command above (same
+   stack name and parameters, from an up-to-date `main`).
+2. Read the role ARN and workspace ID from the stack outputs:
+
+   ```sh
+   aws cloudformation describe-stacks --profile <admin-profile> --stack-name desk-otel-grafana \
+     --query 'Stacks[0].Outputs[?OutputKey==`GrafanaDeployerRoleArn` || OutputKey==`WorkspaceId`]'
+   ```
+
+3. Find the apply service account's ID (the one with the Admin role that the
+   apply script uses), from the console (the workspace, Service accounts) or:
+
+   ```sh
+   aws grafana list-workspace-service-accounts --profile <admin-profile> --workspace-id <workspace-id>
+   ```
+
+4. Set the repository secrets and the region variable. `gh secret set` reads the
+   value from the prompt, so it lands in no shell history or file. The job
+   declares no Environment, so these are repository-level, not on the
+   `otel-shipper` or `otel-parquet` Environments:
+
+   ```sh
+   gh secret set OTEL_GRAFANA_ROLE_ARN -R combsmith/.github-private        # GrafanaDeployerRoleArn
+   gh secret set OTEL_GRAFANA_WORKSPACE_ID -R combsmith/.github-private    # WorkspaceId
+   gh secret set OTEL_GRAFANA_SA_ID -R combsmith/.github-private           # the service account ID
+   gh variable set OTEL_AWS_REGION -R combsmith/.github-private --body <region>
+   ```
+
+5. Run it once by hand and check the summary:
+   `gh workflow run otel-grafana-apply.yml -R combsmith/.github-private --ref main`.
+
+Never commit or paste these values: this repository and its Actions logs are
+public. The ARN carries the account ID and the workspace ID is part of the
+workspace URL, so both are secrets, never variables.
 
 ## Response when the budget alert fires
 

@@ -16,6 +16,15 @@ Parameters:
   Database:
     Type: String
     Default: otel_agent
+  GithubSubjectPrefix:
+    Type: String
+    AllowedPattern: '^repo:combsmith(@[0-9]+)?/\.github-private(@[0-9]+)?$'
+    ConstraintDescription: Must be this repository's OIDC subject prefix.
+    Description: >-
+      The repository's OIDC subject prefix, exactly as
+      GET /repos/{owner}/{repo}/actions/oidc/customization/sub returns it in
+      sub_claim_prefix (the same value foundation.yaml takes). The pattern
+      admits only combsmith/.github-private.
 
 Resources:
   # Read-only over curated data: parquet/, raw/source=factory/ (factory_runs)
@@ -140,8 +149,53 @@ Resources:
       GrafanaVersion: '12.4'
       PluginAdminEnabled: true
 
+  # The deploy-on-merge role (#2841): .github/workflows/otel-grafana-apply.yml
+  # assumes it through the GitHub OIDC provider foundation.yaml creates (named
+  # by its derived ARN, so no second provider and no account literal). Its
+  # trust pins the subject to this repository's main branch, for both push and
+  # workflow_dispatch runs (the subject is the same); the apply job declares no
+  # Environment, which would change the subject. It may describe the workspace
+  # and list, mint and delete service-account tokens on this workspace only.
+  # IAM cannot scope a token call to one service account, so the workspace is
+  # the narrowest resource. No storage access: the OTel storage roles are not
+  # widened. No desk-otel-boundary, for the same reason as GrafanaRole.
+  GrafanaDeployerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: otel-grafana-deployer
+      Description: Applies the OTel Grafana dashboards on merge to main (#2841).
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Sub arn:aws:iam::${AWS::AccountId}:oidc-provider/token.actions.githubusercontent.com
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:ref:refs/heads/main'
+      Policies:
+        - PolicyName: grafana-apply-token
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: WorkspaceApplyToken
+                Effect: Allow
+                Action:
+                  - grafana:DescribeWorkspace
+                  - grafana:ListWorkspaceServiceAccounts
+                  - grafana:CreateWorkspaceServiceAccountToken
+                  - grafana:DeleteWorkspaceServiceAccountToken
+                  - grafana:ListWorkspaceServiceAccountTokens
+                Resource: !Sub arn:aws:grafana:${AWS::Region}:${AWS::AccountId}:/workspaces/${Workspace}
+
 Outputs:
   WorkspaceId:
     Value: !Ref Workspace
   WorkspaceEndpoint:
     Value: !GetAtt Workspace.Endpoint
+  GrafanaDeployerRoleArn:
+    Description: The OTEL_GRAFANA_ROLE_ARN repository secret (#2841).
+    Value: !GetAtt GrafanaDeployerRole.Arn

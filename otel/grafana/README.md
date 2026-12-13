@@ -21,7 +21,7 @@ workspace ID, URL or ARN is committed.
 
 | Piece | Where |
 |---|---|
-| Workspace and its role | An admin-deployed stack outside this repository, like the provisioner bootstrap. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*`, `raw/source=factory/*` (the `factory_runs` table reads the factory Run results in place, #2755: codes and counts only) and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read the CI or laptop `raw/` prefixes or `state/`. The provisioner role gets no Identity Center permissions. |
+| Workspace and its role | An admin-deployed stack, [`../aws/grafana.yaml`](../aws/grafana.yaml), which also holds the deploy-on-merge role. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*`, `raw/source=factory/*` (the `factory_runs` table reads the factory Run results in place, #2755: codes and counts only) and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read the CI or laptop `raw/` prefixes or `state/`. The provisioner role gets no Identity Center permissions. |
 | Data source | [`datasource.json`](datasource.json): Athena, workgroup `otel`, database `otel_agent`, the workspace IAM role. |
 | Dashboards | [`dashboards/`](dashboards/). A panel target may name an `sqlFile` instead of `rawSQL`; the apply script inlines it, so the tables run exactly the saved queries in [`../athena/queries/`](../athena/queries/). Dashboard-only queries live in [`sql/`](sql/). |
 | Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. A query variable may name an `sqlFile` too. |
@@ -53,8 +53,19 @@ Orchestrator's agreement first.
 
 ## Apply a change
 
-Mint a short-lived Admin token for a workspace service account (run by an
-admin; the IDs come from the stack outputs, never from this repository), then:
+Merge it. On a push to `main` that touches `otel/grafana/**`,
+`otel/athena/queries/**` or `scripts/otel-grafana-apply.py`,
+[`otel-grafana-apply.yml`](../../.github/workflows/otel-grafana-apply.yml)
+(#2841) assumes the least-privilege `otel-grafana-deployer` role through GitHub
+OIDC, mints a 10-minute token for the apply service account, runs the apply
+script, and always deletes the token. Re-run it by hand with
+`gh workflow run otel-grafana-apply.yml --ref main`. Until an admin has done the
+one-time setup in [`../aws/README.md`](../aws/README.md#deploy-on-merge-one-time-setup-2841),
+the workflow skips with a notice.
+
+**Manual fallback.** If the workflow cannot run, mint a short-lived Admin token
+for a workspace service account (run by an admin; the IDs come from the stack
+outputs, never from this repository), then:
 
 ```sh
 export GRAFANA_URL=https://<workspace-endpoint>

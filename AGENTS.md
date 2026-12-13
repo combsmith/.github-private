@@ -255,6 +255,16 @@ fails, diff it against `main` before calling it a regression, and treat CI as au
   (`scripts/otel-shipper.sh`, `scripts/otel-ship-validate.py`, tests: `tests/otel_shipper.bats`, details in
   `otel/README.md`). Without the Environment's role variables it runs dry-run and makes no AWS call. It makes
   no model call. It must not be removed by template syncs.
+- **Exception:** `otel-grafana-apply.yml` (#2841) is a documented repo-specific workflow with no org template.
+  On a push to `main` touching `otel/grafana/**`, `otel/athena/queries/**` or `scripts/otel-grafana-apply.py`
+  (and on dispatch) it assumes the `otel-grafana-deployer` role (`otel/aws/grafana.yaml`) through GitHub OIDC,
+  mints a 10-minute workspace service-account token, runs `scripts/otel-grafana-apply.py`, and always deletes
+  the token. The role's trust is `<repository subject prefix>:ref:refs/heads/main`, so the job must declare
+  **no** Environment. It holds only Grafana token and describe permissions on the one workspace, no storage
+  access. Without the repository secrets `OTEL_GRAFANA_ROLE_ARN`, `OTEL_GRAFANA_WORKSPACE_ID`,
+  `OTEL_GRAFANA_SA_ID` and the variable `OTEL_AWS_REGION` it skips with a notice (tests:
+  `tests/otel_grafana_apply_workflow.bats`, `tests/otel_aws_grafana.bats`). It must not be removed by template
+  syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.
   It is one half of the #655 **stale-base / semantic-revert** guard: it fails a PR that deletes any file under
   `tests/` unless a maintainer adds the `ack-test-deletion` label, so a silent test removal becomes a deliberate,
