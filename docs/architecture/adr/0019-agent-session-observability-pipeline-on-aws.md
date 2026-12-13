@@ -134,6 +134,14 @@ when this ADR's status moves to `accepted`.
      other workflows here already request OIDC tokens, so the template is left
      at its default and the Environment pin is used instead. See
      `otel/aws/README.md`.)
+     (Amended 2026-12-13 for #2841: a **third** OIDC principal,
+     `otel-grafana-deployer`, deploys the Grafana dashboards on merge from
+     `otel-grafana-apply.yml`. It is trusted the same way, only from its own
+     Environment `otel-grafana` (main only). It is kept separate from the two
+     storage roles so they are not widened: it can only describe the Grafana
+     workspace and list, mint and delete that workspace's service-account
+     tokens, with no S3, Athena or Glue access, and neither storage role can
+     reach Grafana. Defined in `otel/aws/grafana.yaml`.)
    - *Cross-repo read.* The artifact read uses the existing org token that
      `scripts/token_report.sh` already uses (named by secret, never by value),
      read-only.
