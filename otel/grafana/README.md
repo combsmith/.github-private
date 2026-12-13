@@ -29,7 +29,7 @@ workspace ID, URL or ARN is committed.
 
 ## Dashboards
 
-Five dashboards, linked to each other by the `otel` tag. Laptop (desk) sessions have
+Six dashboards, linked to each other by the `otel` tag. Laptop (desk) sessions have
 no persona and show as `desk`; Agent KPIs splits desk cost by agent type.
 
 | Dashboard (uid) | Time range | Panels |
@@ -37,7 +37,8 @@ no persona and show as `desk`; Agent KPIs splits desk cost by agent type.
 | Agent KPIs (OTel) (`otel-agent-kpis`) | Time picker; `source` and `persona` variables | KPI tiles (cost, sessions, model turns, tool calls, cache hit ratio, p95 turn latency, tool success, lines added); output (lines removed, commits, PRs); cost per day by persona; cost by model (donut); tokens per day by type; turn latency p50/p95; a scatter of each session's turns against its cost (log axes); the session cost distribution; a weekday by hour heatmap table |
 | Tools, flows and external calls (OTel) (`otel-tools-flows`) | Time picker; same variables | A Sankey of turn paths (the first four distinct steps after each prompt; needs the `netsage-sankey-panel` plugin); per-tool calls, failure share, latency and result size; tool calls per day; web and MCP calls per day; subagents, skills, hooks, compactions and MCP connections per day (log scale); subagent runs by model |
 | Outcomes and value (OTel) (`otel-outcomes`) | Time picker; same variables | Median cost per PR and per issue, passes per PR; CI cost by run outcome (succeeded, on fallback, held, failed, no outcome record); the most expensive PRs and issues; code edits by language, acceptance and auto-decided share; active hours per day |
-| Session drill-down (OTel) (`otel-session`) | `session` variable (last 14 days) | A clickable recent-sessions table that opens a session with the time range fitted to it; summary; a state timeline of model turns, tools and prompts; cumulative cost by elapsed seconds; time by step; every step in order |
+| Session drill-down (OTel) (`otel-session`) | `session` variable (last 14 days) | A clickable recent-sessions table that opens a session with the time range fitted to it; summary (with subagent runs, compactions, subagent and Opus cost shares); cost per hour by main thread and subagent type; context size on every model turn; prompts, most expensive first, each opening its own window; a state timeline of model turns, tools and prompts; cumulative cost by elapsed seconds; time by step; every step in order |
+| Edge cases and tuning (OTel) (`otel-edge-cases`) | Time picker (default 7 days); `source` and `persona` variables | Outlier sessions with the signals that usually explain them (cost share, cost per prompt, subagent and Opus shares, compactions per hour, median context, cache-write share, tool failures), each opening the drill-down; the most expensive prompts across sessions; cost by agent type and model; cost by context size; friction per day (compactions, tool failures, internal errors); where tools fail |
 | Agent cost (OTel) (`otel-agent-cost`) | Fixed 30 days (time picker hidden) | CI cost per day by persona and by source, plus the `persona-cost-by-day`, `expensive-runs` and `factory-runs-per-day` saved queries |
 
 Dashboard queries use the Athena plugin macros `$__rawTimeFrom('yyyy-MM-dd')`
