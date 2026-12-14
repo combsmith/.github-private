@@ -387,15 +387,15 @@ dev-lead"
 @test "build_body: a Refs reason containing a closing keyword or @mention is defused" {
   local body
   body=$(dlpb_build_body "42" "T" "B" "scripts/foo.sh" "Closes #1 and ping @someone, see https://github.com/o/r/issues/1")
-  ! grep -qE '#1([^0-9]|$)' <<<"$body" || ! grep -qE 'Closes #1' <<<"$body"
-  ! grep -qE 'Closes #1' <<<"$body"
-  ! grep -qE '@someone' <<<"$body"
+  ! grep -qE '#1([^0-9]|$)' <<<"$body" || ! grep -qE 'Closes #1' <<<"$body" || false
+  ! grep -qE 'Closes #1' <<<"$body" || false
+  ! grep -qE '@someone' <<<"$body" || false
   grep -q '^Refs #42$' <<<"$body"
 }
 
 @test "notes_refs_reason: a Closure: Refs reason with Closes #1 has no closing keyword for #1" {
   local out
   out=$(dlpb_notes_refs_reason "Closure: Refs — Closes #1 and @bob")
-  ! grep -qE 'Closes #1' <<<"$out"
-  ! grep -qE '@bob' <<<"$out"
+  ! grep -qE 'Closes #1' <<<"$out" || false
+  ! grep -qE '@bob' <<<"$out" || false
 }
