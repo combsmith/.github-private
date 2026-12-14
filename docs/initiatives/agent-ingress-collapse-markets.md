@@ -671,8 +671,9 @@ event-filtered, no-runner skips.
 - `agent-ingress.yml` had 382 runs. Each of the five deleted stubs had 0.
 - **Billed-job and billed-minute method:** A job counts as **billed** when `runner_name` is non-empty. Billed
   minutes are per job, each rounded up to a whole minute. This
-  applies the same counting method as the billing engine: `combsmith/markets` is a public
-  repository, and public-repository Actions jobs accrue no billable minutes, but the measurements use the billed-job and billed-minute method.
+  applies the same counting method as the billing engine. `combsmith/markets` is a
+  public repository, so no charge accrues: "billed" here means a runner was
+  assigned (`runner_name` non-empty), not that minutes were charged.
 - Job sample: 1340 of the 1342 baseline runs (§1a; 2 returned no jobs), and all
   382 post-collapse runs.
 
@@ -691,7 +692,7 @@ event-filtered, no-runner skips.
 
 - Workflow runs/day: 191.7 → 95.5 (−50%).
 - Jobs evaluated/day, including skipped: 358.6 → 626.0 (+75%). These are all
-  kind (a): **0 jobs concluded `skipped` with billed minutes**, in either
+  kind (a): **0 jobs concluded `skipped` with a runner assigned**, in either
   window.
 - PRs opened: 5 in the baseline window (0.7/day) and 7 in the post-collapse
   window (1.75/day). Post-collapse PR-opening traffic was not lighter. This
@@ -706,8 +707,10 @@ filters skip union events before a billed job is assigned. The pr-auto-review
 figures (old stub: billed on 208 of 208 runs; ingress job: billed on 95 of
 382 runs) are **not a matched comparison**: the 382 ingress runs include union
 events pr-auto-review never subscribed to, and the two windows do not overlap,
-so `workflow_run`/`check_suite` traffic may differ. They show the filter
-working, not a measured saving attributable to the collapse.
+so `workflow_run`/`check_suite` traffic may differ. They are consistent with
+the filter skipping events before a runner is assigned; they neither show that
+every intended event was accepted nor measure a saving attributable to the
+collapse.
 
 Source: the #1729 finalization comment
 (https://github.com/combsmith/.github-private/issues/1729#issuecomment-6159791868).
