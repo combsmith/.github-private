@@ -63,7 +63,8 @@ rate-limit-only hold as exempt and keeps retrying (#1550), while dev-lead's hold
 **unconditionally** and posts a hold notice. So a transient bot-applied hold silently disables
 dev-lead on a PR indefinitely while pr-review keeps working. **Rule: check provenance before
 clearing.** `github-actions[bot]` or `donpetry-bot` shortly after creation is automated (an
-artifact — safe to clear); a human account within seconds is deliberate and must be left alone.
+artifact, but only a rate-limit-only hold is safe to clear — see the kinds below); a human account
+within seconds is deliberate and must be left alone.
 `pr_hold_kind` (in `scripts/lib/pr-automation-budget.sh`) is the pure classifier, and it returns
 exactly four kinds: **budget-exhaustion** (a real limiter — leave it), **cycle-cap** (a genuine
 review-cycle escalation — leave it), **rate-limit-only** (the *only* auto-clearable artifact — safe
