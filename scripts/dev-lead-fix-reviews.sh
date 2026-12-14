@@ -1651,14 +1651,21 @@ resolve_addressed_bot_threads() {
 # rdc_fixed_refs — set RDC_FIXED_REF (the PR's pushed head) and RDC_FIXED_BASE
 # (the base branch tip). Same reference-head rule as retract_unlanded_claims: the
 # remote head; the local HEAD only when there is no upstream (rc 1) on a pass whose
-# push succeeded. An unreadable remote leaves RDC_FIXED_REF empty, so every cited
+# push succeeded. Pass "failed" as $1 on a failed pass: the pre-pass head
+# (RESOLUTION_BASE_SHA) replaces the local HEAD, whose commits were never pushed. An unreadable remote leaves RDC_FIXED_REF empty, so every cited
 # sha is not-on-head (fail closed). An unreadable base leaves RDC_FIXED_BASE empty
 # (base-unknown).
 rdc_fixed_refs() {
-  local ref_rc=0 baseref="origin/${BASE_REF:-main}"
+  local ref_rc=0 baseref="origin/${BASE_REF:-main}" outcome="${1:-ok}"
   RDC_FIXED_REF=$(cl_remote_head) || ref_rc=$?
   if [[ -z "$RDC_FIXED_REF" ]] && [ "$ref_rc" -eq 1 ]; then
-    RDC_FIXED_REF="$(git rev-parse HEAD 2>/dev/null || true)"
+    if [[ "$outcome" = "failed" ]]; then
+      # A failed pass pushed nothing: local commits are unpublished. Use the
+      # pre-pass head (empty when unknown, which fails closed).
+      RDC_FIXED_REF="${RESOLUTION_BASE_SHA:-}"
+    else
+      RDC_FIXED_REF="$(git rev-parse HEAD 2>/dev/null || true)"
+    fi
   fi
   local base_rc=0
   RDC_FIXED_BASE=$(git rev-parse --verify --quiet "${baseref}^{commit}" 2>/dev/null) || base_rc=$?
@@ -1703,6 +1710,15 @@ rdc_fixed_verdict() {
   fi
   content=$(cdv_diff_token_verdict "$(rdc_commit_diff "$sha")" "$(cdv_finding_tokens "$body")") || true
   cdv_fixed_verdict "$on_head" "$in_base" "$own_files" "$commit_date" "$created" "$content" "$this_pass" "$touches_named"
+}
+
+# rdc_head_file <path> — print <path>'s content at RDC_FIXED_REF (the PR's
+# pushed head, rdc_fixed_refs). rc 1 when the head is unset or <path> is not a
+# file there. The reader cdv_answered_verdict checks an `answered` quote with (#2529).
+rdc_head_file() {
+  [[ -n "${RDC_FIXED_REF:-}" && -n "${1:-}" ]] || return 1
+  [[ "$(git cat-file -t "${RDC_FIXED_REF}:$1" 2>/dev/null)" == "blob" ]] || return 1
+  git show "${RDC_FIXED_REF}:$1" 2>/dev/null
 }
 
 # rdc_live_comment_body <comment_node_id>
@@ -2475,6 +2491,45 @@ resolve_dispositioned_comments() {
           verified="true"
         else
           reject_reason="no-evidence"
+        fi
+        # #2529: once a `fixed` for this comment was rejected, the prompts steer the
+        # next pass to `answered`, quoting the current code that resolves the
+        # finding. Check that quote at the PR head: a plausible but wrong answer
+        # must not resolve a bot finding with no fix landed. A rejected `answered`
+        # stays under the check, or the next answer would slip through unchecked.
+        if [[ "$disposition" = "answered" ]] && [[ "$verified" = "true" ]]; then
+          local rejection_reasons answer_reason needs_check="false" newest_rejection="" r
+          # Any earlier rejected fixed/answered keeps the quote check on, even
+          # when a later no-evidence rejection is the newest tag.
+          if ! rejection_reasons=$(maintainer_gate_rejection_reasons "$all_comments" "$cid" "$bot_user"); then
+            rejection_reasons="unreadable"
+          fi
+          while IFS= read -r r; do
+            [[ -n "$r" ]] && newest_rejection="$r"
+            case "$r" in
+              fixed-unverified:*|answered-unverified|unreadable) needs_check="true" ;;
+            esac
+          done <<< "$rejection_reasons"
+          case "$needs_check" in
+            true)
+              if [[ "${rdc_refs_ready:-false}" != "true" ]]; then
+                rdc_fixed_refs "$pass_outcome"
+                rdc_refs_ready="true"
+              fi
+              if [[ -z "${RDC_FIXED_REF:-}" ]]; then
+                # The head could not be read: fail closed, but do not tell the
+                # next pass its quote was wrong.
+                verified="false"
+                echo "::notice::comment ${cid}: could not read the PR head to check its \`answered\` quote; the rejection is not tagged (#2529)"
+              elif answer_reason=$(cdv_answered_verdict "$reply_body" rdc_head_file); then
+                echo "::notice::comment ${cid}: \`answered\` after a rejected disposition quotes code at the head (${answer_reason}) (#2529)"
+              else
+                verified="false"
+                reject_reason="answered-unverified"
+                echo "::warning::comment ${cid}: \`answered\` after a rejected disposition (${newest_rejection}) did not verify (answered-unverified:${answer_reason}); it must cite a path:line that exists at the head and quote code found there (#2529)"
+              fi
+              ;;
+          esac
         fi
         # #2008: `informational` claims "no finding". It never verifies against a
         # body carrying a finding-bearing section (e.g. CodeRabbit's Security
