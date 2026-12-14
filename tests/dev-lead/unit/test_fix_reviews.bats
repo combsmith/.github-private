@@ -6264,6 +6264,118 @@ _resolved_bot_comment() {
   grep -Eq 'classifier:OUTDATED.*id=R1' "$MINLOG"
 }
 
+# ── #2529: an `answered` after a rejected `fixed` must quote code at the head ──
+# R0 is a `fixed` reply the resolver rejected on an earlier pass: minimized
+# OUTDATED and tagged fixed-unverified. R1 is the `answered` posted since.
+
+# _rejected_fixed_reply [reason]
+_rejected_fixed_reply() {
+  jq -nc --arg r "${1:-fixed-unverified:content-no-token-removed}" '{id:"R0", author:{login:"donpetry-bot", __typename:"User"},
+    body:("Fixed the null path.\n<!-- dev-lead:comment-disposition id=IC_ORIG disposition=fixed sha=c03ecdaea49cb873ca29ac0ca905c2d92ecbd3ce -->\n\n<!-- dev-lead:disposition-rejected id=IC_ORIG reason=" + $r + " -->"),
+    isMinimized:true, minimizedReason:"OUTDATED", createdAt:"2026-09-26T21:00:00Z"}'
+}
+
+# _answered_reply <body>: R1, an `answered` disposition of IC_ORIG.
+_answered_reply() {
+  jq -nc --arg b "$1" '{id:"R1", author:{login:"donpetry-bot", __typename:"User"},
+    body:($b + "\n<!-- dev-lead:comment-disposition id=IC_ORIG disposition=answered -->"),
+    isMinimized:false, minimizedReason:null, createdAt:"2026-09-26T22:00:00Z"}'
+}
+
+# _commit_guard_file: the PR head carries scripts/guard.sh.
+_commit_guard_file() {
+  mkdir -p scripts
+  printf '%s\n' 'check_input() {' '  [[ -n "${1:-}" ]] || return 1' '}' > scripts/guard.sh
+  git add scripts/guard.sh
+  git -c user.email="init@test" -c user.name="Init" commit -q -m "guard"
+}
+
+_GUARD_QUOTE=$'The null path is guarded at scripts/guard.sh:2:\n\n```bash\n[[ -n "${1:-}" ]] || return 1\n```'
+
+@test "resolve_dispositioned_comments(#2529): an \`answered\` after a rejected \`fixed\`, quoting code at the head, resolves the comment" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply) <(_answered_reply "$_GUARD_QUOTE"))
+  _setup_disposition_pass "$nodes"
+  _commit_guard_file
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG"
+  ! grep -q 'answered-unverified' "$EDITLOG" || false
+}
+
+@test "resolve_dispositioned_comments(#2529): an \`answered\` after a rejected \`fixed\`, quoting code absent at the head, is rejected answered-unverified" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply) \
+    <(_answered_reply $'Guarded at scripts/guard.sh:2:\n\n```bash\n[[ "$1" =~ ^[0-9]+$ ]] || exit 2\n```'))
+  _setup_disposition_pass "$nodes"
+  _commit_guard_file
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG" || false
+  grep -q '<!-- dev-lead:disposition-rejected id=IC_ORIG reason=answered-unverified -->' "$EDITLOG"
+  grep -Eq 'classifier:OUTDATED.*id=R1' "$MINLOG"
+}
+
+@test "resolve_dispositioned_comments(#2529): an \`answered\` after a rejected \`fixed\`, citing a path missing at the head, is rejected answered-unverified" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply) \
+    <(_answered_reply $'Guarded at scripts/missing.sh:2:\n\n```bash\n[[ -n "${1:-}" ]] || return 1\n```'))
+  _setup_disposition_pass "$nodes"
+  _commit_guard_file
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG" || false
+  grep -q '<!-- dev-lead:disposition-rejected id=IC_ORIG reason=answered-unverified -->' "$EDITLOG"
+}
+
+@test "resolve_dispositioned_comments(#2529): a second \`answered\` after an answered-unverified rejection is still checked" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply answered-unverified) \
+    <(_answered_reply "Looked into it; the null path is fine."))
+  _setup_disposition_pass "$nodes"
+  _commit_guard_file
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG" || false
+  grep -q 'reason=answered-unverified -->' "$EDITLOG"
+}
+
+@test "resolve_dispositioned_comments(#2529): a later no-evidence rejection does not reset the quote check" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply) \
+    <(_rejected_fixed_reply no-evidence | jq -c '.id="R0b" | .createdAt="2026-09-26T21:30:00Z"') \
+    <(_answered_reply "Looked into it; the null path is fine."))
+  _setup_disposition_pass "$nodes"
+  _commit_guard_file
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG" || false
+  grep -q 'reason=answered-unverified -->' "$EDITLOG"
+}
+
+@test "resolve_dispositioned_comments(#2529): an \`answered\` on a comment with no rejected \`fixed\` keeps today's rule" {
+  local nodes
+  nodes=$(jq -sc '.' <(_orig_comment) <(_rejected_fixed_reply no-evidence) \
+    <(_answered_reply "Looked into it; the null path is fine."))
+  _setup_disposition_pass "$nodes"
+
+  run bash "$FIX_REVIEWS_SCRIPT" 2>&1
+
+  [ "$status" -eq 1 ]
+  grep -Eq 'classifier:RESOLVED.*id=IC_ORIG' "$MINLOG"
+  ! grep -q 'answered-unverified' "$EDITLOG" || false
+}
+
 # _oos_reply: an out-of-scope disposition of IC_ORIG citing issue #999.
 _oos_reply() {
   jq -nc '{id:"R1", author:{login:"donpetry-bot", __typename:"User"},
@@ -8402,6 +8514,7 @@ _rejected_nodes() {
     [[ "$out" == *'`no-evidence`'* ]]
     [[ "$out" == *'`out-of-scope-ref-missing`'* ]]
     [[ "$out" == *'`unknown-disposition`'* ]]
+    [[ "$out" == *'`answered-unverified`'* ]]
     [[ "$out" == *'`answered` is never a way around a `fixed` that failed'* ]]
   done
 }
