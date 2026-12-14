@@ -857,6 +857,21 @@ _answered_verdict() {
   [ "$output" = "quoted-at-head" ]
 }
 
+@test "cdv_answered_verdict(#2529): a markdown-linked or parenthesized citation verifies like a bare one" {
+  _answered_verdict $'See [scripts/guard.sh:6](https://example.com/x): `printf "%s" "$1" | jq -e . >/dev/null`\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 0 ]
+  [ "$output" = "quoted-at-head" ]
+  _answered_verdict $'See (scripts/guard.sh:6): `printf "%s" "$1" | jq -e . >/dev/null`\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 0 ]
+  [ "$output" = "quoted-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): a quote that only contains the cited line as a substring is rejected" {
+  _answered_verdict $'scripts/guard.sh:6 has `if true; then printf "%s" "$1" | jq -e . >/dev/null`\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "excerpt-not-at-head" ]
+}
+
 @test "cdv_answered_verdict(#2529): an excerpt absent from the cited file is rejected" {
   _answered_verdict $'Fixed at scripts/guard.sh:5:\n\n```bash\n[[ "$1" =~ ^[0-9]+$ ]] || exit 2\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
   [ "$status" -eq 1 ]

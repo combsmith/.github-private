@@ -644,12 +644,16 @@ cdv_tag_rejected() {
 readonly _CDV_MIN_EXCERPT_CHARS=8
 
 _CDV_CITATION_JQ=$(cat <<'JQ'
+def unwrap:
+  if test("^\\[") and (test("^\\[[^\\]/]*\\]") | not) then .[1:] | unwrap
+  elif test("^\\(") and (test("^\\([^)/]*\\)") | not) then .[1:] | unwrap
+  else . end;
 $b
 | gsub("<!--.*?-->"; ""; "p")
 | gsub("\\]\\([^)]*\\)"; "] ")
 | gsub("https?://[^\\s)>\"`]+"; " ")
 | [ scan("(?<![A-Za-z0-9_./\\[\\]()-])((?:[A-Za-z0-9_.\\[\\]()-]+/)+[A-Za-z0-9_.\\[\\]()-]+|[A-Za-z0-9_.-]+):([0-9]+)(?![0-9])")
-    | {p: (.[0] | sub("^([.]/)+"; "")), l: (.[1] | tonumber)} ]
+    | {p: (.[0] | unwrap | sub("^([.]/)+"; "")), l: (.[1] | tonumber)} ]
 | map(select((.p | split("/") | index("..")) == null and .l > 0 and (.p | length) <= 300))
 | unique_by([.p, .l])
 | .[] | "\(.p)\t\(.l)"
@@ -677,12 +681,15 @@ cdv_answer_citations() {
 _CDV_QUOTE_JQ=$(cat <<'JQ'
 def norm: split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0));
 def big: (gsub("\\s"; "") | length) >= $min;
-(split("\n")) as $raw
+def trim: gsub("^\\s+|\\s+$"; "");
+(($b | split("\n") | map(trim | sub("^>\\s*"; "") | trim))
+  + [ $b | match("`([^`\\n]+)`"; "g") | .captures[0].string | trim ]) as $quoted
+| (split("\n")) as $raw
 | ("\n" + (norm | join("\n")) + "\n") as $file
 | ([ $ex[] | norm | join("\n") | select(big)
      | . as $e | select(($file | index("\n" + $e + "\n")) != null) ] | length > 0)
   or ([ $lines[] | $raw[. - 1] // "" | gsub("^\\s+|\\s+$"; "") | select(big)
-        | . as $l | select(($b | index($l)) != null) ] | length > 0)
+        | . as $l | select(($quoted | index($l)) != null) ] | length > 0)
 JQ
 )
 readonly _CDV_QUOTE_JQ
