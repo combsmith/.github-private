@@ -677,13 +677,15 @@ cdv_answer_citations() {
 # (raw). $ex: the reply's fenced excerpts; $lines: the line numbers the reply
 # cites in this file; $b: the reply body. Lines are compared trimmed, and blank
 # lines are dropped from both sides. True when an excerpt is a contiguous run of
-# the file's lines, or when a cited line's trimmed text occurs in the reply.
+# the file's lines, or when a cited line's trimmed text occurs in the reply
+# outside any fenced block (fenced evidence must pass the contiguous check).
 _CDV_QUOTE_JQ=$(cat <<'JQ'
 def norm: split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0));
 def big: (gsub("\\s"; "") | length) >= $min;
 def trim: gsub("^\\s+|\\s+$"; "");
-(($b | split("\n") | map(trim | sub("^>\\s*"; "") | trim))
-  + [ $b | match("`([^`\\n]+)`"; "g") | .captures[0].string | trim ]) as $quoted
+($b | gsub("```[^\\n]*\\n(.*?)```"; ""; "p")) as $nf
+| (($nf | split("\n") | map(trim | sub("^>\\s*"; "") | trim))
+  + [ $nf | match("`([^`\\n]+)`"; "g") | .captures[0].string | trim ]) as $quoted
 | (split("\n")) as $raw
 | ("\n" + (norm | join("\n")) + "\n") as $file
 | ([ $ex[] | norm | join("\n") | select(big)
