@@ -101,6 +101,7 @@ PY
 ### Model selection — name a family, never pin a version
 ### Agent identity & credential secrets
 ### Pausing the agent fleet (`AGENTS_PAUSED`)
+#### Setting a pause by hand: three calls, a wait, then a check (#2251)
 #### Which workflows honour the pause (#2249)
 #### Budget breaker (`budget-breaker.yml`, #2153, slice 3b of #1565)
 ### Gemini availability per task tier (#2041)
@@ -121,6 +122,7 @@ EOF
     'Workflow Files' \
     'Template drift guard (`repo-template`)' \
     'Pausing the agent fleet (`AGENTS_PAUSED`)' \
+    'Setting a pause by hand: three calls, a wait, then a check (#2251)' \
     'Budget breaker (`budget-breaker.yml`, #2153, slice 3b of #1565)' \
     'Gemini quota metering & per-key cooldown (#2030)' \
     'Release channel tags & the mutable-ref exception' \

@@ -10,6 +10,9 @@ on:
       - 'tests/**'
       - 'docs/initiatives/agent-ingress-collapse-markets.md'  # read by agent_ingress_markets_package.bats
       - 'prompts/**'
+      - 'AGENTS.md'  # guarded by test_agents_md_split.bats
+      - 'CLAUDE.md'
+      - 'docs/repo-standards/**'
       - 'agents/**'
       - 'personas/**'
       - 'interaction-contracts/**'
@@ -38,6 +41,9 @@ on:
       - 'tests/**'
       - 'docs/initiatives/agent-ingress-collapse-markets.md'  # read by agent_ingress_markets_package.bats
       - 'prompts/**'
+      - 'AGENTS.md'  # guarded by test_agents_md_split.bats
+      - 'CLAUDE.md'
+      - 'docs/repo-standards/**'
       - '.github/workflows/**'
       - '.github/**'  # check-model-pins scans all of .github
       - 'config/**'  # read by the engine libs and test_ai_engines_{parity,config}.bats, test_validate_ai_engines.bats

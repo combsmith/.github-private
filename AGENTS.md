@@ -39,7 +39,7 @@ belong in Actions secrets and are referred to by name only.
 The detail behind this core lives in `docs/repo-standards/`, moved there word for word (#2838). Read
 the doc a line names before doing the work it names.
 
-- Read [`operating-the-fleet.md`](docs/repo-standards/operating-the-fleet.md) before merging, steering dev-lead, judging whether a fix is live, or calling a local test failure a regression.
+- Read [`operating-the-fleet.md`](docs/repo-standards/operating-the-fleet.md) before merging, steering dev-lead, clearing a `needs-human-review` hold, judging whether a fix is live, or calling a local test failure a regression.
 - Read [`workflow-files.md`](docs/repo-standards/workflow-files.md) before editing anything under `.github/workflows/`, adding a required check, or adding a schedule.
 - Read [`caller-stubs-and-template.md`](docs/repo-standards/caller-stubs-and-template.md) before touching a caller stub, a reusable's `workflow_call` inputs, `seed-repo-template.sh`, or stub-drift remediation.
 - Read [`models-and-identity.md`](docs/repo-standards/models-and-identity.md) before naming a model or wiring the account and PAT a persona acts as.
@@ -125,6 +125,10 @@ Moved to [`docs/repo-standards/models-and-identity.md`](docs/repo-standards/mode
 ### Pausing the agent fleet (`AGENTS_PAUSED`)
 
 Moved to [`docs/repo-standards/fleet-pause-and-budget-breaker.md`](docs/repo-standards/fleet-pause-and-budget-breaker.md#pausing-the-agent-fleet-agents_paused).
+
+#### Setting a pause by hand: three calls, a wait, then a check (#2251)
+
+Moved to [`docs/repo-standards/fleet-pause-and-budget-breaker.md`](docs/repo-standards/fleet-pause-and-budget-breaker.md#setting-a-pause-by-hand-three-calls-a-wait-then-a-check-2251).
 
 #### Which workflows honour the pause (#2249)
 
