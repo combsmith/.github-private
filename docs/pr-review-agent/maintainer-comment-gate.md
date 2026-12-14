@@ -145,6 +145,13 @@ minimized with classifier `RESOLVED`. In practice:
   reaches the branch. The harness first edits the reply so its marker cites the
   rebased successor that landed (#2156), then judges that commit by the same
   rules.
+  An `answered` disposition normally verifies on any reasoning written beyond the
+  marker. Once a `fixed` for the comment was rejected (its newest rejected reply
+  is tagged `fixed-unverified:*`, or `answered-unverified`), an `answered` must
+  also quote the code that resolves the finding (#2529). It must cite a
+  `path:line` whose file exists at the PR head, and a fenced excerpt in it (or the
+  cited line's text) must appear in that file at the head, whitespace trimmed.
+  Otherwise it is rejected and tagged `answered-unverified`.
 - **A no-finding Codex or CodeRabbit summary.** Codex and CodeRabbit each keep one
   summary comment and edit it on every push. Under #2008 every edit needed a fresh
   dev-lead disposition, so on a `dev-lead:hands-off` PR (no dev-lead) pr-review
