@@ -149,13 +149,19 @@ alert_merge_hooks() {
   ' <<<"$doc"
 }
 
-# alert_write_settings <file> <document> [dry-run: 1]
+# _alert_snapshot <file>
+#   A checksum of the file's bytes, or "absent"; compared to detect a concurrent save.
+_alert_snapshot() {
+  if [[ -e "$1" ]]; then cksum <"$1"; else echo absent; fi
+}
+
+# alert_write_settings <file> <document> [dry-run: 1] [snapshot]
 #   Write <document> to <file>, idempotently. When the file already holds the
 #   same JSON, nothing is written and no backup is made. Otherwise an existing
 #   file is backed up to <file>.bak.<timestamp> and replaced atomically, keeping
 #   its mode; a symlink is written through, so it stays a link. A dry run prints the target and the document and writes nothing.
 alert_write_settings() {
-  local file="$1" doc="$2" dry="${3:-0}" dir tmp
+  local file="$1" doc="$2" dry="${3:-0}" snap="${4-}" through_link=0 dir tmp
   if [[ "$dry" == 1 ]]; then
     echo "# target: ${file}"
     printf '%s\n' "$doc"
@@ -167,20 +173,10 @@ alert_write_settings() {
   fi
   if [[ -L "$file" ]]; then
     # A symlinked settings file (a dotfiles checkout, say) is written through
-    # the link, so the link survives; an atomic rename would replace it.
-    # Write to a temp file first to avoid truncating the target if the write is interrupted.
-    local tmpdir
-    tmpdir="$(dirname "$file")"
-    local tmpsym
-    tmpsym="$(mktemp "${tmpdir}/.$(basename "$file").XXXXXX")" || { echo "alerts: cannot write ${tmpdir}" >&2; return 3; }
-    if ! { cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)" && printf '%s\n' "$doc" > "$tmpsym" && cp "$tmpsym" "$file"; }; then
-      rm -f "$tmpsym"
-      echo "alerts: cannot write ${file}" >&2
-      return 3
-    fi
-    rm -f "$tmpsym"
-    echo "alerts: wrote ${file} (through its symlink)" >&2
-    return 0
+    # the link: resolve it and stage, back up and rename beside the real target,
+    # so the link survives and a failure before the rename leaves it untouched.
+    file="$(readlink -f "$file")" || { echo "alerts: cannot resolve ${file}" >&2; return 3; }
+    through_link=1
   fi
   dir="$(dirname "$file")"
   mkdir -p "$dir" || { echo "alerts: cannot create ${dir}" >&2; return 3; }
@@ -194,34 +190,41 @@ alert_write_settings() {
       return 3
     fi
   fi
+  # Fail rather than replace an edit the merge did not include (a save made
+  # since the file was read). The backup above keeps that edit recoverable.
+  if [[ -n "$snap" && "$(_alert_snapshot "$file")" != "$snap" ]]; then
+    rm -f "$tmp"
+    echo "alerts: ${file} changed while it was being updated; nothing replaced, rerun" >&2
+    return 3
+  fi
   # Re-apply the original's read-only bit once the content is in.
   if ! { printf '%s\n' "$doc" > "$tmp" && { [[ -w "$file" ]] || [[ ! -e "$file" ]] || chmod u-w "$tmp"; } && mv -f "$tmp" "$file"; }; then
     rm -f "$tmp"
     echo "alerts: cannot write ${file}" >&2
     return 3
   fi
-  echo "alerts: wrote ${file}" >&2
+  if ((through_link)); then
+    echo "alerts: wrote ${file} (through its symlink)" >&2
+  else
+    echo "alerts: wrote ${file}" >&2
+  fi
 }
 
 # alert_install_keys <file> <json-object> [dry-run: 1]
 #   Merge top-level keys into a harness settings file and write it idempotently.
 alert_install_keys() {
-  local doc fresh_doc
+  local doc snap
+  snap="$(_alert_snapshot "$1")"
   doc="$(alert_merge_keys "$1" "$2")" || return $?
-  # Re-read the file just before writing to capture any intermediate modifications.
-  # If the file has changed, re-merge to avoid silently overwriting those changes.
-  fresh_doc="$(alert_merge_keys "$1" "$2")" || return $?
-  alert_write_settings "$1" "$fresh_doc" "${3:-0}"
+  alert_write_settings "$1" "$doc" "${3:-0}" "$snap"
 }
 
 # alert_install_hooks <file> <hooks-json> [dry-run: 1]
 #   The installer for hook entries (groundwork for #2816): merge them into a
 #   harness settings file without duplicating any, and write it idempotently.
 alert_install_hooks() {
-  local doc fresh_doc
+  local doc snap
+  snap="$(_alert_snapshot "$1")"
   doc="$(alert_merge_hooks "$1" "$2")" || return $?
-  # Re-read the file just before writing to capture any intermediate modifications.
-  # If the file has changed, re-merge to avoid silently overwriting those changes.
-  fresh_doc="$(alert_merge_hooks "$1" "$2")" || return $?
-  alert_write_settings "$1" "$fresh_doc" "${3:-0}"
+  alert_write_settings "$1" "$doc" "${3:-0}" "$snap"
 }

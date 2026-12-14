@@ -397,3 +397,12 @@ JSON
   run alert_select "beta" "$(printf 'alpha\tonboarded\t1\nbeta\texperimental\t1\n')"
   [ "$output" = "$(printf 'run\tbeta')" ]
 }
+
+@test "settings: a save made after the file was read is not replaced" {
+  mkdir -p "$(dirname "$SETTINGS")"
+  echo '{"model": "old"}' > "$SETTINGS"
+  run bash -c 'source "$1"; snap="$(_alert_snapshot "$2")"; echo "{\"model\": \"new\"}" > "$2"; alert_write_settings "$2" "{\"model\": \"old\", \"a\": 1}" 0 "$snap"' _ "$LIB" "$SETTINGS"
+  [ "$status" -eq 3 ]
+  [ "$(jq -r '.model' "$SETTINGS")" = "new" ]
+  [ "$(jq 'has("a")' "$SETTINGS")" = "false" ]
+}
