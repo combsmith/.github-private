@@ -25,6 +25,8 @@ bats_require_minimum_version 1.5.0
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 CHECK="$REPO_ROOT/tests/dev-lead/integration/test_fleet_pause_coverage.py"
 REGISTRY_REL="scripts/lib/fleet-pause-registry.tsv"
+# The pause section moved out of AGENTS.md word for word, one heading level up (#2838).
+PAUSE_DOC="$REPO_ROOT/docs/repo-standards/fleet-pause-and-budget-breaker.md"
 
 # The workflows #2249 gated with a job condition and a `fleet-paused` notice job.
 # Gated with NO notice job: dev-lead-reusable.yml (since #1525), and by #2249
@@ -907,14 +909,14 @@ YAML
 @test "known limits are written down where the rule is" {
   grep -q '^# KNOWN LIMITS' "$REPO_ROOT/$REGISTRY_REL"
   grep -q 'a model call in a library that a script sources' "$REPO_ROOT/$REGISTRY_REL"
-  grep -q '\*\*Known limits of the check\.\*\*' "$REPO_ROOT/AGENTS.md"
+  grep -q '\*\*Known limits of the check\.\*\*' "$PAUSE_DOC"
 }
 
 # ── the promise in AGENTS.md is true as written (review item 1) ──────────────
 
 @test "AGENTS.md: the pause promise names every workflow the registry lists as not paused" {
   local wf section
-  section="$(sed -n '/^### Pausing the agent fleet/,/^#### Which workflows honour the pause/p' "$REPO_ROOT/AGENTS.md")"
+  section="$(sed -n '/^## Pausing the agent fleet/,/^### Which workflows honour the pause/p' "$PAUSE_DOC")"
   [[ "$section" == *"**except** the ones the registry lists as not paused"* ]]
   while IFS= read -r wf; do
     [[ "$section" == *"\`$wf\`"* ]] || { echo "the pause promise does not name $wf"; return 1; }
@@ -982,14 +984,14 @@ YAML
   [ "$status" -eq 0 ]
   local line n=0
   while IFS= read -r line; do
-    grep -qxF -- "$line" "$REPO_ROOT/AGENTS.md" || { echo "AGENTS.md is missing this generated row (regenerate with --markdown): $line"; return 1; }
+    grep -qxF -- "$line" "$PAUSE_DOC" || { echo "$PAUSE_DOC is missing this generated row (regenerate with --markdown): $line"; return 1; }
     n=$((n + 1))
   done <<< "$output"
   # Header, separator, and one row per registry entry.
   [ "$n" -eq "$(( $(grep -cvE '^(#|$)' "$REPO_ROOT/$REGISTRY_REL") + 2 ))" ]
   # No stale row: every table row in that section names a registered workflow.
   local doc_rows
-  doc_rows="$(sed -n '/^#### Which workflows honour the pause/,/^Every workflow not listed/p' "$REPO_ROOT/AGENTS.md" | grep -c '^| `')"
+  doc_rows="$(sed -n '/^### Which workflows honour the pause/,/^Every workflow not listed/p' "$PAUSE_DOC" | grep -c '^| `')"
   [ "$doc_rows" -eq "$(grep -cvE '^(#|$)' "$REPO_ROOT/$REGISTRY_REL")" ]
 }
 
