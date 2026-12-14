@@ -178,11 +178,11 @@ cmd_managed() {
         '{path: $p, read: $read, fired: $f, installed: ["SessionStart","UserPromptSubmit","Stop"], cli_rc: $rc}')"
 }
 
-# stop_failure_case <status> <out> — run one hop against the stub; writes the
-# case JSON to <out>. Runs in the calling shell (not a command substitution) so
+# stop_failure_case <status> <report_out> — run one hop against the stub; writes the
+# case JSON to <report_out>. Runs in the calling shell (not a command substitution) so
 # cleanup() can always stop the stub.
 stop_failure_case() {
-  local status="$1" out="$2" marker="$WORK/c.marker" dir="$WORK/c${1}"
+  local status="$1" report_out="$2" marker="$WORK/c.marker" dir="$WORK/c${1}"
   local settings="$WORK/c${1}.settings.json" portf="$WORK/c${1}.port" hits="$WORK/c${1}.hits"
   local port="" rc=124 nhits=0 ran=0 fired error stop_fired
   mkdir -p "$dir"
@@ -220,7 +220,7 @@ stop_failure_case() {
   error="$(hooks_probe_error_type "$marker" "c${status}:StopFailure")"
   jq -nc --arg f "$fired" --arg e "$error" --arg s "$stop_fired" \
     --argjson h "$nhits" --argjson rc "$rc" \
-    '{fired: $f, error: $e, stop_fired: $s, stub_hits: $h, cli_rc: $rc}' > "$out"
+    '{fired: $f, error: $e, stop_fired: $s, stub_hits: $h, cli_rc: $rc}' > "$report_out"
 }
 
 cmd_stop_failure() {
@@ -261,14 +261,14 @@ cmd_copilot() {
 }
 
 cmd_all() {
-  local out=""
+  local report_path=""
   while (( $# )); do
     case "$1" in
-      --out) out="${2:-}"; shift 2 || usage ;;
+      --out) report_path="${2:-}"; shift 2 || usage ;;
       *) usage ;;
     esac
   done
-  [[ -n "$out" ]] || usage
+  [[ -n "$report_path" ]] || usage
   local version
   version="$(hooks_probe_cli_version "$(claude --version 2>/dev/null || true)")"
   # Each question runs in this shell, not a command substitution, so cleanup()
@@ -280,8 +280,8 @@ cmd_all() {
   # while (a) and (c) run. A refusal (exit 3) still leaves its result.
   cmd_managed > "$WORK/rb.json" || true
   hooks_probe_report "$version" "$HOOKS_PROBE_MIN_CLAUDE_VERSION" \
-    "$(cat "$WORK/ra.json")" "$(cat "$WORK/rb.json")" "$(cat "$WORK/rc.json")" "$(cat "$WORK/rd.json")" > "$out"
-  echo "hooks-probe: wrote ${out} (claude ${version:-unknown})" >&2
+    "$(cat "$WORK/ra.json")" "$(cat "$WORK/rb.json")" "$(cat "$WORK/rc.json")" "$(cat "$WORK/rd.json")" > "$report_path"
+  echo "hooks-probe: wrote ${report_path} (claude ${version:-unknown})" >&2
 }
 
 main() {
