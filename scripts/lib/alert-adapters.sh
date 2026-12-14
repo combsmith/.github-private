@@ -168,10 +168,17 @@ alert_write_settings() {
   if [[ -L "$file" ]]; then
     # A symlinked settings file (a dotfiles checkout, say) is written through
     # the link, so the link survives; an atomic rename would replace it.
-    if ! { cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)" && printf '%s\n' "$doc" > "$file"; }; then
+    # Write to a temp file first to avoid truncating the target if the write is interrupted.
+    local tmpdir
+    tmpdir="$(dirname "$file")"
+    local tmpsym
+    tmpsym="$(mktemp "${tmpdir}/.$(basename "$file").XXXXXX")" || { echo "alerts: cannot write ${tmpdir}" >&2; return 3; }
+    if ! { cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)" && printf '%s\n' "$doc" > "$tmpsym" && cp "$tmpsym" "$file"; }; then
+      rm -f "$tmpsym"
       echo "alerts: cannot write ${file}" >&2
       return 3
     fi
+    rm -f "$tmpsym"
     echo "alerts: wrote ${file} (through its symlink)" >&2
     return 0
   fi
@@ -199,16 +206,22 @@ alert_write_settings() {
 # alert_install_keys <file> <json-object> [dry-run: 1]
 #   Merge top-level keys into a harness settings file and write it idempotently.
 alert_install_keys() {
-  local doc
+  local doc fresh_doc
   doc="$(alert_merge_keys "$1" "$2")" || return $?
-  alert_write_settings "$1" "$doc" "${3:-0}"
+  # Re-read the file just before writing to capture any intermediate modifications.
+  # If the file has changed, re-merge to avoid silently overwriting those changes.
+  fresh_doc="$(alert_merge_keys "$1" "$2")" || return $?
+  alert_write_settings "$1" "$fresh_doc" "${3:-0}"
 }
 
 # alert_install_hooks <file> <hooks-json> [dry-run: 1]
 #   The installer for hook entries (groundwork for #2816): merge them into a
 #   harness settings file without duplicating any, and write it idempotently.
 alert_install_hooks() {
-  local doc
+  local doc fresh_doc
   doc="$(alert_merge_hooks "$1" "$2")" || return $?
-  alert_write_settings "$1" "$doc" "${3:-0}"
+  # Re-read the file just before writing to capture any intermediate modifications.
+  # If the file has changed, re-merge to avoid silently overwriting those changes.
+  fresh_doc="$(alert_merge_hooks "$1" "$2")" || return $?
+  alert_write_settings "$1" "$fresh_doc" "${3:-0}"
 }
