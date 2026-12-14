@@ -188,6 +188,16 @@ dlpb_is_umbrella_issue() {
   printf '%s\n' "$labels" | grep -qiE '^[[:space:]]*(tracking|umbrella|tracking-issue|audit-tracking)[[:space:]]*$'
 }
 
+# dlpb_neutralise_reason <text> — print <text> with `#<digits>`, `@` and `://`
+# defused by a zero-width space, so free text copied into the PR body can neither
+# close an unrelated issue on merge ("Closes #1", a closing keyword plus an issue
+# URL) nor ping an account. Idempotent: an already-defused sequence no longer
+# matches.
+dlpb_neutralise_reason() {
+  local zw=$'\u200b'
+  printf '%s' "${1:-}" | sed -E "s/#([0-9])/#${zw}\1/g; s/@([^${zw}])/@${zw}\1/g; s#://([^${zw}])#://${zw}\1#g"
+}
+
 # dlpb_notes_refs_reason <notes> — when dev-lead's notes say the PR does not
 # fully resolve the issue, print a one-line reason and exit 0; otherwise print
 # nothing and exit 1. An explicit `Closure: Refs — <reason>` line (the form the
@@ -202,7 +212,8 @@ dlpb_notes_refs_reason() {
   line=$(printf '%s\n' "$notes" | grep -iE '^[[:space:]*>_`-]*closure:[[:space:]*_]*refs\b' | tail -n1 || true)
   if [[ -n "$line" ]]; then
     reason=$(printf '%s' "$line" | sed -E 's/^[^:]*:[[:space:]*_]*[Rr][Ee][Ff][Ss][[:space:]*_]*//; s/^(—|–|-|:)[[:space:]]*//; s/[[:space:]`*_]+$//')
-    printf '%s\n' "${reason:-dev-lead marked this fix as not closing the issue}"
+    reason="${reason:-dev-lead marked this fix as not closing the issue}"
+    printf '%s\n' "$(dlpb_neutralise_reason "$reason")"
     return 0
   fi
 
@@ -237,16 +248,22 @@ dlpb_refs_reason() {
 # dlpb_run_notes <since-iso8601> — reads the issue comments JSON (one page array
 # or `gh api --paginate` concatenated arrays) on stdin and prints the bodies of
 # dev-lead's plan and progress comments created at or after <since>, i.e. the
-# notes of this run. Malformed input prints nothing; never fails.
+# notes of this run. Only comments whose author_association is OWNER, MEMBER or
+# COLLABORATOR count (the trust boundary of issue-comments.sh); a missing field
+# is untrusted. Valid JSON of the wrong shape prints nothing and succeeds;
+# unparseable input returns non-zero so the caller can tell "no notes" apart from
+# "could not read the notes".
 dlpb_run_notes() {
   local since="${1:-}"
   jq -s -r --arg since "$since" '
     [ .[] | if type == "array" then .[] else empty end
       | select(type == "object")
       | select((.created_at // "") >= $since)
+      | select(((.author_association // "") | tostring | ascii_upcase) as $aa
+               | $aa == "OWNER" or $aa == "MEMBER" or $aa == "COLLABORATOR")
       | (.body // "")
       | select(test("^## Dev-Lead( Implementation Plan|: Progress)"; "m"))
-    ] | join("\n\n")' 2>/dev/null || true
+    ] | join("\n\n")' 2>/dev/null
 }
 
 # dlpb_build_body <issue_number> <issue_title> <issue_body> <files-newline> [refs_reason]
@@ -265,6 +282,7 @@ dlpb_build_body() {
   monitoring=$(dlpb_monitoring_line "$files")
   sections=$(dlpb_sections "$problem" "$risk" "$test_plan" "$rollback" "$monitoring")
   if [[ -n "$refs_reason" ]]; then
+    refs_reason=$(dlpb_neutralise_reason "$refs_reason")
     printf '%s\n\nRefs #%s\n\nThis PR does not close the issue: %s.\n' "$sections" "$issue" "${refs_reason%.}"
     return 0
   fi

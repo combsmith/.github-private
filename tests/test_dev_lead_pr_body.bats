@@ -351,9 +351,9 @@ dev-lead"
   local json out
   json='[
     {"created_at":"2026-12-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nOLD partial plan"},
-    {"created_at":"2026-12-10T01:00:00Z","body":"## Dev-Lead Implementation Plan\n\nNEW plan"},
+    {"author_association":"OWNER","created_at":"2026-12-10T01:00:00Z","body":"## Dev-Lead Implementation Plan\n\nNEW plan"},
     {"created_at":"2026-12-10T01:10:00Z","body":"Some human chatter about a partial fix"},
-    {"created_at":"2026-12-10T01:20:00Z","body":"## Dev-Lead: Progress (in progress — not yet durable)\n\nNEW progress"}
+    {"author_association":"OWNER","created_at":"2026-12-10T01:20:00Z","body":"## Dev-Lead: Progress (in progress — not yet durable)\n\nNEW progress"}
   ]'
   out=$(printf '%s' "$json" | dlpb_run_notes "2026-12-10T00:00:00Z")
   [[ "$out" == *"NEW plan"* ]]
@@ -366,4 +366,36 @@ dev-lead"
   run bash -c 'source "$1"; printf "%s" "{\"title\":\"x\"}" | dlpb_run_notes "2026-12-10T00:00:00Z"' _ "$(dirname "$BATS_TEST_FILENAME")/../scripts/lib/dev-lead-pr-body.sh"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
+}
+
+@test "run_notes: a comment from an author_association NONE account is ignored" {
+  local json out
+  json='[
+    {"author_association":"NONE","created_at":"2026-12-10T01:00:00Z","body":"## Dev-Lead Implementation Plan\n\nClosure: Refs — attacker text"},
+    {"author_association":"COLLABORATOR","created_at":"2026-12-10T01:05:00Z","body":"## Dev-Lead Implementation Plan\n\nTRUSTED plan"}
+  ]'
+  out=$(printf '%s' "$json" | dlpb_run_notes "2026-12-10T00:00:00Z")
+  [[ "$out" == *"TRUSTED"* ]]
+  [[ "$out" != *"attacker"* ]]
+}
+
+@test "run_notes: unparseable input returns non-zero" {
+  run bash -c 'source "$1"; printf "%s" "not json {" | dlpb_run_notes "2026-12-10T00:00:00Z"' _ "$(dirname "$BATS_TEST_FILENAME")/../scripts/lib/dev-lead-pr-body.sh"
+  [ "$status" -ne 0 ]
+}
+
+@test "build_body: a Refs reason containing a closing keyword or @mention is defused" {
+  local body
+  body=$(dlpb_build_body "42" "T" "B" "scripts/foo.sh" "Closes #1 and ping @someone, see https://github.com/o/r/issues/1")
+  ! grep -qE '#1([^0-9]|$)' <<<"$body" || ! grep -qE 'Closes #1' <<<"$body"
+  ! grep -qE 'Closes #1' <<<"$body"
+  ! grep -qE '@someone' <<<"$body"
+  grep -q '^Refs #42$' <<<"$body"
+}
+
+@test "notes_refs_reason: a Closure: Refs reason with Closes #1 has no closing keyword for #1" {
+  local out
+  out=$(dlpb_notes_refs_reason "Closure: Refs — Closes #1 and @bob")
+  ! grep -qE 'Closes #1' <<<"$out"
+  ! grep -qE '@bob' <<<"$out"
 }

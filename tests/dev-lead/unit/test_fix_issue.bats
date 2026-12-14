@@ -1440,7 +1440,7 @@ _ndg_run_fix_issue() {
 
 @test "fix-issue: this run's plan says the fix needs a re-scan → PR body says Refs #N, not Closes (#2777)" {
   cat > "$BATS_TEST_TMPDIR/comments.json" <<'JSON'
-[{"created_at":"2099-01-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nBump the deps. A fresh Scorecard scan is needed to confirm."}]
+[{"author_association":"OWNER","created_at":"2099-01-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nBump the deps. A fresh Scorecard scan is needed to confirm."}]
 JSON
   _ndg_issue_setup '  printf "base\nfeature\n" > file.txt'
   _ndg_run_fix_issue
@@ -1460,4 +1460,16 @@ JSON
   [ "$status" -eq 0 ]
   grep -q '^Closes #100$' "$NDG_PR_BODY_FILE"
   ! grep -q 'Refs #100' "$NDG_PR_BODY_FILE"
+}
+
+@test "fix-issue: a failed comments read never yields Closes — PR body says Refs #N (#2777)" {
+  _ndg_issue_setup '  printf "base\nfeature\n" > file.txt'
+  # Make only the comments endpoint fail.
+  sed -i 's|\*comments\*)           cat .*|*comments*)           exit 1 ;;|' "$STUB_BIN_DIR/gh"
+  _ndg_run_fix_issue
+
+  [ "$status" -eq 0 ]
+  grep -q '^Refs #100$' "$NDG_PR_BODY_FILE"
+  ! grep -q 'Closes #100' "$NDG_PR_BODY_FILE"
+  grep -q "could not read" "$NDG_PR_BODY_FILE"
 }

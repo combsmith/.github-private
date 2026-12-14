@@ -830,11 +830,23 @@ ${lint_output}
   # and so does any PR for an umbrella / summary audit issue — otherwise merging
   # closes a finding that is still open. The decision reads this run's plan and
   # progress notes plus the issue labels; a gh failure falls back to `Closes`.
-  local changed_files pr_body pr_body_file issue_labels run_notes refs_reason
+  local changed_files pr_body pr_body_file issue_labels run_notes refs_reason comments_json unread=""
   changed_files=$(git diff --name-only "$pre_engine_sha" HEAD 2>/dev/null || true)
-  issue_labels=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.labels[].name' 2>/dev/null) || issue_labels=""
-  run_notes=$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null | dlpb_run_notes "$run_started_at") || run_notes=""
+  # A failed read is not an empty result: unknown closure metadata must never
+  # become `Closes #N`, so it falls back to `Refs #N` with the reason.
+  issue_labels=$(gh api "repos/${REPO}/issues/${ISSUE_NUMBER}" --jq '.labels[].name' 2>/dev/null) \
+    || { issue_labels=""; unread="could not read the issue labels"; }
+  comments_json=$(gh api --paginate "repos/${REPO}/issues/${ISSUE_NUMBER}/comments?per_page=100" 2>/dev/null) \
+    || { comments_json=""; unread="could not read this run's notes on the issue"; }
+  run_notes=""
+  if [[ -z "$unread" ]]; then
+    run_notes=$(printf '%s' "$comments_json" | dlpb_run_notes "$run_started_at") \
+      || { run_notes=""; unread="could not parse this run's notes on the issue"; }
+  fi
   refs_reason=$(dlpb_refs_reason "$ISSUE_TITLE" "$issue_labels" "$run_notes") || refs_reason=""
+  if [[ -n "$unread" ]]; then
+    refs_reason="${refs_reason:-$unread}"
+  fi
   if [[ -n "$refs_reason" ]]; then
     echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: ${refs_reason}"
   fi
