@@ -53,7 +53,7 @@ case "$1" in
         printf '%s\n----\n' "$body" >> "$POSTED"
         # Reflect the posted comment back into history so dedupe sees it.
         tmp="$(mktemp)"
-        jq --arg b "$body" '. + [{created_at:"2026-06-25T12:00:00Z", user:{login:"donpetry-bot"}, body:$b}]' \
+        jq --arg b "$body" '. + [{created_at:"2026-06-25T12:00:00Z", user:{login:"donpetry-bot"}, author_association:"COLLABORATOR", body:$b}]' \
           "$FIX/comments.json" > "$tmp" && mv "$tmp" "$FIX/comments.json"
         ;;
       edit)   printf '%s\n' "$all" >> "$LABELS" ;;
@@ -76,7 +76,7 @@ fill_bot_acks() {  # fill_bot_acks <count>
   local n="$1" i=0 arr='[]' tmp
   while [ "$i" -lt "$n" ]; do
     arr=$(echo "$arr" | jq --arg w "2026-06-24T01:$(printf '%02d:%02d' $((i / 60)) $((i % 60)))Z" \
-      '. + [{created_at:$w, user:{login:"donpetry-bot"}, body:"<!-- pr-review-agent mention-ack -->\n@donpetry-bot I'\''m on it"}]')
+      '. + [{created_at:$w, user:{login:"donpetry-bot"}, author_association:"COLLABORATOR", body:"<!-- pr-review-agent mention-ack -->\n@donpetry-bot I'\''m on it"}]')
     i=$((i + 1))
   done
   tmp="$(mktemp)"; echo "$arr" > "$tmp"; mv "$tmp" "$FIX/comments.json"
@@ -118,7 +118,7 @@ posted_count() { local n; n=$(grep -c '^----$' "$POSTED" 2>/dev/null) || n=0; ec
   while [ "$i" -lt "$rounds" ]; do
     hh=$(printf '%02d:%02d' $((i / 60)) $((i % 60)))
     arr=$(echo "$arr" | jq --arg w "2026-06-24T${hh}:00Z" \
-      '. + [{created_at:$w, user:{login:"donpetry-bot"}, body:"review cycle"}]')
+      '. + [{created_at:$w, user:{login:"donpetry-bot"}, author_association:"COLLABORATOR", body:"review cycle"}]')
     commits=$(echo "$commits" | jq --arg w "2026-06-24T${hh}:30Z" \
       '. + [{commit:{author:{date:$w}}, author:{login:"donpetry-bot"}}]')
     i=$((i + 1))
@@ -138,7 +138,7 @@ posted_count() { local n; n=$(grep -c '^----$' "$POSTED" 2>/dev/null) || n=0; ec
 @test "a human comment after the storm resets the budget — no escalation" {
   fill_bot_acks $((MAX_PR_AUTOMATION_CYCLES + 10))
   tmp="$(mktemp)"
-  jq '. + [{created_at:"2026-06-25T09:00:00Z", user:{login:"alice"}, body:"taking a look"}]' \
+  jq '. + [{created_at:"2026-06-25T09:00:00Z", user:{login:"alice"}, author_association:"MEMBER", body:"taking a look"}]' \
     "$FIX/comments.json" > "$tmp" && mv "$tmp" "$FIX/comments.json"
   run enforce_pr_budget 860 "$REPO"
   [ "$status" -ne 0 ]              # not exhausted

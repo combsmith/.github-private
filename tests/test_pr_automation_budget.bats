@@ -636,8 +636,10 @@ mev() { jq -n --arg when "$1" --arg login "$2" '{when: $when, login: $login, age
   done < <(tr '|' '\n' <<<"$gate")
 }
 
-# gh stub for the gather tests: serves fixtures from $FIXD, and the PR author
-# from $FIXD/author (no such file → the author call fails).
+# gh stub for the gather tests: serves fixtures from $FIXD, and the PR lookup's
+# --jq output from $FIXD/author (no such file → the PR call fails). That output
+# is `<author>|<head branch in base repo: true/false>`; a bare `<author>` leaves
+# the same-repo test empty, which tags no commit.
 budget_gh_stub() {
   FIXD="$BATS_TEST_TMPDIR/fix"; mkdir -p "$FIXD"; export FIXD
   echo '[]' > "$FIXD/comments.json"; echo '[]' > "$FIXD/commits.json"; echo '[]' > "$FIXD/reviews.json"
@@ -664,14 +666,14 @@ bd176_fixture() {
  {"commit":{"author":{"date":"2026-10-09T04:09:46Z"}},"author":{"login":"combsmith-dependabot-automrg[bot]"}}]
 JSON
   cat > "$FIXD/reviews.json" <<'JSON'
-[{"submitted_at":"2026-10-08T15:34:09Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"body":""},
- {"submitted_at":"2026-10-08T20:57:25Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"body":""},
- {"submitted_at":"2026-10-08T21:00:58Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"body":""},
- {"submitted_at":"2026-10-09T04:16:18Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"body":""}]
+[{"submitted_at":"2026-10-08T15:34:09Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"author_association":"NONE","body":""},
+ {"submitted_at":"2026-10-08T20:57:25Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"author_association":"NONE","body":""},
+ {"submitted_at":"2026-10-08T21:00:58Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"author_association":"NONE","body":""},
+ {"submitted_at":"2026-10-09T04:16:18Z","user":{"login":"combsmith-dependabot-automrg[bot]"},"author_association":"NONE","body":""}]
 JSON
   cat > "$FIXD/comments.json" <<'JSON'
-[{"created_at":"2026-10-08T15:34:21Z","user":{"login":"coderabbitai[bot]"},"body":"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"},
- {"created_at":"2026-10-09T04:17:40Z","user":{"login":"sonarqubecloud[bot]"},"body":"## Quality Gate Passed"}]
+[{"created_at":"2026-10-08T15:34:21Z","user":{"login":"coderabbitai[bot]"},"author_association":"NONE","body":"<!-- This is an auto-generated comment: summarize by coderabbit.ai -->"},
+ {"created_at":"2026-10-09T04:17:40Z","user":{"login":"sonarqubecloud[bot]"},"author_association":"NONE","body":"## Quality Gate Passed"}]
 JSON
 }
 
@@ -706,8 +708,8 @@ JSON
   printf 'don-petry' > "$FIXD/author"
   local tmp; tmp=$(mktemp)
   jq '. + [
-    {created_at:"2026-10-09T04:34:02Z", user:{login:"don-petry"}, body:"<!-- pr-automation-budget exhausted -->\n## Automated activity budget exhausted"},
-    {created_at:"2026-10-09T04:35:08Z", user:{login:"don-petry"}, body:"<!-- dev-lead-hold-notice label=needs-human-review -->\n\n**dev-lead is holding this PR**"}
+    {created_at:"2026-10-09T04:34:02Z", user:{login:"don-petry"}, author_association:"OWNER", body:"<!-- pr-automation-budget exhausted -->\n## Automated activity budget exhausted"},
+    {created_at:"2026-10-09T04:35:08Z", user:{login:"don-petry"}, author_association:"OWNER", body:"<!-- dev-lead-hold-notice label=needs-human-review -->\n\n**dev-lead is holding this PR**"}
   ]' "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
   local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>"$BATS_TEST_TMPDIR/err")
   [ "$(compute_pr_automation_cycles "$j")" = "12" ]
@@ -718,11 +720,11 @@ JSON
   budget_gh_stub; bd176_fixture
   printf 'don-petry' > "$FIXD/author"
   local tmp; tmp=$(mktemp)
-  jq '. + [{submitted_at:"2026-10-09T05:00:00Z", user:{login:"don-petry"}, body:"<!-- persona:qa-lead -->\n## QA Lead"}]' \
+  jq '. + [{submitted_at:"2026-10-09T05:00:00Z", user:{login:"don-petry"}, author_association:"OWNER", body:"<!-- persona:qa-lead -->\n## QA Lead"}]' \
     "$FIXD/reviews.json" > "$tmp" && mv "$tmp" "$FIXD/reviews.json"
   local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
   [ "$(compute_pr_automation_cycles "$j")" = "11" ]
-  jq '. + [{created_at:"2026-10-09T06:00:00Z", user:{login:"don-petry"}, body:"Looked at this, carry on."}]' \
+  jq '. + [{created_at:"2026-10-09T06:00:00Z", user:{login:"don-petry"}, author_association:"OWNER", body:"Looked at this, carry on."}]' \
     "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
   j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
   [ "$(compute_pr_automation_cycles "$j")" = "0" ]
@@ -737,7 +739,7 @@ JSON
   budget_gh_stub; bd176_fixture
   printf 'don-petry' > "$FIXD/author"
   local tmp; tmp=$(mktemp)
-  jq '. + [{submitted_at:"2026-10-09T05:00:00Z", state:"COMMENTED", user:{login:"don-petry"}, body:""}]' \
+  jq '. + [{submitted_at:"2026-10-09T05:00:00Z", state:"COMMENTED", user:{login:"don-petry"}, author_association:"OWNER", body:""}]' \
     "$FIXD/reviews.json" > "$tmp" && mv "$tmp" "$FIXD/reviews.json"
   local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
   [ "$(jq 'length' <<<"$j")" = "11" ]                  # the reply's review is in the list
@@ -749,4 +751,85 @@ JSON
   printf 'don-petry' > "$FIXD/author"
   local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
   [ "$(jq '[.[] | select(has("body"))] | length' <<<"$j")" = "0" ]
+}
+
+# ---------------------------------------------------------------------------
+# Event association (#2785, part 1 of #2591). Each gathered event carries
+# `association`: the REST author_association for comments and reviews; for a
+# commit, COLLABORATOR only when the PR's head branch is in the base repository
+# (a push there needs write access), and none otherwise. A commit's login comes
+# from its e-mail address and proves nothing on a fork. Counting does not read
+# `association` yet, so the counts below are the ones the #2224 tests pin.
+# ---------------------------------------------------------------------------
+
+# A human-login commit after the #176 history.
+human_commit_fixture() {
+  local tmp; tmp=$(mktemp)
+  jq '. + [{commit:{author:{date:"2026-10-09T06:00:00Z", name:"Don"}}, author:{login:"don-petry"}}]' \
+    "$FIXD/commits.json" > "$tmp" && mv "$tmp" "$FIXD/commits.json"
+}
+
+@test "#2785 gather: comment and review author_association is carried as association, per event" {
+  budget_gh_stub; bd176_fixture
+  printf 'don-petry|true' > "$FIXD/author"
+  local tmp; tmp=$(mktemp)
+  jq '. + [{created_at:"2026-10-09T05:20:00Z", user:{login:"drive-by-user"}, author_association:"NONE", body:"when will this merge?"},
+           {created_at:"2026-10-09T05:30:00Z", user:{login:"don-petry"}, author_association:"OWNER", body:"soon"}]' \
+    "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
+  jq '. + [{submitted_at:"2026-10-09T05:10:00Z", state:"APPROVED", user:{login:"drive-by-user"}, author_association:"CONTRIBUTOR", body:""},
+           {submitted_at:"2026-10-09T05:40:00Z", state:"APPROVED", user:{login:"alice"}, author_association:"MEMBER", body:""}]' \
+    "$FIXD/reviews.json" > "$tmp" && mv "$tmp" "$FIXD/reviews.json"
+  local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(jq -r '.[] | select(.when == "2026-10-09T05:20:00Z") | .association' <<<"$j")" = "NONE" ]
+  [ "$(jq -r '.[] | select(.when == "2026-10-09T05:30:00Z") | .association' <<<"$j")" = "OWNER" ]
+  [ "$(jq -r '.[] | select(.when == "2026-10-09T05:10:00Z") | .association' <<<"$j")" = "CONTRIBUTOR" ]
+  [ "$(jq -r '.[] | select(.when == "2026-10-09T05:40:00Z") | .association' <<<"$j")" = "MEMBER" ]
+  # The bot fixtures' own association is passed through too.
+  [ "$(jq -r '.[] | select(.when == "2026-10-08T15:34:21Z") | .association' <<<"$j")" = "NONE" ]
+}
+
+@test "#2785 gather: a commit on a same-repo PR carries association COLLABORATOR" {
+  budget_gh_stub; bd176_fixture; human_commit_fixture
+  printf 'don-petry|true' > "$FIXD/author"
+  local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(jq -r '.[] | select(.when == "2026-10-09T06:00:00Z") | .association' <<<"$j")" = "COLLABORATOR" ]
+  # Every commit, bot or not: a push to the base repository needs write access.
+  [ "$(jq '[.[] | select(.when == "2026-10-08T15:33:54Z" or .when == "2026-10-09T04:09:46Z") | .association] | unique' -c <<<"$j")" = '["COLLABORATOR"]' ]
+}
+
+@test "#2785 gather: a commit on a fork PR carries no association" {
+  budget_gh_stub; bd176_fixture; human_commit_fixture
+  printf 'don-petry|false' > "$FIXD/author"
+  local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(jq '.[] | select(.when == "2026-10-09T06:00:00Z") | has("association")' <<<"$j")" = "false" ]
+  [ "$(jq '[.[] | select(.when == "2026-10-08T15:33:54Z") | .association]' -c <<<"$j")" = '[null]' ]
+}
+
+@test "#2785 gather: a commit carries no association when the PR lookup fails, and that is not an error" {
+  budget_gh_stub; bd176_fixture; human_commit_fixture   # no author file → the PR call exits 1
+  local j rc=0
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null) || rc=$?
+  [ "$rc" -eq 0 ]
+  [ "$(jq '.[] | select(.when == "2026-10-09T06:00:00Z") | has("association")' <<<"$j")" = "false" ]
+  # Comments and reviews keep theirs: they come from their own calls.
+  [ "$(jq -r '.[] | select(.when == "2026-10-08T15:34:21Z") | .association' <<<"$j")" = "NONE" ]
+}
+
+@test "#2785 gather: the one PR lookup still reads the author for the Dependabot exemption" {
+  budget_gh_stub; bd176_fixture
+  printf 'dependabot[bot]|true' > "$FIXD/author"
+  local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "2" ]
+  [ "$(jq '[.[] | select(.mechanical == true)] | length' <<<"$j")" = "8" ]
+}
+
+@test "#2785 gather: counting does not read association — a same-repo human commit resets as before" {
+  budget_gh_stub; bd176_fixture; human_commit_fixture
+  local j
+  printf 'don-petry|true' > "$FIXD/author"
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "0" ]
+  printf 'don-petry|false' > "$FIXD/author"
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "0" ]
 }
