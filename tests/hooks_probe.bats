@@ -373,10 +373,19 @@ probe() {
     [[ "$(jq -r .detail <<<"$output")" == *"already exists"* ]]
     return 0
   fi
-  [ "$status" -eq 0 ]
   [ "$(jq -r .answer <<<"$output")" = "unknown" ]
-  [[ "$(jq -r .detail <<<"$output")" == *"could not write"* ]]
-  grep -q '/etc/claude-code' "$SUDO_LOG"
+  if [[ -d /etc/claude-code ]]; then
+    # Directory present: the exclusive create is what the fake sudo refuses, and
+    # that is a refusal (exit 3), not a write failure.
+    [ "$status" -eq 3 ]
+    [[ "$(jq -r .detail <<<"$output")" == *"could not create"*"exclusively"* ]]
+    grep -q 'set -C' "$SUDO_LOG"
+  else
+    # Directory absent: the sudo mkdir is what the fake sudo refuses.
+    [ "$status" -eq 0 ]
+    [[ "$(jq -r .detail <<<"$output")" == *"could not write"*"sudo mkdir failed"* ]]
+    grep -q 'mkdir -p /etc/claude-code' "$SUDO_LOG"
+  fi
   [ ! -s "$CLAUDE_LOG" ]
 }
 
