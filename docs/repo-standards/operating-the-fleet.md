@@ -79,11 +79,16 @@ taxonomy and the rate-limit-only exemption are specified in
 
 dev-lead reads the issue title, body, and trusted human comments (`ISSUE_TITLE` / `ISSUE_BODY` /
 `ISSUE_COMMENTS`; see `prompts/dev-lead/fix-issue.md`). Trusted comments may supersede the body,
-so an issue steered by comment is **not** idle — the prompt receives it. To guarantee dev-lead sees
-a steering change, amend the body or leave a comment as a trusted account. To re-steer: **amend the
-body or add a comment**, then re-dispatch with
+so an issue steered by comment is **not** idle — the prompt receives it. The one exception is a
+comment whose body starts with `<!-- dev-lead` or `## Dev-Lead`: the renderer treats it as dev-lead's
+own automation (`ic_noise_pattern` in `scripts/lib/issue-comments.sh`) and drops it with no log line.
+To guarantee dev-lead sees a steering change, amend the body (it is never filtered). To re-steer:
+**amend the body or add a comment**, then re-dispatch with
 `gh api -X POST repos/<owner>/<repo>/dispatches -f event_type=dev-lead-issue-retry -F 'client_payload[issue_number]=<issue_number>'`
-(the `dev-lead` label is the first dispatch). **Always include a budget guard** in a multi-part
+(the `dev-lead` label is the first dispatch). The retry exits before it reads the issue when an open
+`dev-lead/issue-<N>-` PR already exists (`check_existing_pr` in `scripts/dev-lead-fix-issue.sh`), so
+neither a comment nor a body amendment steers an existing PR this way: steer that PR through its own
+review threads, or close it first and re-dispatch. **Always include a budget guard** in a multi-part
 body: sequence the commits, say which one matters most, and give explicit permission to stop and
 file a follow-up. #1734 timed out attempting two ACs and lost the work; #1647, #1651 and #1795
 succeeded with a guard.
