@@ -377,7 +377,8 @@ row to its §4 classification table and declare a machine-readable per-role inte
   governing section of the standard.
 - This section is consistent with, not competing with, "Scheduled workflows" below (which now
   defers to the org-wide off-peak timing standard governing *when* a timer may fire) and the
-  "Ring-0 caller-stub freeze" above (which byte-freezes the self-host caller stubs the standard
+  ["Ring-0 caller-stub freeze"](caller-stubs-and-template.md#ring-0-caller-stub-freeze-caller-stub-freeze)
+  in `caller-stubs-and-template.md` (which byte-freezes the self-host caller stubs the standard
   classifies as Class 1). This section is still **repo-local first**, shaped for promotion into an
   org-wide `standards/agent-standards.md` in
   [`combsmith/.github`](https://github.com/combsmith/.github) — the same repo-local → org

@@ -77,9 +77,11 @@ taxonomy and the rate-limit-only exemption are specified in
 
 ### Steering dev-lead
 
-dev-lead reads **only the issue title and body** — comments never reach the prompt (`ISSUE_TITLE` /
-`ISSUE_BODY` are its only issue inputs; see `prompts/dev-lead/fix-issue.md`). An issue steered by
-comment sits idle. To re-steer: **amend the body**, then re-dispatch with
+dev-lead reads the issue title, body, and trusted human comments (`ISSUE_TITLE` / `ISSUE_BODY` /
+`ISSUE_COMMENTS`; see `prompts/dev-lead/fix-issue.md`). Trusted comments may supersede the body,
+so an issue steered by comment is **not** idle — the prompt receives it. To guarantee dev-lead sees
+a steering change, amend the body or leave a comment as a trusted account. To re-steer: **amend the
+body or add a comment**, then re-dispatch with
 `gh api -X POST repos/<owner>/<repo>/dispatches -f event_type=dev-lead-issue-retry -F 'client_payload[issue_number]=<issue_number>'`
 (the `dev-lead` label is the first dispatch). **Always include a budget guard** in a multi-part
 body: sequence the commits, say which one matters most, and give explicit permission to stop and

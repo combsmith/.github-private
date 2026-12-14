@@ -495,5 +495,5 @@ EOF
 
 @test "AGENTS.md ordering rule points at the check" {
   # The rule moved out of AGENTS.md word for word (#2838).
-  grep -q 'check-retry-payload-fields.sh' "$REPO_ROOT/docs/repo-standards/release-channels.md"
+  grep -q 'check-retry-payload-fields\.sh' "$REPO_ROOT/docs/repo-standards/release-channels.md"
 }
