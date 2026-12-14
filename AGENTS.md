@@ -950,10 +950,13 @@ if [ "$ok" = 1 ]; then echo "no earlier breaker run is still in progress"; else 
 Then read the state, one variable at a time (no list, so no page can be missed):
 
 ```bash
-if p=$(gh api orgs/combsmith/actions/variables/AGENTS_PAUSED --jq '"\(.value) (\(.visibility))"' 2>/dev/null); then echo "AGENTS_PAUSED=$p"; else echo "AGENTS_PAUSED could not be read"; fi
 if v=$(gh api orgs/combsmith/actions/variables/AGENTS_PAUSE_SOURCE --jq .value 2>&1); then echo "AGENTS_PAUSE_SOURCE=$v"
 elif grep -q 'HTTP 404' <<< "$v"; then echo "no AGENTS_PAUSE_SOURCE"; else echo "AGENTS_PAUSE_SOURCE could not be read"; fi
+if p=$(gh api orgs/combsmith/actions/variables/AGENTS_PAUSED --jq '"\(.value) (\(.visibility))"' 2>/dev/null); then echo "AGENTS_PAUSED=$p"; else echo "AGENTS_PAUSED could not be read"; fi
 ```
+
+Read the source first, as above: a resume sets `AGENTS_PAUSED=false` before it deletes the
+source, so with this order a resume landing between the two reads cannot pass the check.
 
 The answer must be exactly `AGENTS_PAUSED=true (all)` and `no AGENTS_PAUSE_SOURCE`; any other
 answer, including "could not be read" for either variable, is a failed check (only a 404
@@ -1368,7 +1371,10 @@ as soon as the workflow is on `main`.
        hand-pause races (there is no test organisation to run one in). Twenty times, with the
        throwaway variable: create it, read the list as the breaker does (`gh api --paginate`
        on `orgs/combsmith/actions/variables?per_page=30`) and find it; `PATCH` a new value, read and find that value; delete it, read and find it
-       gone. Once the dedicated write credential exists, make the reads with it, since it is
+       gone. After each create, `PATCH` and delete, also read the variable itself
+       (`gh api orgs/combsmith/actions/variables/BUDGET_BREAKER_PROBE`, which the hand-pause
+       check uses) and require the same answer, a 404 after the delete. Make these reads with
+       the maintainer's own `gh` login as well as with the write credential. Once the dedicated write credential exists, make the reads with it, since it is
        the breaker's reader. **Arming is blocked until this has passed. One stale read fails
        it, and arming then stays blocked until a drill has been run after all;**
      - the dedicated write credential can read, create, update and delete an organisation
