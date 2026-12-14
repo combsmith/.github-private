@@ -1898,3 +1898,16 @@ _ci_snap() {
   [ "$status" -ne 0 ]
   [ -z "$output" ]
 }
+
+@test "#2529: maintainer_gate_rejection_reasons counts a trusted tag on a visible reply, rejected_dispositions does not" {
+  local nodes
+  nodes=$(jq -cn \
+    --argjson a "$(_rej_reply R_a 2026-11-12T08:00:00Z 'disposition=fixed sha=c293899b7406de4dc221b3ae14ba2a4a98a5d285' fixed-unverified:empty-diff | jq -c '.[0].isMinimized=false | .[0].minimizedReason=null')" \
+    '[{id:"IC_ca", author:{login:"coderabbitai", __typename:"Bot"}, body:"x", createdAt:"2026-11-11T01:30:18Z",
+       isMinimized:false, minimizedReason:null}] + $a')
+  run bash -c "source '$GATE'; maintainer_gate_rejection_reasons \"\$1\" IC_ca; maintainer_gate_newest_rejection_reason \"\$1\" IC_ca" _ "$nodes"
+  [ "$status" -eq 0 ]
+  [ "$output" = $'fixed-unverified:empty-diff\nfixed-unverified:empty-diff' ]
+  run bash -c "source '$GATE'; maintainer_gate_rejected_dispositions \"\$1\"" _ "$nodes"
+  [ "$output" = "[]" ]
+}

@@ -886,3 +886,9 @@ _answered_verdict() {
   [ "$status" -eq 1 ]
   [ "$output" = "excerpt-not-at-head" ]
 }
+
+@test "cdv_answer_citations(#2529): bracketed and parenthesized path segments are citations, .. still is not" {
+  run bash -c "source '$LIB'; cdv_answer_citations \"\$1\"" _ $'See app/[id]/page.tsx:7 and app/(dash)/x.tsx:2, but not ../x/y.ts:1.'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'app/(dash)/x.tsx\t2\napp/[id]/page.tsx\t7' ]
+}

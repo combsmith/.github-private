@@ -628,13 +628,14 @@ maintainer_gate_stale_disposition_facts() {
 }
 
 # The trusted rejection tags (#2521), shared by maintainer_gate_rejected_dispositions
-# and maintainer_gate_newest_rejection_reason (#2529). rejection_tags($all) is an
-# array of {cid, reason, at, disposition, sha}, one per tag on a minimized reply
-# that is ours (bot_user, or an OWNER / MEMBER / COLLABORATOR) and that sits on a
+# and maintainer_gate_newest_rejection_reason (#2529). rejection_tags($all; $hidden_only) is an
+# array of {cid, reason, at, disposition, sha}, one per tag on a reply that is
+# ours (minimized only when $hidden_only; the verification readers pass false so a
+# tag whose minimization failed still counts) (bot_user, or an OWNER / MEMBER / COLLABORATOR) and that sits on a
 # disposition reply for the same comment. Needs _MAINTAINER_GATE_DISP_JQ_DEFS.
 readonly _MAINTAINER_GATE_REJ_JQ_DEFS='
-  def ours_hidden:
-    (.isMinimized == true)
+  def ours_tagger($hidden_only):
+    (if $hidden_only then .isMinimized == true else true end)
     and ((.createdAt // "") | tostring | iso)
     and (
       ((.author?.login // "") as $l | $l == $botuser or $l == bot_stripped)
@@ -642,8 +643,8 @@ readonly _MAINTAINER_GATE_REJ_JQ_DEFS='
         | ["OWNER", "MEMBER", "COLLABORATOR"] | index($a) != null)
     );
   def checked($re): (. // "") | tostring | if test($re) then . else "" end;
-  def rejection_tags($all):
-    [ $all[] | select(ours_hidden)
+  def rejection_tags($all; $hidden_only):
+    [ $all[] | select(ours_tagger($hidden_only))
         | (.body // "" | tostring) as $b
         | .createdAt as $c
         | ([$b | scan("<!-- dev-lead:comment-disposition ([^>]*?) -->") | .[0]] | first // "") as $d
@@ -692,7 +693,7 @@ maintainer_gate_rejected_dispositions() {
     . as $all
     | if type != "array" then error("not an array") else . end
     | if any(.[]; type != "object") then error("not an object") else . end
-    | rejection_tags($all) as $rej
+    | rejection_tags($all; true) as $rej
     | [ $all[]
         | (.author?.login // "" | tostring | if endswith("[bot]") then .[0:-5] else . end) as $lbare
         | select((.author?.__typename // "") == "Bot")
@@ -745,7 +746,7 @@ maintainer_gate_newest_rejection_reason() {
     . as $all
     | if type != "array" then error("not an array") else . end
     | if any(.[]; type != "object") then error("not an object") else . end
-    | [ rejection_tags($all)[] | select(.cid == $cid) ] | sort_by(.at) | last | .reason // ""
+    | [ rejection_tags($all; false)[] | select(.cid == $cid) ] | sort_by(.at) | last | .reason // ""
   ' 2>/dev/null
 }
 
@@ -762,7 +763,7 @@ maintainer_gate_rejection_reasons() {
     . as $all
     | if type != "array" then error("not an array") else . end
     | if any(.[]; type != "object") then error("not an object") else . end
-    | [ rejection_tags($all)[] | select(.cid == $cid) ] | sort_by(.at) | .[].reason
+    | [ rejection_tags($all; false)[] | select(.cid == $cid) ] | sort_by(.at) | .[].reason
   ' 2>/dev/null
 }
 
