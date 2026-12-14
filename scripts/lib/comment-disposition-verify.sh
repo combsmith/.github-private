@@ -678,12 +678,13 @@ cdv_answer_citations() {
 # cites in this file; $b: the reply body. Lines are compared trimmed, and blank
 # lines are dropped from both sides. True when an excerpt is a contiguous run of
 # the file's lines, or when a cited line's trimmed text occurs in the reply
-# outside any fenced block (fenced evidence must pass the contiguous check).
+# outside any fenced block (``` or ~~~; fenced evidence must pass the contiguous
+# check) and outside HTML comments, which a reader of the reply never sees.
 _CDV_QUOTE_JQ=$(cat <<'JQ'
 def norm: split("\n") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0));
 def big: (gsub("\\s"; "") | length) >= $min;
 def trim: gsub("^\\s+|\\s+$"; "");
-($b | gsub("```[^\\n]*\\n(.*?)```"; ""; "p")) as $nf
+($b | gsub("<!--.*?-->"; ""; "p") | gsub("(```|~~~)[^\\n]*\\n(.*?)\\1"; ""; "p")) as $nf
 | (($nf | split("\n") | map(trim | sub("^>\\s*"; "") | trim))
   + [ $nf | match("`([^`\\n]+)`"; "g") | .captures[0].string | trim ]) as $quoted
 | (split("\n")) as $raw
@@ -720,7 +721,7 @@ cdv_answered_verdict() {
   if [[ -z "$reader" ]] || ! declare -F "$reader" >/dev/null 2>&1; then
     echo "path-missing"; return 1
   fi
-  ex=$(jq -cn --arg b "$body" '[$b | match("```[^\\n]*\\n(.*?)```"; "gp") | .captures[0].string // ""]' 2>/dev/null) || ex='[]'
+  ex=$(jq -cn --arg b "$body" '[$b | gsub("<!--.*?-->"; ""; "p") | match("(```|~~~)[^\\n]*\\n(.*?)\\1"; "gp") | .captures[1].string // ""]' 2>/dev/null) || ex='[]'
   paths=$(cut -f1 <<< "$citations" | sort -u)
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue

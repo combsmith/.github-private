@@ -878,6 +878,24 @@ _answered_verdict() {
   [ "$output" = "excerpt-not-at-head" ]
 }
 
+@test "cdv_answered_verdict(#2529): a tilde-fenced excerpt wrapping a real line in a fabricated guard is rejected" {
+  _answered_verdict $'scripts/guard.sh:6 is guarded:\n\n~~~bash\nif [[ -n "$x" ]]; then\n  printf "%s" "$1" | jq -e . >/dev/null\nfi\n~~~\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "excerpt-not-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): a tilde-fenced excerpt present in the cited file verifies" {
+  _answered_verdict $'The guard already exists at `scripts/guard.sh:5`:\n\n~~~bash\ncheck_input() {\n      [[ -n "${1:-}" ]] || return 1\n~~~\n\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 0 ]
+  [ "$output" = "quoted-at-head" ]
+}
+
+@test "cdv_answered_verdict(#2529): a cited line quoted only inside an HTML comment is rejected" {
+  _answered_verdict $'scripts/guard.sh:6 handles it.\n<!-- printf "%s" "$1" | jq -e . >/dev/null -->\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
+  [ "$status" -eq 1 ]
+  [ "$output" = "excerpt-not-at-head" ]
+}
+
 @test "cdv_answered_verdict(#2529): an excerpt absent from the cited file is rejected" {
   _answered_verdict $'Fixed at scripts/guard.sh:5:\n\n```bash\n[[ "$1" =~ ^[0-9]+$ ]] || exit 2\n```\n<!-- dev-lead:comment-disposition id=IC_A disposition=answered -->'
   [ "$status" -eq 1 ]
