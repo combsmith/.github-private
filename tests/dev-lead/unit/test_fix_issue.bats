@@ -1470,6 +1470,6 @@ JSON
 
   [ "$status" -eq 0 ]
   grep -q '^Refs #100$' "$NDG_PR_BODY_FILE"
-  ! grep -q 'Closes #100' "$NDG_PR_BODY_FILE"
+  ! grep -q 'Closes #100' "$NDG_PR_BODY_FILE" || false
   grep -q "could not read" "$NDG_PR_BODY_FILE"
 }
