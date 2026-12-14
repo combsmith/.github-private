@@ -157,6 +157,13 @@ cmd_managed() {
     fi
     MANAGED_DIR_CREATED=1
   fi
+  # Create the file atomically with noclobber so a file another process made after
+  # the check above is never replaced; only a file this call created is removed.
+  if ! sudo -n sh -c 'set -C; : > "$1"' _ "$MANAGED_FILE"; then
+    hooks_probe_result b unknown \
+      "refused: could not create ${MANAGED_FILE} exclusively; the probe never overwrites a managed file."
+    return 3
+  fi
   # Set before install so a failed, partial write is still removed.
   MANAGED_WRITTEN=1
   if ! sudo -n install -m 0644 "$doc" "$MANAGED_FILE"; then
