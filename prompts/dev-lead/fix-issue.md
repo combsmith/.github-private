@@ -87,6 +87,14 @@ PY
 gh issue comment "${ISSUE_NUMBER}" --repo "${REPO}" --body-file "$PLAN_FILE"
 ```
 
+6. **Say whether this PR closes the issue.** The automation writes `Closes #N` in the PR body unless your notes say otherwise. If the PR will **not** fully resolve the issue by itself, add this line to the plan (or to the Phase 6 progress note, if you learn it later):
+
+   ```
+   Closure: Refs — <one-line reason>
+   ```
+
+   Use it when the fix is partial, depends on an org or repo setting the PR cannot change, or can only be confirmed by an external re-scan (Scorecard, CodeQL, SonarCloud, the compliance audit). The PR body then says `Refs #N`, so merging does not close a finding that is still open. Umbrella or summary issues (the compliance audit summary and the audit tracking issues) always get `Refs`. Leave the line out when the PR fully resolves the issue (#2777).
+
 ---
 
 ### Phase 2 — Test-First (TDD)
@@ -185,6 +193,7 @@ cat > "$REPORT_FILE" << 'REPORT'
 
 ### Notes
 <edge cases, known limitations, follow-ups, or 'none'>
+<add "Closure: Refs — <reason>" here if the PR will not fully resolve the issue (see Phase 1, step 6)>
 REPORT
 gh issue comment "${ISSUE_NUMBER}" --repo "${REPO}" --body-file "$REPORT_FILE"
 ````
