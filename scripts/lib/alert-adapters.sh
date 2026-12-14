@@ -1,4 +1,6 @@
+#!/usr/bin/env bash
 # shellcheck shell=bash
+set -euo pipefail
 # scripts/lib/alert-adapters.sh — the blocked-session alert adapter framework
 # (#2815, epic #2812). Doc: docs/otel-laptop-setup.md, "Blocked-session phone
 # alerts".
@@ -36,7 +38,7 @@ alert_name_valid() {
 #   An experimental adapter runs only when named. A named harness with no
 #   adapter, or one that is not installed, is skipped with a reason.
 alert_select() {
-  local choice="$1" inventory="$2" name status detected raw
+  local choice="$1" inventory="$2" name status detected raw found inv_name inv_status inv_detected
   local -a names=() seen=()
   if [[ -z "${choice//[[:space:],]/}" ]]; then
     while IFS=$'\t' read -r name status detected; do
@@ -58,7 +60,17 @@ alert_select() {
       printf 'skip\t%s\tno adapter (not a valid adapter name)\n' "$name"
       continue
     fi
-    if ! IFS=$'\t' read -r _ status detected < <(awk -F'\t' -v n="$name" '$1 == n' <<<"$inventory"); then
+    # A plain read loop: no awk process per named harness.
+    found=0
+    while IFS=$'\t' read -r inv_name inv_status inv_detected; do
+      if [[ "$inv_name" == "$name" ]]; then
+        status="$inv_status"
+        detected="$inv_detected"
+        found=1
+        break
+      fi
+    done <<<"$inventory"
+    if ((!found)); then
       printf 'skip\t%s\tno adapter in scripts/hooks/alerts/\n' "$name"
       continue
     fi
@@ -84,14 +96,14 @@ _alert_decide() {
 
 # _alert_settings_doc <file>
 #   The file's JSON object, or {} when it does not exist. Fails when the file
-#   exists but is not a JSON object.
+#   exists but is not exactly one JSON object (a stream of values is rejected).
 _alert_settings_doc() {
   local file="$1"
   if [[ ! -e "$file" ]]; then
     echo '{}'
     return 0
   fi
-  if ! jq -e 'type == "object"' "$file" >/dev/null 2>&1; then
+  if ! jq -e -s 'length == 1 and (.[0] | type == "object")' "$file" >/dev/null 2>&1; then
     echo "alerts: ${file} exists but is not a JSON object; fix or move it, then rerun" >&2
     return 3
   fi
@@ -124,10 +136,13 @@ alert_merge_hooks() {
   doc="$(_alert_settings_doc "$file")" || return $?
   jq --argjson add "$add" '
     def merge_group($g):
-      (first(range(length) as $k | select((.[$k].matcher // "") == ($g.matcher // "")) | $k) // null) as $i
+      # Hooks already present in ANY group with this matcher are not added again.
+      ([.[] | select((.matcher // "") == ($g.matcher // "")) | (.hooks // [])[]]) as $have
+      | ([($g.hooks // [])[] | select(. as $h | any($have[]; . == $h) | not)]) as $new
+      | (first(range(length) as $k | select((.[$k].matcher // "") == ($g.matcher // "")) | $k) // null) as $i
       | if $i == null then . + [$g]
-        else .[$i].hooks = ((.[$i].hooks // []) as $have
-          | $have + [($g.hooks // [])[] | select(. as $h | any($have[]; . == $h) | not)])
+        elif ($new | length) == 0 then .
+        else .[$i].hooks = ((.[$i].hooks // []) + $new)
         end;
     .hooks = (reduce ($add | to_entries[]) as $e ((.hooks // {});
       .[$e.key] = reduce $e.value[] as $g ((.[$e.key] // []); merge_group($g))))
@@ -165,13 +180,15 @@ alert_write_settings() {
   tmp="$(mktemp "${dir}/.$(basename "$file").XXXXXX")" || { echo "alerts: cannot write ${dir}" >&2; return 3; }
   if [[ -e "$file" ]]; then
     # cp -p first, then truncate-and-write, so the new file keeps the old mode.
-    if ! { cp -p "$file" "$tmp" && cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)"; }; then
+    # chmod u+w: a read-only original must not make the temp file unwritable.
+    if ! { cp -p "$file" "$tmp" && chmod u+w "$tmp" && cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)"; }; then
       rm -f "$tmp"
       echo "alerts: cannot back up ${file}" >&2
       return 3
     fi
   fi
-  if ! { printf '%s\n' "$doc" > "$tmp" && mv -f "$tmp" "$file"; }; then
+  # Re-apply the original's read-only bit once the content is in.
+  if ! { printf '%s\n' "$doc" > "$tmp" && { [[ -w "$file" ]] || [[ ! -e "$file" ]] || chmod u-w "$tmp"; } && mv -f "$tmp" "$file"; }; then
     rm -f "$tmp"
     echo "alerts: cannot write ${file}" >&2
     return 3

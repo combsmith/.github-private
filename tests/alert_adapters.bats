@@ -359,3 +359,41 @@ EOF
   run alert_merge_hooks "${BATS_TEST_TMPDIR}/missing.json" '{"Notification": "x"}'
   [ "$status" -ne 0 ]
 }
+
+@test "hooks: a hook already in a later group with the same matcher is not added again" {
+  source "$LIB"
+  local f="${BATS_TEST_TMPDIR}/s.json"
+  cat > "$f" <<'JSON'
+{"hooks":{"Notification":[
+ {"matcher":"permission_prompt","hooks":[{"type":"command","command":"h1"}]},
+ {"matcher":"permission_prompt","hooks":[{"type":"command","command":"h2"}]}]}}
+JSON
+  run alert_merge_hooks "$f" '{"Notification":[{"matcher":"permission_prompt","hooks":[{"type":"command","command":"h2"}]}]}'
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.hooks.Notification[].hooks[].command]' <<<"$output")" = '["h1","h2"]' ]
+}
+
+@test "settings: a file holding two top-level JSON objects is refused" {
+  source "$LIB"
+  local f="${BATS_TEST_TMPDIR}/two.json"
+  printf '{"a":1}\n{"b":2}\n' > "$f"
+  run alert_merge_keys "$f" '{"x":true}'
+  [ "$status" -eq 3 ]
+}
+
+@test "settings: a read-only settings file in a writable directory is updated and stays read-only" {
+  source "$LIB"
+  local f="${BATS_TEST_TMPDIR}/ro.json"
+  echo '{"a":1}' > "$f"
+  chmod 444 "$f"
+  run alert_install_keys "$f" '{"x":true}'
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.x' "$f")" = "true" ]
+  [ ! -w "$f" ]
+}
+
+@test "select: a named harness is found without spawning awk" {
+  source "$LIB"
+  run alert_select "beta" "$(printf 'alpha\tonboarded\t1\nbeta\texperimental\t1\n')"
+  [ "$output" = "$(printf 'run\tbeta')" ]
+}

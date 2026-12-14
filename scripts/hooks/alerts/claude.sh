@@ -27,20 +27,24 @@
 # shellcheck disable=SC2034  # read by the framework after sourcing
 ALERT_ADAPTER_STATUS=onboarded
 
+# One place for the user-file path, so configure and tests agree on it.
 _claude_settings_file() {
   printf '%s/settings.json\n' "${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
 }
 
+# The framework skips the adapter when the harness is not installed.
 alert_detect() {
   command -v "${CLAUDE_BIN:-claude}" >/dev/null 2>&1
 }
 
+# Turns the native channel on; the only alert action a hook cannot do for Claude.
 alert_configure() {
   alert_install_keys "$(_claude_settings_file)" \
     '{"remoteControlAtStartup": true, "inputNeededNotifEnabled": true, "agentPushNotifEnabled": true}' \
     "${1:-0}"
 }
 
+# Prints the maintainer's exit check, since delivery cannot be tested in code.
 alert_verify_steps() {
   local version
   version="$("${CLAUDE_BIN:-claude}" --version 2>/dev/null | head -n 1)" || true
