@@ -53,7 +53,8 @@ source "${TEMPLATE_DRIFT_DIR}/fleet_stub_drift.sh"
 # Each row: "path|emit_flag|emit_arg" — the committed repo-template path plus how
 # seed-repo-template.sh emits its standards-derived expected content. Covers every
 # shipped workflow stub EXCEPT the allowlisted ci.yml (see below), plus the
-# verbatim baseline files dependabot.yml, CODEOWNERS, and CLAUDE.md.
+# verbatim baseline files dependabot.yml, CODEOWNERS and the agent pointers (CLAUDE.md,
+# GEMINI.md, .github/copilot-instructions.md).
 readonly -a TEMPLATE_DRIFT_FILES=(
   ".github/workflows/agent-shield.yml|--emit-workflow|agent-shield.yml"
   ".github/workflows/auto-rebase.yml|--emit-workflow|auto-rebase.yml"
@@ -74,6 +75,9 @@ readonly -a TEMPLATE_DRIFT_FILES=(
   ".github/dependabot.yml|--emit-baseline|.github/dependabot.yml"
   ".github/CODEOWNERS|--emit-baseline|.github/CODEOWNERS"
   "CLAUDE.md|--emit-baseline|CLAUDE.md"
+  # The agent pointers are verbatim standards/agent-pointers/ copies (repo-template#284, #2854).
+  "GEMINI.md|--emit-baseline|GEMINI.md"
+  ".github/copilot-instructions.md|--emit-baseline|.github/copilot-instructions.md"
   ".claude/settings.json|--emit-baseline|.claude/settings.json"
   ".gitleaks.toml|--emit-baseline|.gitleaks.toml"
 )

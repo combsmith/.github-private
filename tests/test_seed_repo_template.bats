@@ -8,6 +8,13 @@
 
 SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
 SEED="$SCRIPT_DIR/scripts/seed-repo-template.sh"
+SEED_FIXTURES="$SCRIPT_DIR/tests/fixtures/seed-repo-template"
+
+# #2854: git blob SHAs of the agent pointers on combsmith/repo-template main at
+# ec9246e8 (repo-template#284): CLAUDE.md and GEMINI.md (`@AGENTS.md` + newline)
+# and .github/copilot-instructions.md (standards/agent-pointers/ in combsmith/.github).
+REPO_TEMPLATE_POINTER_BLOB=43c994c2d3617f947bcb5adf1933e21dabe46bb5
+REPO_TEMPLATE_COPILOT_BLOB=4d01b018713e67d96386eec4dd7cd32dba20c460
 
 # The exact set of workflow stubs the scaffold must ship (AC #1).
 EXPECTED_STUBS=(
@@ -222,7 +229,8 @@ EOF
 @test "list-baseline: includes every required root/baseline file and omits SECURITY.md (inherited org-wide)" {
   run bash "$SEED" --list-baseline
   [ "$status" -eq 0 ]
-  for f in AGENTS.md CLAUDE.md .claude/settings.json .github/CODEOWNERS .github/dependabot.yml \
+  for f in AGENTS.md CLAUDE.md GEMINI.md .github/copilot-instructions.md \
+           .claude/settings.json .github/CODEOWNERS .github/dependabot.yml \
            .gitleaks.toml sonar-project.properties .gitignore LICENSE \
            README.md BOOTSTRAP.md; do
     [[ "$output" == *"$f"* ]] || { echo "missing baseline: $f" >&2; false; }
@@ -428,13 +436,32 @@ GHEOF
   [[ "$output" == *"AGENTS.md"* ]]
 }
 
-@test "baseline: CLAUDE.md is a one-line pointer" {
-  run bash "$SEED" --emit-baseline CLAUDE.md
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"AGENTS.md"* ]]
-  # one-line pointer: at most a couple of non-blank lines
-  nonblank="$(printf '%s\n' "$output" | grep -c . || true)"
-  [ "$nonblank" -le 3 ]
+# #2854: repo-template#284 converted the agent pointers. CLAUDE.md and GEMINI.md
+# are exactly `@AGENTS.md` plus one newline: the bytes of combsmith/.github
+# standards/agent-pointers/{CLAUDE,GEMINI}.md. The bytes are compared through a
+# file, because `run` strips the trailing newline from $output.
+@test "#2854: CLAUDE.md is exactly the @AGENTS.md pointer with one trailing newline" {
+  bash "$SEED" --emit-baseline CLAUDE.md > "$BATS_TEST_TMPDIR/claude"
+  printf '@AGENTS.md\n' > "$BATS_TEST_TMPDIR/want"
+  cmp "$BATS_TEST_TMPDIR/claude" "$BATS_TEST_TMPDIR/want"
+}
+
+@test "#2854: GEMINI.md is exactly the @AGENTS.md pointer with one trailing newline" {
+  bash "$SEED" --emit-baseline GEMINI.md > "$BATS_TEST_TMPDIR/gemini"
+  printf '@AGENTS.md\n' > "$BATS_TEST_TMPDIR/want"
+  cmp "$BATS_TEST_TMPDIR/gemini" "$BATS_TEST_TMPDIR/want"
+}
+
+@test "#2854: .github/copilot-instructions.md is the standards/agent-pointers pointer" {
+  [ "$(git hash-object "$SEED_FIXTURES/agent-pointers-copilot-instructions.md")" = "$REPO_TEMPLATE_COPILOT_BLOB" ]
+  bash "$SEED" --emit-baseline .github/copilot-instructions.md > "$BATS_TEST_TMPDIR/copilot"
+  cmp "$BATS_TEST_TMPDIR/copilot" "$SEED_FIXTURES/agent-pointers-copilot-instructions.md"
+}
+
+@test "#2854: the pointer emissions are blob-identical to repo-template main (ec9246e8)" {
+  [ "$(bash "$SEED" --emit-baseline CLAUDE.md | git hash-object --stdin)" = "$REPO_TEMPLATE_POINTER_BLOB" ]
+  [ "$(bash "$SEED" --emit-baseline GEMINI.md | git hash-object --stdin)" = "$REPO_TEMPLATE_POINTER_BLOB" ]
+  [ "$(bash "$SEED" --emit-baseline .github/copilot-instructions.md | git hash-object --stdin)" = "$REPO_TEMPLATE_COPILOT_BLOB" ]
 }
 
 @test "baseline: BOOTSTRAP.md documents the per-stack ci.yml + Dependabot post-clone step (AC #4)" {
@@ -913,13 +940,14 @@ GHEOF
 
 # ── #2233: commercial-support sections + one open seed PR per repo ─────────────
 # Fixtures: standards/commercial-support-standard.md at standards/v1.2.0, and
-# README.md / BOOTSTRAP.md / AGENTS.md from combsmith/repo-template main at 3e073f87 (#259).
-SEED_FIXTURES="$SCRIPT_DIR/tests/fixtures/seed-repo-template"
-# Git blob SHAs of those two repo-template files (guards the fixtures themselves
-# against an editor/hook adding a trailing newline).
+# README.md from combsmith/repo-template main at 3e073f87 (#259); BOOTSTRAP.md and
+# AGENTS.md from repo-template main at ec9246e8 (repo-template#284, #2854).
+# SEED_FIXTURES and the pointer blobs are defined at the top of this file.
+# Git blob SHAs of those repo-template files (guards the fixtures themselves
+# against an editor/hook adding or dropping a trailing newline).
 REPO_TEMPLATE_README_BLOB=de0e2dfbed19a3391a0b2fcddf3a22ebad6e809e
-REPO_TEMPLATE_BOOTSTRAP_BLOB=758298548cb22893267585aea9ad4803beacf641
-REPO_TEMPLATE_AGENTS_BLOB=1c5e6cb3b131037b7a103ebf33c243fac9facd0c
+REPO_TEMPLATE_BOOTSTRAP_BLOB=ae559b67ca25a5f1aaf1a8f55e1a959f2bc9ca18
+REPO_TEMPLATE_AGENTS_BLOB=70ceff1b603332566eb3a3d299d52c6826dd996b
 
 _fixture_commercial_standard() {
   cp "$SEED_FIXTURES/commercial-support-standard.md" \
@@ -932,24 +960,41 @@ _standard_readme_block() { # <standard-file>
   sed -n '/^```markdown$/,/^```$/p' "$1" | sed '1d;$d'
 }
 
-# Blob SHA of content as the seeder writes it: the $()-capture drops trailing
-# newlines and _put_file encodes it with printf '%s'.
-_seeded_blob() { printf '%s' "$1" | git hash-object --stdin; }
-
-@test "#2233: BOOTSTRAP.md emission is blob-identical to repo-template main (3e073f87)" {
+@test "#2233: BOOTSTRAP.md emission is byte-identical to repo-template main (ec9246e8)" {
   [ "$(git hash-object "$SEED_FIXTURES/repo-template-BOOTSTRAP.md")" = "$REPO_TEMPLATE_BOOTSTRAP_BLOB" ]
-  run bash "$SEED" --emit-baseline BOOTSTRAP.md
-  [ "$status" -eq 0 ]
-  [[ "$output" == *"## 10. Done criteria"* ]]
-  [ "$(_seeded_blob "$output")" = "$REPO_TEMPLATE_BOOTSTRAP_BLOB" ]
+  bash "$SEED" --emit-baseline BOOTSTRAP.md > "$BATS_TEST_TMPDIR/bootstrap"
+  grep -qF "## 10. Done criteria" "$BATS_TEST_TMPDIR/bootstrap"
+  [ "$(git hash-object "$BATS_TEST_TMPDIR/bootstrap")" = "$REPO_TEMPLATE_BOOTSTRAP_BLOB" ]
 }
 
-@test "repo-template#253: AGENTS.md emission is blob-identical to repo-template main (3e073f87)" {
+@test "repo-template#253: AGENTS.md emission is byte-identical to repo-template main (ec9246e8)" {
   [ "$(git hash-object "$SEED_FIXTURES/repo-template-AGENTS.md")" = "$REPO_TEMPLATE_AGENTS_BLOB" ]
+  bash "$SEED" --emit-baseline AGENTS.md > "$BATS_TEST_TMPDIR/agents"
+  grep -qF "## Local Development Commands" "$BATS_TEST_TMPDIR/agents"
+  [ "$(git hash-object "$BATS_TEST_TMPDIR/agents")" = "$REPO_TEMPLATE_AGENTS_BLOB" ]
+}
+
+# #2854: the repo-template#284 text, asserted by meaning as well as by blob, so a
+# failure says which instruction went missing.
+@test "#2854: BOOTSTRAP.md keeps the copilot pointer verbatim and names all three pointers" {
+  run bash "$SEED" --emit-baseline BOOTSTRAP.md
+  [ "$status" -eq 0 ]
+  # Step 3: keep the pointer; do not rewrite it per copilot-instructions-standard.md.
+  [[ "$output" == *'3. **`.github/copilot-instructions.md`** — preserve the canonical pointer to'* ]]
+  [[ "$output" != *"rewrite for this repo following the"* ]]
+  # Step 4: language files are copied but not listed in the pointer.
+  [[ "$output" == *'Do not list it in `copilot-instructions.md`'* ]]
+  [[ "$output" != *'list it under `## Org Standards`'* ]]
+  # The Keep-verbatim table and the final checklist.
+  [[ "$output" == *'| `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `LICENSE` | Org pointers and license'* ]]
+  [[ "$output" == *'`.github/copilot-instructions.md` unchanged (verbatim pointer).'* ]]
+}
+
+@test "#2854: AGENTS.md says the three pointers are verbatim standards/agent-pointers copies" {
   run bash "$SEED" --emit-baseline AGENTS.md
   [ "$status" -eq 0 ]
-  [[ "$output" == *"## Local Development Commands"* ]]
-  [ "$(_seeded_blob "$output")" = "$REPO_TEMPLATE_AGENTS_BLOB" ]
+  [[ "$output" == *'`standards/agent-pointers/` files.'* ]]
+  [[ "$output" != *'Only `tests/` and `.github/copilot-instructions.md` are owned'* ]]
 }
 
 @test "#2233: README.md keeps repo-template's preamble and appends the standard's canonical section" {
