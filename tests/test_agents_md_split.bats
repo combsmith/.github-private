@@ -63,6 +63,27 @@ PY
   [ "$(wc -l < "$REPO_ROOT/CLAUDE.md")" -eq 1 ]
 }
 
+@test "GEMINI.md is exactly @AGENTS.md with one trailing newline (#2852)" {
+  # The trailing "x" keeps $(...) from stripping newlines, so this pins the bytes.
+  [ "$(cat "$REPO_ROOT/GEMINI.md"; printf x)" = $'@AGENTS.md\nx' ]
+}
+
+@test "copilot-instructions.md is the org AGENTS.md pointer, under 2 KB (#2852)" {
+  local f="$REPO_ROOT/.github/copilot-instructions.md" size
+  size="$(wc -c < "$f")"
+  [ "$size" -lt 2048 ] || { echo "copilot-instructions.md is $size bytes; it must be the pointer"; return 1; }
+  grep -qF 'Read [`AGENTS.md`](../AGENTS.md) at the repository root before you start.' "$f"
+  grep -qF 'Do not add rules to this file.' "$f"
+}
+
+@test "AGENTS.md points to the sections moved out of copilot-instructions.md (#2852)" {
+  grep -qF '](docs/repo-standards/stack-and-commands.md)' "$AGENTS"
+  local doc="$TOPIC_DIR/stack-and-commands.md"
+  grep -qxF '## Tech Stack' "$doc"
+  grep -qxF '## Required Environment Variables' "$doc"
+  grep -qF 'Lint agentic flows:   `gh aw compile --no-emit`' "$doc"
+}
+
 @test "AGENTS.md carries the repository facts CLAUDE.md used to hold" {
   grep -q 'repository is \*\*public\*\*, on purpose' "$AGENTS"
   grep -qF 'scripts/test-local.sh [test paths...]' "$AGENTS"
