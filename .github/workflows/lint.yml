@@ -12,6 +12,7 @@ on:
       - 'prompts/**'
       - 'AGENTS.md'  # guarded by test_agents_md_split.bats
       - 'CLAUDE.md'
+      - 'GEMINI.md'  # guarded by test_agents_md_split.bats
       - 'docs/repo-standards/**'
       - 'agents/**'
       - 'personas/**'
@@ -43,6 +44,7 @@ on:
       - 'prompts/**'
       - 'AGENTS.md'  # guarded by test_agents_md_split.bats
       - 'CLAUDE.md'
+      - 'GEMINI.md'  # guarded by test_agents_md_split.bats
       - 'docs/repo-standards/**'
       - '.github/workflows/**'
       - '.github/**'  # check-model-pins scans all of .github

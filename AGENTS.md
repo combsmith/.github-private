@@ -39,6 +39,7 @@ belong in Actions secrets and are referred to by name only.
 The detail behind this core lives in `docs/repo-standards/`, moved there word for word (#2838). Read
 the doc a line names before doing the work it names.
 
+- Read [`stack-and-commands.md`](docs/repo-standards/stack-and-commands.md) before relying on the stack, project layout, local lint/test commands or the token each workflow uses (moved from `.github/copilot-instructions.md`, #2852).
 - Read [`operating-the-fleet.md`](docs/repo-standards/operating-the-fleet.md) before merging, steering dev-lead, clearing a `needs-human-review` hold, judging whether a fix is live, or calling a local test failure a regression.
 - Read [`workflow-files.md`](docs/repo-standards/workflow-files.md) before editing anything under `.github/workflows/`, adding a required check, or adding a schedule.
 - Read [`caller-stubs-and-template.md`](docs/repo-standards/caller-stubs-and-template.md) before touching a caller stub, a reusable's `workflow_call` inputs, `seed-repo-template.sh`, or stub-drift remediation.
