@@ -68,7 +68,7 @@ by PR, and the compliance audit flags any hand edit as drift):
 |---|---|
 | `.github/workflows/add-to-project.yml`, `agent-shield.yml`, `auto-rebase.yml`, `dependabot-automerge.yml`, `dependabot-rebase.yml`, `dependency-audit.yml`, `dev-lead.yml`, `initiative-driver.yml`, `persona-mention.yml`, `pr-auto-review.yml`, `pr-review-mention.yml` | Thin caller stubs. Behaviour lives in the org reusables; the `uses:` pin is moved centrally. `agent-shield.yml` is additionally a security boundary agents must never modify. |
 | `.github/CODEOWNERS` | `* @combsmith/org-leads` must stay the first owner on every line. Add path lines only *after* it. |
-| `CLAUDE.md`, `LICENSE` | Org pointer and license (`SECURITY.md` is inherited org-wide from `combsmith/.github`). |
+| `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `LICENSE` | Org pointers and license (`SECURITY.md` is inherited org-wide from `combsmith/.github`). |
 | `.gitignore` — the block between `>>> BEGIN combsmith secrets baseline` and `<<< END` | Hash-checked by the compliance audit. Edit only **below** the END marker. |
 | `.gitleaks.toml` | Keep the file; you may only **append** allowlist paths under `[allowlist]`. |
 | `.github/workflows/sonarcloud.yml` | Keep as shipped; the `SonarCloud` job name is a required check, and it derives `sonar.projectKey` / `sonar.organization` from the repo (`<owner>_<name>` / `<owner>`), so no per-repo key is needed. |
@@ -82,14 +82,14 @@ by PR, and the compliance audit flags any hand edit as drift):
 | `.github/workflows/copilot-setup-steps.yml` | 4 |
 | `.github/workflows/feature-ideation.yml` | 5 |
 | `sonar-project.properties` | 6 (only if `sonar.sources` / `sonar.tests` need narrowing) |
-| `README.md`, `AGENTS.md`, `.github/copilot-instructions.md`, `.github/instructions/` | 7 |
+| `README.md`, `AGENTS.md`, `.github/instructions/` | 7 |
 | `.gitignore` (below the END marker), `.worktreeinclude` | 7 |
 
 **Delete** (template-only; they exist to test the template repo itself):
 
 | Path | Why |
 |---|---|
-| `tests/*.bats` | Regression guards for *this template's* stubs and its shell `ci.yml`. In a product repo they fail the moment `ci.yml` is customized, and the org compliance audit already guards the stubs. Delete them (step 8 names the one narrow exception for shell-script repos). If PR automation asks for the `ack-test-deletion` label, add it: these are not product tests. |
+| `tests/*.bats` | Regression guards for *this template's* shell `ci.yml` and `sonarcloud.yml`, its `.gitignore` baseline, its codified `pr-quality` ruleset copy and its Dependabot `github-actions` entry. In a product repo they fail the moment `ci.yml` is customized, and the org compliance audit already guards the stubs. Delete them (step 8 names the one narrow exception for shell-script repos). If PR automation asks for the `ack-test-deletion` label, add it: these are not product tests. |
 | `standards/rulesets/pr-quality.json` | Codified copy used by the template's tests. The live ruleset is applied to the new repo by `bootstrap-new-repo.sh` (step 9). |
 | `BOOTSTRAP.md` | This runbook, deleted as the very last action after step 10. |
 
@@ -269,15 +269,14 @@ the lines themselves.
    architecture, `## Local Development Commands`, `## Required Environment
    Variables`, testing approach and coverage threshold, code style. The two
    `##` headings named here are mandatory per the org `AGENTS.md`.
-3. **`.github/copilot-instructions.md`** — rewrite for this repo following the
-   required sections in
-   [`copilot-instructions-standard.md`](https://github.com/combsmith/.github/blob/main/standards/copilot-instructions-standard.md)
-   (About, Tech Stack, Project Structure, Local Dev Commands, Required
-   Environment Variables, Testing Framework, Repo-Specific Overrides, Org
-   Standards). Keep it to about two pages.
+3. **`.github/copilot-instructions.md`** — preserve the canonical pointer to
+   `AGENTS.md`. Do not customize this file; it is kept verbatim to route all
+   agent instructions through `AGENTS.md`. Repository-specific guidance belongs
+   in `AGENTS.md` sections, not in this file.
 4. **`.github/instructions/`** — for each language in `STACK`, copy the
-   canonical path-scoped file and list it under `## Org Standards` in
-   `copilot-instructions.md`. The language list follows from `STACK`; add
+   canonical path-scoped file. Do not list it in `copilot-instructions.md`:
+   the pointer already says these files apply by their `applyTo` glob. If you
+   want them listed, list them in `AGENTS.md`. The language list follows from `STACK`; add
    `shell` whenever the repo has shell scripts of its own, whatever the stack,
    and `python` for a `fullstack` repo that has Python code (the same repos
    that add the `pip` Dependabot block in step 2). The canonical repo has no
@@ -351,9 +350,9 @@ esac
 
 ## 8. Remove template-only files
 
-Every template Bats file other than `tests/ci-*.bats` (the `*-stub.bats`
-guards, `gitignore-baseline.bats`, `pr-quality-ruleset.bats`,
-`dependabot-github-actions-ecosystem.bats`, `pr-auto-review-concurrency.bats`)
+Every template Bats file other than `tests/ci-*.bats` (`sonarcloud-stub.bats`,
+`gitignore-baseline.bats`, `pr-quality-ruleset.bats`,
+`dependabot-github-actions-ecosystem.bats`)
 tests the template, not the project, and goes in every repo. Derive the set
 from the directory rather than naming files, so nothing is left behind:
 
@@ -409,7 +408,7 @@ because the CodeQL and check-suite-preference reads return 404 otherwise.
 - [ ] `ci.yml` runs the stack's lint / format / typecheck / tests / coverage; jobs `build-and-test`, `Secret scan (gitleaks)`, `coverage` still exist; workflow is still named `CI`.
 - [ ] `copilot-setup-steps.yml` has exactly the stack block(s) enabled.
 - [ ] `feature-ideation.yml` carries a real `project_context`.
-- [ ] `README.md`, `AGENTS.md`, `copilot-instructions.md` describe this repo; language instruction files copied and listed.
+- [ ] `README.md` and `AGENTS.md` describe this repo; language instruction files copied; `.github/copilot-instructions.md` unchanged (verbatim pointer).
 - [ ] `tests/*.bats` and `standards/` removed (step 8 exception aside).
 - [ ] No stub listed under *Keep verbatim* has a diff.
 - [ ] The bootstrap PR is green on `build-and-test`, `Secret scan (gitleaks)`, `coverage`, `SonarCloud`, `CodeQL`, `agent-shield / AgentShield`, `dependency-audit / Detect ecosystems`, and on the stack's own audit job (`dependency-audit / pip-audit`, `npm audit`, `govulncheck` or `cargo audit`). `dev-lead / *` jobs showing *cancelled* is normal: a burst of review events collapses them onto the newest run.
