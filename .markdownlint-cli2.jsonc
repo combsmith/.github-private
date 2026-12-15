@@ -42,6 +42,7 @@
     // MD040: fenced-code-language — many code blocks lack language specifiers.
     "MD040": false,
     // MD041: first-line-heading — agents/*.md files are prompt files, not docs.
+    //        It also exempts the one-line @AGENTS.md imports CLAUDE.md and GEMINI.md.
     "MD041": false,
     // MD029: ol-prefix — some docs use cross-section sequential numbering (1/2/3)
     //        that renderers handle correctly but linter expects 1/1/1 style.
