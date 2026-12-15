@@ -67,6 +67,36 @@ setup() {
   [[ "$output" == *".gitleaks.toml"* ]]
 }
 
+# #2854: repo-template#284 made CLAUDE.md, GEMINI.md and .github/copilot-instructions.md
+# verbatim copies of combsmith/.github standards/agent-pointers/, so all three are guarded.
+@test "#2854: covered set includes the agent pointers CLAUDE.md, GEMINI.md and copilot-instructions.md" {
+  run template_drift_covered
+  [ "$status" -eq 0 ]
+  printf '%s\n' "$output" | grep -qxF "CLAUDE.md"
+  printf '%s\n' "$output" | grep -qxF "GEMINI.md"
+  printf '%s\n' "$output" | grep -qxF ".github/copilot-instructions.md"
+}
+
+# #2854: the seed emission of each pointer, hashed the way the guard hashes it, is
+# ALIGNED with the bytes committed on combsmith/repo-template main at ec9246e8.
+# Before the fix CLAUDE.md emitted the old one-line prose pointer and was DRIFTED.
+@test "#2854: the pointer emissions are ALIGNED with repo-template main (ec9246e8)" {
+  local fixtures="${BATS_TEST_DIRNAME}/fixtures/seed-repo-template" path committed expected
+  printf '@AGENTS.md\n' > "$BATS_TEST_TMPDIR/pointer"
+  for path in CLAUDE.md GEMINI.md .github/copilot-instructions.md; do
+    case "$path" in
+      .github/copilot-instructions.md) committed="$fixtures/agent-pointers-copilot-instructions.md" ;;
+      *)                               committed="$BATS_TEST_TMPDIR/pointer" ;;
+    esac
+    # Committed side: decoded content re-hashed through $(...) + printf '%s',
+    # exactly as _template_drift_committed_sha does.
+    committed="$(printf '%s' "$(cat "$committed")" | git hash-object --stdin)"
+    expected="$(_template_drift_emit --emit-baseline "$path" "" | git hash-object --stdin)"
+    run classify_stub_drift "$expected" "$committed"
+    [ "$output" = "ALIGNED" ] || { echo "$path: $output" >&2; false; }
+  done
+}
+
 @test "covered set: excludes the allowlisted ci.yml (per-stack customizable)" {
   run template_drift_covered
   [ "$status" -eq 0 ]
