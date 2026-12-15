@@ -865,7 +865,8 @@ _managed_gitignore_fixture() { # -> path of a fixture file on stdout
   local out="$BATS_TEST_TMPDIR/existing"; printf 'same-bytes\n' > "$out"
   _stub_gh_existing "docs/x.txt" "$out"
   # Unchanged: existing == new content → no write, reported as unchanged.
-  run _seed_file combsmith/repo-template "docs/x.txt" "$(printf 'same-bytes\n')" seed-branch main
+  local same; same="$(printf 'same-bytes\n'; printf x)"; same="${same%x}"
+  run _seed_file combsmith/repo-template "docs/x.txt" "$same" seed-branch main
   [ "$status" -eq 0 ]
   [[ "$output" == *"unchanged"* || "$output" == *"preserv"* ]]
   if [ -f "$CALLS" ]; then
@@ -1665,4 +1666,19 @@ GHSTUB
   [ "$status" -ne 0 ]
   [[ "$output" == *"cannot tell whether"* ]]
   [ ! -f "$CALLS" ]
+}
+
+# #2854 review: "$(…)" strips the final newline, so a pointer was PUT without it and a
+# newline-free file compared equal to the standard. The newline must survive both.
+@test "#2854: a seeded pointer is PUT with its final newline, and a newline-free file is rewritten" {
+  set -e
+  source "$SEED"
+  local out="$BATS_TEST_TMPDIR/existing"; printf '@AGENTS.md' > "$out"
+  _stub_gh_existing "GEMINI.md" "$out"
+  local content; content="$(bash "$SEED" --emit-baseline GEMINI.md; printf x)"; content="${content%x}"
+  [ "$content" = $'@AGENTS.md\n' ]
+  run _seed_file combsmith/repo-template "GEMINI.md" "$content" seed-branch main
+  [ "$status" -eq 0 ]
+  grep -qF "contents/GEMINI.md --method PUT" "$CALLS"
+  grep -F "contents/GEMINI.md --method PUT" "$CALLS" | grep -qF "content=$(printf '@AGENTS.md\n' | base64)"
 }

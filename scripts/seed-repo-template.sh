@@ -1246,7 +1246,9 @@ _seed_is_ahead() {
     echo "::error::cannot compute the standards HEAD (${_SEED_NEWER_SHA:0:12}) emission for ${arg} — refusing to overwrite a differing file that may be ahead of ${_STD_REF} (#1925)" >&2
     return 2
   fi
-  [[ "$existing" = "$newer" ]]
+  # The emission was captured with "$(…)" (trailing newlines stripped); `existing`
+  # keeps its final newline, so compare with trailing newlines removed from both.
+  [[ "${existing%"${existing##*[!$'\n']}"}" = "$newer" ]]
 }
 
 # _seed_report_ahead — after the per-file pass, say once that the channel is behind
@@ -1347,8 +1349,11 @@ _seed_file() {
   # Assign, THEN check status: a command substitution in a conditional list disables
   # errexit inside its subshell, so an unreadable existing file (non-404) must fail
   # the seed rather than be treated as absent and overwritten with a CREATE (#1812).
-  existing="$(_existing_file_content "$repo" "$path" "$base_ref")"
+  # Keep the final newline: "$(…)" would strip it, so a pointer file written
+  # without one would compare equal to the standard and never be corrected (#2854).
+  existing="$(_existing_file_content "$repo" "$path" "$base_ref"; rc=$?; printf x; exit "$rc")"
   [[ $? -eq 0 ]] || return 1
+  existing="${existing%x}"
 
   if [[ -z "$existing" ]]; then
     action="create"; reason="new file"
@@ -1383,8 +1388,9 @@ _seed_file() {
 
   if [[ "$reuse" = 1 ]]; then
     if [[ "$action" = "preserve" ]] || [[ "$action" = "ahead" ]]; then desired="$existing"; else desired="$content"; fi
-    on_branch="$(_existing_file_content "$repo" "$path" "$branch")"
+    on_branch="$(_existing_file_content "$repo" "$path" "$branch"; rc=$?; printf x; exit "$rc")"
     [[ $? -eq 0 ]] || return 1
+    on_branch="${on_branch%x}"
     if [[ "$on_branch" = "$desired" ]]; then
       echo "  [seed] ${path} already current on ${branch} — ${reason}"
     else
@@ -1411,8 +1417,9 @@ _seed_all_files() {
     # Assign first, then check $?: a command substitution in a conditional list
     # (`content="$(…)" || return 1`) disables errexit inside its subshell, swallowing
     # an internal failure of _emit_workflow instead of aborting the seed (#1868 review).
-    content="$(_emit_workflow "${name}.yml")"
+    content="$(_emit_workflow "${name}.yml"; rc=$?; printf x; exit "$rc")"
     [[ $? -eq 0 ]] || return 1
+    content="${content%x}"
     _seed_file "$repo" "$path" "$content" "$branch" "$base_ref" "$reuse" --emit-workflow "${name}.yml" || return 1
   done
   for row in "${BASELINE_MANIFEST[@]}"; do
@@ -1424,14 +1431,15 @@ _seed_all_files() {
     # Emit once and decide on that single read, so a second fetch cannot fail
     # after the guard passed and abort the run.
     if [[ "$path" = "README.md" ]]; then
-      if ! content="$(_emit_baseline "$path")"; then
+      if ! content="$(_emit_baseline "$path"; rc=$?; printf x; exit "$rc")"; then
         echo "::warning::skipping README.md — ${COMMERCIAL_SUPPORT_STANDARD} is unreadable; leaving the existing file untouched" >&2
         continue
       fi
     else
-      content="$(_emit_baseline "$path")"
+      content="$(_emit_baseline "$path"; rc=$?; printf x; exit "$rc")"
       [[ $? -eq 0 ]] || return 1
     fi
+    content="${content%x}"
     _seed_file "$repo" "$path" "$content" "$branch" "$base_ref" "$reuse" --emit-baseline "$path" || return 1
   done
 }
