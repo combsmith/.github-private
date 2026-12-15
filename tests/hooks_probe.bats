@@ -65,6 +65,7 @@ if [[ "\${1:-}" == "--version" ]]; then echo "\${FAKE_VERSION:-2.1.346} (Claude 
   printf 'ARGS %s\n' "\$*"
   printf 'OAUTH %s\n' "\${CLAUDE_CODE_OAUTH_TOKEN:+set}"
   printf 'BASE %s\n' "\${ANTHROPIC_BASE_URL:-}"
+  printf 'COPILOTTOKEN %s\n' "\${COPILOT_GITHUB_TOKEN:+set}"
 } >> '$CLAUDE_LOG'
 settings=""
 while (( \$# )); do
@@ -418,6 +419,49 @@ probe() {
   [ "$(jq -r .question <<<"$output")" = "d" ]
   [ "$(jq -r .answer <<<"$output")" = "skipped" ]
   [ "$(jq -r .detail <<<"$output")" = "skipped: copilot not installed" ]
+}
+
+write_fake_copilot() {
+  cat > "$FAKEBIN/copilot" <<EOF
+#!/usr/bin/env bash
+if [[ "\${1:-}" == "--version" ]]; then echo "0.0.1"; exit 0; fi
+printf 'OAUTH %s\n' "\${CLAUDE_CODE_OAUTH_TOKEN:+set}" >> '$BATS_TEST_TMPDIR/copilot.log'
+printf 'TOKEN %s\n' "\${COPILOT_GITHUB_TOKEN:+set}" >> '$BATS_TEST_TMPDIR/copilot.log'
+exit 0
+EOF
+  chmod +x "$FAKEBIN/copilot"
+}
+
+@test "(d) copilot: skipped with no dedicated Copilot token, no fallback" {
+  write_fake_copilot
+  run env -u GITHUB_ACTIONS -u RUNNER_ENVIRONMENT -u COPILOT_GITHUB_TOKEN \
+    GH_PAT=x GH_PAT_DON_PETRY=y PATH="$FAKEBIN:$PATH" HOOKS_PROBE_TIMEOUT=60 bash "$CLI" copilot
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .answer <<<"$output")" = "skipped" ]
+  [ "$(jq -r .detail <<<"$output")" = "skipped: no dedicated Copilot token" ]
+  [ ! -e "$BATS_TEST_TMPDIR/copilot.log" ]
+}
+
+@test "(d) copilot: runs without CLAUDE_CODE_OAUTH_TOKEN" {
+  write_fake_copilot
+  run env -u GITHUB_ACTIONS -u RUNNER_ENVIRONMENT COPILOT_GITHUB_TOKEN=t \
+    CLAUDE_CODE_OAUTH_TOKEN=secret PATH="$FAKEBIN:$PATH" HOOKS_PROBE_TIMEOUT=60 bash "$CLI" copilot
+  [ "$status" -eq 0 ]
+  grep -qx 'OAUTH ' "$BATS_TEST_TMPDIR/copilot.log"
+  grep -qx 'TOKEN set' "$BATS_TEST_TMPDIR/copilot.log"
+}
+
+@test "claude hops run without COPILOT_GITHUB_TOKEN, including the stub hop" {
+  COPILOT_GITHUB_TOKEN=t CLAUDE_CODE_OAUTH_TOKEN=o FAKE_FIRE="Stop" probe settings-file
+  [ "$status" -eq 0 ]
+  grep -q '^COPILOTTOKEN $' "$CLAUDE_LOG"
+  ! grep -q '^COPILOTTOKEN set' "$CLAUDE_LOG"
+  grep -q '^OAUTH set' "$CLAUDE_LOG"
+  : > "$CLAUDE_LOG"
+  COPILOT_GITHUB_TOKEN=t FAKE_STUB=1 probe stop-failure
+  [ "$status" -eq 0 ]
+  grep -q '^COPILOTTOKEN ' "$CLAUDE_LOG"
+  ! grep -q '^COPILOTTOKEN set' "$CLAUDE_LOG"
 }
 
 @test "all: one JSON report with the CLI version and four answers" {

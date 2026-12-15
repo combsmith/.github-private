@@ -117,7 +117,7 @@ jobs:
       - name: Run the hooks probe
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          COPILOT_GITHUB_TOKEN: ${{ inputs.copilot && (secrets.GH_PAT_DON_PETRY || secrets.COPILOT_GITHUB_TOKEN || secrets.GH_PAT) || '' }}
+          COPILOT_GITHUB_TOKEN: ${{ inputs.copilot && secrets.COPILOT_GITHUB_TOKEN || '' }}
           # A Copilot CLI restored from the shared npm cache must not bypass the opt-in.
           HOOKS_PROBE_COPILOT_DISABLED: ${{ inputs.copilot && 'false' || 'true' }}
         run: |

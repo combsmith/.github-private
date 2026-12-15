@@ -102,6 +102,7 @@ probe_claude() {
   local dir="$1" log="$2" rc=0
   shift 2
   (cd "$dir" && timeout --kill-after="$KILL_AFTER" "$HOP_TIMEOUT" \
+    env -u COPILOT_GITHUB_TOKEN \
     claude --print --setting-sources user --add-dir "$PWD" --model "$MODEL" "$@" <<<"$PROMPT") \
     >"$log" 2>&1 || rc=$?
   echo "$rc"
@@ -252,12 +253,18 @@ cmd_copilot() {
     hooks_probe_result d skipped "skipped: copilot not installed"
     return 0
   fi
+  # Only a dedicated Copilot token is accepted; never fall back to another one.
+  if [[ -z "${COPILOT_GITHUB_TOKEN:-}" ]]; then
+    hooks_probe_result d skipped "skipped: no dedicated Copilot token"
+    return 0
+  fi
   local dir="$WORK/d" marker="$WORK/d.marker" rc=0 fired answer version
   version="$("$COPILOT" --version 2>/dev/null | head -n 1 || true)"
   mkdir -p "$dir/.claude"
   git -C "$dir" init -q 2>/dev/null || true
   hooks_probe_settings_json "$marker" copilot SessionStart UserPromptSubmit Stop > "$dir/.claude/settings.json"
   (cd "$dir" && timeout --kill-after="$KILL_AFTER" "$HOP_TIMEOUT" \
+    env -u CLAUDE_CODE_OAUTH_TOKEN \
     "$COPILOT" -p "$PROMPT" --allow-all-tools </dev/null) >"$WORK/d.log" 2>&1 || rc=$?
   fired="$(hooks_probe_fired_events "$marker" copilot)"
   answer="$(fired_answer "$fired" "$(ran_flag "$rc")")"
