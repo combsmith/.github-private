@@ -89,7 +89,7 @@ With `partial` counted as not fully applied, the share of gated passes that were
 All 18 surviving `not-applied` markers have the same body: "A commit was pushed, but it did not touch
 any region the review named". None says "no substantive change" (a whitespace-only commit).
 
-**Caveats**
+### Caveats
 
 - **The figure is a lower bound, and the gap cannot be measured from the comments.**
   `clear_not_applied_markers` deletes every `not-applied` marker of the same intent on the PR as soon
@@ -163,7 +163,7 @@ failure); `claude` with `claude:rate-limited,gemini:rate-limited[,copilot:unconf
 `claude` with `gemini:rate-limited` 1; no engine 57 (56 with no fallback, 1 with every engine
 rate-limited).
 
-**Caveats**
+### Caveats
 
 - Comments are read as they stood at collection time. A retracted reply whose fix later landed is
   restored by the next pass (`cl_restore_body`) and stops counting as retracted, so a later collection
@@ -215,7 +215,7 @@ structured rate-limit source (a `StopFailure` hook event, an OTel `api_error`) f
 is the epic's Phase 2 work. So the structured-source share of trips is 0% at baseline, and the
 regex-only count is the whole count.
 
-**Caveats**
+### Caveats
 
 - Quota markers can be deleted or masked before collection. `post_reviews_rate_limited` deletes the
   older hold marker for the same SHA and intent when it posts a new one, and a later `status=blocked`
@@ -280,7 +280,7 @@ writer was refused but another engine call succeeded), and its p95 is the higher
 baseline is not flattered by the definition. For the soak window, which is fully inside the OTel store,
 report both.
 
-**Caveats**
+### Caveats
 
 - `updated_at` is the last change to the run record, normally its completion. A run whose record changes
   later (for example, a re-run) would read longer. No run in the window had a second attempt.
