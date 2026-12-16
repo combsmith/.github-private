@@ -56,7 +56,7 @@ case "${1:-}" in
     [[ "${AGY_NO_RC:-0}" != 1 ]] || { echo "unknown command" >&2; exit 1; }
     case "${2:-}" in
       status) if [[ -e "$AGY_STATE" ]]; then echo "Remote Control daemon: running"; else echo "Remote Control daemon: not running"; exit 1; fi ;;
-      start) touch "$AGY_STATE"; echo "started" ;;
+      start) [[ "${AGY_START_NO_STATE:-0}" == 1 ]] || touch "$AGY_STATE"; echo "started" ;;
       stop) rm -f "$AGY_STATE" ;;
     esac
     exit 0 ;;
@@ -433,7 +433,7 @@ EOF
 @test "agy: a daemon that does not report running after start fails configure" {
   _agy_stub
   # a start that exits 0 but leaves no daemon behind
-  sed -i.orig 's/start) touch "\$AGY_STATE"; echo "started" ;;/start) echo "started" ;;/' "${STUB_DIR}/agy"
+  export AGY_START_NO_STATE=1
   run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
   [ "$status" -eq 3 ]
   [[ "$output" == *"not running after start"* ]]
