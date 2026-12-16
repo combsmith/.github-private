@@ -285,11 +285,12 @@ An adapter moves from `experimental` to `onboarded` only when:
 
 Each further harness is its own onboarding story (Antigravity: #2831).
 
-### Claude Code adapter (`claude`, experimental)
+### Claude Code adapter (`claude`, onboarded)
 
-The adapter is `experimental` until the exit checks below are recorded and a
-maintainer has confirmed delivery on their phone. A default `alerts` run skips
-it, so run the exit check with `ALERT_HARNESSES=claude scripts/otel-laptop-setup.sh alerts`.
+The adapter is `onboarded`. The exit check below passed on Mac 1, the Mac that
+hosts the unattended Remote Control sessions, and the maintainer confirmed
+delivery on their phone. A default `alerts` run configures it wherever Claude Code
+is installed.
 
 The adapter sets three documented keys
 ([settings reference](https://code.claude.com/docs/en/settings-reference)) in
@@ -336,7 +337,7 @@ repository is public.
 | Harness | Machine | CLI version | Permission prompt | Idle prompt | Date | Notes |
 |---|---|---|---|---|---|---|
 | Claude Code | Mac 1 | 2.1.347 | PASS (under 60 s) | PASS (under 60 s) | 2026-12-16 | Settings were already configured; `alerts` made no change. Permission prompt forced with `claude --permission-mode default`, because this Mac's default mode is `bypassPermissions` and never prompts. `remoteControlAtStartup` is written to `~/.claude/settings.json`, so it turns on Remote Control for every Claude Code session that reads that file. A session with another config directory (`CLAUDE_CONFIG_DIR`) is not covered. Delivery confirmed on the phone by the maintainer |
-| Claude Code | Mac 2 | pending | pending | pending | | Not yet run |
+| Claude Code | Mac 2 | not run | not run | not run | 2026-12-16 | Not required. The maintainer onboarded the adapter on the Mac 1 result, because Mac 1 hosts the unattended sessions (#2815) |
 
 ## Tests
 
