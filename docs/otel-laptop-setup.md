@@ -325,10 +325,44 @@ in a terminal session, run `/config` and turn **Push when Claude decides** on. I
 it already shows on, toggle it off and on so that the value is saved to the
 account.
 
+### Antigravity adapter (`agy`, experimental, #2831)
+
+The adapter is `experimental` until the exit checks below are recorded. A default
+`alerts` run skips it; run it with
+`ALERT_HARNESSES=agy scripts/otel-laptop-setup.sh alerts`.
+
+The native channel is Antigravity's **Remote Control**. The CLI has a
+`remote-control` daemon subcommand (`start`, `status`, `stop`; seen on 1.5.15).
+Third-party guides say Remote Control pushes to the phone when an agent waits
+for a tool confirmation or finishes a plan. Google's own documentation for that
+push has not been found, so only the exit check proves it.
+
+`configure` runs `agy remote-control status` and, if the daemon is not running,
+`agy remote-control start`, then checks that it now reports running. A re-run
+with the daemon up changes nothing. It writes no settings file and adds no hook
+and no third-party notifier. A CLI without `remote-control` fails with a
+message. `--dry-run` prints the start command and runs nothing. Set `AGY_BIN` to
+use an `agy` that is not on `PATH`.
+
+Known limits:
+
+- **Hooks cannot carry the alert.** As of 1.5.28, `hooks.json` has no
+  permission or notification event and no `http` handler
+  (google-antigravity/antigravity-cli#2464). Do **not** hold approvals in a
+  `PreToolUse` hook: that is how third-party notifiers work around the missing
+  event, and it hides Antigravity's own prompt. If Remote Control does not push
+  permission prompts, record the gap.
+- **Persistence is unproven.** No documented setting turns Remote Control on
+  for every session, so the adapter relies on the daemon. Whether the daemon
+  survives a logout or reboot is step 4 of the printed exit check. If it does
+  not, rerun `alerts` after each login and record the gap.
+
 ### Exit check (recorded per harness)
 
 The exit check is passed when a forced **permission prompt** and a forced **idle
-prompt** each reach the phone in under 60 s. `alerts` prints the steps. Record
+prompt** each reach the phone in under 60 s. For Antigravity, the second case is
+an idle or finished turn, and only the permission-prompt case decides whether
+the adapter is `onboarded`. `alerts` prints the steps. Record
 each result here with the harness and CLI version it ran on. Record a gap (for
 example, idle prompts not pushed) as a gap; do not work around it. Record the
 machine as "Mac 1" and "Mac 2", never by hostname, serial or account. This
@@ -338,6 +372,8 @@ repository is public.
 |---|---|---|---|---|---|---|
 | Claude Code | Mac 1 | 2.1.347 | PASS (under 60 s) | PASS (under 60 s) | 2026-12-16 | Settings were already configured; `alerts` made no change. Permission prompt forced with `claude --permission-mode default`, because this Mac's default mode is `bypassPermissions` and never prompts. `remoteControlAtStartup` is written to `~/.claude/settings.json`, so it turns on Remote Control for every Claude Code session that reads that file. A session with another config directory (`CLAUDE_CONFIG_DIR`) is not covered. Delivery confirmed on the phone by the maintainer |
 | Claude Code | Mac 2 | not run | not run | not run | 2026-12-16 | Not required. The maintainer onboarded the adapter on the Mac 1 result, because Mac 1 hosts the unattended sessions (#2815) |
+| Antigravity | Mac 1 | pending | pending | pending | | Not yet run; also record whether the daemon survives a reboot |
+| Antigravity | Mac 2 | pending | pending | pending | | Not yet run; also record whether the daemon survives a reboot |
 
 ## Tests
 
@@ -346,8 +382,9 @@ scripts/test-local.sh tests/otel_laptop.bats tests/alert_adapters.bats
 shellcheck -x scripts/otel-laptop-setup.sh scripts/lib/alert-adapters.sh scripts/hooks/alerts/*.sh
 ```
 
-The suites stub the collector, the `aws` CLI and `claude`, so they need no
+The suites stub the collector, the `aws` CLI, `claude` and `agy`, so they need no
 network and no AWS access. On macOS, run it through `scripts/test-local.sh` after
 `brew bundle --file=Brewfile`.
 
-Antigravity sessions are out of scope (v2).
+Antigravity telemetry is out of scope (v2, ADR-0019). The Antigravity phone alert
+above is a separate thing.
