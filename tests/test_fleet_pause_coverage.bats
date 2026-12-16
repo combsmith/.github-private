@@ -39,6 +39,7 @@ NEWLY_GATED=(
   dependency-advisory.yml docs-health-check.yml readme-refresh.yml
   release-notes.yml stale-manager.yml skill-eval-report.yml model-ab.yml
   dev-lead-retry.yml pr-review-sweep.yml
+  hooks-probe.yml
 )
 
 setup() {
