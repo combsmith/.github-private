@@ -186,14 +186,20 @@ _inventory() {
 # The Claude Code adapter (scripts/hooks/alerts/claude.sh)
 # ---------------------------------------------------------------------------
 
-@test "claude: the adapter is onboarded and is the only real adapter (Claude Code first)" {
+@test "claude: the adapter is experimental until the exit checks are recorded (#2815 AC 3)" {
   [ -f "${REPO_ROOT}/scripts/hooks/alerts/claude.sh" ]
   run bash -c "source '${REPO_ROOT}/scripts/hooks/alerts/claude.sh'; echo \"\$ALERT_ADAPTER_STATUS\""
-  [ "$output" = "onboarded" ]
+  [ "$output" = "experimental" ]
 }
 
-@test "claude: default run adds the Remote Control and both push keys" {
+@test "claude: a default run does not configure an experimental Claude" {
   run bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [ ! -e "$SETTINGS" ]
+}
+
+@test "claude: named run adds the Remote Control and both push keys" {
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [ "$(jq -r '.remoteControlAtStartup' "$SETTINGS")" = "true" ]
   [ "$(jq -r '.inputNeededNotifEnabled' "$SETTINGS")" = "true" ]
@@ -212,7 +218,7 @@ _inventory() {
   "inputNeededNotifEnabled": false
 }
 EOF
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [ "$(jq -r '.model' "$SETTINGS")" = "opus" ]
   [ "$(jq -c '.permissions' "$SETTINGS")" = '{"allow":["Bash(ls)"]}' ]
@@ -226,11 +232,11 @@ EOF
 @test "claude: a re-run is idempotent: same bytes, no rewrite, no second backup" {
   mkdir -p "$(dirname "$SETTINGS")"
   echo '{"model": "opus"}' > "$SETTINGS"
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   before="$(cksum < "$SETTINGS")"
   backups="$(find "$(dirname "$SETTINGS")" -name 'settings.json.bak.*' | wc -l)"
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [[ "$output" == *"unchanged"* ]]
   [ "$(cksum < "$SETTINGS")" = "$before" ]
@@ -241,7 +247,7 @@ EOF
   mkdir -p "$(dirname "$SETTINGS")" "${BATS_TEST_TMPDIR}/dotfiles"
   echo '{"model": "opus"}' > "${BATS_TEST_TMPDIR}/dotfiles/settings.json"
   ln -s "${BATS_TEST_TMPDIR}/dotfiles/settings.json" "$SETTINGS"
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [ -L "$SETTINGS" ]
   [ "$(jq -r '.remoteControlAtStartup' "${BATS_TEST_TMPDIR}/dotfiles/settings.json")" = "true" ]
@@ -249,7 +255,7 @@ EOF
 }
 
 @test "claude: --dry-run prints the target and merged document and writes nothing" {
-  run bash "$SCRIPT" alerts --dry-run
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts --dry-run
   [ "$status" -eq 0 ]
   [[ "$output" == *"# target: ${SETTINGS}"* ]]
   [[ "$output" == *'"remoteControlAtStartup": true'* ]]
@@ -258,7 +264,7 @@ EOF
 
 @test "claude: honours CLAUDE_CONFIG_DIR" {
   export CLAUDE_CONFIG_DIR="${BATS_TEST_TMPDIR}/alt-config"
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [ "$(jq -r '.remoteControlAtStartup' "${CLAUDE_CONFIG_DIR}/settings.json")" = "true" ]
   [ ! -e "$SETTINGS" ]
@@ -267,21 +273,21 @@ EOF
 @test "claude: a settings file that is not a JSON object is left alone and the run fails" {
   mkdir -p "$(dirname "$SETTINGS")"
   echo 'not json' > "$SETTINGS"
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 3 ]
   [ "$(cat "$SETTINGS")" = "not json" ]
 }
 
 @test "claude: not installed is reported and skipped; nothing is written" {
   export CLAUDE_BIN="${BATS_TEST_TMPDIR}/absent/claude"
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [[ "$output" == *"claude"*"not installed"* ]]
   [ ! -e "$SETTINGS" ]
 }
 
 @test "claude: prints the exit-check steps, with the CLI version and the server-host /config step" {
-  run bash "$SCRIPT" alerts
+  run env ALERT_HARNESSES=claude bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
   [[ "$output" == *"9.9.9 (Claude Code)"* ]]
   [[ "$output" == *"permission prompt"* ]]

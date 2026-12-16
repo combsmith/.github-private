@@ -282,7 +282,11 @@ An adapter moves from `experimental` to `onboarded` only when:
 
 Each further harness is its own onboarding story (Antigravity: #2831).
 
-### Claude Code adapter (`claude`, onboarded)
+### Claude Code adapter (`claude`, experimental)
+
+The adapter is `experimental` until the exit checks below are recorded and a
+maintainer has confirmed delivery on their phone. A default `alerts` run skips
+it, so run the exit check with `ALERT_HARNESSES=claude scripts/otel-laptop-setup.sh alerts`.
 
 The adapter sets three documented keys
 ([settings reference](https://code.claude.com/docs/en/settings-reference)) in

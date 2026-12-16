@@ -25,7 +25,7 @@
 # Environment: CLAUDE_BIN (default `claude`), CLAUDE_CONFIG_DIR (default ~/.claude).
 
 # shellcheck disable=SC2034  # read by the framework after sourcing
-ALERT_ADAPTER_STATUS=onboarded
+ALERT_ADAPTER_STATUS=experimental
 
 # One place for the user-file path, so configure and tests agree on it.
 _claude_settings_file() {
