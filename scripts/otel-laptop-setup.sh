@@ -653,7 +653,13 @@ cmd_guards() {
     echo "otel-laptop-setup: guards: installed ${dest}" >&2
   fi
   alert_install_hooks "$settings" "$hooks" || die 3 "cannot update ${settings}"
-  if [[ -z "${MAINTAINER_GIT_EMAIL:-}" ]]; then
+  local has_email=0
+  if [[ -n "${MAINTAINER_GIT_EMAIL:-}" ]]; then
+    has_email=1
+  elif [[ -f "$settings" ]] && jq -e '.env.MAINTAINER_GIT_EMAIL // empty' "$settings" >/dev/null 2>&1; then
+    has_email=1
+  fi
+  if (( ! has_email )); then
     echo "otel-laptop-setup: guards: MAINTAINER_GIT_EMAIL is not set; every git commit will ask until it is (set it in your shell profile or the env block of ${settings})" >&2
   fi
   echo "otel-laptop-setup: guards: active in new Claude Code sessions. A mistake guard, not a security boundary" >&2
