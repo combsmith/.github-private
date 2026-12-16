@@ -296,6 +296,14 @@ _dlpb_utf8_locale() {
   locale -a 2>/dev/null | grep -m1 -iE '^(c|en_us)\.utf-?8$' || true
 }
 
+# _dlpb_len <string> — length as commitlint counts it (UTF-16 code units):
+# characters, plus one more for each astral (4-byte UTF-8) character such as an emoji.
+_dlpb_len() {
+  local astral
+  astral=$(printf '%s' "$1" | LC_ALL=C tr -cd '\360-\364' | wc -c)
+  printf '%s' "$(( ${#1} + astral ))"
+}
+
 # dlpb_commit_header <issue> <title> [max=100]
 #   The dev-lead commit header `feat: implement issue #N — <title>`, at most
 #   <max> characters (commitlint's default header-max-length, #2862). A title
@@ -307,15 +315,16 @@ dlpb_commit_header() {
   local LC_ALL="${loc:-${LC_ALL:-}}"
   local prefix="feat: implement issue #${issue} — "
   local header="${prefix}${title}"
-  if (( ${#header} <= max )); then
+  if (( $(_dlpb_len "$header") <= max )); then
     printf '%s\n' "$header"
     return 0
   fi
-  local room=$(( max - ${#prefix} - 1 ))   # 1 for the …
+  local room=$(( max - $(_dlpb_len "$prefix") - 1 ))   # 1 for the …
   (( room < 0 )) && room=0
   local cut="${title:0:room}"
+  while (( $(_dlpb_len "$cut") > room )); do cut="${cut%?}"; done
   # Drop a partial last word unless the cut already falls on a space.
-  if [[ "${title:room:1}" != " " && "$cut" == *" "* ]]; then
+  if [[ "${title:${#cut}:1}" != " " && "$cut" == *" "* ]]; then
     cut="${cut% *}"
   fi
   cut="${cut%"${cut##*[![:space:]]}"}"

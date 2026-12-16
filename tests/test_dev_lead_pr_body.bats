@@ -467,3 +467,11 @@ _chars() { local LC_ALL=C.UTF-8 s="$1"; echo "${#s}"; }
     [ "$(_chars "$line")" -le 100 ]
   done <<<"$out"
 }
+
+@test "commit_header: emoji count as two UTF-16 units, as commitlint does" {
+  local title header units
+  title="$(printf '😀 %.0s' $(seq 1 60))"
+  header=$(dlpb_commit_header "1" "$title")
+  units=$(( $(_chars "$header") + $(printf '%s' "$header" | LC_ALL=C tr -cd '\360-\364' | wc -c) ))
+  [ "$units" -le 100 ]
+}
