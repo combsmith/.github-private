@@ -338,11 +338,58 @@ repository is public.
 | Claude Code | Mac 1 | pending | pending | pending | | Not yet run |
 | Claude Code | Mac 2 | pending | pending | pending | | Not yet run |
 
+## Maintainer guard hook (`guards`, #2816)
+
+A Claude Code `PreToolUse` hook on the `Bash` tool that **asks** before a
+command breaks one of the maintainer-session rules. The rules used to exist only
+as prose in CLAUDE.md and memory; the hook checks them when the command runs.
+
+```sh
+scripts/otel-laptop-setup.sh guards --dry-run     # review the target first
+scripts/otel-laptop-setup.sh guards
+```
+
+The script copies [`scripts/hooks/guards/maintainer-guard.sh`](../scripts/hooks/guards/maintainer-guard.sh)
+to `~/.claude/hooks/` (or `$CLAUDE_CONFIG_DIR/hooks/`). It then adds one entry
+to `~/.claude/settings.json` with `alert_install_hooks`: matcher `Bash`, an
+explicit `timeout`, and `onFailure: "block"`. The settings entry points at the
+copy, so a branch switch or a moved clone cannot break it. Re-run `guards` to
+update the copy. Re-running is safe: an entry that is already there is not added
+twice. Run it as yourself, not with `sudo`. It refuses to run under
+`GITHUB_ACTIONS=true`, because `ask` does nothing under `bypassPermissions`,
+which is how CI sessions run.
+
+| Rule | Asks before |
+|---|---|
+| `admin-merge` | `gh pr merge ... --admin` |
+| `bare-stash` | a stash with no name: `git stash`, `git stash push` or `git stash save` with no message. `git stash push -m <msg>`, `list`, `pop` and the rest are not asked about |
+| `pkill-killall` | `pkill`, `killall` |
+| `headful-chrome` | Chrome or Chromium without `--headless`: `google-chrome`, `chromium`, the macOS app binary, `open -a "Google Chrome"` |
+| `commit-identity` | `git commit` when the email git would use differs from `MAINTAINER_GIT_EMAIL`. That email is `git config user.email` where the session runs, or a `-c user.email=` or `GIT_*_EMAIL=` override. If `MAINTAINER_GIT_EMAIL` is unset, every commit asks |
+| `ansi-c-quoting` | a guarded program in a command that uses `$'...'` quoting. The guard does not decode it, so it asks instead of guessing |
+| `too-long` | any command over 32768 characters. It is not scanned |
+
+Every other command gets no decision, and normal permission handling applies.
+Set `MAINTAINER_GIT_EMAIL` in your shell profile or in the `env` block of
+`~/.claude/settings.json`. It is never written to this repository.
+
+**It is a mistake guard, not a security boundary.** Reading the text of a
+command can never be exact. A variable, an alias, a script file or `eval` gets
+past it, and quoted text that holds a separator can cause an extra ask. Every
+rule that must hold keeps its required check, ruleset or engine-side control
+(software-factory decision 0041, discussion #2809). The guard adds no required
+check. Its matching avoids the bypass and fail-open patterns in the advisories
+cited on #2809. Matching takes linear time: split and compare, with no
+backtracking regex. Bad input exits 2, so `onFailure: "block"` applies.
+
+To remove it, delete the `PreToolUse` entry whose command ends in
+`maintainer-guard.sh` from `~/.claude/settings.json`, then delete the copied file.
+
 ## Tests
 
 ```sh
-scripts/test-local.sh tests/otel_laptop.bats tests/alert_adapters.bats
-shellcheck -x scripts/otel-laptop-setup.sh scripts/lib/alert-adapters.sh scripts/hooks/alerts/*.sh
+scripts/test-local.sh tests/otel_laptop.bats tests/alert_adapters.bats tests/maintainer_guard.bats
+shellcheck -x scripts/otel-laptop-setup.sh scripts/lib/alert-adapters.sh scripts/hooks/alerts/*.sh scripts/hooks/guards/*.sh
 ```
 
 The suites stub the collector, the `aws` CLI and `claude`, so they need no
