@@ -1,0 +1,164 @@
+name: Hooks loading probe
+# readme-report: Manually dispatched probe of whether and how Claude Code hooks load and fire in CI.
+
+# Phase 0 spike for the #2796 ADR on where CI hooks load (#2813, epic #2812). It
+# runs scripts/hooks-probe.sh on a GitHub-hosted runner and uploads ONE JSON
+# results file. The probe answers four questions with run evidence:
+#   (a) a --settings <file> hook under --setting-sources user, claude --print
+#   (b) a managed-settings file at /etc/claude-code/managed-settings.json in -p
+#       mode (the probe writes it only on an ephemeral GitHub-hosted runner and
+#       removes it afterwards)
+#   (c) StopFailure on a 429 and a 529, from a loopback stub, never the real API
+#   (d) copilot -p and a repo .claude/settings.json (only with the `copilot`
+#       input; otherwise it reports "skipped: copilot not installed")
+# The report records the Claude Code CLI version; a run on a CLI older than the
+# pilot minimum (2.1.345) is flagged and is not evidence.
+#
+# workflow_dispatch ONLY: no schedule, no pull_request, not a required check.
+# Each run spends a few small model calls ((a) and (b); (c) never reaches the
+# API). The probe produces evidence only and changes no engine behaviour.
+#
+# Class: org-private automation, NOT a thin caller stub. Actions are SHA-pinned;
+# the pins were looked up through the GitHub API (CLAUDE.md), never guessed.
+# Secrets are referred to by Actions-secret name only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      copilot:
+        description: "Also install the Copilot CLI and answer (d); without it (d) reports skipped"
+        required: false
+        default: false
+        type: boolean
+
+# Least privilege: nothing at the top level; the probe job re-grants read only.
+permissions: {}
+
+concurrency:
+  group: hooks-probe-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    # AGENTS_PAUSED (#1525, #2249): with the fleet paused this job is skipped and
+    # `fleet-paused` below reports why.
+    # Default branch only: a dispatch on another branch would run that branch's
+    # script with the Claude/Copilot secrets in scope.
+    if: vars.AGENTS_PAUSED != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    # Five hops at most ((a), (b), (c) x2, (d)), each bounded by
+    # HOOKS_PROBE_TIMEOUT (300s) plus a 30s kill grace = 27.5 min, plus setup.
+    timeout-minutes: 45
+    permissions:
+      contents: read  # actions/checkout only — this workflow writes nothing
+    env:
+      CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION || 'latest' }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1  # v7.1.0
+        with:
+          node-version: '20'
+
+      - name: Resolve claude-code version
+        # Same as model-ab.yml: resolve "latest" to a concrete npm version so a new
+        # release misses the cache (#1957).
+        id: claude_code_version
+        env:
+          REQUESTED_VERSION: ${{ env.CLAUDE_CODE_VERSION }}
+        run: |
+          v="$REQUESTED_VERSION"
+          install="$v"
+          if [ "$v" = "latest" ]; then
+            v="$(npm view @anthropic-ai/claude-code version 2>/dev/null || true)"
+            if [ -n "$v" ]; then
+              install="$v"
+            else
+              v="latest-$(date -u +%G-w%V)"
+              echo "::warning::could not resolve the latest claude-code version; using weekly cache key $v"
+            fi
+          fi
+          echo "claude-code cache version: $v"
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "install=$install" >> "$GITHUB_OUTPUT"
+
+      - name: Cache claude-code CLI
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: ~/.npm-global
+          key: claude-code-${{ steps.claude_code_version.outputs.version }}-${{ runner.os }}
+
+      - name: Install Claude Code CLI
+        env:
+          INSTALL_VERSION: ${{ steps.claude_code_version.outputs.install }}
+        run: |
+          mkdir -p "$HOME/.npm-global"
+          npm config set prefix "$HOME/.npm-global"
+          echo "$HOME/.npm-global/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.npm-global/bin:$PATH"
+          if command -v claude >/dev/null 2>&1; then
+            echo "claude-code cache hit: $(claude --version)"
+          else
+            npm install -g "@anthropic-ai/claude-code@${INSTALL_VERSION}" # NOSONAR(githubactions:S6505) install scripts required for the native binary setup; version pinned via CLAUDE_CODE_VERSION
+          fi
+          echo "claude-code version: $(claude --version 2>/dev/null || echo unavailable)"
+
+      - name: Install Copilot CLI
+        # Opt-in: without it, (d) reports "skipped: copilot not installed".
+        if: inputs.copilot
+        run: |
+          npm install -g @github/copilot # NOSONAR(githubactions:S6505) install scripts required by the CLI package
+          echo "copilot version: $(copilot --version 2>/dev/null | head -n 1 || echo unavailable)"
+
+      - name: Run the hooks probe
+        env:
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          COPILOT_GITHUB_TOKEN: ${{ inputs.copilot && secrets.COPILOT_GITHUB_TOKEN || '' }}
+          # A Copilot CLI restored from the shared npm cache must not bypass the opt-in.
+          HOOKS_PROBE_COPILOT_DISABLED: ${{ inputs.copilot && 'false' || 'true' }}
+        run: |
+          set -euo pipefail
+          bash scripts/hooks-probe.sh all --out hooks-probe-results.json
+          {
+            echo "## Hooks loading probe (#2813)"
+            echo ""
+            echo "- Claude Code CLI: \`$(jq -r .claude_version hooks-probe-results.json)\` (pilot minimum \`$(jq -r .min_claude_version hooks-probe-results.json)\`, meets it: **$(jq -r .version_meets_minimum hooks-probe-results.json)**)"
+            echo ""
+            echo "| question | answer | detail |"
+            echo "|---|---|---|"
+            jq -r '.results[] | "| (\(.question)) | **\(.answer)** | \(.detail | gsub("\\|"; "/")) |"' hooks-probe-results.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$(jq -r .version_meets_minimum hooks-probe-results.json)" != "true" ]; then
+            echo "::warning::hooks-probe ran on a Claude Code CLI older than the pilot minimum; this run is not evidence for the pilot"
+          fi
+
+      - name: Upload the results
+        if: always() && hashFiles('hooks-probe-results.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: hooks-probe-results-${{ github.run_id }}
+          path: hooks-probe-results.json
+          if-no-files-found: error
+
+  # Fleet pause notice (#2249). With AGENTS_PAUSED=true the `probe` job above is
+  # skipped by its `if:`, and a skipped job cannot log. This job runs instead, on
+  # the same events, and says why in one line. Inventory and rules: AGENTS.md
+  # "Pausing the agent fleet" and scripts/lib/fleet-pause-registry.tsv.
+  fleet-paused:
+    if: vars.AGENTS_PAUSED == 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    env:
+      PAUSE_SOURCE: ${{ vars.AGENTS_PAUSE_SOURCE }}
+      PAUSE_UNTIL: ${{ vars.AGENTS_PAUSE_UNTIL }}
+    steps:
+      - name: Report the fleet pause
+        run: |
+          echo "::notice title=Agent fleet paused::Hooks loading probe: not run, the agent fleet is paused (AGENTS_PAUSED=true)." \
+            "Pause source: ${PAUSE_SOURCE:-not set (paused by hand)}." \
+            "Paused until: ${PAUSE_UNTIL:-not set}."

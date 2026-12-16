@@ -89,6 +89,7 @@ release-notes.yml	job-gate	release-notes	-
 stale-manager.yml	job-gate	stale	-
 skill-eval-report.yml	job-gate	eval-report	The discover job makes no model call and still runs.
 model-ab.yml	job-gate	model-ab	Manual dispatch only; paused like the rest, so resume the fleet to run an A/B.
+hooks-probe.yml	job-gate	probe	Manual dispatch only; paused like the rest, so resume the fleet to run the probe.
 daily-pr-review-health.yml	step-gate	health-check:Run health check|Assert MCP connectivity	A monitor: the runaway, stall and merge-ready scans make no model call and keep running. The three CLI setup steps are skipped too.
 # ── Timers that re-dispatch agent work: no model call, gated all the same ────
 dev-lead-retry.yml	job-gate	retry	No model call. Gated because a sweep records a retry attempt before it dispatches, and a paused dev-lead skips the run, so attempts would be spent on nothing.
