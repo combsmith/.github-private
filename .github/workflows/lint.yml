@@ -408,6 +408,7 @@ jobs:
             tests/otel_grafana.bats \
             tests/otel_grafana_apply_workflow.bats \
             tests/otel_laptop.bats \
+            tests/alert_adapters.bats \
             tests/otel_parquet.bats \
             tests/otel_shipper.bats \
             tests/dev_lead_outcome.bats
