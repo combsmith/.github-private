@@ -362,11 +362,16 @@ PYEOF
   # One retry absorbs a transient CLI/API failure, and the CLI's stderr is kept
   # so a run that still fails says why (#2858: run 49478911063 failed 1.5s in
   # with its stderr sent to /dev/null).
-  local result rc=0 prompt_file err_file attempt
+  local result rc=0 attempt
   local retry_delay="${AW_CLAUDE_RETRY_DELAY:-10}"
   [[ "$retry_delay" =~ ^[0-9]+$ ]] || retry_delay=10
-  prompt_file="$(mktemp)"
-  err_file="$(mktemp)"
+  # Globals (not locals) so the EXIT trap can still see them after cmd_run returns.
+  AW_PROMPT_FILE=""
+  AW_ERR_FILE=""
+  trap 'rm -f "${AW_PROMPT_FILE:-}" "${AW_ERR_FILE:-}"' EXIT
+  AW_PROMPT_FILE="$(mktemp)"
+  AW_ERR_FILE="$(mktemp)"
+  local prompt_file="$AW_PROMPT_FILE" err_file="$AW_ERR_FILE"
   printf '%s\n' "$prompt" > "$prompt_file"
   for attempt in 1 2; do
     rc=0
