@@ -10,8 +10,8 @@ placeholder that [#2796](https://github.com/combsmith/.github-private/issues/279
 
 ## Context
 
-Every Claude hop in the fleet runs through `scripts/engine.sh` with `claude --print --setting-sources
-user`. The working directory is often a pull-request checkout, so settings stored in a repository
+Every Claude hop in the fleet runs through `scripts/engine.sh` with
+`claude --print --setting-sources user`. The working directory is often a pull-request checkout, so settings stored in a repository
 (`.claude/settings*.json`, `.mcp.json`) must not configure the engine. Phase 2 of the hooks work wants
 the engine to run hooks of its own:
 
