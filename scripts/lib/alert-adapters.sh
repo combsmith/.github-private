@@ -158,10 +158,11 @@ _alert_snapshot() {
 # alert_write_settings <file> <document> [dry-run: 1] [snapshot]
 #   Write <document> to <file>, idempotently. When the file already holds the
 #   same JSON, nothing is written and no backup is made. Otherwise an existing
-#   file is backed up to <file>.bak.<timestamp> and replaced atomically, keeping
+#   file is backed up to <file>.bak.<timestamp>.<random> (unique per write, so an
+#   earlier backup is never overwritten) and replaced atomically, keeping
 #   its mode; a symlink is written through, so it stays a link. A dry run prints the target and the document and writes nothing.
 alert_write_settings() {
-  local file="$1" doc="$2" dry="${3:-0}" snap="${4-}" through_link=0 dir tmp
+  local file="$1" doc="$2" dry="${3:-0}" snap="${4-}" through_link=0 dir tmp bak
   if [[ "$dry" == 1 ]]; then
     echo "# target: ${file}"
     printf '%s\n' "$doc"
@@ -184,14 +185,19 @@ alert_write_settings() {
   if [[ -e "$file" ]]; then
     # cp -p first, then truncate-and-write, so the new file keeps the old mode.
     # chmod u+w: a read-only original must not make the temp file unwritable.
-    if ! { cp -p "$file" "$tmp" && chmod u+w "$tmp" && cp -p "$file" "${file}.bak.$(date +%Y%m%d%H%M%S)"; }; then
-      rm -f "$tmp"
+    # The backup name carries a random suffix: two writes in one second must not
+    # share a backup, or the second would overwrite the first's recovery copy.
+    bak="$(mktemp "${file}.bak.$(date +%Y%m%d%H%M%S).XXXXXX")" || bak=""
+    if ! { [[ -n "$bak" ]] && cp -p "$file" "$tmp" && chmod u+w "$tmp" && cp -p "$file" "$bak"; }; then
+      rm -f "$tmp" "$bak"
       echo "alerts: cannot back up ${file}" >&2
       return 3
     fi
   fi
   # Fail rather than replace an edit the merge did not include (a save made
-  # since the file was read). The backup above keeps that edit recoverable.
+  # since the file was read). This is a best-effort check, not a lock: a save
+  # between this comparison and the rename below is lost from the target AND the
+  # backup. Stop the harness and other settings editors before running alerts.
   if [[ -n "$snap" && "$(_alert_snapshot "$file")" != "$snap" ]]; then
     rm -f "$tmp"
     echo "alerts: ${file} changed while it was being updated; nothing replaced, rerun" >&2

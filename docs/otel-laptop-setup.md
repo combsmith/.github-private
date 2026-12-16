@@ -239,7 +239,10 @@ Run it as yourself, not with `sudo`: the adapters write your user settings. It
 refuses to run as root and under `GITHUB_ACTIONS=true`, because it is for laptops
 only. Re-running it is safe. A file that already holds the keys is not rewritten.
 Otherwise the existing file is first copied to `<file>.bak.<timestamp>`, and only
-the adapter's keys change.
+the adapter's keys change. Each backup name is unique, so earlier backups are kept.
+Stop Claude Code and any other editor of the settings file before running it:
+the write checks for a concurrent save but holds no lock, so a save made in its
+last instant can be lost from both the file and the backup.
 
 ### Selection
 
@@ -305,7 +308,11 @@ A push needs all of the following:
 - the Claude phone app is signed in to the same account and organization as the
   CLI;
 - Remote Control is connected;
-- the session uses api.anthropic.com.
+- the session uses api.anthropic.com;
+- "Push when actions required" is saved to your account: once, in a terminal
+  session, run `/config` and turn it on (if it already shows on, toggle it off
+  and on). The settings key sets only the displayed row, so a permission-prompt
+  push can be missing while `/config` shows on.
 
 Pushes are skipped while you type in the connected terminal.
 

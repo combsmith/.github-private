@@ -1,4 +1,6 @@
+#!/usr/bin/env bash
 # shellcheck shell=bash
+set -euo pipefail
 # scripts/hooks/alerts/claude.sh — blocked-session alert adapter for Claude Code
 # (#2815, epic #2812). Contract: scripts/lib/alert-adapters.sh. Doc:
 # docs/otel-laptop-setup.md, "Blocked-session phone alerts".
@@ -49,6 +51,8 @@ alert_verify_steps() {
   local version
   version="$("${CLAUDE_BIN:-claude}" --version 2>/dev/null | head -n 1)" || true
   cat <<EOF
+Close Claude Code and any other editor of the settings file before running
+alerts: the write cannot detect a save made in its last instant.
 Claude Code exit check (CLI version: ${version:-unknown}). Record each result in
 docs/otel-laptop-setup.md with this version; record a gap, do not work around it.
   0. Phone: the Claude app is installed, signed in to the SAME account and
@@ -58,6 +62,8 @@ docs/otel-laptop-setup.md with this version; record a gap, do not work around it
      Remote Control connected. /config shows "Push when actions required" and
      "Push when Claude decides" on, and no "No mobile registered" warning (if it
      shows, open the phone app once and reconnect).
+     Once, in a terminal session, run /config and set "Push when actions required"
+     on. If it already shows on, toggle it off and on to save it to your account.
   2. Forced permission prompt: ask Claude to run a command it must ask about
      (for example \`touch /etc/alert-check\` with no allow rule). Leave the
      terminal alone: pushes are skipped while you type in it. Time until the
