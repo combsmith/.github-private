@@ -455,7 +455,7 @@ EOF
   COPILOT_GITHUB_TOKEN=t CLAUDE_CODE_OAUTH_TOKEN=o FAKE_FIRE="Stop" probe settings-file
   [ "$status" -eq 0 ]
   grep -q '^COPILOTTOKEN $' "$CLAUDE_LOG"
-  ! grep -q '^COPILOTTOKEN set' "$CLAUDE_LOG"
+  ! grep -q '^COPILOTTOKEN set' "$CLAUDE_LOG" || false
   grep -q '^OAUTH set' "$CLAUDE_LOG"
   : > "$CLAUDE_LOG"
   COPILOT_GITHUB_TOKEN=t FAKE_STUB=1 probe stop-failure
