@@ -359,9 +359,9 @@ PYEOF
   fi
 
   # Call Claude — write prompt to a temp file to avoid echo with user-controlled data.
-  # One retry absorbs a transient CLI/API failure, and the CLI's stderr is kept
-  # so a run that still fails says why (#2858: run 49478911063 failed 1.5s in
-  # with its stderr sent to /dev/null).
+  # One retry absorbs a transient CLI/API failure. On persistent failure, stderr is
+  # only shown if AW_SHOW_STDERR=1 to avoid exposing diagnostics from credentialed
+  # invocations in logs (#2858, security review).
   local result rc=0 attempt
   local retry_delay="${AW_CLAUDE_RETRY_DELAY:-10}"
   [[ "$retry_delay" =~ ^[0-9]+$ ]] || retry_delay=10
@@ -385,7 +385,7 @@ PYEOF
   rm -f "$prompt_file"
   if [[ $rc -ne 0 ]]; then
     echo "aw run: claude invocation failed (exit $rc after 2 attempts)" >&2
-    if [[ -s "$err_file" ]]; then
+    if [[ -s "$err_file" ]] && [[ "${AW_SHOW_STDERR:-}" == "1" ]]; then
       echo "aw run: claude stderr (last 20 lines):" >&2
       tail -n 20 "$err_file" >&2
     fi

@@ -350,7 +350,7 @@ exit 3
 MOCK
 chmod +x "$mock_dir/claude"
 status=0
-run_out="$(AW_CLAUDE_RETRY_DELAY=0 PATH="$mock_dir:$PATH" bash "$REPO_ROOT/scripts/aw.sh" run issue-triage \
+run_out="$(AW_CLAUDE_RETRY_DELAY=0 AW_SHOW_STDERR=1 PATH="$mock_dir:$PATH" bash "$REPO_ROOT/scripts/aw.sh" run issue-triage \
   --fixture "$FIXTURES/scenario-1-bug.json" --staged 2>&1)" || status=$?
 calls="$(cat "$mock_dir/count" 2>/dev/null || echo 0)"
 rm -rf "$mock_dir"
