@@ -14,11 +14,16 @@
 #          shared with the fleet). For every non-archived, non-fork repository
 #          of $ORG (default combsmith) it saves, under <dir>:
 #            <repo>.issues.jsonl    issue + PR conversation comments updated since <since>
+#                                   less the breaker's evidence window
+#                                   (BUDGET_BREAKER_WINDOW_MIN, default 30 min), so
+#                                   the Figure 3 replay sees pre-window markers
 #            <repo>.pulls.jsonl     PR review (thread) comments updated since <since>
 #            <repo>.runs.jsonl      Dev-Lead Agent (dev-lead.yml) runs created in the window
 #            <repo>.artifacts.jsonl token-usage-<run_id> artifacts, newest back to <since>
 #          Any API error stops the run (exit 1): an error is never read as "none".
-#          A repository whose dev-lead.yml does not exist is recorded as having no runs.
+#          A repository whose dev-lead.yml does not exist is recorded as having no runs,
+#          and one with issues or PRs disabled (404) as having no such comments.
+#          <dir> must be empty or absent, so no earlier collection's files mix in.
 #          token-usage artifacts expire 30 days after upload, so collect within
 #          30 days of <since>.
 # report   No network. Prints the four figures for the window from <dir>.
@@ -54,11 +59,13 @@ _list_repos() {
 }
 
 _collect_comments() { # <repo> <kind: issues|pulls> <since> <file>
-  local repo="$1" kind="$2" since="$3" f="$4" page=1 resp n
+  local repo="$1" kind="$2" since="$3" f="$4" page=1 resp n rc
   : > "$f"
   while :; do
-    resp="$(_gh_get "repos/${ORG}/${repo}/${kind}/comments?since=${since}&sort=updated&direction=asc&per_page=100&page=${page}")" \
-      || die "${repo}: could not read ${kind} comments (page ${page})"
+    rc=0
+    resp="$(_gh_get "repos/${ORG}/${repo}/${kind}/comments?since=${since}&sort=updated&direction=asc&per_page=100&page=${page}")" || rc=$?
+    [[ "$rc" -eq 4 ]] && return 0 # issues or PRs disabled: no comments of this kind
+    [[ "$rc" -eq 0 ]] || die "${repo}: could not read ${kind} comments (page ${page})"
     n="$(jq 'length' <<<"$resp")"
     jq -c --arg repo "$repo" --arg kind "$kind" '.[] | {repo: $repo, kind: $kind, id,
         created_at, updated_at, login: .user.login, assoc: .author_association,
@@ -125,19 +132,26 @@ _collect_artifacts() { # <repo> <since> <file>
 }
 
 cmd_collect() {
-  local dir="$1" since="$2" until="$3" repo
+  local dir="$1" since="$2" until="$3" repo repos lookback
+  [[ ! -e "$dir" || -z "$(ls -A "$dir")" ]] || die "${dir} is not empty: collect into a new directory"
   mkdir -p "$dir"
+  # Issue comments start at the breaker's lookback, so the replay at a marker
+  # just after <since> sees the markers bb_decide would count before it.
+  lookback="$(date -u -d "$since - ${BUDGET_BREAKER_WINDOW_MIN:-30} minutes" +%FT%TZ)"
+  # Captured first: a failure inside <(...) would end the loop as if the list were empty.
+  repos="$(_list_repos)" || exit 1
+  [[ -n "$repos" ]] || die "no repositories listed for $ORG"
   while read -r repo; do
     [[ -n "$repo" ]] || continue
     echo "collecting ${repo}" >&2
-    _collect_comments "$repo" issues "$since" "${dir}/${repo}.issues.jsonl"; sleep "$PACE_SEC"
+    _collect_comments "$repo" issues "$lookback" "${dir}/${repo}.issues.jsonl"; sleep "$PACE_SEC"
     _collect_comments "$repo" pulls "$since" "${dir}/${repo}.pulls.jsonl"; sleep "$PACE_SEC"
     _collect_runs "$repo" "$since" "$until" "${dir}/${repo}.runs.jsonl"; sleep "$PACE_SEC"
     # Artifacts only matter for a repository with dev-lead runs to join them to.
     if [[ -s "${dir}/${repo}.runs.jsonl" ]]; then
       _collect_artifacts "$repo" "$since" "${dir}/${repo}.artifacts.jsonl"; sleep "$PACE_SEC"
     fi
-  done < <(_list_repos)
+  done <<<"$repos"
 }
 
 _cat() { # <dir> <suffix> -> every collected record of that kind (dot-files included)
@@ -197,26 +211,30 @@ report_fig3() {
   echo "  quota markers in window: $(jq length <<<"$inwin"); distinct items: $(jq '[.[] | "\(.repo)#\(.item)"] | unique | length' <<<"$inwin")"
   # Armed replay: decide at every marker time and at every resume time, as the
   # breaker would when a run that posted a marker wakes it.
-  local paused=false until_ep=0 trips=0 t ep d
+  # The window end is excluded, so the last marker is followed by a sentinel at
+  # <until> that only drains the resume checks due strictly before it.
+  local paused=false until_ep=0 trips=0 t ep d at end_ep
+  end_ep="$(date -u -d "$until" +%s)"
   while IFS= read -r t; do
-    ep="$(date -u -d "$t" +%s)"
-    while [[ "$paused" == true && "$ep" -ge "$until_ep" ]]; do
+    if [[ "$t" == END ]]; then ep="$end_ep"; else ep="$(date -u -d "$t" +%s)"; fi
+    while [[ "$paused" == true && "$ep" -ge "$until_ep" && "$until_ep" -lt "$end_ep" ]]; do
       paused=false
-      d="$(bb_decide "$obs" false "" "" "$until_ep")"
+      at="$until_ep"
+      d="$(bb_decide "$obs" false "" "" "$at")"
       if [[ "$(jq -r .action <<<"$d")" == trip ]]; then
         trips=$((trips + 1)); paused=true
         until_ep="$(date -u -d "$(jq -r .until <<<"$d")" +%s)"
-        echo "  trip at resume $(date -u -d "@${until_ep}" +%FT%TZ): $(jq -r .reason <<<"$d")"
+        echo "  trip at resume $(date -u -d "@${at}" +%FT%TZ) until $(jq -r .until <<<"$d"): $(jq -r .reason <<<"$d")"
       fi
     done
-    [[ "$paused" == true ]] && continue
+    [[ "$t" == END || "$paused" == true ]] && continue
     d="$(bb_decide "$obs" false "" "" "$ep")"
     if [[ "$(jq -r .action <<<"$d")" == trip ]]; then
       trips=$((trips + 1)); paused=true
       until_ep="$(date -u -d "$(jq -r .until <<<"$d")" +%s)"
       echo "  trip at ${t} until $(jq -r .until <<<"$d"): $(jq -r .reason <<<"$d")"
     fi
-  done < <(jq -r '.[].created' <<<"$inwin" | sort -u)
+  done < <(jq -r '.[].created' <<<"$inwin" | sort -u; echo END)
   echo "  replayed (armed) trips: ${trips}"
 }
 

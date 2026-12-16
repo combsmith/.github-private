@@ -22,8 +22,16 @@ be re-run on the soak window.
 | Captured | 2026-12-15, between about 20:35Z and 21:20Z (comments first, run history last). Comments are read as they stood then |
 | Repositories | every non-archived, non-fork repository of `combsmith` (the security-advisory forks have no dev-lead runs and contribute nothing) |
 | Hooks in the window | none. No hook story of epic #2812 had merged; this file merges before stories 6 and 7 |
-| Claude Code CLI in the window | dev-lead installs the latest npm release per run. OTel shows 2.1.337 (Dec 6 to Dec 10), 2.1.341 (Dec 10 to Dec 12) and 2.1.346 (Dec 12 to Dec 13). Dec 1 to Dec 5 has no OTel data, so the version then is not recorded; it was older than 2.1.337. The pilot minimum of 2.1.345 applies to hook measurements; this baseline has no hook in it |
+| Claude Code CLI in the window | dev-lead installs the latest npm release per run, so the version changed inside the window. Observed in OTel, by sub-window: **Dec 1 to Dec 5: no recorded version** (no OTel data; it was older than 2.1.337); Dec 6 to Dec 10: 2.1.337; Dec 10 to Dec 12: 2.1.341; Dec 12 to Dec 13: 2.1.346. Dec 14 had not been converted when queried, so it has no recorded version either. See "CLI version and the 2.1.345 minimum" below |
 | Engines | `AI_ENGINES` is `claude,gemini`. In the dev-lead outcome records (Dec 7 to Dec 13), no run lists Gemini or Copilot among the engines used: Gemini appears only as a rate-limited fallback attempt. Before Dec 7 there are no outcome records (see Figure 2, "Claude hops") |
+
+**CLI version and the 2.1.345 minimum.** The 2.1.345 minimum in #2821 applies to measurements of
+hooks, the treatment. This baseline measures the fleet before any hook existed, so it is not held to
+that minimum; it records instead the versions that were actually observed in each sub-window (table
+above). That is the maintainer's position, given in the review of this file
+([PR #2856 thread](https://github.com/combsmith/.github-private/pull/2856#discussion_r4937417346)).
+The figures below are the pre-hook baseline only, not pilot evidence beyond that. The soak comparison
+must state the CLI versions of its own window, by sub-window in the same way.
 
 ## The four figures
 
