@@ -335,7 +335,7 @@ repository is public.
 
 | Harness | Machine | CLI version | Permission prompt | Idle prompt | Date | Notes |
 |---|---|---|---|---|---|---|
-| Claude Code | Mac 1 | pending | pending | pending | | Not yet run |
+| Claude Code | Mac 1 | 2.1.347 | PASS (under 60 s) | PASS (under 60 s) | 2026-12-16 | Settings were already configured; `alerts` made no change. Permission prompt forced with `claude --permission-mode default`, because this Mac's default mode is `bypassPermissions` and never prompts. `remoteControlAtStartup` is written to `~/.claude/settings.json`, so it turns on Remote Control for every Claude Code session that reads that file. A session with another config directory (`CLAUDE_CONFIG_DIR`) is not covered. Delivery confirmed on the phone by the maintainer |
 | Claude Code | Mac 2 | pending | pending | pending | | Not yet run |
 
 ## Maintainer guard hook (`guards`, #2816)
