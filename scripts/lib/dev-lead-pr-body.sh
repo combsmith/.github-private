@@ -289,6 +289,67 @@ dlpb_build_body() {
   printf '%s\n\nCloses #%s\n' "$sections" "$issue"
 }
 
+# _dlpb_utf8_locale — print an installed UTF-8 locale name (empty if none), so
+# ${#s} and ${s:i:n} count characters as commitlint does, not bytes. Looked up
+# rather than hard-coded: assigning a missing locale makes bash warn on stderr.
+_dlpb_utf8_locale() {
+  locale -a 2>/dev/null | grep -m1 -iE '^(c|en_us)\.utf-?8$' || true
+}
+
+# dlpb_commit_header <issue> <title> [max=100]
+#   The dev-lead commit header `feat: implement issue #N — <title>`, at most
+#   <max> characters (commitlint's default header-max-length, #2862). A title
+#   that does not fit is cut at a word boundary and ends with `…`; a single
+#   word longer than the room left is hard-cut. A title that fits is unchanged.
+dlpb_commit_header() {
+  local issue="${1:-}" title="${2:-}" max="${3:-100}"
+  local loc; loc=$(_dlpb_utf8_locale)
+  local LC_ALL="${loc:-${LC_ALL:-}}"
+  local prefix="feat: implement issue #${issue} — "
+  local header="${prefix}${title}"
+  if (( ${#header} <= max )); then
+    printf '%s\n' "$header"
+    return 0
+  fi
+  local room=$(( max - ${#prefix} - 1 ))   # 1 for the …
+  (( room < 0 )) && room=0
+  local cut="${title:0:room}"
+  # Drop a partial last word unless the cut already falls on a space.
+  if [[ "${title:room:1}" != " " && "$cut" == *" "* ]]; then
+    cut="${cut% *}"
+  fi
+  cut="${cut%"${cut##*[![:space:]]}"}"
+  printf '%s%s…\n' "$prefix" "$cut"
+}
+
+# dlpb_commit_title_body <title>
+#   A commit-body paragraph carrying the full issue title (#2862), word-wrapped
+#   so no line exceeds 100 characters (commitlint's body-max-line-length).
+dlpb_commit_title_body() {
+  local loc; loc=$(_dlpb_utf8_locale)
+  local LC_ALL="${loc:-${LC_ALL:-}}"
+  local width=100 line="" word
+  local -a words
+  read -r -a words <<<"Issue title: ${1:-}"
+  for word in "${words[@]}"; do
+    while (( ${#word} > width )); do
+      [[ -n "$line" ]] && { printf '%s\n' "$line"; line=""; }
+      printf '%s\n' "${word:0:width}"
+      word="${word:width}"
+    done
+    if [[ -z "$line" ]]; then
+      line="$word"
+    elif (( ${#line} + 1 + ${#word} <= width )); then
+      line="$line $word"
+    else
+      printf '%s\n' "$line"
+      line="$word"
+    fi
+  done
+  [[ -n "$line" ]] && printf '%s\n' "$line"
+  return 0
+}
+
 # dlpb_missing_count <body> — number of required sections missing from <body>,
 # via the authoritative sc_description_missing (source of truth for the gate).
 dlpb_missing_count() {
