@@ -24,10 +24,16 @@
 #          A repository whose dev-lead.yml does not exist is recorded as having no runs,
 #          and one with issues or PRs disabled (404) as having no such comments.
 #          <dir> must be empty or absent, so no earlier collection's files mix in.
+#          <dir>/collect.meta records the lookback collected (lookback_min=N).
 #          token-usage artifacts expire 30 days after upload, so collect within
 #          30 days of <since>.
 # report   No network. Prints the four figures for the window from <dir>.
-#          Figure 3 replays scripts/lib/budget-breaker.sh's own bb_decide.
+#          Figure 3 replays scripts/lib/budget-breaker.sh's own bb_decide, and
+#          refuses to run when BUDGET_BREAKER_WINDOW_MIN exceeds the lookback
+#          that collect.meta records.
+#          Figures 1 and 2 count only markers posted by $DEV_LEAD_LOGIN (default
+#          don-petry, the identity dev-lead posts as), so other commenters
+#          cannot add markers.
 #
 # Comments are read as they stand at collection time: a marker deleted or
 # edited before collection is not seen (see the doc's caveats).
@@ -35,6 +41,7 @@
 set -euo pipefail
 
 ORG="${ORG:-combsmith}"
+DEV_LEAD_LOGIN="${DEV_LEAD_LOGIN:-don-petry}"
 PACE_SEC="${PACE_SEC:-1}"
 _HSB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
 
@@ -138,6 +145,7 @@ cmd_collect() {
   # Issue comments start at the breaker's lookback, so the replay at a marker
   # just after <since> sees the markers bb_decide would count before it.
   lookback="$(date -u -d "$since - ${BUDGET_BREAKER_WINDOW_MIN:-30} minutes" +%FT%TZ)"
+  echo "lookback_min=${BUDGET_BREAKER_WINDOW_MIN:-30}" > "${dir}/collect.meta"
   # Captured first: a failure inside <(...) would end the loop as if the list were empty.
   repos="$(_list_repos)" || exit 1
   [[ -n "$repos" ]] || die "no repositories listed for $ORG"
@@ -161,8 +169,8 @@ _cat() { # <dir> <suffix> -> every collected record of that kind (dot-files incl
 # Figure 1: not-applied share of the claim-gated fix-reviews passes.
 report_fig1() {
   local dir="$1" since="$2" until="$3"
-  _cat "$dir" issues | jq -s -r --arg s "$since" --arg u "$until" '
-    map(select((.created_at >= $s and .created_at < $u)
+  _cat "$dir" issues | jq -s -r --arg s "$since" --arg u "$until" --arg who "$DEV_LEAD_LOGIN" '
+    map(select((.created_at >= $s and .created_at < $u and .login == $who)
         and (.body | startswith("<!-- dev-lead-fix-reviews pr="))))
     | map(. + ((.body | split("\n")[0]
                 | capture(" intent=(?<intent>[a-z-]+) status=(?<status>[a-z-]+)")) // {}))
@@ -179,8 +187,8 @@ report_fig1() {
 # Figure 2: "Fixed" claims retracted by the harness (the claimed commit is not on the PR branch).
 report_fig2() {
   local dir="$1" since="$2" until="$3"
-  { _cat "$dir" issues; _cat "$dir" pulls; } | jq -s -r --arg s "$since" --arg u "$until" '
-    map(select(.created_at >= $s and .created_at < $u))
+  { _cat "$dir" issues; _cat "$dir" pulls; } | jq -s -r --arg s "$since" --arg u "$until" --arg who "$DEV_LEAD_LOGIN" '
+    map(select(.created_at >= $s and .created_at < $u and .login == $who))
     | map(. + {
         retr: ((.body | capture("<!-- dev-lead:retracted reason=(?<r>[a-z-]+)") | .r) // null),
         claim: (.body | test("<!-- dev-lead:claim ")),
@@ -197,7 +205,13 @@ report_fig2() {
 
 # Figure 3: breaker trips, and what an armed breaker would have done (replay).
 report_fig3() {
-  local dir="$1" since="$2" until="$3" f repo arr o obs='[]' inwin
+  local dir="$1" since="$2" until="$3" f repo arr o obs='[]' inwin have want
+  # The replay needs every marker in the breaker's window before <since>.
+  have="$(sed -n 's/^lookback_min=\([0-9][0-9]*\)$/\1/p' "${dir}/collect.meta" 2>/dev/null)" || have=""
+  want="${BUDGET_BREAKER_WINDOW_MIN:-30}"
+  [[ -n "$have" ]] || die "Figure 3 refused: ${dir}/collect.meta records no lookback_min"
+  [[ "$want" =~ ^[0-9]+$ && "$want" -le "$have" ]] \
+    || die "Figure 3 refused: breaker window ${want} min exceeds the ${have} min lookback collected"
   # shellcheck source=scripts/lib/budget-breaker.sh
   source "${_HSB_DIR}/lib/budget-breaker.sh"
   while IFS= read -r f; do
@@ -240,9 +254,13 @@ report_fig3() {
 
 # Figure 4: p95 run time of Dev-Lead Agent runs that called an engine.
 report_fig4() {
-  local dir="$1" since="$2" until="$3"
+  local dir="$1" since="$2" until="$3" runs arts
+  # Staged through checked reads: a failure inside <(...) would read as no data.
+  runs="$(mktemp)"; arts="$(mktemp)"
+  _cat "$dir" runs > "$runs" || { rm -f "$runs" "$arts"; die "cannot read the runs files in ${dir}"; }
+  _cat "$dir" artifacts > "$arts" || { rm -f "$runs" "$arts"; die "cannot read the artifacts files in ${dir}"; }
   jq -n -r --arg s "$since" --arg u "$until" \
-    --slurpfile runs <(_cat "$dir" runs) --slurpfile arts <(_cat "$dir" artifacts) '
+    --slurpfile runs "$runs" --slurpfile arts "$arts" '
     def pct($p): sort | .[((length * $p) | ceil) - 1];
     def secs: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
     ($arts | map("\(.repo)/\(.run_id)") | unique) as $withtok
@@ -254,7 +272,9 @@ report_fig4() {
     | "Figure 4  p95 Dev-Lead Agent run time (runs with a token-usage artifact, success or failure)",
       "  runs in window: \($runs | unique_by("\(.repo)/\(.id)") | map(select(.created_at >= $s and .created_at < $u)) | length); completed: \($done | length); with a token-usage artifact: \($eng | length)",
       "  measured (success|failure): n=\($dur | length)  p50=\($dur | pct(0.5))s  p95=\($dur | pct(0.95))s  max=\($dur | max)s",
-      "  conclusions of engine runs: \($eng | group_by(.conclusion) | map("\(.[0].conclusion)=\(length)") | join(" "))"'
+      "  conclusions of engine runs: \($eng | group_by(.conclusion) | map("\(.[0].conclusion)=\(length)") | join(" "))"' \
+    || { rm -f "$runs" "$arts"; die "Figure 4 could not be computed"; }
+  rm -f "$runs" "$arts"
 }
 
 cmd_report() {
