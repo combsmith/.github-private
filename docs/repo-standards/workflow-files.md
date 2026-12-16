@@ -167,6 +167,15 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   any other ref) so the A/B always scores the merged tree, and its inputs are validated offline before any
   paid model call. It must not be removed by template syncs. If the org template gains a model A/B
   equivalent, remove this exception and defer to the template instead.
+- **Exception:** `hooks-probe.yml` (#2813, epic #2812) is a documented repo-specific workflow with no
+  corresponding org template in `standards/workflows/`. It is a `workflow_dispatch`-ONLY (no schedule, no
+  `pull_request`, not a required check) evidence probe for the #2796 ADR on where CI hooks load. It runs
+  `scripts/hooks-probe.sh all` (pure logic in `scripts/lib/hooks-probe.sh`, loopback 429/529 stub in
+  `scripts/hooks-probe-stub.py`, tests in `tests/hooks_probe.bats`) and uploads one JSON results file
+  recording the Claude Code CLI version. The probe writes `/etc/claude-code/managed-settings.json` only on an
+  ephemeral GitHub-hosted runner (`GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`), refuses on
+  any other host, and removes the file afterwards. It changes no engine behaviour. It must not be removed by
+  template syncs.
 - **Exception:** `auto-rebase-retry.yml` is a documented repo-specific workflow with no corresponding org
   template in `standards/workflows/`. It covers two recovery paths: (1) a `workflow_run` handler that
   self-heals a *failed* Auto-rebase run by re-running its failed jobs (bounded by `run_attempt`) — the gap
