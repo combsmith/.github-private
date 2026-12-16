@@ -355,7 +355,8 @@ Known limits:
 - **Persistence is unproven.** No documented setting turns Remote Control on
   for every session, so the adapter relies on the daemon. Whether the daemon
   survives a logout or reboot is step 4 of the printed exit check. If it does
-  not, rerun `alerts` after each login and record the gap.
+  not, rerun `ALERT_HARNESSES=agy` `alerts` after each login (a default run
+  skips experimental adapters) and record the gap.
 
 ### Exit check (recorded per harness)
 
