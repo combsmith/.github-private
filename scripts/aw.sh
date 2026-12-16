@@ -358,16 +358,36 @@ PYEOF
     exit 1
   fi
 
-  # Call Claude — write prompt to a temp file to avoid echo with user-controlled data
-  local result rc=0 prompt_file
+  # Call Claude — write prompt to a temp file to avoid echo with user-controlled data.
+  # One retry absorbs a transient CLI/API failure, and the CLI's stderr is kept
+  # so a run that still fails says why (#2858: run 49478911063 failed 1.5s in
+  # with its stderr sent to /dev/null).
+  local result rc=0 prompt_file err_file attempt
+  local retry_delay="${AW_CLAUDE_RETRY_DELAY:-10}"
+  [[ "$retry_delay" =~ ^[0-9]+$ ]] || retry_delay=10
   prompt_file="$(mktemp)"
+  err_file="$(mktemp)"
   printf '%s\n' "$prompt" > "$prompt_file"
-  result="$(claude --model "$engine_model" --print --output-format text < "$prompt_file" 2>/dev/null)" || rc=$?
+  for attempt in 1 2; do
+    rc=0
+    result="$(claude --model "$engine_model" --print --output-format text < "$prompt_file" 2>"$err_file")" || rc=$?
+    [[ $rc -eq 0 ]] && break
+    if [[ $attempt -eq 1 ]]; then
+      echo "aw run: claude exited $rc on attempt 1; retrying in ${retry_delay}s" >&2
+      sleep "$retry_delay"
+    fi
+  done
   rm -f "$prompt_file"
   if [[ $rc -ne 0 ]]; then
-    echo "aw run: claude invocation failed" >&2
+    echo "aw run: claude invocation failed (exit $rc after 2 attempts)" >&2
+    if [[ -s "$err_file" ]]; then
+      echo "aw run: claude stderr (last 20 lines):" >&2
+      tail -n 20 "$err_file" >&2
+    fi
+    rm -f "$err_file"
     exit 1
   fi
+  rm -f "$err_file"
 
   # Validate JSON output
   if ! AW_RESULT="$result" python3 - 2>/dev/null <<'PYEOF'; then

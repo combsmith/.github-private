@@ -309,6 +309,60 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Test: a transient claude failure is retried once (#2858). Run 49478911063
+# died 1.5s into a single claude call with its stderr sent to /dev/null.
+# ---------------------------------------------------------------------------
+mock_dir=$(mktemp -d)
+cat > "$mock_dir/claude" <<MOCK
+#!/bin/sh
+n=\$(cat "$mock_dir/count" 2>/dev/null || echo 0)
+n=\$((n + 1))
+echo "\$n" > "$mock_dir/count"
+if [ "\$n" -eq 1 ]; then
+  echo "API Error: 529 overloaded" >&2
+  exit 1
+fi
+echo '{"labels":["bug"],"comment":"ok"}'
+MOCK
+chmod +x "$mock_dir/claude"
+status=0
+run_out="$(AW_CLAUDE_RETRY_DELAY=0 PATH="$mock_dir:$PATH" bash "$REPO_ROOT/scripts/aw.sh" run issue-triage \
+  --fixture "$FIXTURES/scenario-1-bug.json" --staged 2>/dev/null)" || status=$?
+calls="$(cat "$mock_dir/count" 2>/dev/null || echo 0)"
+rm -rf "$mock_dir"
+if [[ $status -eq 0 && "$calls" == "2" ]] && printf '%s' "$run_out" | grep -q '"bug"'; then
+  ok "run: a transient claude failure is retried once and the run succeeds (#2858)"
+else
+  fail "run: a failed claude call must be retried once (#2858)" "got status=$status calls=$calls output='$run_out'"
+fi
+
+# ---------------------------------------------------------------------------
+# Test: a persistent claude failure stops after 2 attempts and surfaces the
+# CLI's stderr instead of discarding it (#2858)
+# ---------------------------------------------------------------------------
+mock_dir=$(mktemp -d)
+cat > "$mock_dir/claude" <<MOCK
+#!/bin/sh
+n=\$(cat "$mock_dir/count" 2>/dev/null || echo 0)
+echo "\$((n + 1))" > "$mock_dir/count"
+echo "Invalid API key - please run /login" >&2
+exit 3
+MOCK
+chmod +x "$mock_dir/claude"
+status=0
+run_out="$(AW_CLAUDE_RETRY_DELAY=0 PATH="$mock_dir:$PATH" bash "$REPO_ROOT/scripts/aw.sh" run issue-triage \
+  --fixture "$FIXTURES/scenario-1-bug.json" --staged 2>&1)" || status=$?
+calls="$(cat "$mock_dir/count" 2>/dev/null || echo 0)"
+rm -rf "$mock_dir"
+if [[ $status -eq 1 && "$calls" == "2" ]] \
+  && printf '%s' "$run_out" | grep -q "claude invocation failed" \
+  && printf '%s' "$run_out" | grep -q "Invalid API key"; then
+  ok "run: a persistent claude failure exits 1 after 2 attempts with stderr shown (#2858)"
+else
+  fail "run: a persistent claude failure must stop after 2 attempts and show stderr (#2858)" "got status=$status calls=$calls output='$run_out'"
+fi
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 echo ""
