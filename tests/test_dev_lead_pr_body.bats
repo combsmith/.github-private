@@ -399,3 +399,79 @@ dev-lead"
   ! grep -qE 'Closes #1' <<<"$out" || false
   ! grep -qE '@bob' <<<"$out" || false
 }
+
+# ---------------------------------------------------------------------------
+# Commit header (#2862) — commitlint's header-max-length is 100 by default
+# ---------------------------------------------------------------------------
+
+# _chars <string> — length in characters (not bytes), as commitlint counts it.
+_chars() { local LC_ALL=C.UTF-8 s="$1"; echo "${#s}"; }
+
+@test "commit_header: a title that fits is used unchanged" {
+  local title="dev-lead commit header too long" header
+  header=$(dlpb_commit_header "2862" "$title")
+  [ "$header" = "feat: implement issue #2862 — dev-lead commit header too long" ]
+}
+
+@test "commit_header: a header of exactly 100 characters is not cut" {
+  local prefix="feat: implement issue #7 — " title header
+  # Pad the title so prefix+title is exactly 100 characters.
+  title=$(printf 'x%.0s' $(seq 1 $((100 - $(_chars "$prefix")))))
+  header=$(dlpb_commit_header "7" "$title")
+  [ "$(_chars "$header")" -eq 100 ]
+  [ "$header" = "${prefix}${title}" ]
+}
+
+@test "commit_header: a title that pushes past 100 is cut at a word boundary with …" {
+  # The real title from the incident class (#2862): header would be > 100.
+  local title="dev-lead commit header carries the full issue title and fails commitlint's 100-character limit on long titles"
+  local header
+  header=$(dlpb_commit_header "2862" "$title")
+  [ "$(_chars "$header")" -le 100 ]
+  [[ "$header" == "feat: implement issue #2862 — "* ]]
+  [[ "$header" == *"…" ]]
+  # Cut at a word boundary: the kept text (without …) is a whole-word prefix of
+  # the title, followed in the title by a space.
+  local kept="${header#feat: implement issue #2862 — }"
+  kept="${kept%…}"
+  [[ "$kept" != *" " ]]
+  [[ "$title" == "$kept "* ]]
+}
+
+@test "commit_header: a title that is one unbroken word is hard-cut with … and stays <= 100" {
+  local title header
+  title=$(printf 'a%.0s' $(seq 1 150))
+  header=$(dlpb_commit_header "1" "$title")
+  [ "$(_chars "$header")" -le 100 ]
+  [[ "$header" == *"…" ]]
+}
+
+@test "commit_header: multibyte characters are counted as characters, not bytes" {
+  # 80 × 'é' is 160 bytes but 80 characters: with the 26-char prefix it is 106
+  # characters, so it must be cut — and the result must still be <= 100 chars.
+  local title header
+  title="$(printf 'é%.0s' $(seq 1 40)) $(printf 'é%.0s' $(seq 1 40))"
+  header=$(dlpb_commit_header "1" "$title")
+  [ "$(_chars "$header")" -le 100 ]
+  [ "$header" = "feat: implement issue #1 — $(printf 'é%.0s' $(seq 1 40))…" ]
+}
+
+@test "commit_title_body: carries the full title, every line <= 100 characters" {
+  local title out line
+  title="$(printf 'word %.0s' $(seq 1 60))end"
+  out=$(dlpb_commit_title_body "$title")
+  # Rejoined, the body holds the full title verbatim.
+  [ "$(paste -sd' ' <<<"$out")" = "Issue title: $title" ]
+  [ "$(wc -l <<<"$out")" -gt 1 ]
+  while IFS= read -r line; do
+    [ "$(_chars "$line")" -le 100 ]
+  done <<<"$out"
+}
+
+@test "commit_header: emoji count as two UTF-16 units, as commitlint does" {
+  local title header units
+  title="$(printf '😀 %.0s' $(seq 1 60))"
+  header=$(dlpb_commit_header "1" "$title")
+  units=$(( $(_chars "$header") + $(printf '%s' "$header" | LC_ALL=C tr -cd '\360-\364' | wc -c) ))
+  [ "$units" -le 100 ]
+}
