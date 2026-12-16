@@ -793,7 +793,32 @@ ${lint_output}
     git add -A
     # Dev-Lead-Stamp: lets a later run's push guard recognise this commit as
     # dev-lead's own when it reconciles the PR branch (#2313).
-    git commit -m "feat: implement issue #${ISSUE_NUMBER} — ${ISSUE_TITLE}" -m "$(dev_lead_stamp_trailer)"
+    # The header is capped at 100 characters (commitlint's header-max-length): a
+    # long title is cut with `…` and the full title goes in the body (#2862).
+    local commit_header commit_stamp
+    local -a commit_args
+    commit_header=$(dlpb_commit_header "$ISSUE_NUMBER" "$ISSUE_TITLE")
+    commit_args=(-m "$commit_header")
+    if [[ "$commit_header" != "feat: implement issue #${ISSUE_NUMBER} — ${ISSUE_TITLE}" ]]; then
+      commit_args+=(-m "$(dlpb_commit_title_body "$ISSUE_TITLE")")
+    fi
+    # As before, a stamp that cannot be computed does not block the commit.
+    commit_stamp=$(dev_lead_stamp_trailer) || commit_stamp=""
+    commit_args+=(-m "$commit_stamp")
+    # Any other rejection (e.g. a commit-msg hook) must fail the run loudly,
+    # never silently continue to the push and PR.
+    if ! git commit "${commit_args[@]}"; then
+      echo "::error::git commit was rejected for issue #${ISSUE_NUMBER} (a commit hook or git error) — see the log above; no PR opened"
+      gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "## Dev-Lead: commit rejected for issue #${ISSUE_NUMBER}
+
+The engine finished, but \`git commit\` was rejected (a commit hook such as commitlint, or a git error), so nothing was pushed and no PR was opened.
+
+- **Run:** ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$REPO}/actions/runs/${GITHUB_RUN_ID:-}
+
+Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/dev/null || true
+      rm -f "${prompt_file:-}"
+      exit 1
+    fi
   fi
 
   # Empty net-diff guard (#1786, slice 1 of #1620): before pushing or opening a

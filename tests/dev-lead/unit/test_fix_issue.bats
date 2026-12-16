@@ -1473,3 +1473,121 @@ JSON
   ! grep -q 'Closes #100' "$NDG_PR_BODY_FILE" || false
   grep -q "could not read" "$NDG_PR_BODY_FILE"
 }
+
+# ── commit header length (#2862) ──────────────────────────────────────────────
+# commitlint's header-max-length (100) rejected a dev-lead commit whose header
+# carried a long issue title, after the engine had done the work. The header is
+# now capped at 100 characters; the full title goes in the commit body.
+
+# _setup_commit_header_stubs <issue-title> [commit-rc]
+#   Lint passes, the tree is dirty, and git records each `commit` argument on
+#   its own line (between ==== markers). gh serves <issue-title> and records
+#   whether a PR was created and every issue comment.
+_setup_commit_header_stubs() {
+  local title="$1" commit_rc="${2:-0}"
+  cat > "$STUB_BIN_DIR/dev-lead-lint.sh" <<'LINTEOF'
+#!/usr/bin/env bash
+exit 0
+LINTEOF
+  chmod +x "$STUB_BIN_DIR/dev-lead-lint.sh"
+
+  GIT_COMMIT_FILE="$BATS_TEST_TMPDIR/git_commit_file"; export GIT_COMMIT_FILE
+  cat > "$STUB_BIN_DIR/git" <<GITEOF
+#!/usr/bin/env bash
+case "\$*" in
+  "status --porcelain") echo "M scripts/foo.sh" ;;
+  "rev-parse HEAD")     echo "deadbeef1234" ;;
+  "commit"*)
+    { echo "===="; printf '%s\n' "\$@"; echo "===="; } >> "${GIT_COMMIT_FILE}"
+    if [ "${commit_rc}" -ne 0 ]; then
+      echo "✖   subject may not be empty [subject-empty]" >&2
+      echo "husky - commit-msg script failed (code 1)" >&2
+    fi
+    exit ${commit_rc} ;;
+  *)                    exit 0 ;;
+esac
+GITEOF
+  chmod +x "$STUB_BIN_DIR/git"
+
+  ISSUE_JSON_FILE="$BATS_TEST_TMPDIR/issue.json"
+  jq -nc --arg t "$title" '{title:$t, body:"body"}' > "$ISSUE_JSON_FILE"
+  COMMENT_FILE="$BATS_TEST_TMPDIR/comment_file"; export COMMENT_FILE
+  PR_CREATE_FILE="$BATS_TEST_TMPDIR/pr_create_file"; export PR_CREATE_FILE
+  cat > "$STUB_BIN_DIR/gh" <<GHEOF
+#!/usr/bin/env bash
+cmd="\$1"; shift || true
+case "\$cmd" in
+  pr) case "\$*" in create*) printf '%s\n' "\$@" >> "${PR_CREATE_FILE}"; echo "https://github.com/combsmith/.github-private/pull/42" ;; *) exit 0 ;; esac ;;
+  label) exit 0 ;;
+  api)
+    case "\$*" in
+      *"pulls?state=open"*) echo "0" ;;
+      *comments*)           echo "[]" ;;
+      *"issues/"*)          cat "${ISSUE_JSON_FILE}" ;;
+      *)                    echo "{}" ;;
+    esac ;;
+  issue)
+    sub="\$1"; shift || true
+    case "\$sub" in
+      comment)
+        body=""
+        while [ \$# -gt 0 ]; do
+          if [ "\$1" = "--body" ]; then body="\$2"; shift 2; continue; fi
+          shift
+        done
+        printf '%s\n----8<----\n' "\$body" >> "${COMMENT_FILE}"
+        exit 0 ;;
+      *) exit 0 ;;
+    esac ;;
+  *) echo "{}" ;;
+esac
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+
+  export DEV_LEAD_DRY_RUN="false"
+  export LINT_SCRIPT="$STUB_BIN_DIR/dev-lead-lint.sh"
+  export GITHUB_RUN_ID="99"
+}
+
+# _commit_header — the -m value right after `commit` in the recorded call.
+_commit_header() {
+  awk 'prev == "-m" { print; exit } { prev = $0 }' "$GIT_COMMIT_FILE"
+}
+
+@test "fix-issue: a long issue title is cut so the commit header is <= 100 chars; full title in the body (#2862)" {
+  local title="dev-lead commit header carries the full issue title and fails commitlint's 100-character limit on long titles"
+  _setup_commit_header_stubs "$title"
+
+  run bash "$FIX_ISSUE_SCRIPT"
+
+  [ "$status" -eq 0 ]
+  local header; header=$(_commit_header)
+  local LC_ALL=C.UTF-8
+  [ "${#header}" -le 100 ]
+  [[ "$header" == "feat: implement issue #100 — dev-lead commit header"* ]]
+  [[ "$header" == *"…" ]]
+  # The full title is in the commit body (rejoined across wrapped lines).
+  [[ "$(paste -sd' ' "$GIT_COMMIT_FILE")" == *"Issue title: ${title}"* ]]
+  # The PR title still carries the full issue title.
+  grep -qF "feat: implement issue #100 — ${title}" "$PR_CREATE_FILE"
+}
+
+@test "fix-issue: an issue title that fits keeps the commit header unchanged (#2862)" {
+  _setup_commit_header_stubs "Short title"
+
+  run bash "$FIX_ISSUE_SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [ "$(_commit_header)" = "feat: implement issue #100 — Short title" ]
+}
+
+@test "fix-issue: a commit hook rejecting the commit for another reason fails loudly, opens no PR (#2862)" {
+  _setup_commit_header_stubs "Short title" 1
+
+  run bash "$FIX_ISSUE_SCRIPT"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"*"commit"* ]]
+  [ ! -s "$PR_CREATE_FILE" ]
+  [[ "$(cat "$COMMENT_FILE")" == *"commit"*"rejected"* ]]
+}
