@@ -44,6 +44,14 @@ set -euo pipefail
 #   uninstall-agent   stop the agent (launchctl bootout) and remove its plist
 #   run               check, verify the AWS role, then exec the collector
 #                     (foreground; stop it with SIGTERM or Ctrl-C, which flushes)
+#   alerts [--dry-run]
+#                     blocked-session phone alerts (#2815): run the per-harness
+#                     adapters in scripts/hooks/alerts/ that turn on each
+#                     harness's own native alert channel, then print each one's
+#                     exit-check steps. Runs as your own user (never root), and
+#                     refuses to run under GITHUB_ACTIONS=true: laptops only.
+#                     --dry-run prints each target and merged document, writes
+#                     nothing
 #
 # Environment (names only; this repository is public, so no account ID, role
 # ARN, SSO start URL, bucket or region is ever written here):
@@ -55,6 +63,11 @@ set -euo pipefail
 #                                 role_arn + source_profile (default otel-laptop-ingest)
 #   OTELCOL_BIN                   collector binary (default: scripts/otelcol-install.sh)
 #   OTEL_LAPTOP_LAUNCHAGENT_DIR   plist directory (default ~/Library/LaunchAgents)
+#   ALERT_HARNESSES               alerts: comma-separated harnesses to set up, e.g.
+#                                 claude,agy (default: every installed harness
+#                                 whose adapter is onboarded; an experimental
+#                                 adapter runs only when named here)
+#   ALERT_ADAPTER_DIR             alerts: adapter directory (default scripts/hooks/alerts)
 #
 # Exit codes: 0 ok; 1 guard failed; 2 usage; 3 missing prerequisite (env, tool,
 # credentials, unwritable or invalid file).
@@ -80,6 +93,8 @@ readonly ENDPOINT_VARS=(
 
 # shellcheck source=scripts/lib/otel-attrs.sh
 source "${SCRIPT_DIR}/lib/otel-attrs.sh"
+# shellcheck source=scripts/lib/alert-adapters.sh
+source "${SCRIPT_DIR}/lib/alert-adapters.sh"
 
 usage() {
   awk '/^# Usage:/,/^# Exit codes/' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//' >&2
@@ -504,6 +519,66 @@ cmd_run() {
   exec "$bin" --config "${REPO_ROOT}/otel/collector.yaml" --config "${REPO_ROOT}/otel/exporter-s3.yaml"
 }
 
+# _alert_adapter <file> <status|detect|configure|verify> [dry-run]
+#   Source one adapter in a subshell, so adapters cannot see or clobber each
+#   other's functions, and run one of its four parts.
+_alert_adapter() {
+  local file="$1" op="$2" dry="${3:-0}"
+  (
+    # shellcheck source=/dev/null
+    source "$file"
+    case "$op" in
+      status) printf '%s\n' "${ALERT_ADAPTER_STATUS:-}" ;;
+      detect) alert_detect ;;
+      configure) alert_configure "$dry" ;;
+      verify) alert_verify_steps ;;
+    esac
+  )
+}
+
+cmd_alerts() {
+  local dry=0 dir file name status detected inventory="" plan action reason fail=0 ran=0
+  [[ "${GITHUB_ACTIONS:-}" != "true" ]] \
+    || die 2 "alerts is laptop-only and refuses to run under GITHUB_ACTIONS=true"
+  case "${1:-}" in
+    "") ;;
+    --dry-run) dry=1 ;;
+    *) usage; exit 2 ;;
+  esac
+  (( $(id -u) != 0 )) || die 2 "run alerts as your own user, not root: adapters write your user settings"
+  require_jq
+  dir="${ALERT_ADAPTER_DIR:-${SCRIPT_DIR}/hooks/alerts}"
+  for file in "$dir"/*.sh; do
+    [[ -f "$file" ]] || continue
+    name="$(basename "$file" .sh)"
+    alert_name_valid "$name" || continue
+    status="$(_alert_adapter "$file" status 2>/dev/null)" || status=""
+    status="${status//[[:space:]]/}"
+    detected=0
+    if _alert_adapter "$file" detect >/dev/null 2>&1; then detected=1; fi
+    inventory+="${name}"$'\t'"${status}"$'\t'"${detected}"$'\n'
+  done
+  plan="$(alert_select "${ALERT_HARNESSES:-}" "$inventory")"
+  while IFS=$'\t' read -r action name reason; do
+    [[ -n "$action" ]] || continue
+    if [[ "$action" != run ]]; then
+      echo "otel-laptop-setup: alerts: skip ${name}: ${reason}" >&2
+      continue
+    fi
+    echo "otel-laptop-setup: alerts: configuring ${name}" >&2
+    # stdin from /dev/null: the loop reads the plan from stdin.
+    if ! _alert_adapter "${dir}/${name}.sh" configure "$dry" </dev/null; then
+      echo "otel-laptop-setup: alerts: ${name}: configure FAILED" >&2
+      fail=1
+      continue
+    fi
+    ran=$(( ran + 1 ))
+    _alert_adapter "${dir}/${name}.sh" verify </dev/null || true
+  done <<<"$plan"
+  (( ran > 0 )) || echo "otel-laptop-setup: alerts: no harness configured (ALERT_HARNESSES='${ALERT_HARNESSES:-}')" >&2
+  (( fail == 0 )) || exit 3
+}
+
 main() {
   local cmd="${1:-}"
   [[ "$#" -eq 0 ]] || shift
@@ -517,6 +592,7 @@ main() {
     check) cmd_check "$@" ;;
     install) cmd_install "$@" ;;
     run) cmd_run ;;
+    alerts) cmd_alerts "$@" ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
