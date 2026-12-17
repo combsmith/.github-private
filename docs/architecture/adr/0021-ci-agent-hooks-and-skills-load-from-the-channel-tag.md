@@ -5,13 +5,13 @@
 proposed
 
 The record stays `proposed` until the maintainer accepts it, per ADR-0000. Acceptance is a
-one-line edit of this Status from `proposed` to `accepted`, made in the merge of the pull request
-that carries this record or in a follow-up status-only pull request. Until that edit lands the
+one-line edit of this Status from `proposed` to `accepted`, made as a commit in the pull request
+that carries this record, or in a follow-up status-only pull request. Until that edit lands the
 record is not immutable, and after it only supersession edits are allowed. The **Hooks** section is decided
 ([#2814](https://github.com/combsmith/.github-private/issues/2814)). The **Skills** section is a
-pointer only: it decides nothing. [#2796](https://github.com/combsmith/.github-private/issues/2796)
-will record its skills decision in a new ADR, because ADR-0000 makes an accepted ADR immutable and
-forbids filling this section in place.
+pointer only; skills are decided in a separate ADR (#2796), because ADR-0000 makes an accepted ADR immutable and
+forbids filling this section in place. [#2796](https://github.com/combsmith/.github-private/issues/2796)
+will record its own decision in that ADR.
 
 ## Context
 
@@ -102,15 +102,13 @@ We will load CI agent hooks through option **B only**, on these terms.
 
 The hooks file runs shell on every Claude hop, so it has the same trust as `engine.sh`: it lives in this
 repository, changes only through a reviewed pull request, and reaches the fleet only by ring promotion
-of the channel tag. **This trust applies when the caller pins a moving channel tag.** However, `pr-review.yml` accepts
-an arbitrary `agent_ref`, including an unmerged agent-repository ref that has passed neither review nor
+of the channel tag. **This trust applies when the caller pins a moving channel tag.** However, the caller can pass
+an arbitrary `agent_ref` to `pr-review.yml`, including an unmerged agent-repository ref that has passed neither review nor
 promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from that ref and does **not** inherit
 the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it only when
 the `agent_ref` it selects is independent of that pull request: the reusable reads the file from the
-`agent_ref` checkout, not from the caller's tree. A same-repository pull request that sets `agent_ref`
-to its own branch (through a caller workflow in that pull request; `pr-review-trigger.yml` itself pins `pr-review/v1-next`) makes the reusable check out that
-branch, so the hooks file then comes from the pull request and carries no review trust. Project settings sources
-stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
+`agent_ref` checkout, not from the caller's tree. A same-repository pull request whose caller workflow sets `agent_ref`
+to its own branch makes the reusable check out that branch, so the hooks file then comes from the pull request and carries no review trust. (The standard stub `pr-review-trigger.yml` itself pins `pr-review` at a moving channel tag like `pr-review/v1-next`, but a custom caller in a pull request can pass a different `agent_ref`.) Project settings sources stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
 
 ### Skills
 
