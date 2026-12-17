@@ -10,8 +10,10 @@ placeholder that [#2796](https://github.com/combsmith/.github-private/issues/279
 
 ## Context
 
-Every Claude hop in the fleet runs through `scripts/engine.sh` with
-`claude --print --setting-sources user`. The working directory is often a pull-request checkout, so settings stored in a repository
+Every engine hop runs through `scripts/engine.sh` with
+`claude --print --setting-sources user`. Some callers invoke `claude` directly, outside the engine
+(`scripts/aw.sh`, which issue triage uses, and `scripts/stale-manager.sh`). Those direct calls do not
+pass these flags and do not receive the hooks file. The working directory is often a pull-request checkout, so settings stored in a repository
 (`.claude/settings*.json`, `.mcp.json`) must not configure the engine. Phase 2 of the hooks work wants
 the engine to run hooks of its own:
 
@@ -20,7 +22,7 @@ the engine to run hooks of its own:
 - [#2818](https://github.com/combsmith/.github-private/issues/2818): a `StopFailure` breaker sensor;
 - [#2819](https://github.com/combsmith/.github-private/issues/2819): a claim-correction `Stop` hook.
 
-Hooks run shell commands on every hop in the fleet, so where they load from is the agent's trust
+Hooks run shell commands on every engine hop, so where they load from is the agent's trust
 boundary. Discussion [#2809](https://github.com/combsmith/.github-private/discussions/2809) (section 4
 of its research comment) listed options A to D. Two of them survived to the decision:
 
@@ -70,7 +72,10 @@ We will load CI agent hooks through option **B only**, on these terms.
   `.github-private` at `agent_ref`, the channel tag the caller stub pins (ADR-0002). That checkout
   carries the hooks file for its ring. We will not add a table that maps rings to files, in
   `engine.sh` or anywhere else. A hooks change reaches a ring when that ring's channel tag is promoted,
-  and rolling it back means moving the tag back.
+  and rolling it back means moving the tag back. This holds only for callers that pin a moving channel tag.
+  A caller that omits `agent_ref` selects `main`, and one that pins an immutable release tag keeps that
+  checkout when the channel moves. Such a caller gets a hooks change when `main` changes or when it
+  re-pins, and rolls back by reverting on `main` or re-pinning to the earlier tag.
 - **The managed layer is deferred.** We will not use `/etc/claude-code/managed-settings.json` or
   `allowManagedHooksOnly` in Phase 2. `allowManagedHooksOnly` is documented to block hooks that are not
   managed, so it would probably silence the B sensors. Before any later guard story adopts the managed
@@ -111,12 +116,14 @@ note. The shared rule it follows is stated at the top of [Decision](#decision).
   everywhere waits for the managed layer and its two preconditions.
 - **A hooks change takes a ring promotion.** A fix to a hook reaches stable only as fast as the
   channel tag moves. That lag is the cost of reviewed, ring-promoted changes.
-- **Every hop runs the hooks.** A broken hook affects every persona on the rings that carry it. Ring
+- **Every engine hop runs the hooks.** A broken hook affects every persona on the rings that carry it. Ring
   promotion limits the blast radius but does not remove it.
 - **Evidence is from one CLI version and a stub.** The answers hold for Claude Code 2.1.348, and (c)
   was tested against a loopback stub, not the real API. A CLI upgrade can change hook behaviour, so
   the probe should be rerun when the pilot minimum moves.
-- **(d) is open.** The Copilot writer path stays off until #2810 lands.
+- **(d) is open.** The Copilot writer path stays off until #2810 lands. The probe input being off does
+  not disable the writer: with `AI_ENGINES` unset or invalid the default chain includes Copilot
+  (`scripts/lib/engine-chain.sh`). Deployments must exclude Copilot from `AI_ENGINES` until then.
 
 ## References
 
