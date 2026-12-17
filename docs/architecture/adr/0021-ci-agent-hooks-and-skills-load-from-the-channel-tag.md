@@ -48,8 +48,7 @@ section will apply it to skills.
 The probe merged in [#2840](https://github.com/combsmith/.github-private/pull/2840) (#2813, logic in
 `scripts/lib/hooks-probe.sh`) first ran in
 [run 49706644673](https://github.com/combsmith/.github-private/actions/runs/49706644673). Its results
-are in the `hooks-probe-results-49706644673` artifact of that run
-([artifacts section](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts)). Claude Code **2.1.348** ran it,
+are in the [`hooks-probe-results-49706644673` artifact](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts) ([artifacts section](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts)). Claude Code **2.1.348** ran it,
 which meets the pilot minimum of 2.1.345.
 
 | Question | Answer | What the probe saw |
@@ -97,11 +96,12 @@ We will load CI agent hooks through option **B only**, on these terms.
 
 The hooks file runs shell on every Claude hop, so it has the same trust as `engine.sh`: it lives in this
 repository, changes only through a reviewed pull request, and reaches the fleet only by ring promotion
-of the channel tag. That holds only for the ref the caller selects: `pr-review.yml` accepts an arbitrary
-`agent_ref`, including an unmerged agent-repository ref that has passed neither review nor promotion, and
-the hooks file then comes from that ref. A caller's pull request cannot change it, because the reusable reads it from the
-`agent_ref` checkout, not from the caller's tree. Project settings sources stay off, so a hook in the
-checked-out repository (`.claude/settings*.json`) does not load.
+of the channel tag. **This trust applies when the caller pins a moving channel tag.** However, `pr-review.yml` accepts
+an arbitrary `agent_ref`, including an unmerged agent-repository ref that has passed neither review nor
+promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from that ref and does **not** inherit
+the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it, because
+the reusable reads it from the `agent_ref` checkout, not from the caller's tree. Project settings sources
+stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
 
 ### Skills
 
