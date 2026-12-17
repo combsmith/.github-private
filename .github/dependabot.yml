@@ -36,13 +36,15 @@ updates:
 
   # npm — lockfile-pinned CI tools (#2559, OpenSSF Scorecard Pinned-Dependencies).
   # Workflows install a fixed-version npm tool only via
-  # `npm ci --ignore-scripts --prefix requirements/ci/npm/<tool>`. Dependabot bumps the
-  # exact version in package.json and regenerates the lockfile's integrity hashes.
+  # `npm ci --ignore-scripts --prefix requirements/ci/npm/<tool>`. Security-only per
+  # standards/dependabot-policy.md (#2827): the limit of 0 stops routine version-update PRs.
+  # Security-advisory PRs ignore the limit, and in them Dependabot bumps the exact version
+  # in package.json and regenerates the lockfile's integrity hashes.
   - package-ecosystem: "npm"
     directory: "/requirements/ci/npm/markdownlint-cli2"
     schedule:
       interval: "weekly"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 0 # suppress version updates; security PRs bypass this
     labels:
       - "security"
       - "dependencies"
