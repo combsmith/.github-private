@@ -94,7 +94,7 @@ We will load CI agent hooks through option **B only**, on these terms.
 
 #### Trust note
 
-The hooks file runs shell on every hop, so it has the same trust as `engine.sh`: it lives in this
+The hooks file runs shell on every engine hop, so it has the same trust as `engine.sh`: it lives in this
 repository, changes only through a reviewed pull request, and reaches the fleet only by ring promotion
 of the channel tag. A caller's pull request cannot change it, because the reusable reads it from the
 `agent_ref` checkout, not from the caller's tree. Project settings sources stay off, so a hook in the
