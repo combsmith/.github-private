@@ -39,9 +39,10 @@ ADR-0002 (channel tags and rings).
 
 ## Decision
 
-We will deliver CI agent hooks and skills by one rule: **org-pinned, delivered at the channel tag,
-project sources off.** The [Hooks](#hooks) section below applies that rule to hooks. The [Skills](#skills)
-section points to the later ADR that will apply it to skills.
+We will deliver CI agent hooks by one rule: **org-pinned, delivered at the channel tag,
+project sources off.** The [Hooks](#hooks) section below applies that rule to hooks. Skills raise the
+same question, but this record does not decide it and does not bind the later skills ADR to this rule.
+The [Skills](#skills) section points to that ADR.
 
 ### Hooks
 
@@ -112,8 +113,8 @@ stay off, so a hook in the checked-out repository (`.claude/settings*.json`) doe
 
 Not decided here. [#2796](https://github.com/combsmith/.github-private/issues/2796) (Design: should
 CI agents load skills, and from where?) will record its decision and its own trust note in a separate,
-later ADR, which cites this record and follows the shared rule stated at the top of
-[Decision](#decision). That ADR does not edit this one.
+later ADR, which cites this record and decides for itself whether the hooks rule stated in
+[Decision](#decision) applies to skills. That ADR does not edit this one.
 
 ## Consequences
 
@@ -125,7 +126,7 @@ later ADR, which cites this record and follows the shared rule stated at the top
   everywhere waits for the managed layer and its two preconditions.
 - **A hooks change takes a ring promotion.** A fix to a hook reaches stable only as fast as the
   channel tag moves. That lag is the cost of reviewed, ring-promoted changes.
-- **Every Claude hop runs the hooks.** Gemini and Copilot hops do not. A broken hook affects every persona's Claude hops on the rings that carry it. Ring
+- **Every Claude hop through `engine.sh` runs the hooks.** Direct `claude` calls (`scripts/aw.sh`, `scripts/stale-manager.sh`) and Gemini and Copilot hops do not. A broken hook affects every persona's `engine.sh` Claude hops on the rings that carry it. Ring
   promotion limits the blast radius but does not remove it.
 - **Evidence is from one CLI version and a stub.** The answers hold for Claude Code 2.1.348, and (c)
   was tested against a loopback stub, not the real API. A CLI upgrade can change hook behaviour, so
