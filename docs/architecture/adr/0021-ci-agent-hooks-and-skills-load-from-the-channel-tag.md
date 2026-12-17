@@ -10,8 +10,8 @@ placeholder that [#2796](https://github.com/combsmith/.github-private/issues/279
 
 ## Context
 
-Every engine hop runs through `scripts/engine.sh` with
-`claude --print --setting-sources user`. Some callers invoke `claude` directly, outside the engine
+Every Claude hop of the engine runs through `scripts/engine.sh` with
+`claude --print --setting-sources user`. Gemini and Copilot hops run other CLIs and do not read Claude settings. Some callers invoke `claude` directly, outside the engine
 (`scripts/aw.sh`, which issue triage uses, and `scripts/stale-manager.sh`). Those direct calls do not
 pass these flags and do not receive the hooks file. The working directory is often a pull-request checkout, so settings stored in a repository
 (`.claude/settings*.json`, `.mcp.json`) must not configure the engine. Phase 2 of the hooks work wants
@@ -22,7 +22,7 @@ the engine to run hooks of its own:
 - [#2818](https://github.com/combsmith/.github-private/issues/2818): a `StopFailure` breaker sensor;
 - [#2819](https://github.com/combsmith/.github-private/issues/2819): a claim-correction `Stop` hook.
 
-Hooks run shell commands on every engine hop, so where they load from is the agent's trust
+Hooks run shell commands on every Claude hop, so where they load from is the agent's trust
 boundary. Discussion [#2809](https://github.com/combsmith/.github-private/discussions/2809) (section 4
 of its research comment) listed options A to D. Two of them survived to the decision:
 
@@ -48,7 +48,8 @@ section will apply it to skills.
 The probe merged in [#2840](https://github.com/combsmith/.github-private/pull/2840) (#2813, logic in
 `scripts/lib/hooks-probe.sh`) first ran in
 [run 49706644673](https://github.com/combsmith/.github-private/actions/runs/49706644673). Its results
-are in the `hooks-probe-results-49706644673` artifact of that run. Claude Code **2.1.348** ran it,
+are in the `hooks-probe-results-49706644673` artifact of that run
+([artifacts section](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts)). Claude Code **2.1.348** ran it,
 which meets the pilot minimum of 2.1.345.
 
 | Question | Answer | What the probe saw |
@@ -94,9 +95,11 @@ We will load CI agent hooks through option **B only**, on these terms.
 
 #### Trust note
 
-The hooks file runs shell on every engine hop, so it has the same trust as `engine.sh`: it lives in this
+The hooks file runs shell on every Claude hop, so it has the same trust as `engine.sh`: it lives in this
 repository, changes only through a reviewed pull request, and reaches the fleet only by ring promotion
-of the channel tag. A caller's pull request cannot change it, because the reusable reads it from the
+of the channel tag. That holds only for the ref the caller selects: `pr-review.yml` accepts an arbitrary
+`agent_ref`, including an unmerged agent-repository ref that has passed neither review nor promotion, and
+the hooks file then comes from that ref. A caller's pull request cannot change it, because the reusable reads it from the
 `agent_ref` checkout, not from the caller's tree. Project settings sources stay off, so a hook in the
 checked-out repository (`.claude/settings*.json`) does not load.
 
@@ -116,7 +119,7 @@ note. The shared rule it follows is stated at the top of [Decision](#decision).
   everywhere waits for the managed layer and its two preconditions.
 - **A hooks change takes a ring promotion.** A fix to a hook reaches stable only as fast as the
   channel tag moves. That lag is the cost of reviewed, ring-promoted changes.
-- **Every engine hop runs the hooks.** A broken hook affects every persona on the rings that carry it. Ring
+- **Every Claude hop runs the hooks.** Gemini and Copilot hops do not. A broken hook affects every persona's Claude hops on the rings that carry it. Ring
   promotion limits the blast radius but does not remove it.
 - **Evidence is from one CLI version and a stub.** The answers hold for Claude Code 2.1.348, and (c)
   was tested against a loopback stub, not the real API. A CLI upgrade can change hook behaviour, so
