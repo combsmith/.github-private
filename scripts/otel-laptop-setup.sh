@@ -52,6 +52,18 @@ set -euo pipefail
 #                     refuses to run under GITHUB_ACTIONS=true: laptops only.
 #                     --dry-run prints each target and merged document, writes
 #                     nothing
+#   guards [--dry-run]
+#                     the maintainer guard (#2816): copy
+#                     scripts/hooks/guards/maintainer-guard.sh to
+#                     ~/.claude/hooks/ and add it to ~/.claude/settings.json as a
+#                     PreToolUse hook on Bash (onFailure "block", explicit
+#                     timeout). It asks before an admin merge, a bare git stash,
+#                     pkill/killall, a headful Chrome and a commit under the
+#                     wrong identity. A mistake guard, not a security boundary.
+#                     Runs as your own user, and refuses under
+#                     GITHUB_ACTIONS=true: `ask` means nothing under
+#                     bypassPermissions. --dry-run prints the target and merged
+#                     document, writes nothing
 #
 # Environment (names only; this repository is public, so no account ID, role
 # ARN, SSO start URL, bucket or region is ever written here):
@@ -68,6 +80,9 @@ set -euo pipefail
 #                                 whose adapter is onboarded; an experimental
 #                                 adapter runs only when named here)
 #   ALERT_ADAPTER_DIR             alerts: adapter directory (default scripts/hooks/alerts)
+#   CLAUDE_CONFIG_DIR             guards: Claude Code user config dir (default ~/.claude)
+#   MAINTAINER_GIT_EMAIL          guards: the email this laptop's commits must use,
+#                                 read by the hook at run time (never written here)
 #
 # Exit codes: 0 ok; 1 guard failed; 2 usage; 3 missing prerequisite (env, tool,
 # credentials, unwritable or invalid file).
@@ -579,6 +594,77 @@ cmd_alerts() {
   (( fail == 0 )) || exit 3
 }
 
+# The maintainer guard (#2816). The hook file is copied out of the checkout, so
+# switching branches or moving the clone never leaves settings.json pointing at
+# a missing or different script (with onFailure "block", that would block every
+# Bash call). Re-run `guards` to pick up a new version.
+readonly GUARD_NAME="maintainer-guard.sh"
+
+# guard_hooks_json <hook-path> <timeout>
+#   The settings `hooks` fragment for the guard. The path is shell-quoted, so a
+#   config dir with spaces still works.
+guard_hooks_json() {
+  local path="$1" timeout="$2" q
+  printf -v q '%q' "$path"
+  jq -n --arg cmd "$q" --argjson t "$timeout" '{
+    PreToolUse: [{
+      matcher: "Bash",
+      hooks: [{type: "command", command: $cmd, timeout: $t, onFailure: "block"}]
+    }]
+  }'
+}
+
+cmd_guards() {
+  local dry=0 src cfg dest settings timeout hooks tmp
+  [[ "${GITHUB_ACTIONS:-}" != "true" ]] \
+    || die 2 "guards is laptop-only and refuses to run under GITHUB_ACTIONS=true (ask means nothing under bypassPermissions)"
+  case "${1:-}" in
+    "") ;;
+    --dry-run) dry=1 ;;
+    *) usage; exit 2 ;;
+  esac
+  (( $(id -u) != 0 )) || die 2 "run guards as your own user, not root: it writes your user settings"
+  require_jq
+  src="${SCRIPT_DIR}/hooks/guards/${GUARD_NAME}"
+  [[ -r "$src" ]] || die 3 "missing ${src}"
+  cfg="${CLAUDE_CONFIG_DIR:-${HOME}/.claude}"
+  dest="${cfg}/hooks/${GUARD_NAME}"
+  settings="${cfg}/settings.json"
+  # The timeout lives in the hook script, so the hook and its entry agree.
+  # shellcheck source=scripts/hooks/guards/maintainer-guard.sh
+  timeout="$(source "$src" && printf '%s' "$GUARD_TIMEOUT_SECONDS")" \
+    || die 3 "cannot read GUARD_TIMEOUT_SECONDS from ${src}"
+  hooks="$(guard_hooks_json "$dest" "$timeout")"
+  if (( dry )); then
+    echo "# hook: ${src} -> ${dest}"
+    alert_install_hooks "$settings" "$hooks" 1
+    echo "otel-laptop-setup: guards: dry run, nothing written" >&2
+    return 0
+  fi
+  if [[ -f "$dest" ]] && cmp -s "$src" "$dest"; then
+    echo "otel-laptop-setup: guards: ${dest} unchanged" >&2
+  else
+    mkdir -p "$(dirname "$dest")" || die 3 "cannot create $(dirname "$dest")"
+    tmp="$(mktemp "$(dirname "$dest")/.${GUARD_NAME}.XXXXXX")" || die 3 "cannot write $(dirname "$dest")"
+    if ! { cp "$src" "$tmp" && chmod 0755 "$tmp" && mv -f "$tmp" "$dest"; }; then
+      rm -f "$tmp"
+      die 3 "cannot install ${dest}"
+    fi
+    echo "otel-laptop-setup: guards: installed ${dest}" >&2
+  fi
+  alert_install_hooks "$settings" "$hooks" || die 3 "cannot update ${settings}"
+  local has_email=0
+  if [[ -n "${MAINTAINER_GIT_EMAIL:-}" ]]; then
+    has_email=1
+  elif [[ -f "$settings" ]] && jq -e '.env.MAINTAINER_GIT_EMAIL // empty' "$settings" >/dev/null 2>&1; then
+    has_email=1
+  fi
+  if (( ! has_email )); then
+    echo "otel-laptop-setup: guards: MAINTAINER_GIT_EMAIL is not set; every git commit will ask until it is (set it in your shell profile or the env block of ${settings})" >&2
+  fi
+  echo "otel-laptop-setup: guards: active in new Claude Code sessions. A mistake guard, not a security boundary" >&2
+}
+
 main() {
   local cmd="${1:-}"
   [[ "$#" -eq 0 ]] || shift
@@ -593,6 +679,7 @@ main() {
     install) cmd_install "$@" ;;
     run) cmd_run ;;
     alerts) cmd_alerts "$@" ;;
+    guards) cmd_guards "$@" ;;
     -h|--help) usage; exit 0 ;;
     *) usage; exit 2 ;;
   esac
