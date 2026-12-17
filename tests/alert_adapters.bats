@@ -3,10 +3,11 @@
 #   - scripts/lib/alert-adapters.sh: adapter selection (alert_select), the
 #     settings key merge and the hook-entry merge (groundwork for #2816);
 #   - scripts/hooks/alerts/claude.sh: the Claude Code adapter;
+#   - scripts/hooks/alerts/agy.sh: the Antigravity adapter (#2831);
 #   - `otel-laptop-setup.sh alerts`: the laptop entry point, and its refusal
 #     under GITHUB_ACTIONS=true.
 #
-# No network, no real harness: `claude` is a stub, and the selection tests use
+# No network, no real harness: `claude` and `agy` are stubs, and the selection tests use
 # fixture adapters in a temp directory (ALERT_ADAPTER_DIR). Run:
 #   scripts/test-local.sh tests/alert_adapters.bats
 
@@ -21,7 +22,7 @@ setup() {
   mkdir -p "$HOME"
   # This suite runs in GitHub Actions; the alerts command refuses to run there,
   # so clear the variable and set it only in the refusal test.
-  unset GITHUB_ACTIONS ALERT_HARNESSES ALERT_ADAPTER_DIR CLAUDE_CONFIG_DIR CLAUDE_BIN
+  unset GITHUB_ACTIONS ALERT_HARNESSES ALERT_ADAPTER_DIR CLAUDE_CONFIG_DIR CLAUDE_BIN AGY_BIN
   SETTINGS="${HOME}/.claude/settings.json"
 
   # A stub `claude` that reports a version, so detection and the version line
@@ -35,6 +36,40 @@ exit 0
 EOF
   chmod +x "${STUB_DIR}/claude"
   export CLAUDE_BIN="${STUB_DIR}/claude"
+}
+
+# A stub `agy` with a Remote Control daemon whose state is a file. Every call is
+# logged to $AGY_LOG. AGY_NO_RC=1 makes it a CLI without `remote-control`.
+_agy_stub() {
+  export AGY_LOG="${BATS_TEST_TMPDIR}/agy.log"
+  export AGY_STATE="${BATS_TEST_TMPDIR}/agy-rc-running"
+  cat > "${STUB_DIR}/agy" <<'EOF'
+#!/usr/bin/env bash
+echo "$*" >> "${AGY_LOG:?}"
+case "${1:-}" in
+  --version) echo "1.5.28"; exit 0 ;;
+  --help)
+    echo "Usage: agy [options] [command]"
+    [[ "${AGY_NO_RC:-0}" == 1 ]] || echo "  remote-control   manage the Remote Control daemon"
+    exit 0 ;;
+  remote-control)
+    [[ "${AGY_NO_RC:-0}" != 1 ]] || { echo "unknown command" >&2; exit 1; }
+    case "${2:-}" in
+      status) if [[ -e "$AGY_STATE" ]]; then echo "Remote Control daemon: running"; else echo "Remote Control daemon: not running"; exit 1; fi ;;
+      start) [[ "${AGY_START_NO_STATE:-0}" == 1 ]] || touch "$AGY_STATE"; echo "started" ;;
+      stop) rm -f "$AGY_STATE" ;;
+    esac
+    exit 0 ;;
+esac
+exit 0
+EOF
+  chmod +x "${STUB_DIR}/agy"
+  export AGY_BIN="${STUB_DIR}/agy"
+}
+
+# Every file under $HOME with its checksum, to prove a run wrote nothing.
+_home_tree() {
+  (cd "$HOME" && find . -type f -exec cksum {} + | sort)
 }
 
 # Fixture adapters: alpha (onboarded, installed), beta (experimental,
@@ -296,6 +331,124 @@ EOF
   # sessions under a `claude remote-control` server follow the account value
   [[ "$output" == *"Push when Claude decides"* ]]
   [[ "$output" == *"claude remote-control"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# The Antigravity adapter (scripts/hooks/alerts/agy.sh, #2831)
+# ---------------------------------------------------------------------------
+
+@test "agy: the adapter is experimental until the exit checks are recorded (#2831 AC 3)" {
+  [ -f "${REPO_ROOT}/scripts/hooks/alerts/agy.sh" ]
+  run bash -c "source '${REPO_ROOT}/scripts/hooks/alerts/agy.sh'; echo \"\$ALERT_ADAPTER_STATUS\""
+  [ "$output" = "experimental" ]
+}
+
+@test "agy: detect succeeds when agy is installed and fails when it is not" {
+  _agy_stub
+  run bash -c "source '${REPO_ROOT}/scripts/hooks/alerts/agy.sh'; alert_detect"
+  [ "$status" -eq 0 ]
+  AGY_BIN="${BATS_TEST_TMPDIR}/absent/agy" run bash -c "source '${REPO_ROOT}/scripts/hooks/alerts/agy.sh'; alert_detect"
+  [ "$status" -ne 0 ]
+}
+
+@test "agy: not installed is reported and skipped; nothing is started" {
+  _agy_stub
+  export AGY_BIN="${BATS_TEST_TMPDIR}/absent/agy"
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agy"*"not installed"* ]]
+  [ ! -e "$AGY_LOG" ]
+}
+
+@test "agy: a default run does not configure an experimental Antigravity" {
+  _agy_stub
+  run bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"agy"*"experimental"* ]]
+  [ ! -e "$AGY_STATE" ]
+  ! grep -q "remote-control start" "$AGY_LOG" || false
+}
+
+@test "agy: a named run starts the Remote Control daemon when it is not running" {
+  _agy_stub
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [ -e "$AGY_STATE" ]
+  [ "$(grep -c '^remote-control start$' "$AGY_LOG")" -eq 1 ]
+}
+
+@test "agy: a re-run is idempotent: a running daemon is not started again" {
+  _agy_stub
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already running"* ]]
+  [ "$(grep -c '^remote-control start$' "$AGY_LOG")" -eq 1 ]
+}
+
+@test "agy: existing settings are preserved: no file under HOME is written or added" {
+  _agy_stub
+  mkdir -p "${HOME}/.gemini/antigravity"
+  echo '{"model": "keep", "hooks": {"Stop": []}}' > "${HOME}/.gemini/antigravity/settings.json"
+  echo '{"PreToolUse": []}' > "${HOME}/.gemini/antigravity/hooks.json"
+  before="$(_home_tree)"
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [ -e "$AGY_STATE" ]
+  [ "$(_home_tree)" = "$before" ]
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [ "$(_home_tree)" = "$before" ]
+}
+
+@test "agy: configure adds no hook and no third-party notifier" {
+  _agy_stub
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  grep -q '^remote-control start$' "$AGY_LOG"
+  # the only commands run are the help probe and the native daemon
+  [ -z "$(grep -v -e '^--help$' -e '^--version$' -e '^remote-control status$' -e '^remote-control start$' "$AGY_LOG" || true)" ]
+  ! grep -rq "PreToolUse" "$HOME" || false
+}
+
+@test "agy: --dry-run prints the command and starts nothing" {
+  _agy_stub
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"remote-control start"* ]]
+  [ ! -e "$AGY_STATE" ]
+  ! grep -q "^remote-control start$" "$AGY_LOG" || false
+}
+
+@test "agy: a CLI without the remote-control command fails configure and starts nothing" {
+  _agy_stub
+  run env AGY_NO_RC=1 ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"remote-control"* ]]
+  [[ "$output" == *"configure FAILED"* ]]
+  [ ! -e "$AGY_STATE" ]
+}
+
+@test "agy: a daemon that does not report running after start fails configure" {
+  _agy_stub
+  # a start that exits 0 but leaves no daemon behind
+  export AGY_START_NO_STATE=1
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"not running after start"* ]]
+}
+
+@test "agy: prints the exit-check steps with the CLI version, both cases and the 60 s bar" {
+  _agy_stub
+  run env ALERT_HARNESSES=agy bash "$SCRIPT" alerts
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1.5.28"* ]]
+  [[ "$output" == *"permission prompt"* ]]
+  [[ "$output" == *"finished turn"* ]]
+  [[ "$output" == *"60 s"* ]]
+  # a gap is recorded, never worked around with a PreToolUse hook
+  [[ "$output" == *"PreToolUse"* ]]
 }
 
 # ---------------------------------------------------------------------------
