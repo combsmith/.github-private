@@ -186,16 +186,16 @@ _inventory() {
 # The Claude Code adapter (scripts/hooks/alerts/claude.sh)
 # ---------------------------------------------------------------------------
 
-@test "claude: the adapter is experimental until the exit checks are recorded (#2815 AC 3)" {
+@test "claude: the adapter is onboarded after the recorded exit check (#2815 AC 3)" {
   [ -f "${REPO_ROOT}/scripts/hooks/alerts/claude.sh" ]
   run bash -c "source '${REPO_ROOT}/scripts/hooks/alerts/claude.sh'; echo \"\$ALERT_ADAPTER_STATUS\""
-  [ "$output" = "experimental" ]
+  [ "$output" = "onboarded" ]
 }
 
-@test "claude: a default run does not configure an experimental Claude" {
+@test "claude: a default run configures an onboarded, detected Claude" {
   run bash "$SCRIPT" alerts
   [ "$status" -eq 0 ]
-  [ ! -e "$SETTINGS" ]
+  [ "$(jq -r '.remoteControlAtStartup' "$SETTINGS")" = "true" ]
 }
 
 @test "claude: named run adds the Remote Control and both push keys" {

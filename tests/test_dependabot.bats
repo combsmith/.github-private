@@ -43,6 +43,11 @@ setup() {
   [[ "$(yq '.updates[] | select(.["package-ecosystem"] == "pip") | .["open-pull-requests-limit"]' "$DEPENDABOT_YML")" == "0" ]]
 }
 
+@test "dependabot.yml npm entries have open-pull-requests-limit: 0 (security-only, wrong-limit-npm check)" {
+  # Every npm entry must be security-only; collect all limits and require each to be 0.
+  [[ "$(yq '.updates[] | select(.["package-ecosystem"] == "npm") | .["open-pull-requests-limit"]' "$DEPENDABOT_YML" | sort -u)" == "0" ]]
+}
+
 @test "dependabot.yml schedule is weekly" {
   grep -qE 'interval:[[:space:]]*("weekly"|'"'"'weekly'"'"'|weekly)' "$DEPENDABOT_YML"
 }
