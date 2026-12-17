@@ -2,7 +2,7 @@
 
 ## Status
 
-proposed
+accepted
 
 The record stays `proposed` until the maintainer accepts it, per ADR-0000. Acceptance is a
 one-line edit of this Status from `proposed` to `accepted`, made as a commit in the pull request
