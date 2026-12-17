@@ -103,6 +103,7 @@ done
 #    ci-failure-analyst.lock.yml without the marker raises the finding.
 shopt -s nullglob
 for path in "${WORKFLOWS_DIR}"/*.yml "${WORKFLOWS_DIR}"/*.yaml; do
+  [[ -f "$path" ]] || continue
   wf="$(basename "$path")"
   is_canonical=0
   for stub in "${CANONICAL_STUBS[@]}"; do
