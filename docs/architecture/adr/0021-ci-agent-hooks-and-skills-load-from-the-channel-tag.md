@@ -1,10 +1,13 @@
-# 0021. CI agent hooks and skills are org-pinned and load from the channel tag
+# 0021. CI agent hooks are org-pinned and load from the channel tag
 
 ## Status
 
 proposed
 
-The maintainer accepts this record by merging it, per ADR-0000. The **Hooks** section is decided
+The record stays `proposed` until the maintainer accepts it, per ADR-0000. Acceptance is a
+one-line edit of this Status from `proposed` to `accepted`, made in the merge of the pull request
+that carries this record or in a follow-up status-only pull request. Until that edit lands the
+record is not immutable, and after it only supersession edits are allowed. The **Hooks** section is decided
 ([#2814](https://github.com/combsmith/.github-private/issues/2814)). The **Skills** section is a
 pointer only: it decides nothing. [#2796](https://github.com/combsmith/.github-private/issues/2796)
 will record its skills decision in a new ADR, because ADR-0000 makes an accepted ADR immutable and
@@ -33,7 +36,7 @@ of its research comment) listed options A to D. Two of them survived to the deci
 - **B, `--settings <file>`.** `engine.sh` passes a hooks settings file to each hop, for sensors that
   roll out by ring.
 
-Skills raise the same question, and #2796 asks it. Both follow one rule, which this record states; only hooks are decided here.
+Skills raise the same question, and #2796 asks it. This record states a rule for hooks and decides only hooks.
 The record supersedes no ADR. It is bounded by ADR-0001 (thin caller and reusable, two tiers) and
 ADR-0002 (channel tags and rings).
 
@@ -105,7 +108,7 @@ promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from th
 the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it only when
 the `agent_ref` it selects is independent of that pull request: the reusable reads the file from the
 `agent_ref` checkout, not from the caller's tree. A same-repository pull request that sets `agent_ref`
-to its own branch (`pr-review-trigger.yml` passes the value through) makes the reusable check out that
+to its own branch (through a caller workflow in that pull request; `pr-review-trigger.yml` itself pins `pr-review/v1-next`) makes the reusable check out that
 branch, so the hooks file then comes from the pull request and carries no review trust. Project settings sources
 stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
 
