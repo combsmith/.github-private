@@ -108,7 +108,8 @@ promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from th
 the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it only when
 the `agent_ref` it selects is independent of that pull request: the reusable reads the file from the
 `agent_ref` checkout, not from the caller's tree. A same-repository pull request whose caller workflow sets `agent_ref`
-to its own branch makes the reusable check out that branch, so the hooks file then comes from the pull request and carries no review trust. (The standard stub `pr-review-trigger.yml` itself pins `pr-review` at a moving channel tag like `pr-review/v1-next`, but a custom caller in a pull request can pass a different `agent_ref`.) Project settings sources stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
+to its own branch makes the reusable check out that branch, so the hooks file then comes from the pull request and carries no review trust.
+(The standard stub `pr-review-trigger.yml` itself pins `pr-review` at a moving channel tag like `pr-review/v1-next`, but a custom caller in a pull request can pass a different `agent_ref`.) Project settings sources stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
 
 ### Skills
 
