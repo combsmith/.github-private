@@ -6,7 +6,9 @@ proposed
 
 The maintainer accepts this record by merging it, per ADR-0000. The **Hooks** section is decided
 ([#2814](https://github.com/combsmith/.github-private/issues/2814)). The **Skills** section is a
-placeholder that [#2796](https://github.com/combsmith/.github-private/issues/2796) fills in.
+pointer only: it decides nothing. [#2796](https://github.com/combsmith/.github-private/issues/2796)
+will record its skills decision in a new ADR, because ADR-0000 makes an accepted ADR immutable and
+forbids filling this section in place.
 
 ## Context
 
@@ -31,7 +33,7 @@ of its research comment) listed options A to D. Two of them survived to the deci
 - **B, `--settings <file>`.** `engine.sh` passes a hooks settings file to each hop, for sensors that
   roll out by ring.
 
-Skills raise the same question, and #2796 asks it. Both follow one rule, so they share this record.
+Skills raise the same question, and #2796 asks it. Both follow one rule, which this record states; only hooks are decided here.
 The record supersedes no ADR. It is bounded by ADR-0001 (thin caller and reusable, two tiers) and
 ADR-0002 (channel tags and rings).
 
@@ -39,7 +41,7 @@ ADR-0002 (channel tags and rings).
 
 We will deliver CI agent hooks and skills by one rule: **org-pinned, delivered at the channel tag,
 project sources off.** The [Hooks](#hooks) section below applies that rule to hooks. The [Skills](#skills)
-section will apply it to skills.
+section points to the later ADR that will apply it to skills.
 
 ### Hooks
 
@@ -99,15 +101,19 @@ repository, changes only through a reviewed pull request, and reaches the fleet 
 of the channel tag. **This trust applies when the caller pins a moving channel tag.** However, `pr-review.yml` accepts
 an arbitrary `agent_ref`, including an unmerged agent-repository ref that has passed neither review nor
 promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from that ref and does **not** inherit
-the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it, because
-the reusable reads it from the `agent_ref` checkout, not from the caller's tree. Project settings sources
+the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it only when
+the `agent_ref` it selects is independent of that pull request: the reusable reads the file from the
+`agent_ref` checkout, not from the caller's tree. A same-repository pull request that sets `agent_ref`
+to its own branch (`pr-review-trigger.yml` passes the value through) makes the reusable check out that
+branch, so the hooks file then comes from the pull request and carries no review trust. Project settings sources
 stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
 
 ### Skills
 
-Placeholder. [#2796](https://github.com/combsmith/.github-private/issues/2796) (Design: should CI
-agents load skills, and from where?) fills in this section, with its own decision and its own trust
-note. The shared rule it follows is stated at the top of [Decision](#decision).
+Not decided here. [#2796](https://github.com/combsmith/.github-private/issues/2796) (Design: should
+CI agents load skills, and from where?) will record its decision and its own trust note in a separate,
+later ADR, which cites this record and follows the shared rule stated at the top of
+[Decision](#decision). That ADR does not edit this one.
 
 ## Consequences
 
@@ -132,8 +138,8 @@ note. The shared rule it follows is stated at the top of [Decision](#decision).
 
 - [#2814](https://github.com/combsmith/.github-private/issues/2814): this decision, the spike evidence
   and the solution-architect advisory
-- [#2796](https://github.com/combsmith/.github-private/issues/2796): the skills design that fills in
-  [Skills](#skills)
+- [#2796](https://github.com/combsmith/.github-private/issues/2796): the skills design, to be recorded
+  in a separate ADR (see [Skills](#skills))
 - [#2809](https://github.com/combsmith/.github-private/discussions/2809): the option list (A to D),
   section 4 of the research comment
 - [#2813](https://github.com/combsmith/.github-private/issues/2813) and
