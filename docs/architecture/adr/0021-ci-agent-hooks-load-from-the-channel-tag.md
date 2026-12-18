@@ -4,14 +4,13 @@
 
 accepted
 
-The record stays `proposed` until the maintainer accepts it, per ADR-0000. Acceptance is a
-one-line edit of this Status from `proposed` to `accepted`, made as a commit in the pull request
-that carries this record, or in a follow-up status-only pull request. Until that edit lands the
-record is not immutable, and after it only supersession edits are allowed. The **Hooks** section is decided
+The maintainer accepted this record in the pull request that carries it
+([#2870](https://github.com/combsmith/.github-private/pull/2870)). Under ADR-0000 it is now
+immutable; only supersession edits are allowed. It decides hooks only
 ([#2814](https://github.com/combsmith/.github-private/issues/2814)). The **Skills** section is a
-pointer only; skills are decided in a separate ADR (#2796), because ADR-0000 makes an accepted ADR immutable and
-forbids filling this section in place. [#2796](https://github.com/combsmith/.github-private/issues/2796)
-will record its own decision in that ADR.
+pointer: skills are decided in a separate, later ADR
+([#2796](https://github.com/combsmith/.github-private/issues/2796)), because an accepted ADR cannot
+be filled in place.
 
 ## Context
 
@@ -54,7 +53,7 @@ The [Skills](#skills) section points to that ADR.
 The probe merged in [#2840](https://github.com/combsmith/.github-private/pull/2840) (#2813, logic in
 `scripts/lib/hooks-probe.sh`) first ran in
 [run 49706644673](https://github.com/combsmith/.github-private/actions/runs/49706644673). Its results
-are in the [`hooks-probe-results-49706644673` artifact](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts) ([artifacts section](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts)). Claude Code **2.1.348** ran it,
+are in the [`hooks-probe-results-49706644673` artifact](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts). Claude Code **2.1.348** ran it,
 which meets the pilot minimum of 2.1.345.
 
 | Question | Answer | What the probe saw |
@@ -105,7 +104,7 @@ repository, changes only through a reviewed pull request, and reaches the fleet 
 of the channel tag. **This trust applies when the caller pins a moving channel tag.** However, the caller can pass
 an arbitrary `agent_ref` to `pr-review.yml`, including an unmerged agent-repository ref that has passed neither review nor
 promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from that ref and does **not** inherit
-the same trust guarantees—it may contain unreviewed changes. A caller's pull request cannot modify it only when
+the same trust guarantees: it may contain unreviewed changes. A caller's pull request cannot modify it only when
 the `agent_ref` it selects is independent of that pull request: the reusable reads the file from the
 `agent_ref` checkout, not from the caller's tree. A same-repository pull request whose caller workflow sets `agent_ref`
 to its own branch makes the reusable check out that branch, so the hooks file then comes from the pull request and carries no review trust.
@@ -148,7 +147,7 @@ later ADR, which cites this record and decides for itself whether the hooks rule
 - [#2813](https://github.com/combsmith/.github-private/issues/2813) and
   [#2840](https://github.com/combsmith/.github-private/pull/2840): the hooks loading spike
 - [Run 49706644673](https://github.com/combsmith/.github-private/actions/runs/49706644673) and its
-  `hooks-probe-results-49706644673` artifact
+  [`hooks-probe-results-49706644673` artifact](https://github.com/combsmith/.github-private/actions/runs/49706644673#artifacts)
 - #2817, #2818, #2819: the Phase 2 stories; #2810: the Copilot writer path
 - `scripts/engine.sh` (`_claude_chain_invoke`), `scripts/lib/hooks-probe.sh` (`hooks_probe_host_check`)
 - ADR-0000 (ADR process), ADR-0001 (thin caller and reusable, two tiers), ADR-0002 (channel tags and
