@@ -99,16 +99,19 @@ We will load CI agent hooks through option **B only**, on these terms.
 
 #### Trust note
 
-The hooks file runs shell on every Claude hop, so it has the same trust as `engine.sh`: it lives in this
-repository, changes only through a reviewed pull request, and reaches the fleet only by ring promotion
-of the channel tag. **This trust applies when the caller pins a moving channel tag.** However, the caller can pass
-an arbitrary `agent_ref` to `pr-review.yml`, including an unmerged agent-repository ref that has passed neither review nor
-promotion. When an arbitrary `agent_ref` is passed, the hooks file comes from that ref and does **not** inherit
-the same trust guarantees: it may contain unreviewed changes. A caller's pull request cannot modify it only when
-the `agent_ref` it selects is independent of that pull request: the reusable reads the file from the
-`agent_ref` checkout, not from the caller's tree. A same-repository pull request whose caller workflow sets `agent_ref`
-to its own branch makes the reusable check out that branch, so the hooks file then comes from the pull request and carries no review trust.
-(The standard stub `pr-review-trigger.yml` itself pins `pr-review` at a moving channel tag like `pr-review/v1-next`, but a custom caller in a pull request can pass a different `agent_ref`.) Project settings sources stay off, so a hook in the checked-out repository (`.claude/settings*.json`) does not load.
+The hooks file runs shell on every Claude hop, so it has the same trust as `engine.sh`: it lives in
+this repository, changes only through a reviewed pull request, and reaches the fleet only by ring
+promotion of the channel tag. **That trust holds only when the caller pins a moving channel tag.**
+
+The reusable reads the hooks file from its `agent_ref` checkout, not from the caller's tree. The
+standard stub `pr-review-trigger.yml` pins a moving channel tag such as `pr-review/v1-next`, but a
+custom caller can pass any `agent_ref` to `pr-review.yml`, including an unmerged ref that has passed
+neither review nor promotion. The hooks file then comes from that ref and carries no review trust. In
+particular, a same-repository pull request whose caller workflow sets `agent_ref` to its own branch
+runs the hooks file from that pull request.
+
+Project settings sources stay off, so a hook in the checked-out repository (`.claude/settings*.json`)
+does not load.
 
 ### Skills
 
