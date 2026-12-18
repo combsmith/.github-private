@@ -34,7 +34,7 @@ setup() {
   : > "$GITHUB_OUTPUT"
   export DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR"
   export DEV_LEAD_DRY_RUN=false
-  unset ENGINE_CLAUDE_HOOKS_FILE TOKEN_LOG_FILE ENGINE_USAGE_JSON
+  unset ENGINE_CLAUDE_HOOKS_FILE ENGINE_CLAUDE_HOOKS_SHA256 TOKEN_LOG_FILE ENGINE_USAGE_JSON
   unset AI_ENGINES DEV_LEAD_ENGINES AI_MODELS_CLAUDE AI_MODELS_GEMINI AI_MODELS_COPILOT
 
   # The stub claude writes its argv, one argument per line, then behaves as the
@@ -286,4 +286,17 @@ _run_hooks_step() {
   command -v yq >/dev/null 2>&1 || skip "yq required"
   [ "$(grep -c 'ENGINE_CLAUDE_HOOKS_FILE' "$(_wf)")" -eq 1 ]
   run ! yq -e '.on.workflow_call.inputs | has("hooks_file")' "$(_wf)"
+}
+
+@test "hooks: a file changed after its sha256 was pinned is refused" {
+  export ENGINE_CLAUDE_HOOKS_FILE="$HOOKS_FILE"
+  ENGINE_CLAUDE_HOOKS_SHA256="$(sha256sum "$HOOKS_FILE" | cut -d' ' -f1)"
+  export ENGINE_CLAUDE_HOOKS_SHA256
+  _source_engine
+  run --separate-stderr _claude_hooks_settings_file
+  [ "$output" = "$(realpath -e -- "$HOOKS_FILE")" ]
+  echo '{"hooks":{"x":1}}' > "$HOOKS_FILE"
+  run --separate-stderr _claude_hooks_settings_file
+  [ -z "$output" ]
+  [[ "$stderr" == *"sha256 mismatch"* ]]
 }

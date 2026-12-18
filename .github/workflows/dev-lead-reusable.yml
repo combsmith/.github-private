@@ -334,7 +334,12 @@ jobs:
           hooks=".dev-lead/config/claude-hooks.json"
           if [ -f "$hooks" ] && [ ! -L "$hooks" ]; then
             echo "ENGINE_CLAUDE_HOOKS_FILE=$GITHUB_WORKSPACE/$hooks" >> "$GITHUB_ENV"
+            # Pin the reviewed bytes: engine.sh re-hashes the file before each chain
+            # and refuses it if a writer pass changed it in place.
+            echo "ENGINE_CLAUDE_HOOKS_SHA256=$(sha256sum "$hooks" | cut -d' ' -f1)" >> "$GITHUB_ENV"
             echo "Claude hooks on: this channel's checkout carries $hooks"
+          elif [ -e "$hooks" ] || [ -L "$hooks" ]; then
+            echo "Claude hooks off: $hooks in this channel's checkout is not a regular file (symlink or other)"
           else
             echo "Claude hooks off: this channel's checkout has no $hooks"
           fi

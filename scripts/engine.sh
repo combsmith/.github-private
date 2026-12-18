@@ -1381,6 +1381,16 @@ _claude_hooks_settings_file() {
     echo "::warning::ENGINE_CLAUDE_HOOKS_FILE '$want' is not a readable file inside the engine's own checkout ($_ENGINE_CHECKOUT_ROOT) — refused; Claude hops run without hooks" >&2
     return 0
   fi
+  # Integrity pin: when the workflow recorded the reviewed file's sha256, a file
+  # changed in place since (e.g. by a writer pass) is refused, not loaded.
+  local want_sha="${ENGINE_CLAUDE_HOOKS_SHA256:-}" got_sha=""
+  if [[ -n "$want_sha" ]]; then
+    got_sha="$(sha256sum -- "$resolved" 2>/dev/null | cut -d' ' -f1)" || got_sha=""
+    if [[ "$got_sha" != "$want_sha" ]]; then
+      echo "::warning::ENGINE_CLAUDE_HOOKS_FILE '$want' changed since the channel checkout was reviewed (sha256 mismatch) — refused; Claude hops run without hooks" >&2
+      return 0
+    fi
+  fi
   printf '%s\n' "$resolved"
 }
 
