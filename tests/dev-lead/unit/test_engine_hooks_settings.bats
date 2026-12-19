@@ -300,3 +300,21 @@ _run_hooks_step() {
   [ -z "$output" ]
   [[ "$stderr" == *"sha256 mismatch"* ]]
 }
+
+@test "hooks: a file changed after hop 1 (rate-limited) → hop 2 runs without --settings" {
+  export ENGINE_CLAUDE_HOOKS_FILE="$HOOKS_FILE"
+  ENGINE_CLAUDE_HOOKS_SHA256="$(sha256sum "$HOOKS_FILE" | cut -d' ' -f1)"
+  export ENGINE_CLAUDE_HOOKS_SHA256
+  # The first hop rewrites the hooks file, then reports a rate limit.
+  # shellcheck disable=SC2016  # expanded by the stub, not here
+  printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" >> "$ARGV_LOG"\necho "--" >> "$ARGV_LOG"\n[ "$(grep -c -- "^--$" "$ARGV_LOG")" -eq 1 ] && echo "{\\"hooks\\":{\\"x\\":1}}" > "$HOOKS_FILE"\nexec "$0.fixture" "$@"\n' \
+    > "$STUB_BIN_DIR/claude"
+  export HOOKS_FILE
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-4-6=1|claude-opus-4-7=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-4-6=You've hit your limit · resets 5pm (UTC)|claude-opus-4-7=ok"
+  _source_engine
+  run --separate-stderr _claude_chain_invoke "claude-sonnet-4-6,claude-opus-4-7" "$TEST_PROMPT" 30
+  [ "$status" -eq 0 ]
+  [ "$(grep -cx -- --settings "$ARGV_LOG")" -eq 1 ]
+  [[ "$stderr" == *"sha256 mismatch"* ]]
+}

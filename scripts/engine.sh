@@ -1443,10 +1443,10 @@ _claude_chain_invoke() {
     fmt_args=(--output-format json)
   fi
 
-  # Opt-in hooks settings file (#2817). Resolved once per chain; empty → no flag.
+  # Opt-in hooks settings file (#2817). Re-resolved (and its pinned sha256
+  # re-checked) immediately before EVERY claude invocation, so a file a writer hop
+  # changed cannot reach a later hop; empty → no flag.
   local hooks_args=() hooks_file=""
-  hooks_file="$(_claude_hooks_settings_file)"
-  [[ -n "$hooks_file" ]] && hooks_args=(--settings "$hooks_file")
 
   local saved_ifs="$IFS"
   IFS=',' read -ra models <<< "$chain_csv"
@@ -1469,6 +1469,9 @@ _claude_chain_invoke() {
     local creds cred
     creds="$(_claude_credentials)"
     for cred in $creds; do
+      hooks_args=()
+      hooks_file="$(_claude_hooks_settings_file)"
+      [[ -n "$hooks_file" ]] && hooks_args=(--settings "$hooks_file")
       stdout_tmp="$(mktemp 2>/dev/null)" || stdout_tmp=""
       stderr_tmp="$(mktemp 2>/dev/null)" || stderr_tmp=""
       rc=0
