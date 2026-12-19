@@ -295,14 +295,17 @@ scripts/otel/changepoints.py [--threshold H] [--drift K] [--baseline-days B] \
 Standard library Python only. Each persona has six series: `p50_cost_usd`,
 `p90_cost_usd` and `p90_model_turns` (day count `runs`), and `hold_rate`,
 `failure_rate` and `fallback_rate` (day count `outcome_runs`). A series runs
-from the persona's first day in the file to its last.
+from the persona's first day to its last day among the rows used (settled rows
+unless `--include-unsettled`).
 
 1. **Settled rows only.** Rows with `settled = false` are dropped first, unless
    `--include-unsettled`.
 2. **Enough data.** A series with fewer than 14 days, or with any day under 20
    runs (a missing calendar day counts as 0 runs), is reported as `insufficient
-   data` and is not tested. A rate series with no value on any day (every
-   persona but dev-lead) is not a series and is not reported at all.
+   data` and is not tested. A day with enough runs but no value also makes it `insufficient
+   data`. A rate series with no value on any day (every persona but dev-lead)
+   is not a series and is not reported at all; a cost or turns series with
+   none is reported as `insufficient data`.
 3. **Noise.** sigma is the median absolute day-to-day difference / 0.954. A step
    in the level is one large difference among many, so it barely moves sigma.
 4. **Two-sided CUSUM, self-starting.** From the segment's day B on, each day is

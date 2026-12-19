@@ -238,17 +238,23 @@ def analyse(personas, args):
         first, last = min(days), max(days)
         calendar = [first + datetime.timedelta(days=i) for i in range((last - first).days + 1)]
         for name, (count_col, places) in SERIES.items():
-            if all(days[d][name] is None for d in days):
-                continue
+            if count_col == "outcome_runs" and all(days[d][name] is None for d in days):
+                continue  # a rate series with no value on any day is not a series
             if len(calendar) < MIN_DAYS:
                 out.append(("insufficient data", persona, name, span(calendar), "", "",
                             f"{len(calendar)} days, fewer than {MIN_DAYS}"))
                 continue
-            thin = [d for d in calendar
-                    if d not in days or days[d][name] is None or days[d][count_col] < MIN_RUNS]
-            if thin:
-                out.append(("insufficient data", persona, name, ",".join(map(str, thin)), "", "",
-                            f"day under {MIN_RUNS} runs"))
+            thin = [d for d in calendar if d not in days or days[d][count_col] < MIN_RUNS]
+            empty = [d for d in calendar
+                     if d in days and days[d][count_col] >= MIN_RUNS and days[d][name] is None]
+            if thin or empty:
+                why = []
+                if thin:
+                    why.append(f"day under {MIN_RUNS} runs")
+                if empty:
+                    why.append("no value on " + ",".join(map(str, empty)))
+                out.append(("insufficient data", persona, name,
+                            ",".join(map(str, sorted(thin + empty))), "", "", "; ".join(why)))
                 continue
             values = [days[d][name] for d in calendar]
             points = cusum(values, args.threshold, args.drift, args.baseline_days)
