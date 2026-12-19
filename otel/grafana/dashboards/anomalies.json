@@ -1,0 +1,622 @@
+{
+  "uid": "otel-anomalies",
+  "title": "Anomalies (OTel)",
+  "description": "Flagged CI runs (median and MAD outliers), tool loops and cost per successful outcome: the #2882 saved queries, shown exactly as they return (#2906, epic #2703). The queries carry their own windows (14 days for outliers, 30 for the rest), so the time picker is hidden. Costs are list-price estimates, not billed amounts.",
+  "tags": [
+    "otel",
+    "agents"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "editable": true,
+  "time": {
+    "from": "now-30d",
+    "to": "now"
+  },
+  "refresh": "",
+  "timepicker": {
+    "hidden": true
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "persona",
+        "label": "Persona",
+        "type": "query",
+        "datasource": {
+          "type": "grafana-athena-datasource",
+          "uid": "otel-athena"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "refresh": 1,
+        "current": {
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        },
+        "query": {
+          "refId": "persona",
+          "format": 1,
+          "rawSQL": "SELECT DISTINCT persona FROM otel_agent.session_events WHERE event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar) AND raw_source = 'ci' AND persona IS NOT NULL ORDER BY 1",
+          "connectionArgs": {
+            "region": "__default",
+            "catalog": "__default",
+            "database": "__default"
+          }
+        },
+        "definition": "distinct CI persona in the last 32 days (the saved queries' reads)",
+        "sort": 1
+      }
+    ]
+  },
+  "links": [
+    {
+      "type": "dashboards",
+      "tags": [
+        "otel"
+      ],
+      "asDropdown": false,
+      "title": "OTel dashboards"
+    }
+  ],
+  "panels": [
+    {
+      "id": 1,
+      "type": "table",
+      "title": "Flagged runs: far from their persona's normal range (saved query run-outliers-mad)",
+      "description": "Each CI run in the last 14 days is scored twice: against its persona (baseline persona) and against its persona and ring (baseline persona_ring). For cost_usd, model_turns, tool_calls, tool_failures, duration_min and max_context the robust z-score is 0.6745 * (value - median) / MAD. A run is flagged when any metric has |z_score| >= 3.5; one row per flagged metric, and flagged_metrics lists them all. No z-score for a group of fewer than 20 runs, a metric with fewer than 20 values, or a MAD of 0. value, median and mad are in the metric's own unit (dollars for cost_usd). Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change. Filtered by the Persona variable.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/run-outliers-mad.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "row_type",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "flagged"
+                  }
+                }
+              },
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "row_type": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "type": "table",
+      "title": "Groups with too few runs to score (saved query run-outliers-mad)",
+      "description": "The persona and persona-and-ring groups with fewer than 20 CI runs in the last 14 days. They get no z-score, so none of their runs can be flagged above (the #2882 rule); group_runs is the run count. Flags use |z_score| >= 3.5 over median and MAD. Costs are list-price estimates, not billed amounts. Filtered by the Persona variable.",
+      "gridPos": {
+        "x": 0,
+        "y": 11,
+        "w": 24,
+        "h": 7
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/run-outliers-mad.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "row_type",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "too_few_runs"
+                  }
+                }
+              },
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "row_type": true,
+              "repository": true,
+              "workflow": true,
+              "run_id": true,
+              "run_attempt": true,
+              "pr_number": true,
+              "first_event_ts": true,
+              "flagged_metrics": true,
+              "metric": true,
+              "value": true,
+              "median": true,
+              "mad": true,
+              "z_score": true,
+              "conclusion": true,
+              "hold_applied": true,
+              "unsettled": true
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "table",
+      "title": "Tool loops, failure streaks and retry storms (saved query tool-loops)",
+      "description": "Sessions (CI and laptop) whose last event is in the last 30 days and that reach any threshold: longest_same_tool_run >= 8 consecutive results of one tool, longest_failure_streak >= 4 consecutive failed tool results, or retries_after_failure >= 6 model turns that call a tool again within 3 events of its failure. No minimum group size: each session stands alone. Most expensive first; cost is the session's model-turn cost. Costs are list-price estimates, not billed amounts. A session_id opens the session drill-down. Laptop sessions have no persona and show only when Persona is All.",
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "session_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in the session drill-down",
+                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&var-prompt=all&from=now-31d&to=now&var-source=$__all&var-persona=$__all"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/tool-loops.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "type": "table",
+      "title": "Cost per successful outcome by persona (saved query cost-per-outcome, grain persona)",
+      "description": "One row per persona. Filtered by the Persona variable. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
+      "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/cost-per-outcome.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "grain",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "persona"
+                  }
+                }
+              },
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "repository": true,
+              "grain": true,
+              "work_item_kind": true,
+              "work_item_number": true,
+              "work_items": true,
+              "cost_to_first_success_usd": true
+            }
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "type": "table",
+      "title": "Cost per successful outcome by persona and repository (saved query cost-per-outcome, grain persona_repository)",
+      "description": "One row per persona and repository. Filtered by the Persona variable. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
+      "gridPos": {
+        "x": 12,
+        "y": 29,
+        "w": 12,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/cost-per-outcome.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "grain",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "persona_repository"
+                  }
+                }
+              },
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "grain": true,
+              "work_item_kind": true,
+              "work_item_number": true,
+              "work_items": true,
+              "cost_to_first_success_usd": true
+            }
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "table",
+      "title": "Cost per work item with a success (saved query cost-per-outcome, grain work_item)",
+      "description": "One row per work item (the run's PR, else its issue) with a successful attempt; every persona's attempts on it count, so the Persona variable does not filter it. cost_to_first_success sums the first successful attempt and every one before it. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 12,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/cost-per-outcome.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "grain",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "work_item"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "grain": true,
+              "persona": true
+            }
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "type": "table",
+      "title": "Work items with no successful attempt (saved query cost-per-outcome, grain work_item_no_success)",
+      "description": "One row per work item (the run's PR, else its issue) with no successful attempt in range: spend that has not yet produced an outcome. Every persona's attempts count, so the Persona variable does not filter it. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
+      "gridPos": {
+        "x": 12,
+        "y": 38,
+        "w": 12,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/cost-per-outcome.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "grain",
+                "config": {
+                  "id": "equal",
+                  "options": {
+                    "value": "work_item_no_success"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "grain": true,
+              "persona": true,
+              "cost_to_first_success_usd": true
+            }
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    }
+  ]
+}

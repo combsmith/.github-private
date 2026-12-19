@@ -29,7 +29,7 @@ workspace ID, URL or ARN is committed.
 
 ## Dashboards
 
-Six dashboards, linked to each other by the `otel` tag. Laptop (desk) sessions have
+Seven dashboards, linked to each other by the `otel` tag. Laptop (desk) sessions have
 no persona and show as `desk`; Agent KPIs splits desk cost by agent type.
 
 | Dashboard (uid) | Time range | Panels |
@@ -40,6 +40,7 @@ no persona and show as `desk`; Agent KPIs splits desk cost by agent type.
 | Session drill-down (OTel) (`otel-session`) | `session` variable (last 14 days) | A clickable recent-sessions table that opens a session with the time range fitted to it; summary (with subagent runs, compactions, subagent and Opus cost shares); cost per hour by main thread and subagent type; context size on every model turn; prompts, most expensive first, each opening its own window; a state timeline of model turns, tools and prompts; cumulative cost by elapsed seconds; time by step; every step in order |
 | Edge cases and tuning (OTel) (`otel-edge-cases`) | Time picker (default 7 days); `source` and `persona` variables | Outlier sessions with the signals that usually explain them (cost share, cost per prompt, subagent and Opus shares, compactions per hour, median context, cache-write share, tool failures), each opening the drill-down; the most expensive prompts across sessions; cost by agent type and model; cost by context size; friction per day (compactions, tool failures, internal errors); where tools fail |
 | Agent cost (OTel) (`otel-agent-cost`) | Fixed 30 days (time picker hidden) | CI cost per day by persona and by source, plus the `persona-cost-by-day`, `expensive-runs` and `factory-runs-per-day` saved queries |
+| Anomalies (OTel) (`otel-anomalies`) | Fixed: the saved queries' own windows, 14 days for outliers and 30 for the rest (time picker hidden); `persona` variable | The #2882 saved queries as tables: `run-outliers-mad` flagged runs, and the persona or ring groups with too few runs to score; `tool-loops`, each session opening the drill-down; `cost-per-outcome`, one table per grain (persona, persona and repository, work item, work item with no success). The persona filter runs in Grafana on the returned rows (the saved queries take no variables) and leaves out the work-item grains, which span personas |
 
 Dashboard queries use the Athena plugin macros `$__rawTimeFrom('yyyy-MM-dd')`
 and `$__rawTimeTo('yyyy-MM-dd')` against `event_date`, so the time picker also
