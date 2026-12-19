@@ -30,6 +30,7 @@ from the Environment secret of the same name.
 | [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features, per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
 | [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`queries/cost-per-outcome.sql`](./queries/cost-per-outcome.sql) | Cost per successful outcome (`conclusion` success, no hold) by persona, by persona and repository, and by work item, with the cost to each work item's first success; no ratio under 20 attempts, private repositories as one `private` row (#2887). See [Cost per successful outcome](#cost-per-successful-outcome) |
+| [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when it reaches any threshold (defaults 8, 4, 6, in the `params` CTE) (#2886). See [what it cannot see](#what-tool-loopssql-cannot-see) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -190,6 +191,16 @@ confirmation on #2710:
      --name cost-per-outcome \
      --description "Cost per successful outcome by persona, repository and work item (#2887)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/cost-per-outcome.sql)"
+   ```
+
+   And the tool-loop query (#2886). To change a threshold, edit the one row of
+   its `params` CTE before you register it, or in the console:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name tool-loops \
+     --description "Sessions with tool loops, failure streaks or retry storms (#2886)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/tool-loops.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -535,6 +546,19 @@ Until it is updated, the saved copy can still name a repository that is now priv
 | `cost_per_success_usd` | `cost_usd` / `successful_attempts`, for a group of at least 20 attempts; NULL below that or with no success |
 | `cost_to_first_success_usd` | On the `work_item` grain: cost of the work item's attempts up to and including its first successful one, in the order they ran; NULL elsewhere |
 | `unsettled` | True when any attempt in the row is unsettled (see [Run features](#run-features)); its values can still change |
+
+## What tool-loops.sql cannot see
+
+`queries/tool-loops.sql` sees which tool ran, whether it succeeded, and in what
+order and when. It does not see what the tool was asked to do. The collector's
+allowlist ([`../collector.yaml`](../collector.yaml)) deletes Bash command text
+and tool inputs (`full_command`, `bash_command`, `tool_parameters`,
+`tool_input`) before anything leaves the runner. They can hold secrets, file
+contents and private paths, and the redacted data is treated as public while it
+exists (ADR-0019). So the query can show eight `Bash`
+results in a row, or four failures, but it cannot tell a test re-run from eight
+different commands, or say which command failed. To find out, open the run's
+log. Do not add a key to the allowlist for this (#2886).
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 
