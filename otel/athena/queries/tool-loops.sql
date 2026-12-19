@@ -105,7 +105,7 @@ same_tool AS (
   FROM same_tool_runs s
   JOIN (SELECT session_id, max(run_length) AS longest FROM same_tool_runs GROUP BY session_id) m
     ON m.session_id = s.session_id
-  GROUP BY s.session_id
+  GROUP BY s.session_id, m.longest
 ),
 failure_streaks AS (
   SELECT t.session_id, count(*) AS streak_length, array_agg(t.tool_name) AS tool_names
@@ -121,7 +121,7 @@ failure_streak AS (
   FROM failure_streaks f
   JOIN (SELECT session_id, max(streak_length) AS longest FROM failure_streaks GROUP BY session_id) m
     ON m.session_id = f.session_id
-  GROUP BY f.session_id
+  GROUP BY f.session_id, m.longest
 ),
 -- (c): over every event of the session. failed_tool is set on a failed tool
 -- result only; result_tool on any tool result.
