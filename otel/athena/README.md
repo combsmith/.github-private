@@ -29,6 +29,7 @@ from the Environment secret of the same name.
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
 | [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features, per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
 | [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
+| [`queries/cost-per-outcome.sql`](./queries/cost-per-outcome.sql) | Cost per successful outcome (`conclusion` success, no hold) by persona, by persona and repository, and by work item, with the cost to each work item's first success; no ratio under 20 attempts, private repositories as one `private` row (#2887). See [Cost per successful outcome](#cost-per-successful-outcome) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -179,6 +180,16 @@ confirmation on #2710:
      --name persona-daily-series \
      --description "Per persona and day: cost, turns, hold/failure/fallback rates (#2885)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/persona-daily-series.sql)"
+   ```
+
+   And the cost-per-outcome query (#2887). Check its `public_repositories` list
+   first (see [Cost per successful outcome](#cost-per-successful-outcome)):
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name cost-per-outcome \
+     --description "Cost per successful outcome by persona, repository and work item (#2887)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/cost-per-outcome.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -457,6 +468,73 @@ day, or one that lines up with a release, is worth more than a lone change
 point in a single series, which at the defaults is a false alarm about once in
 60 series. The script exits 0 whether or not it finds a change point, and 2 on
 a bad flag or a malformed file.
+
+## Cost per successful outcome
+
+`queries/cost-per-outcome.sql` (#2887, part of #2882) shows where spend does not
+turn into a clean result. It is built on [run features](#run-features): its
+`run_events` and `outcomes` CTEs are that query's, line for line, trimmed to the
+columns it needs, over the same 30 days and with the same `unsettled` rule. An
+attempt is one run-features row, so a full engine fallback (no session event) is
+not counted. A run with no outcome record (every persona but dev-lead) is an
+attempt that is never successful, held or failed. Costs are Claude Code's
+list-price estimates, not billed amounts.
+
+One result, four grains:
+
+- `persona`: one row per persona.
+- `persona_repository`: one row per persona and repository.
+- `work_item`: one row per work item with a successful attempt in range. A work
+  item is the PR the run carries, else its issue, within a repository; every
+  persona's attempts on it count. Attempts before the window are not seen.
+- `work_item_no_success`: the same, for work items with no successful attempt in
+  range, reported apart.
+
+**No ratio under 20 attempts** (the #2882 rule): `cost_per_success_usd` is NULL
+for a smaller group; read its counts and sums only.
+
+**Private repositories never appear by name.** The tables carry no visibility,
+so the query lists the org's public repositories in its `public_repositories`
+CTE and fails closed: any other repository, a NULL one, and every `*-ghsa-*`
+advisory fork read `private`. A private work item loses its kind and number, so
+all of them fold into one `private` row per grain (and one per persona in
+`persona_repository`). When a repository is made private, take it off the list
+before the next run; a new public repository shows as `private` until it is
+added. The registered saved query holds a rendered copy of that list, so editing
+the file does not change it. After any change to `public_repositories`, update the
+saved copy (do not run `create-named-query` again: that makes a second query that
+keeps the old list):
+
+```sh
+id=$(aws athena list-named-queries --work-group otel \
+  --query 'NamedQueryIds' --output text | tr '\t' '\n' | while read -r q; do
+    n=$(aws athena get-named-query --named-query-id "$q" --query 'NamedQuery.Name' --output text)
+    [ "$n" = cost-per-outcome ] && echo "$q"
+  done)
+aws athena update-named-query --named-query-id "$id" --name cost-per-outcome \
+  --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/cost-per-outcome.sql)"
+```
+
+Until it is updated, the saved copy can still name a repository that is now private.
+
+| Column | Definition |
+|---|---|
+| `grain` | `persona`, `persona_repository`, `work_item` or `work_item_no_success` |
+| `persona` | The agent persona; NULL on the work-item grains, which count every persona |
+| `repository` | The repository, or `private` for any repository not in `public_repositories`; NULL on the `persona` grain |
+| `work_item_kind` | `pr` or `issue`, on the work-item grains; NULL for the `private` row |
+| `work_item_number` | The PR or issue number, on the work-item grains; NULL for the `private` row |
+| `work_items` | Work items in the row: 1 for a public work item, the count for the `private` row; NULL on the persona grains |
+| `attempts` | Run attempts in the group |
+| `successful_attempts` | Attempts whose outcome `conclusion` is `success` and whose `hold_applied` is false; a NULL hold (push-job handoff) is unknown and not counted |
+| `held_attempts` | Attempts with `hold_applied` true, a held success included |
+| `failed_attempts` | Attempts whose outcome `conclusion` is not `success` (`failure` or `cancelled`) |
+| `fallback_attempts` | Attempts whose outcome record says the run fell back to another engine |
+| `cost_usd` | Total cost of the attempts, rounded to cents; a list-price estimate, not a billed amount |
+| `successful_cost_usd` | Cost of the successful attempts, rounded to cents |
+| `cost_per_success_usd` | `cost_usd` / `successful_attempts`, for a group of at least 20 attempts; NULL below that or with no success |
+| `cost_to_first_success_usd` | On the `work_item` grain: cost of the work item's attempts up to and including its first successful one, in the order they ran; NULL elsewhere |
+| `unsettled` | True when any attempt in the row is unsettled (see [Run features](#run-features)); its values can still change |
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 
