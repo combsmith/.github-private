@@ -27,6 +27,7 @@ from the Environment secret of the same name.
 | [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
+| [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features, per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -160,6 +161,15 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/run-features.sql)"
    ```
 
+   And the run-outliers query (#2884), built on run-features:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name run-outliers-mad \
+     --description "CI runs far from their persona's median, by MAD (#2884)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/run-outliers-mad.sql)"
+   ```
+
 4. On the `otel-parquet` Environment (main only), add the secrets
    `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`) and `OTEL_S3_BUCKET`,
    and the variable `OTEL_AWS_REGION`.
@@ -241,6 +251,65 @@ event (a full engine fallback) is not listed. Token and cost sums are NULL, not
 | `hold_applied` | True when the outcome record applied a hold; NULL with no record or on a push-job handoff |
 | `fallback` | True when the outcome record says the run fell back to another engine |
 | `unsettled` | True while the run's newest partition (events, or the outcome, assumed the day after the last event if none yet) is inside the 7-day rewrite window (ADR-0019 decision 10); its values can still change |
+
+## Run outliers (median and MAD)
+
+`queries/run-outliers-mad.sql` (#2884, part of #2882) flags a CI run when it is
+far from its own persona's normal range, even when it would look ordinary for
+another persona. It is built on [Run features](#run-features): that query is
+copied into it word for word (Athena has no include), and a test fails if the
+copy drifts. It keeps the runs whose first event is in the last `window_days`
+days (the `params` CTE at the top; default 14, at most 28).
+
+Each run is scored against two baselines: its persona, and its persona and
+ring. For each group and each of `cost_usd`, `model_turns`, `tool_calls`,
+`tool_failures`, `duration_min` and `max_context`, the query takes the median
+and the median absolute deviation (MAD, the median of `|value - median|`).
+A metric's robust z-score is `0.6745 × (value − median) / MAD`; a run is flagged
+when any metric has `|z| ≥ 3.5`.
+
+**Why MAD, not mean and standard deviation.** Run cost is heavily skewed: in #2791
+the top 10% of runs carried 49% of the cost. A few very expensive runs pull the mean up and inflate the standard deviation, so a z-score built on
+them hides the very runs it should flag. The median and the MAD barely move
+when the tail grows, so the baseline stays where the typical run is. 0.6745
+scales the MAD to match a standard deviation on normal data, and 3.5 is the
+usual cut-off for this score (Iglewicz and Hoaglin).
+
+Guards:
+
+- **Fewer than 20 runs** (the #2882 rule): a group with fewer than 20 runs in
+  the window gets no z-score and flags nothing. It gets one `too_few_runs` row
+  with its run count only. A metric with fewer than 20 values in a group (a
+  NULL cost or context) gets no z-score either.
+- **MAD of 0:** when more than half of a group's runs share one value (often
+  `tool_failures` = 0), the MAD is 0. The query gives no z-score and does not
+  divide, so such a metric flags nothing in that group.
+
+The median and MAD are `approx_percentile` values, as in the other saved
+queries. One row per flagged metric of a flagged run, per baseline:
+
+| Column | Definition |
+|---|---|
+| `row_type` | `flagged` for a flagged run's metric; `too_few_runs` for a group under 20 runs, which has only its key and `group_runs` |
+| `baseline` | `persona` (the run against every run of its persona) or `persona_ring` (against its persona's runs in the same ring) |
+| `persona` | The persona the baseline is for |
+| `ring` | The ring of a `persona_ring` baseline; NULL for a `persona` baseline |
+| `group_runs` | Runs in the baseline group in the window |
+| `repository` | The run's repository, from run-features |
+| `workflow` | The run's workflow name, from run-features |
+| `run_id` | The GitHub Actions run ID |
+| `run_attempt` | The attempt number; a re-run attempt is scored as its own run |
+| `pr_number` | The pull request the run worked on, if any |
+| `first_event_ts` | Timestamp of the run's first session event (UTC) |
+| `flagged_metrics` | Every metric flagged for this run in this baseline, comma-separated |
+| `metric` | The flagged metric this row is about |
+| `value` | The run's value of `metric`, as run-features defines it (`cost_usd` is a list-price estimate, not a billed amount) |
+| `median` | The group's median of `metric`, to two decimals |
+| `mad` | The group's median absolute deviation of `metric`, to two decimals; never 0 on a flagged row |
+| `z_score` | `0.6745 × (value − median) / mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
+| `conclusion` | The run's outcome conclusion, from run-features |
+| `hold_applied` | Whether the run's outcome applied a hold, from run-features |
+| `unsettled` | From run-features: true while the run is in the 7-day rewrite window; its values and the baseline can still change |
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 
