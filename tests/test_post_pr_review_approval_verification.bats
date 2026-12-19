@@ -32,6 +32,8 @@ setup() {
   : > "$DISMISS_OUT"
   export HEAD_READS="$TEST_DIR/head_reads"
   echo 0 > "$HEAD_READS"
+  export BY_ID_OUT="$TEST_DIR/by_id_reads.log"
+  : > "$BY_ID_OUT"
 
   # gh stub controlled by env vars:
   #   REVIEW_APPROVE_RC     — exit code of the POST to the reviews API (default 0)
@@ -43,6 +45,8 @@ setup() {
   #   LIVE_HEADS            — space-separated head SHAs for successive PR reads; the
   #                           last repeats (default $SHA). "fail" makes a read fail.
   #   DISMISS_RC            — exit code of the dismissal call (default 0)
+  #   REVIEW_BY_ID          — JSON object for GET /pulls/<n>/reviews/<id>; unset
+  #                           means the review is not found (404, exit 1)
   cat > "$TEST_DIR/bin/gh" <<'GHEOF'
 #!/bin/bash
 args="$*"
@@ -107,6 +111,14 @@ if [ "$1" = "api" ]; then
     [ "${heads[$n]}" = "fail" ] && exit 1
     printf '%s\n' "${heads[$n]}"
     exit 0
+  fi
+  if [[ "$args" =~ pulls/[0-9]+/reviews/[0-9]+ ]]; then
+    printf '%s\n' "$args" >> "$BY_ID_OUT"
+    if [ -n "${REVIEW_BY_ID:-}" ]; then
+      printf '%s' "$REVIEW_BY_ID"; exit 0
+    fi
+    printf '%s' '{"message":"Not Found","status":"404"}'
+    exit 1
   fi
   if [[ "$args" == *"/reviews"* ]]; then
     printf '%s' "${READBACK_REVIEWS:-[]}"
@@ -361,4 +373,89 @@ OTHER_SHA="1111111111111111111111111111111111111111"
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
   [ "$status" -eq 100 ]
+}
+
+# ── #2898: a push landing during the write is a head-moved no-op, not a red run ──
+# Run #126174 (#2873): the post-write head re-read was stale, so the read-back
+# found no APPROVED review at PR_HEAD_SHA because GitHub listed it against the
+# new head. Read the review back by id and re-read the head before failing.
+
+@test "#2898 (a) stale head read, review found by id at the new commit → withdrawn, warning, exit 100" {
+  # Every head read is stale (returns the reviewed SHA); only the review by id
+  # shows the approval now sits on the new head.
+  export READBACK_REVIEWS='[{"id":4242,"user":{"login":"donpetry-bot"},"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111"}]'
+  export REVIEW_BY_ID='{"id":4242,"user":{"login":"donpetry-bot"},"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111"}'
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *"::warning::$PR_URL head moved from $SHA to $OTHER_SHA"* ]]
+  [[ "$output" != *"::error::"* ]]
+  grep -q "reviews/4242/dismissals" "$DISMISS_OUT"
+  grep -q "pulls/1874/reviews/4242" "$BY_ID_OUT"
+}
+
+@test "#2898 (a) live head moved by the ABSENT re-read → withdrawn, warning, exit 100" {
+  # Pre-write and post-write reads are stale; the third read sees the push.
+  export LIVE_HEADS="$SHA $SHA $OTHER_SHA"
+  export READBACK_REVIEWS='[]'
+  export REVIEW_BY_ID='{"id":4242,"user":{"login":"donpetry-bot"},"state":"APPROVED","commit_id":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}'
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *"::warning::$PR_URL head moved from $SHA to $OTHER_SHA"* ]]
+  [[ "$output" != *"::error::"* ]]
+  grep -q "reviews/4242/dismissals" "$DISMISS_OUT"
+}
+
+@test "#2898 head-moved no-op whose dismissal fails is loud: exit 1" {
+  export DISMISS_RC=1
+  export READBACK_REVIEWS='[]'
+  export REVIEW_BY_ID='{"id":4242,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111"}'
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"4242"* ]]
+}
+
+@test "#2898 (b) review genuinely missing by id → exit 1 with the NO-review-object error" {
+  export READBACK_REVIEWS='[]'
+  unset REVIEW_BY_ID
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::pr-review approval WRITE reported success but NO review object exists"* ]]
+  [[ "$output" != *"head moved"* ]]
+  grep -q "pulls/1874/reviews/4242" "$BY_ID_OUT"
+}
+
+@test "#2898 review found by id at the reviewed commit, head unchanged → exit 1 naming id, state and commit" {
+  export READBACK_REVIEWS='[]'
+  export REVIEW_BY_ID='{"id":4242,"user":{"login":"donpetry-bot"},"state":"COMMENTED","commit_id":"deadbeefdeadbeefdeadbeefdeadbeefdeadbeef"}'
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::"* ]]
+  [[ "$output" != *"NO review object exists"* ]]
+  [[ "$output" == *"4242"* ]]
+  [[ "$output" == *"COMMENTED"* ]]
+  [[ "$output" == *"commit_id $SHA"* ]]
+  grep -q "reviews/4242/dismissals" "$DISMISS_OUT"
+}
+
+@test "#2898 (c) INDETERMINATE read-back is unchanged: no by-id read, no dismissal, exit 0" {
+  export READBACK_RC=1
+  export READBACK_REVIEWS=""
+  export REVIEW_BY_ID='{"id":4242,"state":"APPROVED","commit_id":"1111111111111111111111111111111111111111"}'
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"could not read back reviews"* ]]
+  [ ! -s "$BY_ID_OUT" ]
+  [ ! -s "$DISMISS_OUT" ]
 }
