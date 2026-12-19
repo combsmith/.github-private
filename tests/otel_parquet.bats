@@ -20,6 +20,12 @@
 #     persona and per persona and ring, with no z-score under 20 runs or when
 #     the MAD is 0, and says in the README why MAD; every saved query is
 #     listed and registered in the README;
+#     unsettled marker, each column defined in the README; cost-per-outcome
+#     (#2887) reuses the run-features CTEs, counts success (no hold), held,
+#     failed and fallback attempts, gives no ratio under 20 attempts, prices
+#     each work item up to its first success, and folds private repositories
+#     into one 'private' row; every saved query is listed and registered in the
+#     README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
 #     under parquet/<table>/event_date=<date>/, insert), a failed or stuck query,
@@ -377,6 +383,38 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+# The cost-per-outcome columns (#2887), in the order the query returns them.
+COST_PER_OUTCOME_COLS=(grain persona repository work_item_kind work_item_number work_items
+  attempts successful_attempts held_attempts failed_attempts fallback_attempts
+  cost_usd successful_cost_usd cost_per_success_usd cost_to_first_success_usd unsettled)
+
+# _sql_body <file>: the SQL without its full-line -- comments.
+_sql_body() {
+  grep -v '^[[:space:]]*--' "$1"
+}
+
+@test "cost-per-outcome: exactly the issue's columns, in order, at four grains (#2887)" {
+  q="${ATHENA}/queries/cost-per-outcome.sql"
+  [ -f "$q" ]
+  run python3 - "$q" "${COST_PER_OUTCOME_COLS[@]}" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+assert cols == sys.argv[2:], (cols, sys.argv[2:])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # one row per persona, per persona and repository, per work item that
+  # reached a success, and per work item that did not (reported separately)
+  grep -q "'persona' AS grain" "$q"
+  grep -q "'persona_repository' AS grain" "$q"
+  grep -q "THEN 'work_item' ELSE 'work_item_no_success' END AS grain" "$q"
+  grep -q "GROUP BY u.persona$" "$q"
+  grep -q "GROUP BY u.persona, u.repository$" "$q"
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "run-outliers-mad: trailing window parameter, six metrics, persona and persona-and-ring baselines (#2884)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
   # the window is one parameter, default 14 days
@@ -480,6 +518,116 @@ PY
   for c in "${RUN_OUTLIERS_COLS[@]}"; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" "$r" || { echo "no definition: $c"; false; }
   done
+}
+
+@test "cost-per-outcome: built on the run-features definitions, line for line (#2887)" {
+  q="${ATHENA}/queries/cost-per-outcome.sql"
+  # the run_events and outcomes CTEs are run-features' own, trimmed to the
+  # columns this query needs: every line of them appears in run-features.sql
+  run python3 - "$q" "${ATHENA}/queries/run-features.sql" <<'PY'
+import sys
+sql = [l.rstrip() for l in open(sys.argv[1]) if not l.lstrip().startswith("--")]
+rf = {l.rstrip() for l in open(sys.argv[2])}
+start = sql.index("WITH run_events AS (")
+end = sql.index("),", sql.index("outcomes AS (")) + 1
+shared = [l for l in sql[start:end] if l.strip()]
+assert len(shared) > 20, shared
+missing = [l for l in shared if l not in rf]
+assert not missing, missing
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q "FROM otel_agent.session_events e" "$q"
+  grep -q "FROM otel_agent.run_outcomes o" "$q"
+  grep -Eq "LEFT JOIN outcomes o ON o.repository = r.repository AND o.workflow = r.workflow AND o.run_id = r.run_id AND o.run_attempt = r.run_attempt" "$q"
+  run ! grep -Eq "(RIGHT|FULL)( OUTER)? JOIN|INNER JOIN" "$q"
+  # the same unsettled rule as run-features
+  grep -Fq "greatest(r.last_event_date, coalesce(o.outcome_date, CAST(CAST(r.last_event_date AS date) + INTERVAL '1' DAY AS varchar)))" "$q"
+  grep -Fq ">= CAST(current_date - INTERVAL '7' DAY AS varchar) AS unsettled" "$q"
+}
+
+@test "cost-per-outcome: success is conclusion success with no hold; held, failed and fallback counted apart (#2887)" {
+  q="${ATHENA}/queries/cost-per-outcome.sql"
+  grep -Fq "coalesce(o.conclusion = 'success' AND NOT coalesce(o.hold_applied, false), false) AS success" "$q"
+  grep -Fq "coalesce(o.hold_applied, false) AS held" "$q"
+  grep -Fq "coalesce(o.conclusion <> 'success', false) AS failed" "$q"
+  grep -Fq "coalesce(o.fallback, false) AS fallback" "$q"
+  grep -q "count_if(u.success) AS successful_attempts" "$q"
+  grep -q "count_if(u.held) AS held_attempts" "$q"
+  grep -q "count_if(u.failed) AS failed_attempts" "$q"
+  grep -q "count_if(u.fallback) AS fallback_attempts" "$q"
+  grep -q "sum(CASE WHEN u.success THEN u.cost_usd END) AS successful_cost_usd" "$q"
+}
+
+@test "cost-per-outcome: no ratio for a group under 20 attempts (#2882 rule) (#2887)" {
+  q="${ATHENA}/queries/cost-per-outcome.sql"
+  grep -Fq "CASE WHEN g.attempts >= 20 THEN round(g.cost_usd / nullif(g.successful_attempts, 0), 2) END AS cost_per_success_usd" "$q"
+  # that is the only division in the query: no other ratio escapes the guard
+  [ "$(_sql_body "$q" | grep -c ' / ')" -eq 1 ]
+  # a sum over too few runs is fine; a share, rate or percentile is not
+  run ! grep -Eiq "approx_percentile|avg\(|share|_rate" <(_sql_body "$q")
+}
+
+@test "cost-per-outcome: work items count every attempt and the cost up to the first success (#2887)" {
+  q="${ATHENA}/queries/cost-per-outcome.sql"
+  # a work item is the PR, else the issue, within a repository
+  grep -Fq "CASE WHEN r.pr_number IS NOT NULL THEN 'pr' WHEN r.issue_number IS NOT NULL THEN 'issue' END AS work_item_kind" "$q"
+  grep -Fq "coalesce(r.pr_number, r.issue_number) AS work_item_number" "$q"
+  # attempts in the order they ran; the cost to reach the first success
+  # includes that attempt and every one before it
+  grep -Fq "row_number() OVER (PARTITION BY u.work_item_key ORDER BY u.first_event_ts, u.run_id, u.run_attempt) AS attempt_no" "$q"
+  grep -Fq "min(CASE WHEN a.success THEN a.attempt_no END) OVER (PARTITION BY a.work_item_key) AS first_success_attempt" "$q"
+  grep -Fq "sum(CASE WHEN a.attempt_no <= a.first_success_attempt THEN a.cost_usd END) AS cost_to_first_success_usd" "$q"
+  grep -Fq "WHEN w.successful_attempts > 0 THEN 'work_item' ELSE 'work_item_no_success' END AS grain" "$q"
+  # a run with no PR and no issue is in the persona rows only
+  grep -q "WHERE u.work_item_key IS NOT NULL" "$q"
+}
+
+@test "cost-per-outcome: a private repository is one 'private' row, never a name or number (#2887)" {
+  q="${ATHENA}/queries/cost-per-outcome.sql"
+  # fail closed: only a listed public repository keeps its name; any other,
+  # a NULL one, and every -ghsa- advisory fork read 'private'
+  grep -Fq "CASE WHEN contains(p.names, r.repository) AND NOT regexp_like(r.repository, '-ghsa-') THEN r.repository ELSE 'private' END AS repository" "$q"
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+m = re.search(r"public_repositories AS \(\s*SELECT ARRAY\[(.*?)\] AS names", sql, re.S)
+assert m, "no public_repositories allowlist"
+names = re.findall(r"'([^']*)'", m.group(1))
+assert names, "empty allowlist"
+assert len(names) == len(set(names)), "duplicate"
+for n in names:
+    assert re.fullmatch(r"combsmith/[A-Za-z0-9._-]+", n), n
+    assert "-ghsa-" not in n, n
+# the raw repository leaves the runs CTE only inside the internal work-item key
+runs = sql.split("\nruns AS (", 1)[1].split("\n),", 1)[0]
+raw = [l.strip() for l in runs.splitlines()
+       if "r.repository" in l and not l.lstrip().startswith("LEFT JOIN outcomes")]
+assert len(raw) == 2, raw
+assert any("AS repository" in l for l in raw), raw
+assert any("AS work_item_key" in l for l in raw), raw
+rest = sql.split("\nruns AS (", 1)[1].split("\n),", 1)[1]
+assert "r.repository" not in rest, "raw repository used after runs"
+# the key groups attempts; it is never returned
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+assert "work_item_key" not in final
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # a private work item's kind and number are dropped, so all of them fold
+  # into one row per grain
+  grep -Fq "CASE WHEN w.repository <> 'private' THEN w.work_item_kind END AS work_item_kind" "$q"
+  grep -Fq "CASE WHEN w.repository <> 'private' THEN w.work_item_number END AS work_item_number" "$q"
+  grep -q "GROUP BY w.grain, w.repository, w.work_item_kind, w.work_item_number" "$q"
+}
+
+@test "cost-per-outcome: the README defines every column and the private rule (#2887)" {
+  local c section
+  section="$(awk '/^## /{on = ($0 ~ /^## Cost per successful outcome/)} on' "${ATHENA}/README.md")"
+  [ -n "$section" ]
+  for c in "${COST_PER_OUTCOME_COLS[@]}"; do
+    grep -Eq "^\| \`${c}\` \| .+ \|$" <<< "$section" || { echo "no definition: $c"; false; }
+  done
+  grep -q "public_repositories" <<< "$section"
+  grep -q "list-price estimate" <<< "$section"
 }
 
 @test "readme: every saved query is listed and registered" {
