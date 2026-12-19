@@ -67,7 +67,7 @@ checked=0
 # check_refs <path> <label> — check every first-party reusable ref in one file.
 # Sets found_ref=1 when the file carries at least one such ref.
 check_refs() {
-  local path="$1" label="$2" entry lineno line ref
+  local path="$1" label="$2" entry lineno line ref quotes="\"'"
   found_ref=0
   while IFS= read -r entry; do
     lineno="${entry%%:*}"
@@ -75,8 +75,8 @@ check_refs() {
     found_ref=1
     ref="${line#*@}"
     ref="${ref%%[[:space:]]*}"
-    ref="${ref#[\"']}"
-    ref="${ref%[\"']}"
+    ref="${ref#["$quotes"]}"
+    ref="${ref%["$quotes"]}"
     if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
       continue
     fi
