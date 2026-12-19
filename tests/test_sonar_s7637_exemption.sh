@@ -61,7 +61,7 @@ fi
 #    must carry the inline S7637 marker, with a reason, on the same line.
 #    A full 40-hex SHA pin already satisfies S7637 and needs no marker.
 marker_re="#[[:space:]]*${MARKER_KEYWORD}[(]${RULE}[)][[:space:]]+[^[:space:]]"
-first_party_re="^[[:space:]]*uses:[[:space:]]*[\"']?combsmith/\\.github(-private)?/[^@[:space:]\"']+@"
+first_party_re="^[[:space:]]*(-[[:space:]]+)?[\"']?uses[\"']?:[[:space:]]*[\"']?combsmith/\\.github(-private)?/[^@[:space:]\"']+@"
 checked=0
 
 # check_refs <path> <label> — check every first-party reusable ref in one file.
