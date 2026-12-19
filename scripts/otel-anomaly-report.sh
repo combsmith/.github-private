@@ -300,6 +300,10 @@ cmd_build() {
   fi
 
   mkdir -p "$dir"
+  if [[ "$mode" == offline && -d "$ANOMALY_INPUT_DIR" ]] \
+      && [[ "$(cd "$ANOMALY_INPUT_DIR" && pwd -P)" == "$(cd "$dir" && pwd -P)" ]]; then
+    die "ANOMALY_INPUT_DIR must differ from the build directory (it is cleaned first)"
+  fi
   rm -f "${dir}"/*.csv "${dir}"/*.tsv "${dir}"/*.error "${dir}"/*.stderr "${dir}/report.md" "${dir}/title"
   if [[ "$mode" == live ]]; then
     collect_live "$dir"

@@ -175,7 +175,6 @@ class Flags:
         self.items = []
         self.status = {}     # method -> None (ran) or error text
         self.skipped = {}    # method -> [text]
-        self.private_items = 0
 
     def add(self, method, key, metric, tool=""):
         # A run flagged on one metric by both MAD baselines is one flag.
@@ -283,11 +282,19 @@ def load_cpo(d, runs, flags, public):
     for row in read_csv(path):
         if (row.get("grain") or "").strip() != "work_item_no_success":
             continue
-        if num(row, "failed_attempts") + num(row, "held_attempts") < CPO_MIN_FAILED_OR_HELD:
+        # failed and held overlap (an attempt can be both), so the sum is capped
+        # at the row's attempts: one attempt never counts twice.
+        bad = num(row, "failed_attempts") + num(row, "held_attempts")
+        if "attempts" in row:
+            bad = min(bad, num(row, "attempts"))
+        if bad < CPO_MIN_FAILED_OR_HELD:
             continue
         repo = clean(row.get("repository"))
+        # A private row folds every private work item into one aggregate over 30
+        # days, unsettled attempts included: neither the per-item threshold nor
+        # window membership can be established, so it is not counted. Private
+        # runs still appear through the per-run flags, as counts.
         if not is_public(repo, public):
-            flags.private_items += num(row, "work_items")
             continue
         items.add((repo, clean(row.get("work_item_kind")), clean(row.get("work_item_number"))))
     for key, row in runs.items():
@@ -454,7 +461,7 @@ def render(d, start, end, week, public):
 
     head = [MARKER.format(week=week), ""]
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
-    if not flags.items and not changes and not errors and not flags.private_items:
+    if not flags.items and not changes and not errors:
         n = len(runs)
         return head + [f"No flags for {start} .. {end}: {n} settled run{'s' if n != 1 else ''} analysed; "
                        "none of the five analyses flagged a run or found a change point."]
@@ -482,8 +489,6 @@ def render(d, start, end, week, public):
         out.append(f"| Runs flagged: {name} ({issue}{extra}) | {value} |")
     out.append(f"| Change points (#2885) | {f'not run: {cp_err}' if cp_err else len(changes)} |")
     out.append(f"| Flagged runs in private repositories (counted above, never named) | {private_flagged} |")
-    if flags.private_items:
-        out.append(f"| Private work items with no success (cost per outcome) | {flags.private_items} |")
     for m, label in ((MAD, "MAD baselines (persona under 20 runs)"),
                      (IFOREST, "Isolation Forest (persona under 200 settled runs)")):
         if not flags.status.get(m):
@@ -495,29 +500,33 @@ def render(d, start, end, week, public):
     out += ["", "## Clusters", ""]
     if not clusters:
         out.append("No cluster: no run was flagged by more than one method, and no two runs share a persona, metric and tool.")
+    cluster_blocks = []
     for i, (members, items, methods) in enumerate(clusters, 1):
+        blk = []
         persona = clean(runs[members[0]].get("persona")) or "(no persona)"
         metrics = ", ".join(sorted({f[2] for f in items}))
         tools = ", ".join(sorted({t for f in items for t in f[3].split(", ") if t}))
         title = f"### Cluster {i}: {persona} · {metrics}" + (f" · {tools}" if tools else "")
-        out += [title, "",
+        blk += [title, "",
                 f"- Runs: {len(members)}; flagged by {methods_text(items)}",
                 f"- Hypothesis: {hypothesis(items, members, runs)}",
                 "- Links:"]
-        out += run_lines(members, runs, public)
-        out.append("")
+        blk += run_lines(members, runs, public)
+        blk.append("")
+        cluster_blocks.append(blk)
 
-    out += ["## Change points", ""]
+    cp_head = ["## Change points", ""]
+    cp_rows = []
     if cp_err:
-        out.append(f"Not run: {cp_err}")
+        cp_head.append(f"Not run: {cp_err}")
     elif not changes:
-        out.append("No change point in the window.")
+        cp_head.append("No change point in the window.")
     else:
-        out += ["| Persona | Series | First day of the new level | Before | After | Lines up with |",
-                "|---|---|---|---|---|---|"]
+        cp_head += ["| Persona | Series | First day of the new level | Before | After | Lines up with |",
+                    "|---|---|---|---|---|---|"]
         for persona, series, date, before, after, nearby in sorted(changes, key=lambda c: (c[2], c[0], c[1])):
-            out.append(f"| {persona} | {series} | {date} | {before} | {after} | "
-                       f"{nearby or 'no version or ring change within 2 days'} |")
+            cp_rows.append(f"| {persona} | {series} | {date} | {before} | {after} | "
+                           f"{nearby or 'no version or ring change within 2 days'} |")
 
     single_block = []
     if singles:
@@ -546,9 +555,38 @@ def render(d, start, end, week, public):
         "- [ ] File one issue per real cause, linking this report, and list them in a comment here.",
         "- [ ] Close this report when every cluster and change point has a cause or is marked noise.",
     ]
-    body = out + single_block + checklist
-    if len("\n".join(body)) > MAX_BODY and single_block:
-        body = out + ["", f"Single flags left out for length ({len(singles)})."] + checklist
+    def assemble(n_blocks, n_rows, with_singles):
+        notes = []
+        if n_blocks < len(cluster_blocks):
+            notes.append(f"{len(cluster_blocks) - n_blocks} of {len(cluster_blocks)} clusters left out for length.")
+        if n_rows < len(cp_rows):
+            notes.append(f"{len(cp_rows) - n_rows} of {len(cp_rows)} change points left out for length.")
+        if singles and not with_singles:
+            notes.append(f"Single flags left out for length ({len(singles)}).")
+        body = list(out)
+        for blk in cluster_blocks[:n_blocks]:
+            body += blk
+        body += cp_head + cp_rows[:n_rows]
+        if with_singles:
+            body += single_block
+        if notes:
+            body += [""] + notes
+        return body + checklist
+
+    def size(body):
+        return len("\n".join(body))
+
+    nb, nr = len(cluster_blocks), len(cp_rows)
+    body = assemble(nb, nr, True)
+    if size(body) > MAX_BODY:
+        body = assemble(nb, nr, False)
+    # still over: drop trailing clusters, then trailing change points
+    while size(body) > MAX_BODY and (nb or nr):
+        if nb:
+            nb -= 1
+        else:
+            nr -= 1
+        body = assemble(nb, nr, False)
     return body
 
 

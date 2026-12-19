@@ -492,3 +492,65 @@ PY
 @test "ci: the OTel job runs this suite" {
   grep -q 'tests/otel_anomaly_report.bats' "${REPO_ROOT}/.github/workflows/lint.yml"
 }
+
+@test "report: one attempt both failed and held is not two failed-or-held attempts" {
+  mkdir -p "${T}/cpo"
+  cp "${FIX}"/*.csv "${FIX}"/*.tsv "${T}/cpo/"
+  # broodly pr 41: one attempt, failed and held at once
+  sed -i 's|^\("work_item_no_success","","combsmith/broodly","pr","41","1"\),"2","0","0","2"|\1,"1","0","1","1"|' "${T}/cpo/cost-per-outcome.csv"
+  build_fixture "${T}/cpo"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 - "${OUT}/report.md" <<'PY'
+import re, sys
+t = open(sys.argv[1]).read()
+sys.exit(0 if re.search(r"cost per outcome.*\| 0 \|", t) else 1)
+PY
+  [ "$status" -eq 0 ]
+}
+
+@test "report: private work-item aggregates are not counted" {
+  build_fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q "Private work items" "${OUT}/report.md"
+}
+
+@test "report: an over-long body is trimmed to the limit, checklist kept" {
+  mkdir -p "${T}/big"
+  cp "${FIX}"/*.csv "${FIX}"/*.tsv "${T}/big/"
+  python3 - "${T}/big/run-features.csv" "${T}/big/tool-loops.csv" <<'PY'
+import csv, sys
+rf, tl = sys.argv[1], sys.argv[2]
+rows = list(csv.DictReader(open(rf)))
+tmpl = next(r for r in rows if r["unsettled"] == "false" and r["repository"] == "combsmith/broodly")
+loops = list(csv.DictReader(open(tl)))
+lt = loops[0]
+newrows, newloops = [], []
+for i in range(1500):
+    r = dict(tmpl); r["run_id"] = str(900000 + i); r["run_attempt"] = "1"
+    r["persona"] = "persona-%d" % (i // 2)
+    newrows.append(r)
+    l = dict(lt)
+    for k in ("repository", "run_id", "run_attempt"):
+        l[k] = r[k]
+    l["raw_source"] = "ci"; l["longest_same_tool_run"] = "50"
+    l["loop_tool_names"] = "Tool%d" % (i // 2)
+    newloops.append(l)
+with open(rf, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0].keys()), quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(rows + newrows)
+with open(tl, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(loops[0].keys()), quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(loops + newloops)
+PY
+  build_fixture "${T}/big"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(wc -m < "${OUT}/report.md")" -le 60000 ]
+  grep -q "left out for length" "${OUT}/report.md"
+  grep -q "## Triage checklist" "${OUT}/report.md"
+}
+
+@test "build: an input directory equal to the build directory is refused, files kept" {
+  mkdir -p "${T}/same"
+  cp "${FIX}"/*.csv "${T}/same/"
+  ANOMALY_INPUT_DIR="${T}/same" run bash "$SCRIPT" build "${T}/same"
+  [ "$status" -eq 2 ]
+  [ -s "${T}/same/run-features.csv" ]
+}
