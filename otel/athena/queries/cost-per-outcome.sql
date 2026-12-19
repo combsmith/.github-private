@@ -9,7 +9,8 @@
 -- window, edit the INTERVALs (keep the reads 2 days wider).
 --
 -- An attempt is one run-features row. It is
---   successful  conclusion 'success' and no hold applied
+--   successful  conclusion 'success' and hold_applied false; a NULL hold (a
+--               push-job handoff, #2709) is unknown, so it is not counted
 --   held        hold_applied true (a held success is held, not successful)
 --   failed      a conclusion other than 'success' ('failure', 'cancelled')
 --   fallback    the outcome record says the run fell back to another engine
@@ -97,7 +98,7 @@ runs AS (
     r.run_attempt,
     r.first_event_ts,
     r.cost_usd,
-    coalesce(o.conclusion = 'success' AND NOT coalesce(o.hold_applied, false), false) AS success,
+    coalesce(o.conclusion = 'success' AND o.hold_applied = false, false) AS success,
     coalesce(o.hold_applied, false) AS held,
     coalesce(o.conclusion <> 'success', false) AS failed,
     coalesce(o.fallback, false) AS fallback,

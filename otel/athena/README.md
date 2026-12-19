@@ -405,7 +405,7 @@ added.
 | `work_item_number` | The PR or issue number, on the work-item grains; NULL for the `private` row |
 | `work_items` | Work items in the row: 1 for a public work item, the count for the `private` row; NULL on the persona grains |
 | `attempts` | Run attempts in the group |
-| `successful_attempts` | Attempts whose outcome `conclusion` is `success` and that had no hold applied |
+| `successful_attempts` | Attempts whose outcome `conclusion` is `success` and whose `hold_applied` is false; a NULL hold (push-job handoff) is unknown and not counted |
 | `held_attempts` | Attempts with `hold_applied` true, a held success included |
 | `failed_attempts` | Attempts whose outcome `conclusion` is not `success` (`failure` or `cancelled`) |
 | `fallback_attempts` | Attempts whose outcome record says the run fell back to another engine |

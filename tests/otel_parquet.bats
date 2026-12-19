@@ -547,7 +547,7 @@ PY
 
 @test "cost-per-outcome: success is conclusion success with no hold; held, failed and fallback counted apart (#2887)" {
   q="${ATHENA}/queries/cost-per-outcome.sql"
-  grep -Fq "coalesce(o.conclusion = 'success' AND NOT coalesce(o.hold_applied, false), false) AS success" "$q"
+  grep -Fq "coalesce(o.conclusion = 'success' AND o.hold_applied = false, false) AS success" "$q"
   grep -Fq "coalesce(o.hold_applied, false) AS held" "$q"
   grep -Fq "coalesce(o.conclusion <> 'success', false) AS failed" "$q"
   grep -Fq "coalesce(o.fallback, false) AS fallback" "$q"
