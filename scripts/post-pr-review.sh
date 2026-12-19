@@ -722,27 +722,39 @@ if [[ "$DECISION" = "approve" ]]; then
       # same head-moved no-op as the checks above, not a missing review.
       REVIEW_BY_ID=$(read_review_by_id "$PR_URL" "$REVIEW_ID" || true)
       LIVE_HEAD=$(read_live_head_sha "$PR_URL" || true)
+      FOUND_STATE="" FOUND_COMMIT="" FOUND_USER=""
       if [[ -n "$REVIEW_BY_ID" ]]; then
         FOUND_STATE=$(jq -r '.state // "unknown"' <<<"$REVIEW_BY_ID")
         FOUND_COMMIT=$(jq -r '.commit_id // empty' <<<"$REVIEW_BY_ID")
-        MOVED_TO=""
-        if [[ -n "$LIVE_HEAD" ]] && [[ "$LIVE_HEAD" != "$PR_HEAD_SHA" ]]; then
-          MOVED_TO="$LIVE_HEAD"
-        elif [[ -n "$FOUND_COMMIT" ]] && [[ "$FOUND_COMMIT" != "$PR_HEAD_SHA" ]]; then
-          MOVED_TO="$FOUND_COMMIT"
+        FOUND_USER=$(jq -r '.user.login // empty' <<<"$REVIEW_BY_ID")
+      fi
+      # The head-moved check does not depend on the by-id read succeeding.
+      MOVED_TO=""
+      if [[ -n "$LIVE_HEAD" ]] && [[ "$LIVE_HEAD" != "$PR_HEAD_SHA" ]]; then
+        MOVED_TO="$LIVE_HEAD"
+      elif [[ -n "$FOUND_COMMIT" ]] && [[ "$FOUND_COMMIT" != "$PR_HEAD_SHA" ]]; then
+        MOVED_TO="$FOUND_COMMIT"
+      fi
+      if [[ -n "$MOVED_TO" ]]; then
+        echo "::warning::$PR_URL head moved from $PR_HEAD_SHA to $MOVED_TO as the approval landed — withdrawing it; the new head gets its own review"
+        withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "the head moved to $MOVED_TO after commit $PR_HEAD_SHA was reviewed" || exit 1
+        exit 100
+      fi
+      if [[ -n "$REVIEW_BY_ID" ]]; then
+        if [[ "$FOUND_STATE" = "APPROVED" ]] && [[ "$FOUND_COMMIT" = "$PR_HEAD_SHA" ]] \
+           && [[ -z "$FOUND_USER" || "$FOUND_USER" = "$BOT_USER" ]]; then
+          # Only the list read-back lagged; the approval stands at the reviewed head.
+          APPROVAL_VERIFIED=true
+        else
+          echo "::error::pr-review approval WRITE reported success but GET /pulls/.../reviews on $PR_URL contains no APPROVED review by '$BOT_USER' (credential $POSTING_CREDENTIAL) at $PR_HEAD_SHA. Review $REVIEW_ID was found by id with state $FOUND_STATE at commit_id ${FOUND_COMMIT:-unknown}, and the head has not moved. Failing the run rather than announcing an approval that does not stand (#1874, #2898)."
+          withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "read-back found review $REVIEW_ID in state $FOUND_STATE, not an approval at $PR_HEAD_SHA" || true
+          exit 1
         fi
-        if [[ -n "$MOVED_TO" ]]; then
-          echo "::warning::$PR_URL head moved from $PR_HEAD_SHA to $MOVED_TO as the approval landed — withdrawing it; the new head gets its own review"
-          withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "the head moved to $MOVED_TO after commit $PR_HEAD_SHA was reviewed" || exit 1
-          exit 100
-        fi
-        echo "::error::pr-review approval WRITE reported success but GET /pulls/.../reviews on $PR_URL contains no APPROVED review by '$BOT_USER' (credential $POSTING_CREDENTIAL) at $PR_HEAD_SHA. Review $REVIEW_ID was found by id with state $FOUND_STATE at commit_id ${FOUND_COMMIT:-unknown}, and the head has not moved. Failing the run rather than announcing an approval that does not stand (#1874, #2898)."
-        withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "read-back found review $REVIEW_ID in state $FOUND_STATE, not an approval at $PR_HEAD_SHA" || true
+      else
+        echo "::error::pr-review approval WRITE reported success but NO review object exists on $PR_URL for '$BOT_USER' (credential $POSTING_CREDENTIAL). GET /pulls/.../reviews contains no APPROVED review by that account at $PR_HEAD_SHA, and review ${REVIEW_ID:-<no id>} was not found by id. The PR is stranded at REVIEW_REQUIRED; failing the run rather than announcing a phantom approval (#1874)."
+        withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "read-back found no approval at $PR_HEAD_SHA" || true
         exit 1
       fi
-      echo "::error::pr-review approval WRITE reported success but NO review object exists on $PR_URL for '$BOT_USER' (credential $POSTING_CREDENTIAL). GET /pulls/.../reviews contains no APPROVED review by that account at $PR_HEAD_SHA, and review ${REVIEW_ID:-<no id>} was not found by id. The PR is stranded at REVIEW_REQUIRED; failing the run rather than announcing a phantom approval (#1874)."
-      withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "read-back found no approval at $PR_HEAD_SHA" || true
-      exit 1
       ;;
     *)
       # INDETERMINATE — the reviews API could not be read. Fail OPEN: a transient

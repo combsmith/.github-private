@@ -447,6 +447,29 @@ OTHER_SHA="1111111111111111111111111111111111111111"
   grep -q "reviews/4242/dismissals" "$DISMISS_OUT"
 }
 
+@test "#2898 stale list read-back, review found by id APPROVED at the reviewed head → verified, exit 0" {
+  export READBACK_REVIEWS='[]'
+  export REVIEW_BY_ID="{\"id\":4242,\"user\":{\"login\":\"donpetry-bot\"},\"state\":\"APPROVED\",\"commit_id\":\"$SHA\"}"
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"::error::"* ]]
+  [ ! -s "$DISMISS_OUT" ]
+}
+
+@test "#2898 head moved on re-read and by-id read fails → exit 100, not the NO-review error" {
+  export LIVE_HEADS="$SHA $SHA $OTHER_SHA"
+  export READBACK_REVIEWS='[]'
+  unset REVIEW_BY_ID
+  local vf; vf=$(approve_verdict)
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *"head moved from $SHA to $OTHER_SHA"* ]]
+  [[ "$output" != *"NO review object exists"* ]]
+}
+
 @test "#2898 (c) INDETERMINATE read-back is unchanged: no by-id read, no dismissal, exit 0" {
   export READBACK_RC=1
   export READBACK_REVIEWS=""
