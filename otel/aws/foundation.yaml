@@ -3,7 +3,8 @@ Description: >-
   Agent-session observability, AWS foundation (#2706, epic #2703, ADR-0019).
   S3 telemetry bucket, GitHub OIDC provider, the central shipper role (the only
   OIDC subject), the Parquet conversion role on the same subject (#2710), the
-  Glue database and Athena workgroup, the laptop ingest role, and the monthly
+  Glue database and Athena workgroup, the read-only weekly anomaly report role
+  and its own workgroup (#2889), the laptop ingest role, and the monthly
   budget. Every role
   carries the desk-otel-boundary permissions boundary. This repository is
   public: account IDs, ARNs, bucket names and email addresses are parameters or
@@ -29,6 +30,14 @@ Parameters:
       GitHub Environment the Parquet conversion job declares. Only jobs in this
       environment get the matching subject claim; the environment is restricted
       to main. It must differ from ShipperEnvironment.
+  AnomalyReportEnvironment:
+    Type: String
+    Default: otel-anomaly-report
+    Description: >-
+      GitHub Environment the weekly anomaly report's analyse job declares
+      (#2889). Only jobs in this environment get the matching subject claim;
+      the environment is restricted to main. It must differ from
+      ShipperEnvironment and ParquetEnvironment.
   LaptopPrincipalUserName:
     Type: String
     Default: sf-desk
@@ -255,6 +264,85 @@ Resources:
                       - parquet/*
                       - athena-results/*
 
+  # The weekly anomaly report (#2889, .github/workflows/otel-anomaly-report.yml,
+  # scripts/otel-anomaly-report.sh). Read-only: it runs SELECTs over otel_agent
+  # in its OWN workgroup, reads parquet/ through Athena, and writes nothing but
+  # that workgroup's query results (athena-results/anomaly-report/). No raw/,
+  # no state/, no partition or table change, no delete. Trusted only from its
+  # own Environment (main only), like the two storage roles.
+  AnomalyReportRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: otel-anomaly-report
+      Description: Weekly OTel anomaly report (#2889); read-only Athena queries over otel_agent.
+      MaxSessionDuration: 3600
+      PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/desk-otel-boundary
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Federated: !Ref GithubOidcProvider
+            Action: sts:AssumeRoleWithWebIdentity
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub '${GithubSubjectPrefix}:environment:${AnomalyReportEnvironment}'
+      Policies:
+        - PolicyName: query-otel-agent-read-only
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: RunInReportWorkgroup
+                Effect: Allow
+                Action:
+                  - athena:StartQueryExecution
+                  - athena:GetQueryExecution
+                  - athena:GetQueryResults
+                  - athena:StopQueryExecution
+                  - athena:GetWorkGroup
+                Resource: !Sub arn:aws:athena:${AWS::Region}:${AWS::AccountId}:workgroup/${AnomalyReportWorkGroup}
+              - Sid: ReadCatalog
+                Effect: Allow
+                Action:
+                  - glue:GetDatabase
+                  - glue:GetTable
+                  - glue:GetTables
+                  - glue:GetPartition
+                  - glue:GetPartitions
+                  - glue:BatchGetPartition
+                Resource:
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:catalog
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:database/${GlueDatabase}
+                  - !Sub arn:aws:glue:${AWS::Region}:${AWS::AccountId}:table/${GlueDatabase}/*
+              - Sid: ReadParquet
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${TelemetryBucket.Arn}/parquet/*'
+              - Sid: OwnQueryResults
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:AbortMultipartUpload
+                  - s3:ListMultipartUploadParts
+                Resource: !Sub '${TelemetryBucket.Arn}/athena-results/anomaly-report/*'
+              - Sid: BucketLocation
+                Effect: Allow
+                Action:
+                  - s3:GetBucketLocation
+                  - s3:ListBucketMultipartUploads
+                Resource: !GetAtt TelemetryBucket.Arn
+              - Sid: ListReadPrefixes
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !GetAtt TelemetryBucket.Arn
+                Condition:
+                  StringLike:
+                    s3:prefix:
+                      - parquet/*
+                      - athena-results/anomaly-report/*
+
   # The Glue database of the Athena tables (otel/athena/ddl/). The tables
   # themselves are created by `scripts/otel-parquet.sh ddl` (otel/athena/README.md).
   GlueDatabase:
@@ -283,6 +371,26 @@ Resources:
           SelectedEngineVersion: Athena engine version 3
         ResultConfiguration:
           OutputLocation: !Sub 's3://${TelemetryBucket}/athena-results/'
+          EncryptionConfiguration:
+            EncryptionOption: SSE_S3
+
+  # The anomaly report's own workgroup (#2889): its results go to
+  # athena-results/anomaly-report/, enforced, so the report role can be limited
+  # to writing that prefix and no other query's results. Same scan cap as otel.
+  AnomalyReportWorkGroup:
+    Type: AWS::Athena::WorkGroup
+    Properties:
+      Name: otel-report
+      Description: Weekly OTel anomaly report queries (#2889); read-only over otel_agent.
+      State: ENABLED
+      WorkGroupConfiguration:
+        EnforceWorkGroupConfiguration: true
+        PublishCloudWatchMetricsEnabled: true
+        BytesScannedCutoffPerQuery: 10737418240
+        EngineVersion:
+          SelectedEngineVersion: Athena engine version 3
+        ResultConfiguration:
+          OutputLocation: !Sub 's3://${TelemetryBucket}/athena-results/anomaly-report/'
           EncryptionConfiguration:
             EncryptionOption: SSE_S3
 
@@ -364,3 +472,5 @@ Outputs:
     Value: !GetAtt ParquetRole.Arn
   AthenaWorkGroupName:
     Value: !Ref AthenaWorkGroup
+  AnomalyReportRoleArn:
+    Value: !GetAtt AnomalyReportRole.Arn

@@ -142,6 +142,14 @@ when this ADR's status moves to `accepted`.
      workspace and list, mint and delete that workspace's service-account
      tokens, with no S3, Athena or Glue access, and neither storage role can
      reach Grafana. Defined in `otel/aws/grafana.yaml`.)
+     (Amended 2026-12-19 for #2889: a **fourth** OIDC principal,
+     `otel-anomaly-report`, runs the weekly anomaly report from
+     `otel-anomaly-report.yml`. It is trusted the same way, only from its own
+     Environment `otel-anomaly-report` (main only). It is read-only: SELECTs
+     over `otel_agent` in its own workgroup `otel-report`, writing only that
+     workgroup's results under `athena-results/anomaly-report/`. It cannot
+     read `raw/`, change a table or partition, or delete. Defined in
+     `otel/aws/foundation.yaml`.)
    - *Cross-repo read.* The artifact read uses the existing org token that
      `scripts/token_report.sh` already uses (named by secret, never by value),
      read-only.
