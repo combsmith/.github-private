@@ -311,6 +311,47 @@ queries. One row per flagged metric of a flagged run, per baseline:
 | `hold_applied` | Whether the run's outcome applied a hold, from run-features |
 | `unsettled` | From run-features: true while the run is in the 7-day rewrite window; its values and the baseline can still change |
 
+## Multivariate outlier runs
+
+[`scripts/otel/run_anomalies.py`](../../scripts/otel/run_anomalies.py) (#2888,
+part of #2882) flags runs that are unusual in combination, even when no single
+measure is extreme: an average cost, say, with an odd mix of turns, tools and
+context. It reads the [run-features](#run-features) CSV (download the query's
+result from the console) and uses settled rows only (`unsettled = false`).
+
+```sh
+pip install --require-hashes --only-binary ":all:" -r requirements/ci/otel-anomaly.txt
+python3 scripts/otel/run_anomalies.py --top 10 run-features.csv
+```
+
+- **Per persona, at least 200 settled runs.** A persona with fewer is listed as
+  `skipped: n runs` and not modelled.
+- **The model.** A scikit-learn `IsolationForest` with a fixed `random_state`,
+  so the same CSV gives the same list. Its features are the log (`log1p`) of
+  `cost_usd`, `model_turns`, `tool_calls`, `tool_failures`, `duration_min` and
+  `max_context`, plus `bash_share`, `distinct_tools`, `subagent_runs` and
+  `compactions` as they are. An empty value is filled with the persona's median.
+- **The output.** For each persona, the top N runs (`--top`, default 10) by
+  anomaly score: higher is more unusual; about 0.5 is ordinary. `est_cost_usd`
+  is the list-price estimate from the query, not a billed amount. Each run
+  names its three most deviant features, as robust z-scores against the
+  persona's medians, (x − median) / (1.4826 × MAD), on the same log scale the
+  model sees. When more than half of a persona's runs share one value (MAD = 0,
+  common for `compactions`), 1.2533 × the mean absolute deviation is used
+  instead. These say why a run stands out without SHAP. They do not explain the
+  forest, and the features named need not be the ones it split on.
+
+**When to trust it.** Only alongside the per-persona MAD baselines (#2884), and
+only as a candidate list for a person to triage. It always returns N runs, even
+when nothing is wrong, and its score has no threshold that means "anomalous". A
+run it lists that the baselines do not flag is worth a look; it is not a finding
+until a person has read the run and named a cause. It learns from the window it
+is given, so a fault common enough to be normal in that window is not flagged.
+
+The output names repositories and run IDs. Some repositories are private
+(#2882): when copying rows into an issue, which is public, give a private
+repository's runs only as a count.
+
 ## Cost against the ADR-0019 ceiling ($50/month)
 
 **Estimated, not yet measured.** Nothing is applied in AWS yet. Each live run
