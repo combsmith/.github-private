@@ -116,8 +116,8 @@ read_live_head_sha() {
 read_review_by_id() {
   local pr_url="$1" review_id="$2" owner_repo pr_num review attempt
   [[ "$review_id" =~ ^[0-9]+$ ]] || return 1
-  owner_repo=$(echo "$pr_url" | sed -E 's|.*/([^/]+)/([^/]+)/pull/.*|\1/\2|')
-  pr_num=$(echo "$pr_url" | sed -E 's|.*/([0-9]+)$|\1|')
+  owner_repo=$(sed -E 's|.*/([^/]+)/([^/]+)/pull/.*|\1/\2|' <<<"$pr_url")
+  pr_num=$(sed -E 's|.*/([0-9]+)$|\1|' <<<"$pr_url")
   [[ -n "$owner_repo" && -n "$pr_num" ]] || return 1
   for attempt in 1 2 3; do
     review=$(gh api "repos/$owner_repo/pulls/$pr_num/reviews/$review_id" 2>/dev/null) || review=""
