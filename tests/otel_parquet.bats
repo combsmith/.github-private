@@ -18,14 +18,13 @@
 #     unsettled marker, each column defined in the README; run-outliers-mad
 #     (#2884) embeds run-features word for word and flags robust z-scores per
 #     persona and per persona and ring, with no z-score under 20 runs or when
-#     the MAD is 0, and says in the README why MAD; every saved query is
-#     listed and registered in the README;
 #     unsettled marker, each column defined in the README; cost-per-outcome
 #     (#2887) reuses the run-features CTEs, counts success (no hold), held,
 #     failed and fallback attempts, gives no ratio under 20 attempts, prices
 #     each work item up to its first success, and folds private repositories
-#     into one 'private' row; every saved query is listed and registered in the
-#     README;
+#     into one 'private' row; the tool-loop query (#2886) orders each session
+#     by event_sequence with parameterised thresholds; every saved query is
+#     listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
 #     under parquet/<table>/event_date=<date>/, insert), a failed or stuck query,
@@ -628,6 +627,71 @@ PY
   done
   grep -q "public_repositories" <<< "$section"
   grep -q "list-price estimate" <<< "$section"
+}
+
+@test "saved query: tool loops, failure streaks and retries per session, ordered by event_sequence (#2886)" {
+  q="${ATHENA}/queries/tool-loops.sql"
+  [ -f "$q" ]
+  # session_events only: every FROM a table reads it, never metrics or outcomes
+  grep -q "FROM otel_agent.session_events" "$q"
+  run ! grep -Eq "otel_agent\.(metrics|run_outcomes|raw_otlp|factory_runs)" "$q"
+  # the thresholds are parameters with the issue's defaults, and a session is
+  # reported when it reaches any one of them
+  grep -Eq "^  SELECT 8 AS min_same_tool_run, 4 AS min_failure_streak, 6 AS min_retries_after_failure$" "$q"
+  grep -Eq "longest_same_tool_run >= [a-z]+\.min_same_tool_run" "$q"
+  grep -Eq "OR [a-z]+\.longest_failure_streak >= [a-z]+\.min_failure_streak" "$q"
+  grep -Eq "OR [a-z]+\.retries_after_failure >= [a-z]+\.min_retries_after_failure" "$q"
+  run ! grep -Eq "\b(8|4|6) (AND|OR)\b|>= (8|4|6)\b" "$q"
+  # every window runs over one session in event_sequence order, and nothing else
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+overs = re.findall(r"OVER \((.*?)\)(?:\s|,|$)", sql, re.S)
+assert len(overs) >= 7, overs
+for o in overs:
+    o = " ".join(o.split())
+    assert re.match(r"PARTITION BY [a-z]+\.session_id(, [a-z_.()]+)? ORDER BY [a-z]+\.event_sequence( ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)?$", o), o
+    assert "time_unix_nano" not in o, o
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # an event with no sequence number has no place in the order: left out
+  grep -q "e.event_sequence IS NOT NULL" "$q"
+  # (a) same-tool runs and (b) failure streaks are gaps-and-islands over
+  # consecutive tool_result events; (c) looks back exactly 3 events for a failed
+  # tool result and counts the model turn when its next tool call is that tool
+  grep -q "event_name = 'claude_code.tool_result'" "$q"
+  grep -q "event_name = 'claude_code.api_request'" "$q"
+  grep -Eq "GROUP BY [a-z]+\.session_id, [a-z]+\.tool_name, [a-z]+\.result_rn - [a-z]+\.tool_rn" "$q"
+  grep -Eq "GROUP BY [a-z]+\.session_id, [a-z]+\.result_rn - [a-z]+\.outcome_rn" "$q"
+  grep -Eq "success = false" "$q"
+  for n in 1 2 3; do
+    grep -Eq "lag\([a-z]+\.failed_tool, ${n}\) OVER" "$q"
+  done
+  run ! grep -Eq "lag\([a-z]+\.failed_tool, [4-9]\)" "$q"
+  grep -Eq "next_tool IN \(([a-z]+\.failed_[123]_back(, |\))){3}" "$q"
+  # names, flags, order and timing only: no command text or tool input (the
+  # collector drops them; otel/collector.yaml)
+  run ! grep -Eiq "attributes|full_command|bash_command|tool_parameters|tool_input|command" \
+    <(grep -v '^ *--' "$q")
+  # every column the issue asks for
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+want = ["raw_source", "repository", "workflow", "persona", "run_id", "run_attempt",
+        "session_id", "longest_same_tool_run", "longest_failure_streak",
+        "retries_after_failure", "cost_usd", "model_turns", "loop_tool_names",
+        "failure_streak_tool_names", "retry_tool_names"]
+missing = [c for c in want if c not in cols]
+assert not missing, (missing, cols)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # cost rounded to cents (AGENTS.md#cost-reporting); partition pruning
+  grep -Eq "round\(.*cost_usd, 2\)" "$q"
+  grep -q "event_date >= CAST(current_date - INTERVAL '31' DAY" "$q"
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 @test "readme: every saved query is listed and registered" {
