@@ -1,0 +1,226 @@
+#!/usr/bin/env bats
+# Tests for change-point detection on per-persona daily series (#2885, part of
+# #2882, epic #2703): otel/athena/queries/persona-daily-series.sql and
+# scripts/otel/changepoints.py.
+#
+# Covers:
+#   - the SQL: one row per (day, persona) with exactly the columns the script
+#     reads, in order; built on the run-features definitions (CI session
+#     events, four-key LEFT JOIN to outcomes, event_date pruning); every rate is
+#     over runs with an outcome record and NULL when there is none;
+#   - the script, on the committed synthetic fixtures in
+#     tests/fixtures/otel-changepoints/ (made once with a fixed seed):
+#       step.csv          dev-lead cost doubles on 2026-11-16: found, with the
+#                         Claude Code version change of 2026-11-15 beside it and
+#                         not the ring change of 2026-11-10 (more than 2 days off)
+#       flat.csv          a flat noisy series: no change point; unsettled days
+#                         are left out unless --include-unsettled
+#       insufficient.csv  a 10-day series, and a series with a day under 20
+#                         runs and a missing day: reported, not tested
+#   - flag and input validation (exit 2);
+#   - the README documents the method, the flags and how to read a result.
+#
+# No network, standard-library Python only. Run:
+#   scripts/test-local.sh tests/otel_changepoints.bats
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
+  SCRIPT="${REPO_ROOT}/scripts/otel/changepoints.py"
+  QUERY="${REPO_ROOT}/otel/athena/queries/persona-daily-series.sql"
+  README="${REPO_ROOT}/otel/athena/README.md"
+  FIX="${REPO_ROOT}/tests/fixtures/otel-changepoints"
+  TAB="$(printf '\t')"
+}
+
+# The persona-daily-series columns, in the order the query returns them.
+SERIES_COLS=(day persona runs outcome_runs p50_cost_usd p90_cost_usd p90_model_turns
+  hold_rate failure_rate fallback_rate service_versions rings settled)
+
+# ===========================================================================
+# the query
+# ===========================================================================
+
+@test "query: one row per day and persona with exactly the script's columns, in order" {
+  [ -f "$QUERY" ]
+  run python3 - "$QUERY" "${SERIES_COLS[@]}" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+assert cols == sys.argv[2:], (cols, sys.argv[2:])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Eq "GROUP BY [a-z]+\.last_event_date, [a-z]+\.persona" "$QUERY"
+  # the script's header is the query's columns
+  head -1 "${FIX}/step.csv" | grep -Fxq "$(printf '"%s",' "${SERIES_COLS[@]}" | sed 's/,$//')"
+}
+
+@test "query: built on the run-features definitions, pruned on event_date" {
+  grep -q "FROM otel_agent.session_events" "$QUERY"
+  grep -q "raw_source = 'ci'" "$QUERY"
+  grep -q "GROUP BY e.repository, e.workflow, e.run_id, e.run_attempt" "$QUERY"
+  grep -q "GROUP BY o.repository, o.workflow, o.run_id, o.run_attempt" "$QUERY"
+  grep -q "count_if(e.event_name = 'claude_code.api_request') AS model_turns" "$QUERY"
+  grep -Eq "LEFT JOIN outcomes [a-z]+ ON [a-z]+\.repository = [a-z]+\.repository AND [a-z]+\.workflow = [a-z]+\.workflow AND [a-z]+\.run_id = [a-z]+\.run_id AND [a-z]+\.run_attempt = [a-z]+\.run_attempt" "$QUERY"
+  run ! grep -Eq "(RIGHT|FULL)( OUTER)? JOIN|INNER JOIN" "$QUERY"
+  grep -q "e.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)" "$QUERY"
+  grep -q "o.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)" "$QUERY"
+  grep -q "HAVING max(e.event_date) >= CAST(current_date - INTERVAL '30' DAY AS varchar)" "$QUERY"
+  grep -Fq "greatest(r.last_event_date, coalesce(o.outcome_date, CAST(CAST(r.last_event_date AS date) + INTERVAL '1' DAY AS varchar)))" "$QUERY"
+}
+
+@test "query: percentiles, and rates over runs with an outcome record (NULL with none)" {
+  grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.5\), 2\) AS p50_cost_usd" "$QUERY"
+  grep -Eq "approx_percentile\([a-z]+\.cost_usd, 0\.9\), 2\) AS p90_cost_usd" "$QUERY"
+  grep -Eq "approx_percentile\([a-z]+\.model_turns, 0\.9\)" "$QUERY"
+  grep -Eq "count_if\([a-z]+\.conclusion IS NOT NULL\) AS outcome_runs" "$QUERY"
+  grep -Fq "conclusion <> 'success'" "$QUERY"
+  local r
+  for r in hold_rate failure_rate fallback_rate; do
+    grep -Eq "CASE WHEN count_if\([a-z]+\.conclusion IS NOT NULL\) > 0 THEN round\(.+\) END AS ${r},?\$" "$QUERY" \
+      || { echo "unguarded: $r"; false; }
+  done
+  grep -q "AS service_versions" "$QUERY"
+  grep -q "AS rings" "$QUERY"
+  grep -q "array_distinct" "$QUERY"
+}
+
+@test "query: listed, registered and every column defined in the README" {
+  grep -q "(./queries/persona-daily-series.sql)" "$README"
+  grep -q "render otel/athena/queries/persona-daily-series.sql)" "$README"
+  local c
+  for c in "${SERIES_COLS[@]}"; do
+    grep -Eq "^\| \`${c}\` \| .+ \|$" "$README" || { echo "no definition: $c"; false; }
+  done
+}
+
+# ===========================================================================
+# the script
+# ===========================================================================
+
+@test "script: standard library only" {
+  run python3 - "$SCRIPT" <<'PY'
+import ast, sys
+mods = set()
+for node in ast.walk(ast.parse(open(sys.argv[1]).read())):
+    if isinstance(node, ast.Import):
+        mods |= {a.name.split(".")[0] for a in node.names}
+    elif isinstance(node, ast.ImportFrom):
+        mods.add(node.module.split(".")[0])
+extra = mods - set(sys.stdlib_module_names)
+assert not extra, extra
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "step change: found on its day, with levels before and after and the version change beside it" {
+  run python3 -I "$SCRIPT" "${FIX}/step.csv"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  out="$output"
+  echo "$out"
+  [ "$(head -1 <<<"$out")" = "result${TAB}persona${TAB}series${TAB}date${TAB}before${TAB}after${TAB}nearby" ]
+  line="$(grep -P "^change\tdev-lead\tp50_cost_usd\t" <<<"$out")"
+  [ "$(grep -c . <<<"$line")" -eq 1 ]
+  IFS="$TAB" read -r _ _ _ date before after nearby <<<"$line"
+  [ "$date" = "2026-11-16" ]
+  awk -v b="$before" -v a="$after" 'BEGIN { exit !(b > 0.9 && b < 1.1 && a > 1.9 && a < 2.1) }'
+  [ "$nearby" = "service_version 2.1.40 -> 2.1.40;2.1.41 on 2026-11-15; service_version 2.1.40;2.1.41 -> 2.1.41 on 2026-11-16" ]
+  # the ring change on 2026-11-10 is 6 days off and is not named
+  run ! grep -q "ring" <<<"$line"
+  # the p90 cost moved too; the flat series did not
+  grep -Pq "^change\tdev-lead\tp90_cost_usd\t2026-11-16\t" <<<"$out"
+  local s
+  for s in p90_model_turns hold_rate failure_rate fallback_rate; do
+    grep -Pq "^no change\tdev-lead\t${s}\t2026-11-01\.\.2026-11-30\t" <<<"$out" || { echo "not flat: $s"; false; }
+  done
+}
+
+@test "flat noisy series: no change point; unsettled days left out unless asked" {
+  run python3 -I "$SCRIPT" "${FIX}/flat.csv"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  out="$output"
+  echo "$out"
+  run ! grep -q "^change" <<<"$out"
+  # six series tested, each over the 23 settled days only
+  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-23\t" <<<"$out")" -eq 6 ]
+  run python3 -I "$SCRIPT" --include-unsettled "${FIX}/flat.csv"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  out="$output"
+  run ! grep -q "^change" <<<"$out"
+  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-30\t" <<<"$out")" -eq 6 ]
+}
+
+@test "insufficient data: fewer than 14 days, or a day under 20 runs, is reported and not tested" {
+  run python3 -I "$SCRIPT" "${FIX}/insufficient.csv"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  out="$output"
+  echo "$out"
+  # nothing is tested, so nothing is found, even though pr-review's cost steps
+  run ! grep -Eq "^(change|no change)" <<<"$out"
+  [ "$(grep -cP "^insufficient data\tqa-lead\t" <<<"$out")" -eq 6 ]
+  grep -Pq "^insufficient data\tqa-lead\tp50_cost_usd\t2026-11-01\.\.2026-11-10\t\t\t10 days, fewer than 14$" <<<"$out"
+  grep -Pq "^insufficient data\tpr-review\tp50_cost_usd\t2026-11-08,2026-11-12\t\t\tday under 20 runs$" <<<"$out"
+  # no outcome record on any day: no rate series at all, not "insufficient"
+  [ "$(grep -cP "^insufficient data\tpr-review\t" <<<"$out")" -eq 3 ]
+  run ! grep -Pq "\tpr-review\t(hold|failure|fallback)_rate\t" <<<"$out"
+}
+
+@test "flags: threshold and drift are honoured" {
+  # a threshold far above the step's CUSUM finds nothing
+  run python3 -I "$SCRIPT" --threshold 1000 "${FIX}/step.csv"
+  [ "$status" -eq 0 ]
+  run ! grep -q "^change" <<<"$output"
+  # no drift and a tiny threshold: the flat series' noise alone raises alarms
+  run python3 -I "$SCRIPT" --threshold 0.5 --drift 0 "${FIX}/flat.csv"
+  [ "$status" -eq 0 ]
+  grep -q "^change" <<<"$output"
+  # explicit textbook values still find the step on its day
+  run python3 -I "$SCRIPT" --threshold 5 --drift 0.5 --baseline-days 7 "${FIX}/step.csv"
+  [ "$status" -eq 0 ]
+  grep -Pq "^change\tdev-lead\tp50_cost_usd\t2026-11-16\t" <<<"$output"
+  # a baseline as long as the series leaves no day to test
+  run python3 -I "$SCRIPT" --baseline-days 30 "${FIX}/step.csv"
+  [ "$status" -eq 0 ]
+  run ! grep -q "^change" <<<"$output"
+}
+
+@test "input validation: bad flags, a missing column or a bad value exit 2" {
+  run python3 -I "$SCRIPT" --threshold 0 "${FIX}/step.csv"
+  [ "$status" -eq 2 ]
+  run python3 -I "$SCRIPT" --drift -1 "${FIX}/step.csv"
+  [ "$status" -eq 2 ]
+  run python3 -I "$SCRIPT" "${BATS_TEST_TMPDIR}/missing.csv"
+  [ "$status" -eq 2 ]
+  cut -d, -f1-12 "${FIX}/step.csv" >"${BATS_TEST_TMPDIR}/short.csv"
+  run python3 -I "$SCRIPT" "${BATS_TEST_TMPDIR}/short.csv"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"settled"* ]]
+  sed '2s/"1\.04"/"lots"/' "${FIX}/step.csv" >"${BATS_TEST_TMPDIR}/bad.csv"
+  run python3 -I "$SCRIPT" "${BATS_TEST_TMPDIR}/bad.csv"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"lots"* ]]
+  sed '2s/"1\.04"/"nan"/' "${FIX}/step.csv" >"${BATS_TEST_TMPDIR}/nan.csv"
+  run python3 -I "$SCRIPT" "${BATS_TEST_TMPDIR}/nan.csv"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"nan"* ]]
+  # stdin works
+  run python3 -I "$SCRIPT" - <"${FIX}/step.csv"
+  [ "$status" -eq 0 ]
+}
+
+# ===========================================================================
+# the README
+# ===========================================================================
+
+@test "README: documents the method, its flags and how to read a result" {
+  grep -q "scripts/otel/changepoints.py" "$README"
+  grep -qi "CUSUM" "$README"
+  local f
+  for f in --threshold --drift --baseline-days --include-unsettled; do
+    grep -q -- "\`${f}" "$README" || { echo "undocumented flag: $f"; false; }
+  done
+  grep -q "insufficient data" "$README"
+  grep -q "no change" "$README"
+}
