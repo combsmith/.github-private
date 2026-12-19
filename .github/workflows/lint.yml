@@ -397,6 +397,11 @@ jobs:
       - name: Install Python deps (shipper validator)
         run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/pyyaml.txt
 
+      # otel_run_anomalies.bats runs scripts/otel/run_anomalies.py, an Isolation
+      # Forest from scikit-learn (#2888).
+      - name: Install Python deps (run anomalies)
+        run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/otel-anomaly.txt
+
       - name: Run OTel suites
         run: |
           scripts/run-bats.sh \
@@ -412,6 +417,7 @@ jobs:
             tests/alert_adapters.bats \
             tests/maintainer_guard.bats \
             tests/otel_parquet.bats \
+            tests/otel_run_anomalies.bats \
             tests/otel_shipper.bats \
             tests/dev_lead_outcome.bats
 

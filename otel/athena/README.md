@@ -27,6 +27,7 @@ from the Environment secret of the same name.
 | [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
+| [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features, per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
 | [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
@@ -161,6 +162,15 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/run-features.sql)"
    ```
 
+   And the run-outliers query (#2884), built on run-features:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name run-outliers-mad \
+     --description "CI runs far from their persona's median, by MAD (#2884)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/run-outliers-mad.sql)"
+   ```
+
    And the per-persona daily series the change-point script reads (#2885). It
    marks a day with any run in the 7-day rewrite window `settled = false`:
 
@@ -253,6 +263,105 @@ event (a full engine fallback) is not listed. Token and cost sums are NULL, not
 | `fallback` | True when the outcome record says the run fell back to another engine |
 | `unsettled` | True while the run's newest partition (events, or the outcome, assumed the day after the last event if none yet) is inside the 7-day rewrite window (ADR-0019 decision 10); its values can still change |
 
+## Run outliers (median and MAD)
+
+`queries/run-outliers-mad.sql` (#2884, part of #2882) flags a CI run when it is
+far from its own persona's normal range, even when it would look ordinary for
+another persona. It is built on [Run features](#run-features): that query is
+copied into it word for word (Athena has no include), and a test fails if the
+copy drifts. It keeps the runs whose first event is in the last `window_days`
+days (the `params` CTE at the top; default 14, at most 28).
+
+Each run is scored against two baselines: its persona, and its persona and
+ring. For each group and each of `cost_usd`, `model_turns`, `tool_calls`,
+`tool_failures`, `duration_min` and `max_context`, the query takes the median
+and the median absolute deviation (MAD, the median of `|value - median|`).
+A metric's robust z-score is `0.6745 × (value − median) / MAD`; a run is flagged
+when any metric has `|z| ≥ 3.5`.
+
+**Why MAD, not mean and standard deviation.** Run cost is heavily skewed: in #2791
+the top 10% of runs carried 49% of the cost. A few very expensive runs pull the mean up and inflate the standard deviation, so a z-score built on
+them hides the very runs it should flag. The median and the MAD barely move
+when the tail grows, so the baseline stays where the typical run is. 0.6745
+scales the MAD to match a standard deviation on normal data, and 3.5 is the
+usual cut-off for this score (Iglewicz and Hoaglin).
+
+Guards:
+
+- **Fewer than 20 runs** (the #2882 rule): a group with fewer than 20 runs in
+  the window gets no z-score and flags nothing. It gets one `too_few_runs` row
+  with its run count only. A metric with fewer than 20 values in a group (a
+  NULL cost or context) gets no z-score either.
+- **MAD of 0:** when more than half of a group's runs share one value (often
+  `tool_failures` = 0), the MAD is 0. The query gives no z-score and does not
+  divide, so such a metric flags nothing in that group.
+
+The median and MAD are `approx_percentile` values, as in the other saved
+queries. One row per flagged metric of a flagged run, per baseline:
+
+| Column | Definition |
+|---|---|
+| `row_type` | `flagged` for a flagged run's metric; `too_few_runs` for a group under 20 runs, which has only its key and `group_runs` |
+| `baseline` | `persona` (the run against every run of its persona) or `persona_ring` (against its persona's runs in the same ring) |
+| `persona` | The persona the baseline is for |
+| `ring` | The ring of a `persona_ring` baseline; NULL for a `persona` baseline |
+| `group_runs` | Runs in the baseline group in the window |
+| `repository` | The run's repository, from run-features |
+| `workflow` | The run's workflow name, from run-features |
+| `run_id` | The GitHub Actions run ID |
+| `run_attempt` | The attempt number; a re-run attempt is scored as its own run |
+| `pr_number` | The pull request the run worked on, if any |
+| `first_event_ts` | Timestamp of the run's first session event (UTC) |
+| `flagged_metrics` | Every metric flagged for this run in this baseline, comma-separated |
+| `metric` | The flagged metric this row is about |
+| `value` | The run's value of `metric`, as run-features defines it (`cost_usd` is a list-price estimate, not a billed amount) |
+| `median` | The group's median of `metric`, to two decimals |
+| `mad` | The group's median absolute deviation of `metric`, to two decimals; never 0 on a flagged row |
+| `z_score` | `0.6745 × (value − median) / mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
+| `conclusion` | The run's outcome conclusion, from run-features |
+| `hold_applied` | Whether the run's outcome applied a hold, from run-features |
+| `unsettled` | From run-features: true while the run is in the 7-day rewrite window; its values and the baseline can still change |
+
+## Multivariate outlier runs
+
+[`scripts/otel/run_anomalies.py`](../../scripts/otel/run_anomalies.py) (#2888,
+part of #2882) flags runs that are unusual in combination, even when no single
+measure is extreme: an average cost, say, with an odd mix of turns, tools and
+context. It reads the [run-features](#run-features) CSV (download the query's
+result from the console) and uses settled rows only (`unsettled = false`).
+
+```sh
+pip install --require-hashes --only-binary ":all:" -r requirements/ci/otel-anomaly.txt
+python3 scripts/otel/run_anomalies.py --top 10 run-features.csv
+```
+
+- **Per persona, at least 200 settled runs.** A persona with fewer is listed as
+  `skipped: n runs` and not modelled.
+- **The model.** A scikit-learn `IsolationForest` with a fixed `random_state`,
+  so the same CSV gives the same list. Its features are the log (`log1p`) of
+  `cost_usd`, `model_turns`, `tool_calls`, `tool_failures`, `duration_min` and
+  `max_context`, plus `bash_share`, `distinct_tools`, `subagent_runs` and
+  `compactions` as they are. An empty value is filled with the persona's median.
+- **The output.** For each persona, the top N runs (`--top`, default 10) by
+  anomaly score: higher is more unusual; about 0.5 is ordinary. `est_cost_usd`
+  is the list-price estimate from the query, not a billed amount. Each run
+  names its three most deviant features, as robust z-scores against the
+  persona's medians, (x − median) / (1.4826 × MAD), on the same log scale the
+  model sees. When more than half of a persona's runs share one value (MAD = 0,
+  common for `compactions`), 1.2533 × the mean absolute deviation is used
+  instead. These say why a run stands out without SHAP. They do not explain the
+  forest, and the features named need not be the ones it split on.
+
+**When to trust it.** Only alongside the per-persona MAD baselines (#2884), and
+only as a candidate list for a person to triage. It always returns N runs, even
+when nothing is wrong, and its score has no threshold that means "anomalous". A
+run it lists that the baselines do not flag is worth a look; it is not a finding
+until a person has read the run and named a cause. It learns from the window it
+is given, so a fault common enough to be normal in that window is not flagged.
+
+The output names repositories and run IDs. Some repositories are private
+(#2882): when copying rows into an issue, which is public, give a private
+repository's runs only as a count.
 ## Change points (per-persona daily series)
 
 `queries/persona-daily-series.sql` and
