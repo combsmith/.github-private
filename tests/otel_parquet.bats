@@ -18,6 +18,8 @@
 #     unsettled marker, each column defined in the README; run-outliers-mad
 #     (#2884) embeds run-features word for word and flags robust z-scores per
 #     persona and per persona and ring, with no z-score under 20 runs or when
+#     the MAD is 0, and says in the README why MAD; every saved query is
+#     listed and registered in the README;
 #     unsettled marker, each column defined in the README; cost-per-outcome
 #     (#2887) reuses the run-features CTEs, counts success (no hold), held,
 #     failed and fallback attempts, gives no ratio under 20 attempts, prices
