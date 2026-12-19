@@ -13,7 +13,10 @@
 #     held dev-lead outcomes on run_id and orders skills by session, timestamp
 #     and event.sequence; the cost-tail queries (#2791) rank CI run attempts by
 #     cost with their drivers, and give per-persona cost by day with no share
-#     under 20 runs; every saved query is listed and registered in the README;
+#     under 20 runs; run-features (#2883) has one row per CI run attempt with
+#     its column list, four-key LEFT JOIN to outcomes, partition pruning and the
+#     unsettled marker, each column defined in the README; every saved query is
+#     listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
 #     under parquet/<table>/event_date=<date>/, insert), a failed or stuck query,
@@ -274,6 +277,77 @@ PY
   [ "$(grep -c "event_date >=" "$q")" -ge 2 ]
   run bash "$SCRIPT" render "$q"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+# The run-features columns (#2883), in the order the query returns them.
+RUN_FEATURES_COLS=(persona ring service_version repository workflow run_id run_attempt
+  pr_number issue_number cost_usd model_turns tool_calls tool_failures distinct_tools
+  bash_share subagent_runs compactions sessions max_context input_tokens output_tokens
+  cache_read_tokens duration_min first_event_ts conclusion hold_applied fallback unsettled)
+
+@test "run-features: one row per CI run attempt with exactly the issue's columns, in order (#2883)" {
+  q="${ATHENA}/queries/run-features.sql"
+  [ -f "$q" ]
+  run python3 - "$q" "${RUN_FEATURES_COLS[@]}" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+assert cols == sys.argv[2:], (cols, sys.argv[2:])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # CI session events, grouped by the four run keys: one row per run attempt
+  grep -q "FROM otel_agent.session_events" "$q"
+  grep -q "raw_source = 'ci'" "$q"
+  grep -q "GROUP BY e.repository, e.workflow, e.run_id, e.run_attempt" "$q"
+  # the measures, from the event names the other queries use
+  grep -q "count_if(e.event_name = 'claude_code.api_request') AS model_turns" "$q"
+  grep -q "count_if(e.event_name = 'claude_code.tool_result') AS tool_calls" "$q"
+  grep -q "count_if(e.event_name = 'claude_code.tool_result' AND e.success = false) AS tool_failures" "$q"
+  grep -q "count_if(e.event_name = 'claude_code.subagent_completed') AS subagent_runs" "$q"
+  grep -q "count_if(e.event_name = 'claude_code.compaction') AS compactions" "$q"
+  # max_context as in otel/grafana/sql/prompt-outliers.sql
+  grep -Fq "coalesce(e.input_tokens, 0) + coalesce(e.cache_read_tokens, 0) + coalesce(e.cache_creation_tokens, 0) END) AS max_context" "$q"
+  # a share of no tool calls is NULL, not a division by zero; cost in cents
+  grep -Eq "CASE WHEN [a-z]+\.tool_calls > 0 THEN round\([a-z0-9.]+ \* [a-z]+\.bash_calls / [a-z]+\.tool_calls, [0-9]\) END AS bash_share" "$q"
+  grep -Eq "round\([a-z]+\.cost_usd, 2\) AS cost_usd" "$q"
+  grep -Eq "date_diff\('millisecond', min\(e\.event_ts\), max\(e\.event_ts\)\)" "$q"
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run-features: outcomes are LEFT JOINed on all four run keys; no session events, no row (#2883)" {
+  q="${ATHENA}/queries/run-features.sql"
+  grep -q "FROM otel_agent.run_outcomes" "$q"
+  # outcomes are reduced to one row per run before the join, so a run never doubles
+  grep -q "GROUP BY o.repository, o.workflow, o.run_id, o.run_attempt" "$q"
+  # the run comes from the events; the outcome is optional
+  grep -Eq "FROM run_events [a-z]+$" "$q"
+  grep -Eq "LEFT JOIN outcomes [a-z]+ ON [a-z]+\.repository = [a-z]+\.repository AND [a-z]+\.workflow = [a-z]+\.workflow AND [a-z]+\.run_id = [a-z]+\.run_id AND [a-z]+\.run_attempt = [a-z]+\.run_attempt" "$q"
+  # never an inner join or a right/full join, which would drop or invent runs
+  run ! grep -Eq "^\s*(INNER |RIGHT |FULL )?JOIN " "$q"
+  run ! grep -Eq "(RIGHT|FULL)( OUTER)? JOIN" "$q"
+}
+
+@test "run-features: every table prunes partitions on event_date; the rewrite window is unsettled (#2883)" {
+  q="${ATHENA}/queries/run-features.sql"
+  # both tables filtered on event_date, the same last-30-days window as the
+  # other saved queries: read wider, keep runs whose last event is in the window
+  [ "$(grep -c "event_date >= CAST(current_date - INTERVAL '[0-9]*' DAY AS varchar)" "$q")" -ge 2 ]
+  grep -q "e.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)" "$q"
+  grep -q "o.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)" "$q"
+  grep -q "HAVING max(e.event_date) >= CAST(current_date - INTERVAL '30' DAY AS varchar)" "$q"
+  # unsettled: the run's newest partition (events or outcome) is in the 7-day window
+  grep -Fq ">= CAST(current_date - INTERVAL '7' DAY AS varchar) AS unsettled" "$q"
+  # ... and a run with no outcome record yet is assumed to get one the next day
+  grep -Fq "greatest(r.last_event_date, coalesce(o.outcome_date, CAST(CAST(r.last_event_date AS date) + INTERVAL '1' DAY AS varchar)))" "$q"
+}
+
+@test "run-features: the README defines every column in one line (#2883)" {
+  local c
+  for c in "${RUN_FEATURES_COLS[@]}"; do
+    grep -Eq "^\| \`${c}\` \| .+ \|$" "${ATHENA}/README.md" || { echo "no definition: $c"; false; }
+  done
 }
 
 @test "readme: every saved query is listed and registered" {
