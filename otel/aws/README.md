@@ -13,7 +13,7 @@ workflows read them from Actions variables by name.
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
 | Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*`, `raw/source=factory/*` (software-factory Run results, #2755) and its own `state/shipper/*`. |
 | Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Trusted only from its own Environment, `otel-parquet` (main only), so its subject differs from the shipper's and neither role can be assumed from the other's Environment. Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
-| Role `otel-anomaly-report`, Athena workgroup `otel-report` | The weekly anomaly report (#2889, `.github/workflows/otel-anomaly-report.yml`, [`../athena/README.md`](../athena/README.md#weekly-anomaly-report)). Read-only. Trusted only from its own Environment, `otel-anomaly-report` (main only). Runs queries in its own workgroup `otel-report`, reads the `otel_agent` catalog and `parquet/*`, and writes only that workgroup's results, `athena-results/anomaly-report/*` (enforced by the workgroup). It cannot read `raw/` or `state/`, change a table or partition, or delete anything. |
+| Role `otel-anomaly-report`, Athena workgroup `otel-report` | The weekly anomaly report (#2889, `.github/workflows/otel-anomaly-report.yml`, [`../athena/README.md`](../athena/README.md#weekly-anomaly-report)). Read-only over the data. Trusted only from its own Environment, `otel-anomaly-report` (main only). Runs queries in its own workgroup `otel-report`, reads the `otel_agent` catalog and `parquet/*`, and writes only that workgroup's results, `athena-results/anomaly-report/*` (enforced by the workgroup), and its results table, `parquet/anomaly_results/*` (statement `WriteAnomalyResults`, #2907: put and delete, so a rerun replaces a day's partition). It cannot read `raw/` or `state/`, change a table or partition, or write or delete anywhere else under `parquet/`. |
 | Glue database `otel_agent`, Athena workgroup `otel` | The Athena tables (`otel/athena/ddl/`). The workgroup enforces `athena-results/` as the result location and cancels a query that would scan more than 10 GiB. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
 | Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Required recipient email: a forecast alert at 80% and an actual alert at 100%. |
@@ -29,6 +29,7 @@ raw/source=factory/dt=YYYY-MM-DD/...   software-factory Run results, one line pe
 raw/source=laptop/dt=YYYY-MM-DD/...   laptop collectors (#2712), OTELCOL_S3_PREFIX=raw/source=laptop
 state/shipper/<owner>/<repo>/<run_id>-<attempt>.json   shipper idempotency markers
 parquet/<table>/event_date=YYYY-MM-DD/   daily Parquet conversion (#2710, otel/athena/README.md)
+parquet/anomaly_results/run_date=YYYY-MM-DD/   weekly anomaly report results, one CSV per run (#2907)
 athena-results/                       Athena query results (7-day expiry)
 ```
 
@@ -144,6 +145,38 @@ does this once, after the change that adds the role is merged:
 
 5. Run it once with `dry_run`, then once live, and check the summary and the
    issue: `gh workflow run otel-anomaly-report.yml -R combsmith/.github-private --ref main -f dry_run=true`.
+
+### Anomaly results table: redeploy (#2907)
+
+The weekly anomaly report also stores its change points and Isolation Forest
+runs in `otel_agent.anomaly_results`, under `parquet/anomaly_results/`
+([`../athena/README.md`](../athena/README.md#weekly-anomaly-report)). That needs
+one new statement on the `otel-anomaly-report` role, `WriteAnomalyResults`:
+`s3:PutObject` and `s3:DeleteObject` on `parquet/anomaly_results/*` and nothing
+else. Listing that prefix is already allowed (`parquet/*`), and the role still
+has no Glue write: the table uses partition projection. Until a maintainer does
+the steps below, the report is still built and published; only the store step
+fails, as a warning in the run's summary.
+
+1. Check that the `desk-otel-boundary` permissions boundary allows `s3:PutObject`
+   and `s3:DeleteObject` on `parquet/*` (it already does for the Parquet
+   conversion, [`../athena/README.md`](../athena/README.md#apply-maintainer-once)).
+2. Redeploy the `otel-foundation` stack with the [deploy command](#deploy) (same
+   stack name and parameters, from an up-to-date `main`). It changes only the
+   inline policy of `otel-anomaly-report`; the role ARN, its secret and the
+   Environment stay as they are.
+3. Create the table with credentials that can create Glue tables (not the
+   report role):
+
+   ```sh
+   OTEL_S3_BUCKET=<bucket> PARQUET_DRY_RUN=false AWS_PROFILE=<profile> \
+     scripts/otel-parquet.sh ddl
+   ```
+
+4. Run the report once (`gh workflow run otel-anomaly-report.yml -R combsmith/.github-private --ref main`)
+   and check its summary for `anomaly_results: wrote run_date=...`.
+
+The Grafana workspace role needs no change: it already reads `parquet/*`.
 
 ## Grafana workspace (`grafana.yaml`, #2714)
 
