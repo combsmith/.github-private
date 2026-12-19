@@ -289,6 +289,10 @@ def load_cpo(d, runs, flags, public):
             bad = min(bad, num(row, "attempts"))
         if bad < CPO_MIN_FAILED_OR_HELD:
             continue
+        # The row's counts include any unsettled attempt; only a fully settled
+        # row establishes the threshold over settled attempts.
+        if (row.get("unsettled") or "").strip().lower() != "false":
+            continue
         repo = clean(row.get("repository"))
         # A private row folds every private work item into one aggregate over 30
         # days, unsettled attempts included: neither the per-item threshold nor

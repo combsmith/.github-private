@@ -88,7 +88,7 @@ case "$1 $2" in
     if [[ -n "${AWS_FAIL_MATCH:-}" && "$q" == *"$AWS_FAIL_MATCH"* ]]; then
       printf '{"QueryExecution":{"Status":{"State":"FAILED","StateChangeReason":"Access denied for arn:aws:iam::210987654321:role/otel-anomaly-report on s3://otel-agent-telemetry-210987654321-us-east-1/x"},"Statistics":{"DataScannedInBytes":0}}}\n'
     else
-      printf '{"QueryExecution":{"Status":{"State":"SUCCEEDED"},"Statistics":{"DataScannedInBytes":2048},"ResultConfiguration":{"OutputLocation":"s3://otel-agent-telemetry-210987654321-us-east-1/athena-results/anomaly-report/q%s.csv"}}}\n' "$n"
+      printf '{"QueryExecution":{"Status":{"State":"SUCCEEDED"},"Statistics":{"DataScannedInBytes":2048},"ResultConfiguration":{"OutputLocation":"s3://otel-agent-telemetry-210987654321-us-east-1/athena-results/anomaly-report/"}}}\n'
     fi ;;
   "athena stop-query-execution") : ;;
   "s3 cp")

@@ -153,6 +153,11 @@ run_query() {
         Q_BYTES="$(jq -r '.QueryExecution.Statistics.DataScannedInBytes // 0' <<< "$out")"
         [[ "$Q_BYTES" =~ ^[0-9]+$ ]] || Q_BYTES=0
         Q_OUT="$(jq -r '.QueryExecution.ResultConfiguration.OutputLocation // empty' <<< "$out")"
+        # Athena may report the S3 prefix rather than the object: the result
+        # is then <prefix>/<query execution id>.csv.
+        if [[ "$Q_OUT" =~ ^s3://[^[:space:]]+$ && ! "$Q_OUT" =~ \.csv$ ]]; then
+          Q_OUT="${Q_OUT%/}/${id}.csv"
+        fi
         if [[ ! "$Q_OUT" =~ ^s3://[^[:space:]]+\.csv$ ]]; then
           Q_ERR="no result location"
           return 1
