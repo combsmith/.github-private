@@ -1,0 +1,6 @@
+result	persona	series	date	before	after	nearby
+change	dev-lead	p90_cost_usd	2026-12-09	2.00	2.50	ring next -> stable on 2026-12-08
+change	dev-lead	hold_rate	2026-12-05	0.150	0.050	
+change	dev-lead	p50_cost_usd	2026-12-02	1.00	3.00	
+no change	dev-lead	failure_rate	2026-11-21..2026-12-13			
+insufficient data	docs-writer	p90_cost_usd	2026-12-01..2026-12-03			3 days, fewer than 14
