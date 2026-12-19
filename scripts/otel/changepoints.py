@@ -113,8 +113,14 @@ def parse_args(argv):
     return p.parse_args(argv)
 
 
+def cell(row, col):
+    """A stripped cell; a short row gives csv.DictReader's None, read as empty."""
+    val = row[col]
+    return val.strip() if val is not None else ""
+
+
 def number(row, col, line, cast=float):
-    text = row[col].strip()
+    text = cell(row, col)
     if text == "":
         return None
     try:
@@ -134,10 +140,10 @@ def read_rows(handle, include_unsettled):
     personas = {}
     for line, row in enumerate(reader, start=2):
         try:
-            day = datetime.date.fromisoformat(row["day"].strip())
+            day = datetime.date.fromisoformat(cell(row, "day"))
         except ValueError:
             raise InputError(f"line {line}: day is not a date: {row['day']!r}") from None
-        settled = row["settled"].strip().lower()
+        settled = cell(row, "settled").lower()
         if settled not in ("true", "false", ""):
             raise InputError(f"line {line}: settled is not true or false: {row['settled']!r}")
         if settled == "false" and not include_unsettled:
@@ -147,8 +153,8 @@ def read_rows(handle, include_unsettled):
         for name in SERIES:
             rec[name] = number(row, name, line)
         for _, col in CONTEXT:
-            rec[col] = row[col].strip()
-        days = personas.setdefault(row["persona"].strip(), {})
+            rec[col] = cell(row, col)
+        days = personas.setdefault(cell(row, "persona"), {})
         if day in days:
             raise InputError(f"line {line}: a second row for {row['persona']} on {day}")
         days[day] = rec
@@ -156,6 +162,8 @@ def read_rows(handle, include_unsettled):
 
 
 def robust_sigma(values):
+    if len(values) < 2:
+        return 0.0
     diffs = [abs(b - a) for a, b in zip(values, values[1:])]
     sigma = statistics.median(diffs) / 0.954
     if sigma == 0:
@@ -213,7 +221,7 @@ def nearby(days, at):
         prev = None
         for day in sorted(days):
             value = days[day][col]
-            if prev is not None and value != prev and abs((day - at).days) <= NEARBY_DAYS:
+            if prev and value and prev != value and abs((day - at).days) <= NEARBY_DAYS:
                 out.append(f"{label} {prev} -> {value} on {day}")
             prev = value
     return "; ".join(out)
