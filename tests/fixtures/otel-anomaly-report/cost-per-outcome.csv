@@ -1,0 +1,6 @@
+"grain","persona","repository","work_item_kind","work_item_number","work_items","attempts","successful_attempts","held_attempts","failed_attempts","fallback_attempts","cost_usd","successful_cost_usd","cost_per_success_usd","cost_to_first_success_usd","unsettled"
+"persona","dev-lead","","","","","40","30","4","6","1","80.00","50.00","2.67","","false"
+"work_item_no_success","","combsmith/broodly","pr","41","1","2","0","0","2","0","8.40","0.00","","","false"
+"work_item_no_success","","combsmith/markets","pr","7","1","1","0","0","1","0","1.10","0.00","","","false"
+"work_item_no_success","","combsmith/TalkTerm","pr","88","1","3","0","0","0","0","1.80","0.00","","","false"
+"work_item_no_success","","private","","","2","5","0","1","3","0","20.00","0.00","","","false"

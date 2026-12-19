@@ -1,0 +1,6 @@
+## dev-lead (250 settled runs, top 5)
+rank	anomaly_score	repository	workflow	run_id	run_attempt	est_cost_usd	most_deviant_features
+1	0.712	combsmith/broodly	Dev Lead	7001	1	4.20	tool_failures z=+6.1; cost_usd z=+3.0; model_turns z=+2.2
+2	0.655	combsmith/incubator	Dev Lead	7007	1	1.30	compactions z=+4.4; subagent_runs z=+2.0; bash_share z=-1.5
+
+## pr-review: skipped: 3 runs

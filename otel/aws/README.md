@@ -13,6 +13,7 @@ workflows read them from Actions variables by name.
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
 | Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*`, `raw/source=factory/*` (software-factory Run results, #2755) and its own `state/shipper/*`. |
 | Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Trusted only from its own Environment, `otel-parquet` (main only), so its subject differs from the shipper's and neither role can be assumed from the other's Environment. Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
+| Role `otel-anomaly-report`, Athena workgroup `otel-report` | The weekly anomaly report (#2889, `.github/workflows/otel-anomaly-report.yml`, [`../athena/README.md`](../athena/README.md#weekly-anomaly-report)). Read-only. Trusted only from its own Environment, `otel-anomaly-report` (main only). Runs queries in its own workgroup `otel-report`, reads the `otel_agent` catalog and `parquet/*`, and writes only that workgroup's results, `athena-results/anomaly-report/*` (enforced by the workgroup). It cannot read `raw/` or `state/`, change a table or partition, or delete anything. |
 | Glue database `otel_agent`, Athena workgroup `otel` | The Athena tables (`otel/athena/ddl/`). The workgroup enforces `athena-results/` as the result location and cancels a query that would scan more than 10 GiB. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
 | Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Required recipient email: a forecast alert at 80% and an actual alert at 100%. |
@@ -57,6 +58,12 @@ The Parquet conversion (`otel-parquet.yml`, #2710) declares its own Environment,
 output `ParquetRoleArn`) and `OTEL_S3_BUCKET`, and the variable `OTEL_AWS_REGION`.
 The stack parameter `ParquetEnvironment` (default `otel-parquet`) must differ from
 `ShipperEnvironment`.
+The weekly anomaly report (`otel-anomaly-report.yml`, #2889) declares its own
+Environment, `otel-anomaly-report` (main only), holding the secret
+`OTEL_ANOMALY_REPORT_ROLE_ARN` (the stack output `AnomalyReportRoleArn`) and the
+variable `OTEL_AWS_REGION`. It needs no bucket. The stack parameter
+`AnomalyReportEnvironment` (default `otel-anomaly-report`) must differ from the
+other two.
 The ARN and bucket name carry the account ID, so they are secrets (masked in the
 public Actions logs), never variables (printed in a step's env listing).
 
@@ -78,6 +85,8 @@ gh api repos/combsmith/.github-private/environments/otel-shipper/deployment-bran
   --jq '[.branch_policies[].name]'   # must print ["main"]
 gh api repos/combsmith/.github-private/environments/otel-parquet/deployment-branch-policies \
   --jq '[.branch_policies[].name]'   # must print ["main"]
+gh api repos/combsmith/.github-private/environments/otel-anomaly-report/deployment-branch-policies \
+  --jq '[.branch_policies[].name]'   # must print ["main"]
 ```
 
 Deployed by the scoped provisioning role (a local profile that assumes it),
@@ -93,6 +102,48 @@ aws cloudformation deploy --profile <provisioner-profile> --stack-name otel-foun
 The provisioning role itself comes from a one-time bootstrap stack outside this
 repository. It may manage only `otel-*` resources and must attach the boundary
 to every role it creates.
+
+### Weekly anomaly report: one-time setup (#2889)
+
+`.github/workflows/otel-anomaly-report.yml` runs every Monday and on dispatch.
+Until the role exists and the values below are set, it runs **dry-run**: it
+prints the window and the queries it would run, makes no AWS call and opens no
+issue. A dispatch with `dry_run` does the same once it is live. A maintainer
+does this once, after the change that adds the role is merged:
+
+1. Create the `otel-anomaly-report` Environment with a deployment-branch policy
+   that allows only `main`, **before** the role exists:
+
+   ```sh
+   gh api -X PUT repos/combsmith/.github-private/environments/otel-anomaly-report \
+     -F 'deployment_branch_policy[protected_branches]=false' \
+     -F 'deployment_branch_policy[custom_branch_policies]=true'
+   gh api -X POST repos/combsmith/.github-private/environments/otel-anomaly-report/deployment-branch-policies \
+     -f name=main -f type=branch
+   gh api repos/combsmith/.github-private/environments/otel-anomaly-report/deployment-branch-policies \
+     --jq '[.branch_policies[].name]'   # must print ["main"]
+   ```
+
+2. Update the `otel-foundation` stack with the deploy command above (same stack
+   name and parameters, from an up-to-date `main`). It adds the role
+   `otel-anomaly-report` and the workgroup `otel-report`.
+3. Read the role ARN from the stack output `AnomalyReportRoleArn`:
+
+   ```sh
+   aws cloudformation describe-stacks --profile <provisioner-profile> --stack-name otel-foundation \
+     --query 'Stacks[0].Outputs[?OutputKey==`AnomalyReportRoleArn`].OutputValue' --output text
+   ```
+
+4. Set the secret and the region variable on the Environment. `gh secret set`
+   reads the value from the prompt, so it lands in no shell history or file:
+
+   ```sh
+   gh secret set OTEL_ANOMALY_REPORT_ROLE_ARN --env otel-anomaly-report -R combsmith/.github-private
+   gh variable set OTEL_AWS_REGION --env otel-anomaly-report -R combsmith/.github-private --body <region>
+   ```
+
+5. Run it once with `dry_run`, then once live, and check the summary and the
+   issue: `gh workflow run otel-anomaly-report.yml -R combsmith/.github-private --ref main -f dry_run=true`.
 
 ## Grafana workspace (`grafana.yaml`, #2714)
 
@@ -203,8 +254,9 @@ workspace URL, so both are secrets, never variables.
 
 ## Response when the budget alert fires
 
-1. Disable the shipper and Parquet-conversion schedules: the workflows
-   `otel-shipper.yml` (#2728) and `otel-parquet.yml` (#2710).
+1. Disable the shipper, Parquet-conversion and anomaly-report schedules: the
+   workflows `otel-shipper.yml` (#2728), `otel-parquet.yml` (#2710) and
+   `otel-anomaly-report.yml` (#2889).
 2. Check the bill by service, then the `raw/` volume by source and date.
 3. Re-enable only once the cause is understood. Sampling or shorter retention are
    the levers (ADR-0019).
