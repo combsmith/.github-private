@@ -30,7 +30,7 @@
         "multi": true,
         "includeAll": true,
         "allValue": ".*",
-        "refresh": 1,
+        "refresh": 2,
         "current": {
           "text": [
             "All"
@@ -42,14 +42,14 @@
         "query": {
           "refId": "persona",
           "format": 1,
-          "rawSQL": "SELECT DISTINCT persona FROM otel_agent.session_events WHERE event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar) AND raw_source = 'ci' AND persona IS NOT NULL ORDER BY 1",
+          "rawSQL": "SELECT persona FROM (SELECT DISTINCT persona FROM otel_agent.session_events WHERE event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar) AND raw_source = 'ci' AND persona IS NOT NULL UNION SELECT DISTINCT persona FROM otel_agent.anomaly_results WHERE run_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') AND persona IS NOT NULL AND persona <> '') ORDER BY 1",
           "connectionArgs": {
             "region": "__default",
             "catalog": "__default",
             "database": "__default"
           }
         },
-        "definition": "distinct CI persona in the last 32 days (the saved queries' reads)",
+        "definition": "distinct CI persona in the last 32 days (the saved queries' reads), plus the personas in the stored weekly results the time picker selects",
         "sort": 1
       }
     ]
@@ -693,6 +693,18 @@
           },
           {
             "matcher": {
+              "id": "byRegexp",
+              "options": "/^(from_ms|to_ms)$/"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
               "id": "byName",
               "options": "session_id"
             },
@@ -738,15 +750,6 @@
                 }
               }
             ]
-          }
-        },
-        {
-          "id": "organize",
-          "options": {
-            "excludeByName": {
-              "from_ms": true,
-              "to_ms": true
-            }
           }
         },
         {

@@ -626,8 +626,9 @@ workgroup's enforced result location and is never printed. The table holds
 repository names as they are: it is in the private store, read only by the
 private Grafana workspace, and never published. Add the table once with
 `scripts/otel-parquet.sh ddl` (see [Apply](#apply-maintainer-once): `CREATE ...
-IF NOT EXISTS`, so the other tables are left alone). Every build also leaves the
-rows in `<dir>/anomaly-results.csv`; an offline or dry-run build stores nothing.
+IF NOT EXISTS`, so the other tables are left alone). A live or offline build also
+leaves the rows in `<dir>/anomaly-results.csv`; a dry-run build writes no file, and an
+offline or dry-run build stores nothing.
 
 To build the report by hand from CSVs downloaded from the console (named after
 their query, for example `run-features.csv`):
