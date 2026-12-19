@@ -26,6 +26,7 @@ from the Environment secret of the same name.
 | [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for a status group of at least 20 Runs |
 | [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
+| [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when it reaches any threshold (defaults 8, 4, 6, in the `params` CTE) (#2886). See [what it cannot see](#what-tool-loopssql-cannot-see) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -149,6 +150,16 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/persona-cost-by-day.sql)"
    ```
 
+   And the tool-loop query (#2886). To change a threshold, edit the one row of
+   its `params` CTE before you register it, or in the console:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name tool-loops \
+     --description "Sessions with tool loops, failure streaks or retry storms (#2886)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/tool-loops.sql)"
+   ```
+
 4. On the `otel-parquet` Environment (main only), add the secrets
    `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`) and `OTEL_S3_BUCKET`,
    and the variable `OTEL_AWS_REGION`.
@@ -188,6 +199,19 @@ in the last 30 days:
   is still the source of truth for cost (ADR-0019 decision 7).
 - Joined on `run_id` and `run_attempt`, with LEFT JOINs, so fallback runs stay in
   the result.
+
+## What tool-loops.sql cannot see
+
+`queries/tool-loops.sql` sees which tool ran, whether it succeeded, and in what
+order and when. It does not see what the tool was asked to do. The collector's
+allowlist ([`../collector.yaml`](../collector.yaml)) deletes Bash command text
+and tool inputs (`full_command`, `bash_command`, `tool_parameters`,
+`tool_input`) before anything leaves the runner. They can hold secrets, file
+contents and private paths, and the redacted data is treated as public while it
+exists (ADR-0019). So the query can show eight `Bash`
+results in a row, or four failures, but it cannot tell a test re-run from eight
+different commands, or say which command failed. To find out, open the run's
+log. Do not add a key to the allowlist for this (#2886).
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 
