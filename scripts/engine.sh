@@ -1357,6 +1357,43 @@ _claude_log_hop() {
   } >> "$log" 2>/dev/null || true
 }
 
+# The root of the checkout this engine.sh runs from (in CI, .dev-lead/ at the
+# channel tag; never the PR working directory). A hooks settings file must live
+# inside it (_claude_hooks_settings_file).
+_ENGINE_CHECKOUT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." 2>/dev/null && pwd -P)" || _ENGINE_CHECKOUT_ROOT=""
+
+# _claude_hooks_settings_file
+# Prints the resolved path of the opt-in hooks settings file named by
+# ENGINE_CLAUDE_HOOKS_FILE (#2817, ADR-0021 option B), or nothing. Unset or
+# empty → nothing, silently. A path that does not resolve (symlinks and ../
+# followed) to a readable regular file inside this engine's own checkout is
+# refused with a ::warning:: and the hop runs without hooks: a PR checkout must
+# never be able to supply hooks, because they run shell while the job holds
+# tokens. Hooks are helpers, never the enforcement boundary, so a refusal does
+# not fail the run.
+_claude_hooks_settings_file() {
+  local want="${ENGINE_CLAUDE_HOOKS_FILE:-}" resolved=""
+  [[ -z "$want" ]] && return 0
+  resolved="$(realpath -e -- "$want" 2>/dev/null)" || resolved=""
+  if [[ -z "$resolved" ]] || [[ -z "$_ENGINE_CHECKOUT_ROOT" ]] \
+     || [[ "$resolved" != "$_ENGINE_CHECKOUT_ROOT"/* ]] \
+     || [[ ! -f "$resolved" ]] || [[ ! -r "$resolved" ]]; then
+    echo "::warning::ENGINE_CLAUDE_HOOKS_FILE '$want' is not a readable file inside the engine's own checkout ($_ENGINE_CHECKOUT_ROOT) — refused; Claude hops run without hooks" >&2
+    return 0
+  fi
+  # Integrity pin: when the workflow recorded the reviewed file's sha256, a file
+  # changed in place since (e.g. by a writer pass) is refused, not loaded.
+  local want_sha="${ENGINE_CLAUDE_HOOKS_SHA256:-}" got_sha=""
+  if [[ -n "$want_sha" ]]; then
+    got_sha="$(sha256sum -- "$resolved" 2>/dev/null | cut -d' ' -f1)" || got_sha=""
+    if [[ "$got_sha" != "$want_sha" ]]; then
+      echo "::warning::ENGINE_CLAUDE_HOOKS_FILE '$want' changed since the channel checkout was reviewed (sha256 mismatch) — refused; Claude hops run without hooks" >&2
+      return 0
+    fi
+  fi
+  printf '%s\n' "$resolved"
+}
+
 # _claude_chain_invoke <chain_csv> <prompt_file> <timeout_sec> [extra_args...]
 # Walks a comma-separated list of Claude models, invoking `claude --print --model X`
 # with the given extra arguments. A failed hop is classified by
@@ -1381,6 +1418,9 @@ _claude_log_hop() {
 # do not configure the engine. That source also carries CLAUDE.md, so --add-dir plus
 # CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD keep the repository's guidance loaded.
 # Project skills and CLAUDE.md files in subdirectories are no longer auto-loaded.
+# When ENGINE_CLAUDE_HOOKS_FILE names a hooks file in this engine's own checkout,
+# every hop also gets --settings <file> (ADR-0021); --setting-sources user stays.
+# Unset, the command line is exactly what it was before (#2817).
 _claude_chain_invoke() {
   local chain_csv="$1" prompt_file="$2" timeout_sec="$3"
   shift 3
@@ -1402,6 +1442,11 @@ _claude_chain_invoke() {
     _usage_json=1
     fmt_args=(--output-format json)
   fi
+
+  # Opt-in hooks settings file (#2817). Resolved once per chain; empty → no flag.
+  local hooks_args=() hooks_file=""
+  hooks_file="$(_claude_hooks_settings_file)"
+  [[ -n "$hooks_file" ]] && hooks_args=(--settings "$hooks_file")
 
   local saved_ifs="$IFS"
   IFS=',' read -ra models <<< "$chain_csv"
@@ -1430,7 +1475,7 @@ _claude_chain_invoke() {
 
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
         _ENGINE_CLAUDE_CREDENTIAL="$cred"
-        _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user --add-dir "$PWD" --model "$model" "${fmt_args[@]}" "${extra_args[@]}" \
+        _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${fmt_args[@]}" "${extra_args[@]}" \
           < "$prompt_file" > "$stdout_tmp" 2> "$stderr_tmp" || rc=$?
         _ENGINE_CLAUDE_CREDENTIAL=""
       else
@@ -1443,7 +1488,7 @@ _claude_chain_invoke() {
         [[ -n "$final_stdout" ]] && rm -f "$final_stdout"
         [[ -n "$final_stderr" ]] && rm -f "$final_stderr"
         _ENGINE_CLAUDE_CREDENTIAL="$cred"
-        _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
+        _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
           < "$prompt_file" || rc=$?
         _ENGINE_CLAUDE_CREDENTIAL=""
         _CLAUDE_CHAIN_MODEL_USED="$model"

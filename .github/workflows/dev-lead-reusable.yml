@@ -320,6 +320,30 @@ jobs:
           git checkout .gitignore || true
           echo ".dev-lead/" >> .git/info/exclude
 
+      # Claude hooks (#2817, ADR-0021 option B). The ring picks its hooks through
+      # the channel-tag checkout above, not a ring table: engine.sh passes the
+      # hooks file to every Claude hop only when the agent_ref checkout carries
+      # config/claude-hooks.json. The file reaches the canary ring first and stable
+      # only when stable's tag is promoted to a commit that has it. Until then
+      # stable, and every ref without the file, runs exactly as before. The path is
+      # in .dev-lead/, never the caller's tree, and engine.sh refuses any hooks
+      # file outside its own checkout. No workflow_call input, no stub change.
+      - name: Select the channel's Claude hooks file
+        shell: bash
+        run: |
+          hooks=".dev-lead/config/claude-hooks.json"
+          if [ -f "$hooks" ] && [ ! -L "$hooks" ]; then
+            echo "ENGINE_CLAUDE_HOOKS_FILE=$GITHUB_WORKSPACE/$hooks" >> "$GITHUB_ENV"
+            # Pin the reviewed bytes: engine.sh re-hashes the file before each chain
+            # and refuses it if a writer pass changed it in place.
+            echo "ENGINE_CLAUDE_HOOKS_SHA256=$(sha256sum "$hooks" | cut -d' ' -f1)" >> "$GITHUB_ENV"
+            echo "Claude hooks on: this channel's checkout carries $hooks"
+          elif [ -e "$hooks" ] || [ -L "$hooks" ]; then
+            echo "Claude hooks off: $hooks in this channel's checkout is not a regular file (symlink or other)"
+          else
+            echo "Claude hooks off: this channel's checkout has no $hooks"
+          fi
+
       - name: Resolve persona identity
         # Source of truth for who dev-lead acts as: personas/dev-lead/persona.yml
         # (runtime.identity.account). Exporting BOT_USER here overrides the job-env
