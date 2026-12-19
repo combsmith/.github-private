@@ -394,7 +394,22 @@ advisory fork read `private`. A private work item loses its kind and number, so
 all of them fold into one `private` row per grain (and one per persona in
 `persona_repository`). When a repository is made private, take it off the list
 before the next run; a new public repository shows as `private` until it is
-added.
+added. The registered saved query holds a rendered copy of that list, so editing
+the file does not change it. After any change to `public_repositories`, update the
+saved copy (do not run `create-named-query` again: that makes a second query that
+keeps the old list):
+
+```sh
+id=$(aws athena list-named-queries --work-group otel \
+  --query 'NamedQueryIds' --output text | tr '\t' '\n' | while read -r q; do
+    n=$(aws athena get-named-query --named-query-id "$q" --query 'NamedQuery.Name' --output text)
+    [ "$n" = cost-per-outcome ] && echo "$q"
+  done)
+aws athena update-named-query --named-query-id "$id" --name cost-per-outcome \
+  --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/cost-per-outcome.sql)"
+```
+
+Until it is updated, the saved copy can still name a repository that is now private.
 
 | Column | Definition |
 |---|---|
