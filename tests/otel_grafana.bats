@@ -184,3 +184,58 @@ PY
   [ "$status" -eq 0 ]
   [[ "$output" == *ok* ]]
 }
+
+@test "the anomalies dashboard runs the #2882 saved queries over a fixed window (#2906)" {
+  dash="$REPO/otel/grafana/dashboards/anomalies.json"
+  [ -f "$dash" ]
+  run python3 - "$REPO" "$dash" <<'PY'
+import json, pathlib, re, sys
+root, path = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+d = json.loads(path.read_text())
+assert d["uid"] == "otel-anomalies", d["uid"]
+assert d["title"] == "Anomalies (OTel)", d["title"]
+assert "otel" in d["tags"], d["tags"]
+assert any(l.get("type") == "dashboards" and "otel" in l.get("tags", []) for l in d["links"])
+assert d["timepicker"]["hidden"] is True
+names = [v["name"] for v in d["templating"]["list"]]
+assert "persona" in names, names
+files = []
+for panel in d["panels"]:
+    if panel.get("type") == "row":
+        continue
+    assert panel["type"] == "table", panel["title"]
+    desc = panel.get("description", "")
+    assert "list-price estimate" in desc, panel["title"]
+    for t in panel["targets"]:
+        assert "rawSQL" not in t, panel["title"]
+        f = t["sqlFile"]
+        assert f.startswith("otel/athena/queries/") and (root / f).is_file(), f
+        files.append(f)
+    # money: the queries with *_usd columns show them with no currency suffix
+    # and the $ unit (run-outliers-mad has none: value/median/mad mix units)
+    if not panel["targets"][0]["sqlFile"].endswith("run-outliers-mad.sql"):
+        renames = [x["options"] for x in panel.get("transformations", []) if x["id"] == "renameByRegex"]
+        assert {"regex": "(.*)_usd$", "renamePattern": "$1"} in renames, panel["title"]
+        money = [o["matcher"]["options"] for o in panel["fieldConfig"]["overrides"]
+                 if {"id": "unit", "value": "currencyUSD"} in o["properties"]]
+        assert money and all(re.search(m.strip("/"), "cost") for m in money), panel["title"]
+    # a session column opens the drill-down
+    for o in panel["fieldConfig"]["overrides"]:
+        for p in o["properties"]:
+            if p["id"] == "links":
+                assert all(l["url"].startswith("/d/otel-session?var-session=${__data.fields.session_id}") for l in p["value"])
+base = sorted(pathlib.Path(f).name for f in files)
+assert base.count("run-outliers-mad.sql") == 2, base
+assert base.count("tool-loops.sql") == 1, base
+assert base.count("cost-per-outcome.sql") == 4, base
+loops = [p for p in d["panels"] if any(t["sqlFile"].endswith("tool-loops.sql") for t in p.get("targets", []))][0]
+assert "otel-session" in json.dumps(loops["fieldConfig"])
+grains = set(re.findall(r'"value": "(persona|persona_repository|work_item|work_item_no_success)"', path.read_text()))
+assert grains == {"persona", "persona_repository", "work_item", "work_item_no_success"}, grains
+text = path.read_text()
+assert not re.search(r"[0-9]{12}|arn:aws:|grafana-workspace\.|amazonaws\.com|https?://|g-[0-9a-f]{10}", text)
+print("ok")
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "ok" ]
+}
