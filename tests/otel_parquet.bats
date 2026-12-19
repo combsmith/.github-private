@@ -15,7 +15,10 @@
 #     cost with their drivers, and give per-persona cost by day with no share
 #     under 20 runs; run-features (#2883) has one row per CI run attempt with
 #     its column list, four-key LEFT JOIN to outcomes, partition pruning and the
-#     unsettled marker, each column defined in the README; every saved query is
+#     unsettled marker, each column defined in the README; run-outliers-mad
+#     (#2884) embeds run-features word for word and flags robust z-scores per
+#     persona and per persona and ring, with no z-score under 20 runs or when
+#     the MAD is 0, and says in the README why MAD; every saved query is
 #     listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
@@ -347,6 +350,126 @@ PY
   local c
   for c in "${RUN_FEATURES_COLS[@]}"; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" "${ATHENA}/README.md" || { echo "no definition: $c"; false; }
+  done
+}
+
+# The run-outliers-mad columns (#2884), in the order the query returns them.
+RUN_OUTLIERS_COLS=(row_type baseline persona ring group_runs repository workflow run_id
+  run_attempt pr_number first_event_ts flagged_metrics metric value median mad z_score
+  conclusion hold_applied unsettled)
+
+@test "run-outliers-mad: built on run-features, embedded word for word (#2884)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  [ -f "$q" ]
+  run python3 - "${ATHENA}/queries/run-features.sql" "$q" <<'PY'
+import sys
+def body(p):
+    return "\n".join(l for l in open(p).read().splitlines() if not l.lstrip().startswith("--"))
+rf, mad = body(sys.argv[1]), body(sys.argv[2])
+assert rf.startswith("WITH "), rf[:40]
+rf = rf[len("WITH "):].rsplit("\nORDER BY", 1)[0]
+ctes, final = rf.split("\nSELECT\n", 1)
+# run-features' CTEs as they are, then its final SELECT as the run_features CTE
+assert ctes + ",\nrun_features AS (\nSELECT\n" + final + "\n)," in mad, "run-features is not embedded verbatim"
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run-outliers-mad: trailing window parameter, six metrics, persona and persona-and-ring baselines (#2884)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  # the window is one parameter, default 14 days
+  grep -Eq "^WITH params AS \(SELECT 14 AS window_days\),$" "$q"
+  grep -Fq "CAST(f.first_event_ts AS date) >= date_add('day', -p.window_days, current_date)" "$q"
+  # the six metrics, each by name and by value
+  local m
+  for m in cost_usd model_turns tool_calls tool_failures duration_min max_context; do
+    grep -Fq "'${m}'" "$q" || { echo "metric name missing: $m"; false; }
+    grep -Fq "CAST(w.${m} AS double)" "$q" || { echo "metric value missing: $m"; false; }
+  done
+  # two baselines: the persona, and the persona with its ring
+  grep -Fq "UNNEST(ARRAY['persona', 'persona_ring']) AS g(baseline)" "$q"
+  grep -Fq "CASE WHEN g.baseline = 'persona_ring' THEN w.ring END AS ring" "$q"
+  # median, then the median of the absolute deviations, over the same group
+  grep -Fq "approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS median" "$q"
+  grep -Fq "approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS mad" "$q"
+  # mean and standard deviation are not used: a skewed tail drags both
+  run ! grep -Eqi "stddev|avg\(" "$q"
+}
+
+@test "run-outliers-mad: robust z-score with a zero-MAD guard and a 3.5 threshold (#2884)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  grep -Fq "0.6745 * (s.value - s.median) / s.mad" "$q"
+  grep -Fq "abs(z.z_score) >= 3.5" "$q"
+  # every division by the MAD sits under a guard that the MAD is above 0: when
+  # it is 0 there is no z-score, and nothing is divided
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+divs = [m.start() for m in re.finditer(r"/ [a-z]+\.mad\b", sql)]
+assert divs, "no division by the MAD"
+for at in divs:
+    line = sql[:at].rsplit("\n", 1)[1]
+    assert re.search(r"CASE WHEN .*[a-z]+\.mad > 0 .*THEN", line), line
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run-outliers-mad: a group under 20 runs flags nothing and reports its run count only (#2884)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  # the run count is per baseline group, the same partition as the median
+  grep -Fq "count(*) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS group_runs" "$q"
+  # no z-score at all under 20 runs, so no flag can come from a small group
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+expr = re.split(r"AS z_score\b", sql)[0].rsplit("\n", 1)[1]
+assert "s.group_runs >= 20" in expr and expr.strip().startswith("CASE WHEN"), expr
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # a small group gets one row: its key and run count, nothing about any run
+  run python3 - "$q" <<'PY'
+import sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+small = sql.split("'too_few_runs' AS row_type", 1)[1].split("\nUNION ALL", 1)[0]
+assert "HAVING max(s.group_runs) < 20" in small, small
+sel = small.split("\nFROM", 1)[0]
+# every column after group_runs is NULL: no run, metric or outcome leaks out
+after = sel.split("AS group_runs,", 1)[1]
+items = [i.strip() for i in after.split(",") if i.strip()]
+assert items and all(i.startswith("NULL AS ") for i in items), items
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run-outliers-mad: output columns, in order, on both row types (#2884)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  run python3 - "$q" "${RUN_OUTLIERS_COLS[@]}" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+parts = sql.split("\nUNION ALL\n")
+assert len(parts) == 2, len(parts)
+for p in parts:
+    # the last top-level SELECT of each side of the UNION
+    sel = p.rsplit("\nSELECT\n", 1)[1].split("\nFROM", 1)[0]
+    cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", sel, re.M)
+    assert cols == sys.argv[2:], (cols, sys.argv[2:])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # unsettled, conclusion and hold_applied are run-features' own
+  grep -Fq "w.conclusion, w.hold_applied, w.unsettled" "$q"
+}
+
+@test "run-outliers-mad: the README registers it and says why MAD, not mean and standard deviation (#2884)" {
+  local r="${ATHENA}/README.md" c
+  grep -q "(./queries/run-outliers-mad.sql)" "$r"
+  grep -q "render otel/athena/queries/run-outliers-mad.sql)" "$r"
+  grep -q "^## Run outliers (median and MAD)$" "$r"
+  grep -q "top 10% of runs carried 49% of the cost" "$r"
+  grep -q "#2791" "$r"
+  for c in "${RUN_OUTLIERS_COLS[@]}"; do
+    grep -Eq "^\| \`${c}\` \| .+ \|$" "$r" || { echo "no definition: $c"; false; }
   done
 }
 
