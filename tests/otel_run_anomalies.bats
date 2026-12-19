@@ -26,6 +26,7 @@ setup() {
   FIXTURE="${REPO_ROOT}/tests/fixtures/otel-run-anomalies/run-features.csv"
   REQS="${REPO_ROOT}/requirements/ci/otel-anomaly.txt"
   README="${REPO_ROOT}/otel/athena/README.md"
+  TAB=$'\t'
 }
 
 # The rows of one persona's section: from its "## <persona>" heading to the next.
@@ -47,14 +48,14 @@ section() {
   [ "$status" -eq 0 ]
   rows="$(section dev-lead)"
   for id in 7770001 7770002 7770003; do
-    grep -qE "^[0-9]+	[0-9.]+	combsmith/sample	Dev Lead	${id}	" <<<"$rows"
+    grep -qE "^[0-9]+${TAB}[0-9.]+${TAB}combsmith/sample${TAB}Dev Lead${TAB}${id}${TAB}" <<<"$rows"
   done
 }
 
 @test "the default top N is 10 data rows per persona" {
   run python3 "$SCRIPT" "$FIXTURE"
   [ "$status" -eq 0 ]
-  n="$(section dev-lead | grep -cE '^[0-9]+	')"
+  n="$(section dev-lead | grep -cE '^[0-9]+'"$TAB"'')"
   [ "$n" -eq 10 ]
 }
 
@@ -62,10 +63,10 @@ section() {
   run python3 "$SCRIPT" --top 3 "$FIXTURE"
   echo "$output"
   [ "$status" -eq 0 ]
-  rows="$(section dev-lead | grep -E '^[0-9]+	')"
+  rows="$(section dev-lead | grep -E '^[0-9]+'"$TAB"'')"
   [ "$(wc -l <<<"$rows")" -eq 3 ]
   for id in 7770001 7770002 7770003; do
-    grep -qE "	${id}	" <<<"$rows"
+    grep -qE "${TAB}${id}${TAB}" <<<"$rows"
   done
 }
 
@@ -85,14 +86,14 @@ section() {
 @test "each listed run names its three most deviant features with a robust z-score" {
   run python3 "$SCRIPT" "$FIXTURE"
   [ "$status" -eq 0 ]
-  rows="$(section dev-lead | grep -E '^[0-9]+	')"
+  rows="$(section dev-lead | grep -E '^[0-9]+'"$TAB"'')"
   while IFS= read -r line; do
-    why="${line##*	}"
+    why="${line##*${TAB}}"
     [ "$(grep -oE '[a-z_]+ z=[+-][0-9]+\.[0-9]' <<<"$why" | wc -l)" -eq 3 ]
   done <<<"$rows"
   # The first planted outlier has few tool calls but a big context and a high
   # cost for its turns: those three are named.
-  line="$(grep -E '	7770001	' <<<"$rows")"
+  line="$(grep -E ''"$TAB"'7770001'"$TAB"'' <<<"$rows")"
   [[ "$line" == *"tool_calls z=-"* ]]
   [[ "$line" == *"max_context z=+"* ]]
   [[ "$line" == *"cost_usd z=+"* ]]
@@ -110,7 +111,7 @@ section() {
 @test "reads the CSV from stdin with -" {
   run python3 "$SCRIPT" --top 3 - <"$FIXTURE"
   [ "$status" -eq 0 ]
-  grep -qE '	7770002	' <<<"$output"
+  grep -qE ''"$TAB"'7770002'"$TAB"'' <<<"$output"
 }
 
 @test "a bad --top or a CSV without the feature columns fails with a message" {
@@ -138,4 +139,14 @@ section() {
 @test "the lint workflow installs the set and runs this suite" {
   grep -q 'requirements/ci/otel-anomaly.txt' "${REPO_ROOT}/.github/workflows/lint.yml"
   grep -q 'tests/otel_run_anomalies.bats' "${REPO_ROOT}/.github/workflows/lint.yml"
+}
+
+@test "est_cost_usd is printed to two decimals" {
+  run python3 "$SCRIPT" --top 3 "$FIXTURE"
+  [ "$status" -eq 0 ]
+  rows="$(section dev-lead | grep -E '^[0-9]+'"$TAB")"
+  while IFS= read -r line; do
+    cost="$(cut -f7 <<<"$line")"
+    [[ "$cost" =~ ^([0-9]+\.[0-9]{2})?$ ]]
+  done <<<"$rows"
 }

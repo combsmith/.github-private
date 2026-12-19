@@ -115,7 +115,8 @@ def read_runs(stream):
     return by_persona
 
 
-def robust_scale(np, column, median):
+def robust_scale(column, median):
+    import numpy as np
     dev = np.abs(column - median)
     mad = float(np.median(dev))
     if mad > 0:
@@ -136,7 +137,7 @@ def model_persona(runs, top):
         med = float(np.median(present)) if present.size else 0.0
         X[np.isnan(X[:, j]), j] = med
         medians.append(med)
-    scales = [robust_scale(np, X[:, j], medians[j]) for j in range(X.shape[1])]
+    scales = [robust_scale(X[:, j], medians[j]) for j in range(X.shape[1])]
 
     forest = IsolationForest(random_state=RANDOM_STATE).fit(X)
     # score_samples is the negated anomaly score of the original paper: negate it
@@ -156,6 +157,16 @@ def model_persona(runs, top):
         why = "; ".join(f"{FEATURES[j][0]} z={z:+.1f}" for _, j, z in zs[:TOP_FEATURES])
         out.append((float(score[i]), runs[i][0], why))
     return out
+
+
+def fmt_usd(text):
+    # Surfaced USD amounts are cents (AGENTS.md "Cost reporting"); missing stays blank.
+    text = clean(text)
+    try:
+        value = float(text)
+    except ValueError:
+        return text
+    return f"{value:.2f}" if math.isfinite(value) else text
 
 
 def clean(text):
@@ -191,7 +202,7 @@ def main(argv):
         for rank, (score, row, why) in enumerate(model_persona(runs, top), 1):
             print("\t".join([str(rank), f"{score:.3f}", clean(row["repository"]),
                              clean(row["workflow"]), clean(row["run_id"]),
-                             clean(row["run_attempt"]), clean(row["cost_usd"]), why]))
+                             clean(row["run_attempt"]), fmt_usd(row["cost_usd"]), why]))
     return 0
 
 
