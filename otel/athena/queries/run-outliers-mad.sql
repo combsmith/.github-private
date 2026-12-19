@@ -184,7 +184,11 @@ SELECT
   z.hold_applied,
   z.unsettled
 FROM scored z
-JOIN run_flags r ON r.baseline = z.baseline AND r.repository = z.repository AND r.workflow = z.workflow AND r.run_id = z.run_id AND r.run_attempt = z.run_attempt
+JOIN run_flags r ON r.baseline = z.baseline
+  AND r.repository IS NOT DISTINCT FROM z.repository
+  AND r.workflow IS NOT DISTINCT FROM z.workflow
+  AND r.run_id IS NOT DISTINCT FROM z.run_id
+  AND r.run_attempt IS NOT DISTINCT FROM z.run_attempt
 WHERE abs(z.z_score) >= 3.5
 UNION ALL
 SELECT

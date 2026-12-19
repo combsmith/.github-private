@@ -268,9 +268,8 @@ and the median absolute deviation (MAD, the median of `|value - median|`).
 A metric's robust z-score is `0.6745 × (value − median) / MAD`; a run is flagged
 when any metric has `|z| ≥ 3.5`.
 
-**Why MAD, not mean and standard deviation.** Run cost is heavily skewed: in
-#2791 the top 10% of runs carried 49% of the cost. A few very expensive runs
-pull the mean up and inflate the standard deviation, so a z-score built on
+**Why MAD, not mean and standard deviation.** Run cost is heavily skewed: in #2791
+the top 10% of runs carried 49% of the cost. A few very expensive runs pull the mean up and inflate the standard deviation, so a z-score built on
 them hides the very runs it should flag. The median and the MAD barely move
 when the tail grows, so the baseline stays where the typical run is. 0.6745
 scales the MAD to match a standard deviation on normal data, and 3.5 is the

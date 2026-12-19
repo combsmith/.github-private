@@ -416,6 +416,15 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
+@test "run-outliers-mad: the run_flags join is null-safe on every run key (#2884)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  for k in repository workflow run_id run_attempt; do
+    grep -Fq "r.${k} IS NOT DISTINCT FROM z.${k}" "$q"
+  done
+  # no plain equality left between the run_flags alias and the scored rows
+  ! grep -Eq "r\.(repository|workflow|run_id|run_attempt) = z\." "$q" || false
+}
+
 @test "run-outliers-mad: a group under 20 runs flags nothing and reports its run count only (#2884)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
   # the run count is per baseline group, the same partition as the median
