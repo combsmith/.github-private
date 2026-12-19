@@ -26,6 +26,7 @@ from the Environment secret of the same name.
 | [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for a status group of at least 20 Runs |
 | [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
+| [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -149,6 +150,16 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/persona-cost-by-day.sql)"
    ```
 
+   And the run-features query (#2883). It marks rows in the 7-day rewrite
+   window `unsettled = true`:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name run-features \
+     --description "One row per CI agent run attempt with shared measures (#2883)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/run-features.sql)"
+   ```
+
 4. On the `otel-parquet` Environment (main only), add the secrets
    `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`) and `OTEL_S3_BUCKET`,
    and the variable `OTEL_AWS_REGION`.
@@ -188,6 +199,48 @@ in the last 30 days:
   is still the source of truth for cost (ADR-0019 decision 7).
 - Joined on `run_id` and `run_attempt`, with LEFT JOINs, so fallback runs stay in
   the result.
+
+## Run features
+
+`queries/run-features.sql` (#2883, part of #2882) returns one row per CI run
+attempt, keyed by (`repository`, `workflow`, `run_id`, `run_attempt`), whose last
+session event is in the last 30 days. Every anomaly analysis in #2882 reads these
+definitions rather than its own. It is built from `session_events`
+(`raw_source = 'ci'`) with a LEFT JOIN to `run_outcomes` on all four keys: a run
+with no outcome record keeps NULL outcome columns, and a run with no session
+event (a full engine fallback) is not listed. Token and cost sums are NULL, not
+0, when no event carried the field.
+
+| Column | Definition |
+|---|---|
+| `persona` | The agent persona from the run's resource attributes (`scripts/lib/otel-attrs.sh`) |
+| `ring` | The release ring of the reusable that ran the session |
+| `service_version` | The Claude Code version that emitted the events |
+| `repository` | The repository the run belongs to (`GITHUB_REPOSITORY`) |
+| `workflow` | The workflow name (`GITHUB_WORKFLOW`), not its file or ref |
+| `run_id` | The GitHub Actions run ID |
+| `run_attempt` | The attempt number; a re-run attempt is its own row |
+| `pr_number` | The pull request the run worked on, if any |
+| `issue_number` | The issue the run worked on, if any |
+| `cost_usd` | Sum of the events' `cost_usd`, rounded to cents; a list-price estimate, not a billed amount |
+| `model_turns` | Count of `claude_code.api_request` events: one per model turn |
+| `tool_calls` | Count of `claude_code.tool_result` events: one per finished tool call |
+| `tool_failures` | `claude_code.tool_result` events with `success = false` |
+| `distinct_tools` | Number of different tool names among the tool calls |
+| `bash_share` | Bash tool calls / `tool_calls`, a fraction from 0 to 1; NULL for a run with no tool call |
+| `subagent_runs` | Count of `claude_code.subagent_completed` events |
+| `compactions` | Count of `claude_code.compaction` events |
+| `sessions` | Distinct Claude session IDs on the events; a retried or resumed engine call adds one |
+| `max_context` | Largest single-turn context: input + cache-read + cache-creation tokens of one `api_request`, as in `otel/grafana/sql/prompt-outliers.sql` |
+| `input_tokens` | Sum of uncached input tokens over the `api_request` events |
+| `output_tokens` | Sum of output tokens over the `api_request` events |
+| `cache_read_tokens` | Sum of cache-read input tokens over the `api_request` events |
+| `duration_min` | Minutes from the run's first to its last session event, to one decimal |
+| `first_event_ts` | Timestamp of the run's first session event (UTC) |
+| `conclusion` | The dev-lead outcome record's conclusion (#2709); the latest record's if there are several |
+| `hold_applied` | True when the outcome record applied a hold; NULL with no record or on a push-job handoff |
+| `fallback` | True when the outcome record says the run fell back to another engine |
+| `unsettled` | True while the run's newest partition (events, or the outcome, assumed the day after the last event if none yet) is inside the 7-day rewrite window (ADR-0019 decision 10); its values can still change |
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 
