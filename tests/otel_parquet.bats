@@ -642,7 +642,7 @@ PY
   grep -Eq "OR [a-z]+\.longest_failure_streak >= [a-z]+\.min_failure_streak" "$q"
   grep -Eq "OR [a-z]+\.retries_after_failure >= [a-z]+\.min_retries_after_failure" "$q"
   run ! grep -Eq "\b(8|4|6) (AND|OR)\b|>= (8|4|6)\b" "$q"
-  # every window runs over one session in event_sequence order, and nothing else
+  # every window runs over one session in time_unix_nano, event_sequence order, and nothing else
   run python3 - "$q" <<'PY'
 import re, sys
 sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
@@ -650,8 +650,7 @@ overs = re.findall(r"OVER \((.*?)\)(?:\s|,|$)", sql, re.S)
 assert len(overs) >= 7, overs
 for o in overs:
     o = " ".join(o.split())
-    assert re.match(r"PARTITION BY [a-z]+\.session_id(, [a-z_.()]+)? ORDER BY [a-z]+\.event_sequence( ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)?$", o), o
-    assert "time_unix_nano" not in o, o
+    assert re.match(r"PARTITION BY [a-z]+\.session_id(, [a-z_.()]+)? ORDER BY [a-z]+\.time_unix_nano, [a-z]+\.event_sequence( ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING)?$", o), o
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   # an event with no sequence number has no place in the order: left out

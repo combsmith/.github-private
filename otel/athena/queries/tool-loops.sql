@@ -5,9 +5,10 @@
 -- One row per Claude session (session_id) whose last event is in the last 30
 -- days and that reaches ANY of the thresholds in the params CTE. Every source
 -- (ci and laptop). Reads otel_agent.session_events only. Each session's events
--- are ordered by event_sequence, Claude Code's per-session event counter
--- (ADR-0019 decision 5). An event with no sequence number cannot be placed and
--- is left out.
+-- are ordered by time_unix_nano, then event_sequence as the tie-breaker (the
+-- sequence is a per-process counter, so it alone can interleave a session that
+-- spans processes; ADR-0019 decision 5). An event with no sequence number is
+-- left out.
 --
 -- Parameters: edit the one row of the params CTE. Defaults (#2886):
 --   min_same_tool_run           8
@@ -54,7 +55,7 @@ WITH params AS (
 events AS (
   SELECT
     e.raw_source, e.repository, e.workflow, e.persona, e.run_id, e.run_attempt,
-    e.pr_number, e.issue_number, e.session_id, e.event_name, e.event_sequence,
+    e.pr_number, e.issue_number, e.session_id, e.event_name, e.time_unix_nano, e.event_sequence,
     coalesce(e.tool_name, 'unknown') AS tool_name,
     coalesce(e.success = false, false) AS failed,
     e.cost_usd, e.event_date
@@ -86,9 +87,9 @@ sessions AS (
 tool_results AS (
   SELECT
     r.session_id, r.tool_name, r.failed,
-    row_number() OVER (PARTITION BY r.session_id ORDER BY r.event_sequence) AS result_rn,
-    row_number() OVER (PARTITION BY r.session_id, r.tool_name ORDER BY r.event_sequence) AS tool_rn,
-    row_number() OVER (PARTITION BY r.session_id, r.failed ORDER BY r.event_sequence) AS outcome_rn
+    row_number() OVER (PARTITION BY r.session_id ORDER BY r.time_unix_nano, r.event_sequence) AS result_rn,
+    row_number() OVER (PARTITION BY r.session_id, r.tool_name ORDER BY r.time_unix_nano, r.event_sequence) AS tool_rn,
+    row_number() OVER (PARTITION BY r.session_id, r.failed ORDER BY r.time_unix_nano, r.event_sequence) AS outcome_rn
   FROM events r
   WHERE r.event_name = 'claude_code.tool_result'
 ),
@@ -127,7 +128,7 @@ failure_streak AS (
 -- result only; result_tool on any tool result.
 marked AS (
   SELECT
-    v.session_id, v.event_name, v.event_sequence,
+    v.session_id, v.event_name, v.time_unix_nano, v.event_sequence,
     CASE WHEN v.event_name = 'claude_code.tool_result' AND v.failed THEN v.tool_name END AS failed_tool,
     CASE WHEN v.event_name = 'claude_code.tool_result' THEN v.tool_name END AS result_tool
   FROM events v
@@ -135,10 +136,10 @@ marked AS (
 lookaround AS (
   SELECT
     k.session_id, k.event_name,
-    lag(k.failed_tool, 1) OVER (PARTITION BY k.session_id ORDER BY k.event_sequence) AS failed_1_back,
-    lag(k.failed_tool, 2) OVER (PARTITION BY k.session_id ORDER BY k.event_sequence) AS failed_2_back,
-    lag(k.failed_tool, 3) OVER (PARTITION BY k.session_id ORDER BY k.event_sequence) AS failed_3_back,
-    first_value(k.result_tool) IGNORE NULLS OVER (PARTITION BY k.session_id ORDER BY k.event_sequence ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_tool
+    lag(k.failed_tool, 1) OVER (PARTITION BY k.session_id ORDER BY k.time_unix_nano, k.event_sequence) AS failed_1_back,
+    lag(k.failed_tool, 2) OVER (PARTITION BY k.session_id ORDER BY k.time_unix_nano, k.event_sequence) AS failed_2_back,
+    lag(k.failed_tool, 3) OVER (PARTITION BY k.session_id ORDER BY k.time_unix_nano, k.event_sequence) AS failed_3_back,
+    first_value(k.result_tool) IGNORE NULLS OVER (PARTITION BY k.session_id ORDER BY k.time_unix_nano, k.event_sequence ROWS BETWEEN 1 FOLLOWING AND UNBOUNDED FOLLOWING) AS next_tool
   FROM marked k
 ),
 retries AS (
