@@ -60,11 +60,11 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   syncs. If the org template gains a token-report equivalent, remove this exception and defer to the
   template instead.
 - **Exception:** `otel-shipper.yml` (#2728, ADR-0019 decision 9, option b) is a documented repo-specific
-  workflow with no org template. It is the central OTel shipper, one of exactly **three** OIDC principals of the
+  workflow with no org template. It is the central OTel shipper, one of exactly **four** OIDC principals of the
   observability pipeline (the others are `otel-parquet.yml`, #2710, whose `convert` job declares its own
   `otel-parquet` Environment, main only, and assumes the separate `otel-parquet` role, and
-  `otel-grafana-apply.yml`, #2841, below; ADR-0019 amendment of 2026-12-13). Only the shipper and the Parquet
-  conversion touch telemetry storage. Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
+  `otel-grafana-apply.yml`, #2841, and the read-only `otel-anomaly-report.yml`, #2889, both below; ADR-0019 amendments of 2026-12-13 and 2026-12-19). Only the shipper and the Parquet
+  conversion write telemetry storage. Its single `ship` job declares the `otel-shipper` Environment (main only) and is the
   only job of the shipper with `id-token: write`. Every 3 hours it sweeps the redacted `otel-<run_id>-<attempt>` artifacts
   across the org, using the org PAT `token-report.yml` uses (a broad token, used here only for Actions reads), and writes them to S3 under
   `raw/source=ci/`. It accepts an artifact only when the Actions API shows a same-repo `dev-lead-reusable`
@@ -83,6 +83,16 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   `OTEL_GRAFANA_WORKSPACE_ID`, `OTEL_GRAFANA_SA_ID` and the Environment variable `OTEL_AWS_REGION` it skips with a notice (tests:
   `tests/otel_grafana_apply_workflow.bats`, `tests/otel_aws_grafana.bats`). It must not be removed by template
   syncs.
+- **Exception:** `otel-anomaly-report.yml` (#2889, part of #2882) is a documented repo-specific workflow with no
+  org template. Weekly (and on dispatch) it runs the five OTel anomaly analyses over the 14 newest settled days and
+  opens or updates one `OTel anomaly report <Monday>` issue, labelled `otel-anomaly-report`. Its `analyse` job declares
+  its own `otel-anomaly-report` Environment (main only) and assumes the read-only `otel-anomaly-report` role
+  (`otel/aws/foundation.yaml` `AnomalyReportRole`): it queries `otel_agent` in its own `otel-report` workgroup and
+  writes only that workgroup's results. It is the pipeline's fourth OIDC principal and holds no issues permission;
+  the separate `publish` job holds `issues: write` and no AWS identity. Without the Environment secret
+  `OTEL_ANOMALY_REPORT_ROLE_ARN` and variable `OTEL_AWS_REGION` it runs dry-run and makes no AWS call. It makes no
+  model call (logic: `scripts/otel-anomaly-report.sh`, `scripts/otel/anomaly_report.py`; tests:
+  `tests/otel_anomaly_report.bats`). It must not be removed by template syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.
   It is one half of the #655 **stale-base / semantic-revert** guard: it fails a PR that deletes any file under
   `tests/` unless a maintainer adds the `ack-test-deletion` label, so a silent test removal becomes a deliberate,

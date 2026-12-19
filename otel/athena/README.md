@@ -560,6 +560,65 @@ results in a row, or four failures, but it cannot tell a test re-run from eight
 different commands, or say which command failed. To find out, open the run's
 log. Do not add a key to the allowlist for this (#2886).
 
+## Weekly anomaly report
+
+[`.github/workflows/otel-anomaly-report.yml`](../../.github/workflows/otel-anomaly-report.yml)
+(#2889, part of #2882) runs the five analyses above once a week (Mondays, and on
+dispatch) and opens one issue, `OTel anomaly report YYYY-MM-DD`, labelled
+`otel-anomaly-report`. The date is the Monday of the week the run falls in;
+a second run in the same week updates that issue, even a closed one, and never
+opens another. The report opens no cause issue: it ends with a checklist for
+the person triaging it, who files one issue per real cause.
+
+Logic: [`scripts/otel-anomaly-report.sh`](../../scripts/otel-anomaly-report.sh)
+(queries, the two scripts, the issue) and
+[`scripts/otel/anomaly_report.py`](../../scripts/otel/anomaly_report.py) (the
+report). Tests: `tests/otel_anomaly_report.bats`.
+
+**The window.** The 14 newest settled days: runs whose first event is in
+today − 21 .. today − 8 and whose `unsettled` is false. Each analysis keeps
+only flags on those runs.
+
+| Analysis | How the report runs it | A run is flagged when |
+|---|---|---|
+| [Run outliers (median and MAD)](#run-outliers-median-and-mad) | `window_days` raised from 14 to 21, so it covers the window; the baseline then also holds the newest, unsettled week | any metric has `\|z\| ≥ 3.5`, against its persona or persona and ring |
+| [Multivariate outlier runs](#multivariate-outlier-runs) | `run_anomalies.py --top 5` over the windowed run features | it is in its persona's top 5 (a candidate list, not a threshold) |
+| [Change points](#change-points-per-persona-daily-series) | `changepoints.py` at its defaults over the settled days | a change point dated in the window is listed, not counted as a run |
+| [Tool loops](#what-tool-loopssql-cannot-see) | as saved; CI sessions only | any of its three thresholds is reached |
+| [Cost per successful outcome](#cost-per-successful-outcome) | as saved | its work item had no successful attempt and 2 or more failed or held attempts |
+
+**Layout.** A summary table (runs analysed, runs flagged by each method,
+personas skipped for low volume), then clusters, then change points with the
+Claude Code version or ring change beside them, then single flags (folded) and
+the checklist. A **cluster** joins runs that share persona, flagged metric and
+tool (the metric of an Isolation Forest flag is its most deviant feature; only
+tool loops carry a tool). One is listed when it has two or more runs, or one run
+flagged by two or more methods. Its one-line hypothesis is a rule of thumb from
+the methods and metrics, not a diagnosis. A week with no flag is one line.
+
+**Privacy.** The issue is public. A repository is named only when it is on the
+`public_repositories` list of `queries/cost-per-outcome.sql` and is not a
+`*-ghsa-*` fork; any other repository's runs, PRs and work items are given only
+as counts. Every line is scrubbed of ARNs, `s3://` URIs, the bucket name and
+12-digit numbers. The raw query results stay on the runner; only the report
+leaves it.
+
+**Identity.** The job assumes its own read-only role, `otel-anomaly-report`, in
+its own workgroup, `otel-report`, whose results go to
+`athena-results/anomaly-report/` ([`../aws/README.md`](../aws/README.md#weekly-anomaly-report-one-time-setup-2889)).
+Until that role is deployed and its secret set, the workflow runs dry-run: it
+prints the window and the queries, makes no AWS call and opens no issue.
+
+To build the report by hand from CSVs downloaded from the console (named after
+their query, for example `run-features.csv`):
+
+```sh
+ANOMALY_INPUT_DIR=<dir with the five CSVs> scripts/otel-anomaly-report.sh build /tmp/report
+```
+
+Cost: five queries a week, each billed at the 10 MB minimum at the measured
+volume, about $0.00 a week; each live run prints its scan cost in its summary.
+
 ## Cost against the ADR-0019 ceiling ($50/month)
 
 **Estimated, not yet measured.** Nothing is applied in AWS yet. Each live run

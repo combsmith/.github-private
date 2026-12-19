@@ -1,0 +1,147 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github-private/.github/workflows/otel-anomaly-report.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • Weekly OTel anomaly report (#2889, part of #2882, epic #2703). Runs the
+#     five #2882 analyses (MAD baselines, change points, tool loops, cost per
+#     outcome, Isolation Forest) over the 14 newest settled days and opens one
+#     issue a week, `OTel anomaly report <Monday>`, labelled
+#     otel-anomaly-report; a later run in the same week updates it. It opens
+#     no cause issue. Logic: scripts/otel-anomaly-report.sh and
+#     scripts/otel/anomaly_report.py. Tests: tests/otel_anomaly_report.bats.
+#     Read otel/athena/README.md ("Weekly anomaly report").
+#   • Two jobs. `analyse` declares its OWN `otel-anomaly-report` Environment
+#     (deployment rule: main only) and assumes its OWN read-only role,
+#     otel-anomaly-report (otel/aws/foundation.yaml AnomalyReportRole): it can
+#     query otel_agent in the otel-report workgroup and write only that
+#     workgroup's query results. It has no issues permission. `publish` holds
+#     issues: write and no AWS identity; the report passes between them as an
+#     artifact, already scrubbed of private repositories and AWS identifiers.
+#   • The role ARN is the Environment SECRET OTEL_ANOMALY_REPORT_ROLE_ARN, the
+#     region the variable OTEL_AWS_REGION. The ARN carries the account ID, and
+#     this repository and its logs are public: never write its value here, and
+#     never read it as a variable. No bucket is needed: results are read from
+#     each query's own output location.
+#   • No model call, so AGENTS_PAUSED does not gate it (a fleet pause is for
+#     agents). The budget response (otel/aws/README.md) is to disable it with
+#     the shipper and the Parquet conversion.
+#   • Without the secret, or with dry_run, it runs DRY-RUN: no AWS call, no
+#     issue.
+# ─────────────────────────────────────────────────────────────────────────────
+name: OTel Anomaly Report
+
+on:
+  schedule:
+    # Mondays at 07:23 UTC (off-peak minute), after the daily 04:41 Parquet
+    # conversion.
+    - cron: '23 7 * * 1'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the window and the queries only; make no AWS call and open no issue"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+# One report at a time: two runs in one week would race to open its issue.
+concurrency:
+  group: otel-anomaly-report
+  cancel-in-progress: false
+
+jobs:
+  analyse:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: otel-anomaly-report
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      publish: ${{ steps.build.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Secrets cannot be read in `if:`, so this step exposes only whether they
+      # are set.
+      - name: Check the live configuration
+        id: cfg
+        env:
+          HAS_ROLE: ${{ secrets.OTEL_ANOMALY_REPORT_ROLE_ARN != '' }}
+          HAS_REGION: ${{ vars.OTEL_AWS_REGION != '' }}
+        run: |
+          if [ "$HAS_ROLE" = true ] && [ "$HAS_REGION" = true ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assume the read-only report role (live only)
+        id: aws
+        if: ${{ !inputs.dry_run && steps.cfg.outputs.live == 'true' }}
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        with:
+          role-to-assume: ${{ secrets.OTEL_ANOMALY_REPORT_ROLE_ARN }}
+          aws-region: ${{ vars.OTEL_AWS_REGION }}
+          mask-aws-account-id: true
+          role-session-name: otel-anomaly-report-${{ github.run_id }}
+          role-duration-seconds: 3600
+
+      # run_anomalies.py (#2888) needs scikit-learn.
+      - name: Install Python deps (live only)
+        if: ${{ steps.aws.outcome == 'success' }}
+        run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/otel-anomaly.txt
+
+      - name: Build the report
+        id: build
+        env:
+          ANOMALY_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
+          REPORT_DIR: ${{ runner.temp }}/otel-anomaly-report
+        run: |
+          bash scripts/otel-anomaly-report.sh build "$REPORT_DIR" >> "$GITHUB_STEP_SUMMARY"
+          if [ -s "$REPORT_DIR/report.md" ]; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only the rendered report and its title travel: the raw query results
+      # name private repositories and stay on this runner.
+      - name: Upload the report
+        if: ${{ steps.build.outputs.publish == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: otel-anomaly-report
+          path: |
+            ${{ runner.temp }}/otel-anomaly-report/report.md
+            ${{ runner.temp }}/otel-anomaly-report/title
+          retention-days: 7
+          if-no-files-found: error
+
+  publish:
+    needs: analyse
+    if: ${{ needs.analyse.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: otel-anomaly-report
+          path: ${{ runner.temp }}/otel-anomaly-report
+
+      - name: Open or update the week's report issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPORT_DIR: ${{ runner.temp }}/otel-anomaly-report
+        run: bash scripts/otel-anomaly-report.sh publish "$REPORT_DIR" >> "$GITHUB_STEP_SUMMARY"

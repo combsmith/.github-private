@@ -1,0 +1,7 @@
+"raw_source","repository","workflow","persona","run_id","run_attempt","pr_number","issue_number","session_id","longest_same_tool_run","longest_failure_streak","retries_after_failure","cost_usd","model_turns","loop_tool_names","failure_streak_tool_names","retry_tool_names"
+"ci","combsmith/broodly","Dev Lead","dev-lead","7001","1","41","","s1","3","5","2","4.20","20","[Bash]","[Bash]","[Bash]"
+"ci","combsmith/markets","Dev Lead","dev-lead","7003","2","7","","s3","2","4","0","1.10","20","[Bash, Read]","[Bash]","[]"
+"ci","combsmith/broodly-ghsa-abcd-1234","Dev Lead","dev-lead","7009","1","3","","s9","9","0","0","2.00","20","[Read]","[]","[]"
+"ci","combsmith/TalkTerm","PR Review","pr-review","7010","1","89","","s10","8","0","0","0.70","20","[mcp__aws__arn:aws:s3:::otel-agent-telemetry-210987654321-us-east-1]","[]","[]"
+"ci","combsmith/broodly","Dev Lead","dev-lead","7006","1","43","","s6","12","0","0","12.00","20","[Edit]","[]","[]"
+"laptop","","","","","","","","s-laptop","20","0","0","3.00","40","[Bash]","[]","[]"
