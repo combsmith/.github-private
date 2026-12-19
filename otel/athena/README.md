@@ -28,6 +28,7 @@ from the Environment secret of the same name.
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
 | [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features, per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
+| [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -168,6 +169,16 @@ confirmation on #2710:
      --name run-outliers-mad \
      --description "CI runs far from their persona's median, by MAD (#2884)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/run-outliers-mad.sql)"
+   ```
+
+   And the per-persona daily series the change-point script reads (#2885). It
+   marks a day with any run in the 7-day rewrite window `settled = false`:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name persona-daily-series \
+     --description "Per persona and day: cost, turns, hold/failure/fallback rates (#2885)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/persona-daily-series.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -351,6 +362,101 @@ is given, so a fault common enough to be normal in that window is not flagged.
 The output names repositories and run IDs. Some repositories are private
 (#2882): when copying rows into an issue, which is public, give a private
 repository's runs only as a count.
+## Change points (per-persona daily series)
+
+`queries/persona-daily-series.sql` and
+[`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py) (#2885, part
+of #2882) answer: *did a persona's cost or behaviour shift and stay shifted, and
+which Claude Code version or ring change does the shift line up with?*
+
+### The query
+
+One row per (`day`, `persona`) over the last 30 days. Runs are the run-features
+runs ([Run features](#run-features)), with the same definitions; a run's day is
+the event date of its last session event (UTC).
+
+| Column | Definition |
+|---|---|
+| `day` | The event date (UTC) of the runs' last session event |
+| `persona` | The agent persona, as in run-features |
+| `runs` | Run attempts that day; the day count of the cost and turns series |
+| `outcome_runs` | Of those, runs with an outcome record (dev-lead only); the day count of the rate series |
+| `p50_cost_usd` | approx_percentile 0.5 of the runs' `cost_usd`, rounded to cents |
+| `p90_cost_usd` | approx_percentile 0.9 of the runs' `cost_usd`, rounded to cents |
+| `p90_model_turns` | approx_percentile 0.9 of the runs' `model_turns`, to one decimal |
+| `hold_rate` | Runs with `hold_applied` true / `outcome_runs`; NULL when `outcome_runs` is 0 |
+| `failure_rate` | Runs whose `conclusion` is not `success` / `outcome_runs`; NULL when `outcome_runs` is 0 |
+| `fallback_rate` | Runs with `fallback` true / `outcome_runs`; NULL when `outcome_runs` is 0 |
+| `service_versions` | The distinct Claude Code versions of the day's runs, sorted, `;`-separated |
+| `rings` | The distinct release rings of the day's runs, sorted, `;`-separated |
+| `settled` | False when any of the day's runs is `unsettled` in run-features: its values can still change |
+
+Run it in the console (or as the saved query), download the result as CSV, and
+pass the file to the script.
+
+### The method
+
+```sh
+scripts/otel/changepoints.py [--threshold H] [--drift K] [--baseline-days B] \
+  [--include-unsettled] persona-daily-series.csv     # or - for standard input
+```
+
+Standard library Python only. Each persona has six series: `p50_cost_usd`,
+`p90_cost_usd` and `p90_model_turns` (day count `runs`), and `hold_rate`,
+`failure_rate` and `fallback_rate` (day count `outcome_runs`). A series runs
+from the persona's first day to its last day among the rows used (settled rows
+unless `--include-unsettled`).
+
+1. **Settled rows only.** Rows with `settled = false` are dropped first, unless
+   `--include-unsettled`.
+2. **Enough data.** A series with fewer than 14 days, or with any day under 20
+   runs (a missing calendar day counts as 0 runs), is reported as `insufficient
+   data` and is not tested. A day with enough runs but no value also makes it `insufficient
+   data`. A rate series with no value on any day (every persona but dev-lead)
+   is not a series and is not reported at all; a cost or turns series with
+   none is reported as `insufficient data`.
+3. **Noise.** sigma is the median absolute day-to-day difference / 0.954. A step
+   in the level is one large difference among many, so it barely moves sigma.
+4. **Two-sided CUSUM, self-starting.** From the segment's day B on, each day is
+   compared with the mean of every earlier day of the segment:
+   `z = (x - mean) / (sigma * sqrt(1 + 1/n))`, `S+ = max(0, S+ + z - K)`,
+   `S- = max(0, S- - z - K)`. A shift is found when either sum passes H.
+5. **Date.** The change point is the first day of the new level: the split of
+   the segment, up to the alarm day, into two levels that leaves the least
+   squared error. The next segment starts there; repeat until the end.
+
+| Flag | Default | Effect |
+|---|---|---|
+| `--threshold H` | 5 | Decision threshold, in sigmas. Higher: fewer false alarms, slower detection |
+| `--drift K` | 1 | Slack per day, in sigmas: about half the smallest shift worth catching (1 targets a shift of 2 sigma). Lower catches smaller shifts, with more false alarms |
+| `--baseline-days B` | 7 | Days a segment has before its first test day. A change in the first B days of the series, or of B days after another change point, is not found |
+| `--include-unsettled` | off | Also use the days still inside the 7-day rewrite window |
+
+At the defaults, on simulated normal noise over 23 days, about 1 series in 60
+raises a false alarm, and a 3-sigma shift with 8 days after it is found about
+9 times in 10, dated within a day about 85% of the time. With
+`--drift 0.5` the false-alarm rate is about 1 series in 14.
+
+### Reading a result
+
+The output is tab-separated, one line per series, or one per change point:
+`result  persona  series  date  before  after  nearby`.
+
+| `result` | `date` | `before`, `after` | `nearby` |
+|---|---|---|---|
+| `change` | First day of the new level | Mean of the series over the segment before and after the change point (cost in dollars to cents, turns to one decimal, rates as a fraction) | Every `service_version` or `ring` change within 2 days of the date, as `service_version A -> B on DAY`; empty when there is none |
+| `no change` | The series' `first..last` day | empty | empty |
+| `insufficient data` | The affected days: `first..last` when the series is too short, else the days under 20 runs, comma-separated | empty | Why: `N days, fewer than 14` or `day under 20 runs` |
+
+A version change reads as the day-to-day change in `service_versions`: a day
+on which both versions ran shows as `2.1.40 -> 2.1.40;2.1.41`, then
+`2.1.40;2.1.41 -> 2.1.41`. A change point with a version or ring change beside
+it is a candidate cause, not a proof: check the runs of the days either side
+in `run-features.sql`. A shift in several series of one persona on the same
+day, or one that lines up with a release, is worth more than a lone change
+point in a single series, which at the defaults is a false alarm about once in
+60 series. The script exits 0 whether or not it finds a change point, and 2 on
+a bad flag or a malformed file.
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 
