@@ -71,6 +71,7 @@ MAX_ROWS = 10
 KEY_RE = re.compile(r"<!-- otel-anomaly key=(\S+) -->")
 LAST_RE = re.compile(r"<!-- otel-anomaly-last-flagged (\d{4}-\d{2}-\d{2}) -->")
 STREAK_RE = re.compile(r"<!-- otel-anomaly-streaks ([^>]*?) ?-->")
+QUIET_RE = re.compile(r"<!-- otel-anomaly-quiet ([^>]*?) ?-->")
 EV_START, EV_END = "<!-- otel-anomaly-evidence:start -->", "<!-- otel-anomaly-evidence:end -->"
 HI_START, HI_END = "<!-- otel-anomaly-history:start -->", "<!-- otel-anomaly-history:end -->"
 
@@ -748,18 +749,24 @@ def linked_open_pr(number, prs):
     return [p.get("number") for p in prs if pat.search((p.get("body") or "") + " " + (p.get("title") or ""))]
 
 
-def prev_streaks(reports, week):
+def _prev_marker(reports, week, regex):
+    """(found, {key: n}) from last week's report. found is False when there is
+    no such report or it carries no such marker (a report from before it)."""
     title = f"OTel anomaly report {(to_date(week) - datetime.timedelta(days=7)).isoformat()}"
     for r in reports:
         if r.get("title") == title:
-            m = STREAK_RE.search(r.get("body") or "")
+            m = regex.search(r.get("body") or "")
             out = {}
             for part in (m.group(1).split() if m else []):
                 k, _, n = part.rpartition("=")
                 if k and n.isdigit():
                     out[k] = int(n)
-            return out
-    return {}
+            return m is not None, out
+    return False, {}
+
+
+def prev_streaks(reports, week):
+    return _prev_marker(reports, week, STREAK_RE)[1]
 
 
 def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
@@ -806,20 +813,31 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         rows.append((x["key"], "new issue" + (f" (earlier: #{x['previous']})" if x["previous"] else ""), x["impact_usd"]))
 
     closes = []
+    quiet_counts = {}
+    quiet_known, prev_quiet = _prev_marker(reports, week, QUIET_RE)
     ran = doc.get("ran", {})
     quiet_n = cfg["auto_close_after_quiet_weeks"]
     for k, mine in sorted(by_key.items()):
         if k in flagged:
             continue
         det = k.split(":", 1)[0]
+        if not any((i.get("state") or "").upper() == "OPEN" for i in mine):
+            continue
         if not ran.get(det, False):
-            continue  # its analysis did not run this week: no evidence either way
+            # its analysis did not run this week: no evidence either way; keep the count
+            if k in prev_quiet:
+                quiet_counts[k] = prev_quiet[k]
+            continue
         for i in mine:
             if (i.get("state") or "").upper() != "OPEN":
                 continue
             m = LAST_RE.search(i.get("body") or "")
             last = to_date(m.group(1)) if m else to_date(i.get("createdAt") or week)
-            quiet = (to_date(week) - last).days // 7
+            calendar = (to_date(week) - last).days // 7
+            # Count weeks actually observed quiet (an analysis that failed or a
+            # missed run is not one); without last week's marker, the calendar.
+            quiet = min(calendar, prev_quiet.get(k, 0) + 1) if quiet_known else calendar
+            quiet_counts[k] = quiet
             if quiet < quiet_n:
                 continue
             if linked_open_pr(i["number"], prs):
@@ -830,7 +848,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
                                      f"for {quiet} weekly runs (threshold {quiet_n}) and no open PR references it."})
             rows.append((k, f"closed #{i['number']} (otel-anomaly:not-seen-again)", None))
 
-    section = report_section(doc, rows, over, streaks, issues, week, cfg, max_chars)
+    section = report_section(doc, rows, over, streaks, issues, week, cfg, max_chars, quiet_counts)
     return {"parent_issue": cfg["parent_issue"], "create": filed, "update": updates, "close": closes,
             "over_cap": [{"key": x["key"], "title": x["title"], "impact_usd": x["impact_usd"]} for x in over],
             "report_section": section}
@@ -864,22 +882,23 @@ def precision(issues, week, cfg):
     return out
 
 
-def report_section(doc, rows, over, streaks, issues, week, cfg, max_chars=None):
+def report_section(doc, rows, over, streaks, issues, week, cfg, max_chars=None, quiet_counts=None):
     """The weekly report's section. With max_chars, the action table and the
     over-the-cap list are shortened until it fits (the streak marker, which
     next week's run reads, never is)."""
     for limit in (None, 40, 20, 10, 5, 0):
-        text = _section(doc, rows, over, streaks, issues, week, cfg, limit)
+        text = _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts or {})
         if max_chars is None or len(text) <= max_chars:
             break
     return text
 
 
-def _section(doc, rows, over, streaks, issues, week, cfg, limit):
+def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=None):
     def cut(items):
         return items if limit is None else items[:limit]
     marker = "<!-- otel-anomaly-streaks " + " ".join(f"{k}={n}" for k, n in sorted(streaks.items())) + " -->"
-    out = ["", "## Investigation issues (#2910)", "", marker, "",
+    qmarker = "<!-- otel-anomaly-quiet " + " ".join(f"{k}={n}" for k, n in sorted((quiet_counts or {}).items())) + " -->"
+    out = ["", "## Investigation issues (#2910)", "", marker, qmarker, "",
            "A detection over its threshold in `otel/anomaly-thresholds.json` opens one `OTel anomaly:` issue "
            "per key, routed to dev-lead. Estimated weekly impacts are list-price estimates."]
     not_run = [DET_NAME[d] for d, _, _ in DETECTIONS if not doc.get("ran", {}).get(d, False)]

@@ -472,6 +472,15 @@ nosuccess:2026-W52" ]
   run ! grep -q $'\tissue close 50' "$GH_LOG"
 }
 
+@test "auto-close: weeks whose analysis failed do not count as quiet (last report's quiet marker)" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  printf '[{"number": 16, "title": "OTel anomaly report 2026-12-14", "body": "x\\n<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=1 -->\\n"}]' > "$GH_REPORTS"
+  built
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+  grep -q '^<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=2 -->$' "${OUT}/report-full.md"
+}
+
 @test "cost per outcome: files in the second consecutive week, from last week's report marker" {
   printf '[{"number": 16, "title": "OTel anomaly report 2026-12-14", "body": "x\\n<!-- otel-anomaly-streaks cpo:dev-lead:combsmith/markets=1 -->\\n"}]' > "$GH_REPORTS"
   built
