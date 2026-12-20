@@ -562,10 +562,10 @@ Until it is updated, the saved copy can still name a repository that is now priv
 ## Tool loops
 
 `queries/tool-loops.sql` (#2886, part of #2882) measures three things per
-Claude session, from `session_events` alone, in `event_sequence` order: the
-longest run of results from the same tool, the longest streak of failed tool
-results, and the model turns that retry a tool that just failed. The query's
-header defines each.
+Claude session, from `session_events` alone, ordered by `time_unix_nano` with
+`event_sequence` as the tie-breaker: the longest run of results from the same
+tool, the longest streak of failed tool results, and the model turns that retry
+a tool that just failed. The query's header defines each.
 
 **Thresholds relative to the persona (#2914).** A measure trips when it is at
 or above **both** its fixed floor and its persona's p99:
