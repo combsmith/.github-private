@@ -160,6 +160,19 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   [ "$(_hb_count)" -eq 3 ]
 }
 
+@test "stop: a claimed file that does not exist is still named in the block reason" {
+  _run_hook "$(_stop_input "Fixed in scripts/new.sh: added the helper.")"
+  [ "$(_decision)" = "block" ]
+  [[ "$(printf '%s' "$output" | jq -r .reason)" == *"scripts/new.sh"* ]]
+}
+
+@test "stop: when the block record cannot be written the stop is allowed" {
+  export CLAIM_CORRECTION_HEARTBEAT="$BATS_TEST_TMPDIR/no-such-dir/heartbeat.jsonl"
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
 # ── AC3: the heartbeat is written in each case ─────────────────────────────────
 
 @test "heartbeat: written on block, allow, stop_hook_active and no-claim invocations" {
@@ -233,14 +246,15 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   [ "$(ccs_decide false false true unknown)" = "allow" ]
 }
 
-@test "ccs_cited_files: lists the existing files the message names, once each" {
+@test "ccs_cited_files: lists the files the message names, once each, existing or not" {
   # shellcheck source=/dev/null
   source "$HOOK"
   run ccs_cited_files "Fixed scripts/run.sh (and \`scripts/run.sh:2\`), README.md and missing/nope.sh" "$REPO_DIR"
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "scripts/run.sh" ]
   [ "${lines[1]}" = "README.md" ]
-  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[2]}" = "missing/nope.sh" ]
+  [ "${#lines[@]}" -eq 3 ]
 }
 
 # ── AC5: shipped only in the canary hooks file, only for fix-reviews ───────────

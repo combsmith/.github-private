@@ -117,32 +117,40 @@ ccs_diff_state() {
     return 0
   fi
   local found=empty
+  local grc
   while IFS= read -r -d '' f; do
-    if [[ -f "$f" ]] && grep -q '[^[:space:]]' -- "$f" 2>/dev/null; then
-      found=changed
-      break
+    if [[ -f "$f" ]]; then
+      grc=0
+      grep -q '[^[:space:]]' -- "$f" 2>/dev/null || grc=$?
+      if [[ "$grc" -eq 0 ]]; then
+        found=changed
+        break
+      elif [[ "$grc" -gt 1 ]]; then
+        # a read error is not "no content": fail open
+        found=unknown
+        break
+      fi
     fi
   done <"$untracked_list"
   rm -f "$untracked_list"
   echo "$found"
 }
 
-# ccs_cited_files <text> <dir> — the files the message names that exist under
-# <dir>, one per line, first-seen order, at most 10. ERE without backreferences
+# ccs_cited_files <text> <dir> — the file paths the message names (whether or not
+# they exist: a claimed new file that was never created is the point), one per
+# line, first-seen order, at most 10. ERE without backreferences
 # (grep's DFA), so no backtracking.
 ccs_cited_files() {
-  local text="${1:-}" dir="${2:-.}" tok n=0
+  local text="${1:-}" tok n=0  # $2 (a dir) is accepted and ignored
   local -A seen=()
   while IFS= read -r tok; do
     [[ -n "$tok" ]] || continue
     [[ "$tok" == *..* ]] && continue
     [[ -n "${seen[$tok]:-}" ]] && continue
     seen[$tok]=1
-    if [[ -f "$dir/$tok" ]]; then
-      printf '%s\n' "$tok"
-      n=$((n + 1))
-      if [ "$n" -ge 10 ]; then break; fi
-    fi
+    printf '%s\n' "$tok"
+    n=$((n + 1))
+    if [ "$n" -ge 10 ]; then break; fi
   done < <(printf '%s\n' "$text" | grep -oE '[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+' || true)
 }
 
@@ -200,6 +208,19 @@ _ccs_heartbeat() {
     || true
 }
 
+# _ccs_heartbeat_strict — like _ccs_heartbeat, but reports a failed write. Used on
+# the block path so the block is recorded before it is emitted.
+_ccs_heartbeat_strict() {
+  local hb="${CLAIM_CORRECTION_HEARTBEAT:-}"
+  [[ -n "$hb" ]] || return 1
+  jq -nc --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ)" --arg s "$_ccs_sid" \
+    --argjson a false --argjson c true \
+    --arg d "$_ccs_diff" --arg dec "block" \
+    '{ts:$ts, hook:"claim-correction-stop", session_id:$s, stop_hook_active:$a, claim:$c, diff:$d, decision:$dec}' \
+    >> "$hb" 2>/dev/null || return 1
+  _ccs_beat_done=1
+}
+
 # main — every path that ends on purpose sets _ccs_decision; an unexpected
 # failure (set -e) leaves it at "error", which the heartbeat records and Claude
 # Code treats as a non-blocking hook error, so the stop goes through.
@@ -240,8 +261,14 @@ main() {
     reason+=" (it names: ${files})"
   fi
   reason+=", but the working tree and the commits since ${base:0:12} show no non-whitespace change. Make the change you described, commit it, and only then claim it. If no change is needed, say so plainly and do not claim a fix. This check runs once per session; the harness still verifies the pushed diff."
-  jq -nc --arg r "$reason" '{decision:"block", reason:$r}'
+  # Persist the block record first: without it the once-per-session limit cannot
+  # hold, so if the write fails the stop is allowed.
   _ccs_decision="block"
+  if ! _ccs_heartbeat_strict; then
+    _ccs_decision="allow"
+    return 0
+  fi
+  jq -nc --arg r "$reason" '{decision:"block", reason:$r}'
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
