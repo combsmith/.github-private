@@ -622,8 +622,8 @@ dispatch) and opens one issue, `OTel anomaly report YYYY-MM-DD`, labelled
 `otel-anomaly-report`. The date is the Monday of the week the run falls in;
 a second run in the same week updates that issue, even a closed one, and never
 opens another. A detection that crosses its threshold opens its own
-investigation issue for dev-lead ([Investigation issues](#investigation-issues),
-#2910); the report ends with a checklist for the person triaging the rest.
+investigation issue for dev-lead (#2910, see [Investigation issues](#investigation-issues));
+the report ends with a checklist for the person triaging the rest.
 
 Logic: [`scripts/otel-anomaly-report.sh`](../../scripts/otel-anomaly-report.sh)
 (queries, the two scripts, the issue) and
