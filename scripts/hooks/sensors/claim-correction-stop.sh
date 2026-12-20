@@ -204,7 +204,7 @@ _ccs_heartbeat() {
     --arg d "$_ccs_diff" --arg dec "$_ccs_decision" \
     '{ts:$ts, hook:"claim-correction-stop", session_id:$s, stop_hook_active:$a, claim:$c, diff:$d, decision:$dec}' \
     >> "$hb" 2>/dev/null \
-    || printf '{"hook":"claim-correction-stop","decision":"%s"}\n' "$_ccs_decision" >> "$hb" 2>/dev/null \
+    || printf '{"hook":"claim-correction-stop","session_id":"%s","decision":"%s"}\n' "$_ccs_sid" "$_ccs_decision" >> "$hb" 2>/dev/null \
     || true
 }
 

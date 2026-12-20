@@ -55,7 +55,7 @@ cc_after_hop() {
   if [[ -n "$hb" ]] && [[ -s "$hb" ]]; then
     beat="present"
     counts="$(jq -rn '[inputs | select(type == "object")] as $r
-      | "\([$r[].session_id // ""] | unique | length) \([$r[] | select(.decision == "block")] | length)"' \
+      | "\([$r[] | select(.session_id != null and .session_id != "") | .session_id] | unique | length) \([$r[] | select(.decision == "block")] | length)"' \
       "$hb" 2>/dev/null)" || counts="0 0"
     sessions="${counts%% *}"
     blocks="${counts##* }"
