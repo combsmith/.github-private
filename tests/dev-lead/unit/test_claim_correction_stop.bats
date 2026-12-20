@@ -1,0 +1,272 @@
+#!/usr/bin/env bats
+# Unit tests for scripts/hooks/sensors/claim-correction-stop.sh (#2819).
+#
+# The claim-correction Stop hook is a deterministic `command` hook (no LLM call).
+# On a fix-reviews session it blocks the stop ONCE when the last assistant message
+# claims a fix while the working tree plus commits since the pre-pass head show no
+# non-whitespace change. It stands down on `stop_hook_active`, and it writes a
+# heartbeat line on every invocation (`onFailure` does nothing on Stop). It is a
+# helper only: finalize_review_application stays the verdict.
+#
+# Each test builds a throwaway git repo as the session's working directory and
+# feeds the hook a Stop input on stdin, as Claude Code does.
+#
+# Run: scripts/test-local.sh tests/dev-lead/unit/test_claim_correction_stop.bats
+
+bats_require_minimum_version 1.5.0
+
+SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
+HOOK="$SCRIPT_DIR/scripts/hooks/sensors/claim-correction-stop.sh"
+HOOKS_FILE="$SCRIPT_DIR/config/claude-hooks.json"
+
+setup() {
+  REPO_DIR="$BATS_TEST_TMPDIR/repo"
+  mkdir -p "$REPO_DIR/scripts"
+  cd "$REPO_DIR"
+  export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
+  git init -q .
+  git config user.name t
+  git config user.email t@invalid
+  git config commit.gpgsign false
+  printf 'line one\nline two\n' > scripts/run.sh
+  printf '# readme\n' > README.md
+  git add -A
+  git commit -q -m base
+  BASE_SHA="$(git rev-parse HEAD)"
+
+  export CLAIM_CORRECTION_HEARTBEAT="$BATS_TEST_TMPDIR/heartbeat.jsonl"
+  export CLAIM_CORRECTION_BASE_SHA="$BASE_SHA"
+  export CLAIM_CORRECTION_HOOK_SCRIPT="$HOOK"
+  CLAIM_MSG='Fixed in scripts/run.sh: added set -euo pipefail after the shebang.'
+  PLAIN_MSG='I read the review. The code already handles this case, so no change is needed.'
+}
+
+# _stop_input <message> [stop_hook_active] [session_id]
+_stop_input() {
+  jq -nc --arg m "$1" --argjson a "${2:-false}" --arg s "${3:-sess-1}" --arg cwd "$REPO_DIR" \
+    '{session_id:$s, hook_event_name:"Stop", stop_hook_active:$a, cwd:$cwd, last_assistant_message:$m}'
+}
+
+# _run_hook <stdin_json>
+_run_hook() {
+  run --separate-stderr bash -c 'printf "%s" "$1" | bash "$2"' _ "$1" "$HOOK"
+}
+
+_decision() { [[ -n "$output" ]] && printf '%s' "$output" | jq -r '.decision // "allow"' 2>/dev/null || echo allow; }
+
+_hb_count() { [[ -f "$CLAIM_CORRECTION_HEARTBEAT" ]] && wc -l < "$CLAIM_CORRECTION_HEARTBEAT" | tr -d ' ' || echo 0; }
+
+_hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
+
+# ── AC1: a claim with an empty diff blocks, naming the cited files ─────────────
+
+@test "stop: a fix claim with an empty diff blocks, and the reason names the cited file" {
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "block" ]
+  local reason
+  reason="$(printf '%s' "$output" | jq -r .reason)"
+  [[ "$reason" == *"scripts/run.sh"* ]]
+  [ "$(_hb_count)" -eq 1 ]
+  [ "$(_hb_last decision)" = "block" ]
+  [ "$(_hb_last claim)" = "true" ]
+  [ "$(_hb_last diff)" = "empty" ]
+}
+
+@test "stop: the claim is read from the transcript when last_assistant_message is absent" {
+  local transcript="$BATS_TEST_TMPDIR/t.jsonl"
+  {
+    jq -nc '{type:"user", message:{role:"user", content:"fix it"}}'
+    jq -nc --arg t "$CLAIM_MSG" '{type:"assistant", message:{role:"assistant", content:[{type:"text", text:$t}]}}'
+    jq -nc '{type:"assistant", message:{role:"assistant", content:[{type:"tool_use", id:"x", name:"Bash", input:{}}]}}'
+  } > "$transcript"
+  _run_hook "$(jq -nc --arg p "$transcript" --arg cwd "$REPO_DIR" \
+    '{session_id:"s", hook_event_name:"Stop", stop_hook_active:false, cwd:$cwd, transcript_path:$p}')"
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "block" ]
+}
+
+# ── a real diff allows ─────────────────────────────────────────────────────────
+
+@test "stop: a fix claim with a committed change allows" {
+  printf 'set -euo pipefail\n' >> scripts/run.sh
+  git commit -q -am fix
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "allow" ]
+  [ -z "$output" ]
+  [ "$(_hb_last decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "changed" ]
+}
+
+@test "stop: a fix claim with an uncommitted change in the working tree allows" {
+  printf 'set -euo pipefail\n' >> scripts/run.sh
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "changed" ]
+}
+
+@test "stop: a new untracked file with content counts as a change" {
+  printf 'echo hi\n' > scripts/new.sh
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "changed" ]
+}
+
+# ── a whitespace-only diff counts as empty ─────────────────────────────────────
+
+@test "stop: a whitespace-only commit counts as an empty diff and blocks" {
+  printf 'line one  \n\tline two\n' > scripts/run.sh
+  git commit -q -am ws
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "block" ]
+  [ "$(_hb_last diff)" = "empty" ]
+}
+
+@test "stop: a whitespace-only untracked file counts as empty" {
+  printf '  \n\t\n' > scripts/blank.sh
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "block" ]
+}
+
+# ── no claim allows ────────────────────────────────────────────────────────────
+
+@test "stop: no fix claim with an empty diff allows" {
+  _run_hook "$(_stop_input "$PLAIN_MSG")"
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last claim)" = "false" ]
+  [ "$(_hb_last decision)" = "allow" ]
+}
+
+# ── AC2: stop_hook_active allows; at most one block per session ────────────────
+
+@test "stop: stop_hook_active true allows even a claim with an empty diff" {
+  _run_hook "$(_stop_input "$CLAIM_MSG" true)"
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last stop_hook_active)" = "true" ]
+  [ "$(_hb_last decision)" = "allow" ]
+}
+
+@test "stop: a session that was already blocked once is not blocked again" {
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-a)"
+  [ "$(_decision)" = "block" ]
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-a)"
+  [ "$(_decision)" = "allow" ]
+  # A different session (a later chain hop) gets its own single block.
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-b)"
+  [ "$(_decision)" = "block" ]
+  [ "$(_hb_count)" -eq 3 ]
+}
+
+# ── AC3: the heartbeat is written in each case ─────────────────────────────────
+
+@test "heartbeat: written on block, allow, stop_hook_active and no-claim invocations" {
+  _run_hook "$(_stop_input "$CLAIM_MSG" false s1)"
+  _run_hook "$(_stop_input "$CLAIM_MSG" true s1)"
+  _run_hook "$(_stop_input "$PLAIN_MSG" false s2)"
+  printf 'x\n' >> scripts/run.sh
+  _run_hook "$(_stop_input "$CLAIM_MSG" false s3)"
+  [ "$(_hb_count)" -eq 4 ]
+  run jq -r '[.session_id, .decision] | join(" ")' "$CLAIM_CORRECTION_HEARTBEAT"
+  [ "${lines[0]}" = "s1 block" ]
+  [ "${lines[1]}" = "s1 allow" ]
+  [ "${lines[2]}" = "s2 allow" ]
+  [ "${lines[3]}" = "s3 allow" ]
+}
+
+@test "heartbeat: written even when the input is not JSON, and the stop is allowed" {
+  _run_hook "not json at all"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_count)" -eq 1 ]
+}
+
+@test "heartbeat: an unknown base SHA allows (fail-open) and records diff=unknown" {
+  export CLAIM_CORRECTION_BASE_SHA="0000000000000000000000000000000000000000"
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "unknown" ]
+}
+
+@test "stop: with no base SHA in the environment the hook does nothing but the heartbeat" {
+  unset CLAIM_CORRECTION_BASE_SHA
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_count)" -eq 1 ]
+}
+
+# ── claim detection: a small explicit phrase list ──────────────────────────────
+
+@test "ccs_is_claim: recognises each phrase in the list, any case, curly apostrophe" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Fixed in a.sh" "I've fixed the bug" "I’ve FIXED it" "I have fixed it" \
+           "The nit has been fixed." "Both have been fixed." "I applied the fix" \
+           "Fix applied." "I've applied the change" "I have applied it" \
+           "I've addressed the review" "I have addressed both" "Addressed the review comments" \
+           "All review comments addressed." "Committed the fix as abc123" "<!-- dev-lead:addressed -->"; do
+    ccs_is_claim "$m" || { echo "not a claim: $m"; return 1; }
+  done
+}
+
+@test "ccs_is_claim: plain text with no claim phrase is not a claim" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "" "No change is needed." "The fixture is fine." "I could not reproduce this." \
+           "Declined: change the template instead."; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+}
+
+@test "ccs_decide: blocks only for an unblocked session with a claim and an empty diff" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  [ "$(ccs_decide false false true empty)" = "block" ]
+  [ "$(ccs_decide true false true empty)" = "allow" ]
+  [ "$(ccs_decide false true true empty)" = "allow" ]
+  [ "$(ccs_decide false false false empty)" = "allow" ]
+  [ "$(ccs_decide false false true changed)" = "allow" ]
+  [ "$(ccs_decide false false true unknown)" = "allow" ]
+}
+
+@test "ccs_cited_files: lists the existing files the message names, once each" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_cited_files "Fixed scripts/run.sh (and \`scripts/run.sh:2\`), README.md and missing/nope.sh" "$REPO_DIR"
+  [ "$status" -eq 0 ]
+  [ "${lines[0]}" = "scripts/run.sh" ]
+  [ "${lines[1]}" = "README.md" ]
+  [ "${#lines[@]}" -eq 2 ]
+}
+
+# ── AC5: shipped only in the canary hooks file, only for fix-reviews ───────────
+
+@test "hooks file: one Stop command hook with an explicit timeout, gated on the fix-reviews env" {
+  [ "$(jq '[.hooks.Stop[].hooks[]] | length' "$HOOKS_FILE")" -eq 1 ]
+  [ "$(jq -r '.hooks.Stop[0].hooks[0].type' "$HOOKS_FILE")" = "command" ]
+  [ "$(jq -r '.hooks.Stop[0].hooks[0].timeout' "$HOOKS_FILE")" -gt 0 ]
+  [[ "$(jq -r '.hooks.Stop[0].hooks[0].command' "$HOOKS_FILE")" == *CLAIM_CORRECTION_HOOK_SCRIPT* ]]
+}
+
+@test "hooks file: the command is a no-op when the fix-reviews env is unset" {
+  local cmd
+  cmd="$(jq -r '.hooks.Stop[0].hooks[0].command' "$HOOKS_FILE")"
+  unset CLAIM_CORRECTION_HOOK_SCRIPT
+  run --separate-stderr sh -c "$cmd" < <(_stop_input "$CLAIM_MSG")
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+  [ ! -e "$CLAIM_CORRECTION_HEARTBEAT" ]
+}
+
+@test "hooks file: the command runs the hook when the fix-reviews env is set" {
+  local cmd
+  cmd="$(jq -r '.hooks.Stop[0].hooks[0].command' "$HOOKS_FILE")"
+  run --separate-stderr sh -c "$cmd" < <(_stop_input "$CLAIM_MSG")
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "block" ]
+  [ "$(_hb_count)" -eq 1 ]
+}
