@@ -1,7 +1,7 @@
 {
   "uid": "otel-anomalies",
   "title": "Anomalies (OTel)",
-  "description": "Flagged CI runs (median and MAD outliers), tool loops and cost per successful outcome: the #2882 saved queries, shown exactly as they return (#2906, epic #2703). The queries carry their own windows (14 days for outliers, 30 for the rest), so the time picker is hidden. Costs are list-price estimates, not billed amounts.",
+  "description": "Flagged CI runs (median and MAD outliers), tool loops and cost per successful outcome: the #2882 saved queries, shown exactly as they return (#2906, epic #2703). Those queries carry their own windows (14 days for outliers, 30 for the rest) and ignore the time picker. The change points and Isolation Forest runs the weekly anomaly report stores (otel_agent.anomaly_results, #2907) follow the time picker, by the date of the weekly run. Costs are list-price estimates, not billed amounts.",
   "tags": [
     "otel",
     "agents"
@@ -10,12 +10,12 @@
   "schemaVersion": 39,
   "editable": true,
   "time": {
-    "from": "now-30d",
+    "from": "now-90d",
     "to": "now"
   },
   "refresh": "",
   "timepicker": {
-    "hidden": true
+    "hidden": false
   },
   "templating": {
     "list": [
@@ -30,7 +30,7 @@
         "multi": true,
         "includeAll": true,
         "allValue": ".*",
-        "refresh": 1,
+        "refresh": 2,
         "current": {
           "text": [
             "All"
@@ -42,14 +42,14 @@
         "query": {
           "refId": "persona",
           "format": 1,
-          "rawSQL": "SELECT DISTINCT persona FROM otel_agent.session_events WHERE event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar) AND raw_source = 'ci' AND persona IS NOT NULL ORDER BY 1",
+          "rawSQL": "SELECT persona FROM (SELECT DISTINCT persona FROM otel_agent.session_events WHERE event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar) AND raw_source = 'ci' AND persona IS NOT NULL UNION SELECT DISTINCT persona FROM otel_agent.anomaly_results WHERE run_date BETWEEN $__rawTimeFrom('yyyy-MM-dd') AND $__rawTimeTo('yyyy-MM-dd') AND persona IS NOT NULL AND persona <> '') ORDER BY 1",
           "connectionArgs": {
             "region": "__default",
             "catalog": "__default",
             "database": "__default"
           }
         },
-        "definition": "distinct CI persona in the last 32 days (the saved queries' reads)",
+        "definition": "distinct CI persona in the last 32 days (the saved queries' reads), plus the personas in the stored weekly results the time picker selects",
         "sort": 1
       }
     ]
@@ -607,6 +607,149 @@
               "persona": true,
               "cost_to_first_success_usd": true
             }
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "Change points by persona, with the version or ring change beside them (stored weekly results)",
+      "description": "The change points scripts/otel/changepoints.py found in each weekly anomaly report's window (#2885, stored by #2907 in otel_agent.anomaly_results). change_date is the first day of the new level; level_before and level_after are the mean of the series on each side, in the series' unit (dollars for p50_cost_usd and p90_cost_usd, model turns for p90_model_turns, a share for the rates). version_or_ring_change lists every service_version or ring change within 2 days. The time picker selects the weekly runs by run_date; a change point found by more than one run is shown once, from the newest. Costs are list-price estimates, not billed amounts. Filtered by the Persona variable.",
+      "gridPos": {
+        "x": 0,
+        "y": 48,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/anomaly-changepoints.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Isolation Forest: top runs per persona and their three most deviant features (stored weekly results)",
+      "description": "Each persona's top runs by Isolation Forest anomaly score in each weekly anomaly report's window (#2888, stored by #2907 in otel_agent.anomaly_results): a candidate list to triage beside the MAD flags above, not a threshold. score: higher is more unusual (about 0.5 is ordinary). top_features: the three features furthest from the persona's median, as robust z-scores. The time picker selects the weekly runs by run_date; a run listed by more than one weekly run is shown once, from the newest. Costs are list-price estimates, not billed amounts. A session_id opens the run's first session in the drill-down. Filtered by the Persona variable.",
+      "gridPos": {
+        "x": 0,
+        "y": 57,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(from_ms|to_ms)$/"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "session_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in the session drill-down",
+                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&var-prompt=all&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&var-source=$__all&var-persona=$__all"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/anomaly-iforest-runs.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
           }
         },
         {

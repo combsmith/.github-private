@@ -185,7 +185,7 @@ PY
   [[ "$output" == *ok* ]]
 }
 
-@test "the anomalies dashboard runs the #2882 saved queries over a fixed window (#2906)" {
+@test "the anomalies dashboard runs the #2882 saved queries over their own windows (#2906)" {
   dash="$REPO/otel/grafana/dashboards/anomalies.json"
   [ -f "$dash" ]
   run python3 - "$REPO" "$dash" <<'PY'
@@ -196,7 +196,9 @@ assert d["uid"] == "otel-anomalies", d["uid"]
 assert d["title"] == "Anomalies (OTel)", d["title"]
 assert "otel" in d["tags"], d["tags"]
 assert any(l.get("type") == "dashboards" and "otel" in l.get("tags", []) for l in d["links"])
-assert d["timepicker"]["hidden"] is True
+# shown since #2907: it selects the stored weekly results by run_date; the saved
+# queries below keep their own windows (tests/otel_anomaly_report.bats covers the rest)
+assert d["timepicker"].get("hidden") is not True
 names = [v["name"] for v in d["templating"]["list"]]
 assert "persona" in names, names
 files = []
@@ -204,6 +206,10 @@ for panel in d["panels"]:
     if panel.get("type") == "row":
         continue
     assert panel["type"] == "table", panel["title"]
+    # the stored-results panels (#2907) read otel/grafana/sql/anomaly-*.sql
+    if all(t["sqlFile"].startswith("otel/grafana/sql/anomaly-") for t in panel["targets"]):
+        assert "list-price estimate" in panel.get("description", ""), panel["title"]
+        continue
     desc = panel.get("description", "")
     assert "list-price estimate" in desc, panel["title"]
     for t in panel["targets"]:

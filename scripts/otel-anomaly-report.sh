@@ -27,6 +27,16 @@ set -euo pipefail
 #                                           stdout is the step summary
 #   otel-anomaly-report.sh publish <dir>    open the week's issue, or update it
 #
+# The build also writes the week's change-point and Isolation Forest results as
+# <dir>/anomaly-results.csv (#2907). A live build stores it as the run_date=TODAY
+# partition of otel_agent.anomaly_results (otel/athena/ddl/60-anomaly_results.sql):
+#   s3://<bucket>/parquet/anomaly_results/run_date=TODAY/anomaly_results.csv
+# It uploads that one fixed key, then deletes every other object in the
+# partition, so a rerun for the same run_date replaces it and never appends.
+# The bucket is the one the workgroup's enforced result location names; it is
+# never printed. Not stored when either analysis did not run (an earlier
+# partition for the same day is kept).
+#
 # Modes of build:
 #   live      ANOMALY_DRY_RUN=false: the five queries in the Athena workgroup
 #             (AWS credentials in the environment: the workflow's role,
@@ -64,6 +74,8 @@ QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-
 MAD_WINDOW_DAYS=21
 IFOREST_TOP=5
 MIB=1048576
+RESULTS_PREFIX="parquet/anomaly_results"
+RESULTS_OBJECT="anomaly_results.csv"
 
 WORKGROUP="${OTEL_ATHENA_WORKGROUP:-otel-report}"
 POLL="${ATHENA_POLL_SECONDS:-5}"
@@ -122,6 +134,8 @@ render_query() {
 # ---------------------------------------------------------------------------
 
 Q_ID="" Q_ERR="" Q_BYTES=0 Q_OUT=""
+# The telemetry bucket, taken from the first query's result location (#2907).
+RESULTS_BUCKET=""
 
 stop_inflight() {
   local id="$Q_ID"
@@ -178,6 +192,49 @@ run_query() {
   done
 }
 
+# bucket_of <s3 uri>: its bucket, or nothing when it is not a valid bucket name.
+bucket_of() {
+  local b="${1#s3://}"
+  b="${b%%/*}"
+  if [[ "$b" =~ ^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$ ]]; then
+    printf '%s' "$b"
+  fi
+}
+
+# store_results <dir>: the week's anomaly-results.csv replaces the run_date
+# partition (#2907). Upload to the fixed key first, then delete the rest of the
+# partition: a failed upload deletes nothing. Never fails the build.
+store_results() {
+  local dir="$1" file="${1}/anomaly-results.csv" part name rows
+  for name in changepoints iforest; do
+    if [[ -f "${dir}/${name}.error" ]]; then
+      printf -- '- anomaly_results: not stored: %s did not run, so run_date=%s is left as it was\n' "$name" "$TODAY"
+      return 0
+    fi
+  done
+  if [[ ! -s "$file" ]]; then
+    printf -- '- anomaly_results: not stored: no results file\n'
+    return 0
+  fi
+  if [[ -z "$RESULTS_BUCKET" ]]; then
+    printf -- '- anomaly_results: not stored: no query result location to take the bucket from\n'
+    return 0
+  fi
+  part="s3://${RESULTS_BUCKET}/${RESULTS_PREFIX}/run_date=${TODAY}/"
+  rows=$(( $(wc -l < "$file") - 1 ))
+  if ! aws s3 cp "$file" "${part}${RESULTS_OBJECT}" --only-show-errors >/dev/null 2>&1; then
+    printf -- '- anomaly_results: FAILED: could not write run_date=%s; nothing deleted\n' "$TODAY"
+    echo "::warning title=OTel anomaly report::could not store the results for run_date=${TODAY}" >&2
+    return 0
+  fi
+  if ! aws s3 rm "$part" --recursive --exclude "$RESULTS_OBJECT" --only-show-errors >/dev/null 2>&1; then
+    printf -- '- anomaly_results: wrote run_date=%s (%s rows), but could not remove older objects in it\n' "$TODAY" "$rows"
+    echo "::warning title=OTel anomaly report::run_date=${TODAY} may hold older objects beside the new results" >&2
+    return 0
+  fi
+  printf -- '- anomaly_results: wrote run_date=%s (%s rows), replacing the partition\n' "$TODAY" "$rows"
+}
+
 billed_bytes() {
   local mb=$(( ($1 + MIB - 1) / MIB ))
   (( mb < 10 )) && mb=10
@@ -204,6 +261,9 @@ collect_live() {
       printf '%s\n' "$Q_ERR" > "${dir}/${name}.error"
       printf -- '- %s: FAILED: %s\n' "$name" "$Q_ERR"
       continue
+    fi
+    if [[ -z "$RESULTS_BUCKET" ]]; then
+      RESULTS_BUCKET="$(bucket_of "$Q_OUT")"
     fi
     scanned=$(( scanned + Q_BYTES ))
     billed=$(( billed + $(billed_bytes "$Q_BYTES") ))
@@ -324,6 +384,16 @@ cmd_build() {
   python3 "$REPORT_PY" window --start "$START_DATE" --end "$END_DATE" \
     "${dir}/run-features.csv" "${dir}/run-features-window.csv"
   analyse "$dir"
+  if ! python3 "$REPORT_PY" results --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
+      > "${dir}/anomaly-results.csv.tmp"; then
+    rm -f "${dir}/anomaly-results.csv.tmp"
+    echo "::warning title=OTel anomaly report::could not build the results table rows" >&2
+  else
+    mv "${dir}/anomaly-results.csv.tmp" "${dir}/anomaly-results.csv"
+  fi
+  if [[ "$mode" == live ]]; then
+    store_results "$dir"
+  fi
   python3 "$REPORT_PY" render --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
     --week "$WEEK_DATE" > "${dir}/report.md.tmp"
   mv "${dir}/report.md.tmp" "${dir}/report.md"

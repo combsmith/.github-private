@@ -21,6 +21,7 @@ from the Environment secret of the same name.
 | [`ddl/30-metrics.sql`](./ddl/30-metrics.sql) | `metrics`: metric data points (`claude_code.cost.usage`, `claude_code.token.usage`, ...), Parquet, by `event_date` |
 | [`ddl/40-run_outcomes.sql`](./ddl/40-run_outcomes.sql) | `run_outcomes`: the dev-lead job-end outcome records (#2709), Parquet, by `event_date` |
 | [`ddl/50-factory_runs.sql`](./ddl/50-factory_runs.sql) | `factory_runs`: one software-factory Run result per row (#2755), read in place from the shipper's JSON lines under `raw/source=factory/`. Partition projection on `dt`; no Parquet copy |
+| [`ddl/60-anomaly_results.sql`](./ddl/60-anomaly_results.sql) | `anomaly_results`: the weekly report's change points and Isolation Forest runs, kept over time (#2907). One CSV per `run_date` under `parquet/anomaly_results/`, written by the [weekly anomaly report](#weekly-anomaly-report). Partition projection on `run_date` |
 | [`convert/*.sql`](./convert/) | One `INSERT INTO` per Parquet table. Each reads a window of `raw_otlp` and writes a window of event dates |
 | [`queries/held-runs-skills-cost.sql`](./queries/held-runs-skills-cost.sql) | The saved query |
 | [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for a status group of at least 20 Runs |
@@ -605,9 +606,30 @@ leaves it.
 
 **Identity.** The job assumes its own read-only role, `otel-anomaly-report`, in
 its own workgroup, `otel-report`, whose results go to
-`athena-results/anomaly-report/` ([`../aws/README.md`](../aws/README.md#weekly-anomaly-report-one-time-setup-2889)).
+`athena-results/anomaly-report/`. Its only other write is its results table,
+`parquet/anomaly_results/` ([`../aws/README.md`](../aws/README.md#weekly-anomaly-report-one-time-setup-2889)).
 Until that role is deployed and its secret set, the workflow runs dry-run: it
 prints the window and the queries, makes no AWS call and opens no issue.
+
+**Stored results (#2907).** Each live run also writes the week's change points
+and Isolation Forest runs to `otel_agent.anomaly_results`
+([`ddl/60-anomaly_results.sql`](./ddl/60-anomaly_results.sql)), shown on the
+Anomalies dashboard beside the SQL analyses. It writes one row per change point
+dated in the window, per flagged run (its rank, score and three most deviant
+features), and per "insufficient data" series or "skipped" persona, as one CSV:
+`parquet/anomaly_results/run_date=<the run's UTC date>/anomaly_results.csv`. The
+upload goes to that fixed key, then every other object in the partition is
+deleted, so a rerun on the same day replaces the partition and never appends.
+A failed upload deletes nothing. A run in which either script did not run
+stores nothing, so the day's earlier results stay. The bucket is taken from the
+workgroup's enforced result location and is never printed. The table holds
+repository names as they are: it is in the private store, read only by the
+private Grafana workspace, and never published. Add the table once with
+`scripts/otel-parquet.sh ddl` (see [Apply](#apply-maintainer-once): `CREATE ...
+IF NOT EXISTS`, so the other tables are left alone). A live or offline build also
+leaves the rows in `<dir>/anomaly-results.csv` when both analyses ran; if either did
+not run, nothing is left locally. A dry-run build writes no file, and an offline or
+dry-run build stores nothing.
 
 To build the report by hand from CSVs downloaded from the console (named after
 their query, for example `run-features.csv`):

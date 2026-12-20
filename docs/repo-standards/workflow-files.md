@@ -88,7 +88,7 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   opens or updates one `OTel anomaly report <Monday>` issue, labelled `otel-anomaly-report`. Its `analyse` job declares
   its own `otel-anomaly-report` Environment (main only) and assumes the read-only `otel-anomaly-report` role
   (`otel/aws/foundation.yaml` `AnomalyReportRole`): it queries `otel_agent` in its own `otel-report` workgroup and
-  writes only that workgroup's results. It is the pipeline's fourth OIDC principal and holds no issues permission;
+  writes only that workgroup's results and its results table, `parquet/anomaly_results/` (#2907). It is the pipeline's fourth OIDC principal and holds no issues permission;
   the separate `publish` job holds `issues: write` and no AWS identity. Without the Environment secret
   `OTEL_ANOMALY_REPORT_ROLE_ARN` and variable `OTEL_AWS_REGION` it runs dry-run and makes no AWS call. It makes no
   model call (logic: `scripts/otel-anomaly-report.sh`, `scripts/otel/anomaly_report.py`; tests:
