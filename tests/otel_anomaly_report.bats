@@ -617,7 +617,7 @@ PY
 @test "results: a flagged run outside the window is not stored" {
   mkdir -p "${T}/in"
   cp "${FIX}"/* "${T}/in/"
-  printf '1\t0.900\tcombsmith/broodly\tDev Lead\t999999\t1\t9.99\tcost_usd z=+9.0; tool_calls z=+1.0; model_turns z=+0.5\n' >> "${T}/in/iforest.tsv"
+  sed -i '2a 1\t0.900\tcombsmith/broodly\tDev Lead\t999999\t1\t9.99\tcost_usd z=+9.0; tool_calls z=+1.0; model_turns z=+0.5' "${T}/in/iforest.tsv"
   build_fixture "${T}/in"
   [ "$status" -eq 0 ]
   run ! grep -q ',999999,' "$(results_csv)"
