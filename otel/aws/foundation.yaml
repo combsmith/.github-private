@@ -276,7 +276,9 @@ Resources:
     Type: AWS::IAM::Role
     Properties:
       RoleName: otel-anomaly-report
-      Description: Weekly OTel anomaly report (#2889); read-only Athena queries over otel_agent, writes parquet/anomaly_results/ (#2907).
+      # Keep this description unchanged: the provisioner may not call
+      # iam:UpdateRoleDescription, so editing it fails a stack update (#2907).
+      Description: Weekly OTel anomaly report (#2889); read-only Athena queries over otel_agent.
       MaxSessionDuration: 3600
       PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/desk-otel-boundary
       AssumeRolePolicyDocument:
