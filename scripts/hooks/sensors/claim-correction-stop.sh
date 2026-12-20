@@ -150,7 +150,7 @@ ccs_cited_files() {
     seen[$tok]=1
     printf '%s\n' "$tok"
     n=$((n + 1))
-    if [ "$n" -ge 10 ]; then break; fi
+    if [[ "$n" -ge 10 ]]; then break; fi
   done < <(printf '%s\n' "$text" | grep -oE '[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+' || true)
 }
 
