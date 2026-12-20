@@ -19,8 +19,9 @@
 --
 -- Thresholds are relative to the persona (#2914). A measure trips when it is
 -- at or above BOTH its floor AND its persona's p99: approx_percentile 0.99 of
--- the measure over every session of that persona in the window (every source,
--- flagged or not). A persona with fewer than min_persona_sessions sessions
+-- the measure over every session of that persona from the same ingest source
+-- in the window (flagged or not). Sources are never mixed: a laptop label
+-- cannot move a CI persona's p99. A persona with fewer than min_persona_sessions sessions
 -- has a NULL p99 and uses the floor only. One fixed floor alone flagged a
 -- fifth of the runs in #2913: dev-lead runs Bash many times in a row by design.
 --
@@ -178,16 +179,17 @@ measured AS (
   LEFT JOIN failure_streak b ON b.session_id = s.session_id
   LEFT JOIN retries c ON c.session_id = s.session_id
 ),
--- The persona baseline (#2914): every session of the persona in the window.
+-- The persona baseline (#2914): every session of the persona and source in the window.
 persona_baseline AS (
   SELECT
+    x.raw_source,
     x.persona,
     count(*) AS persona_sessions,
     approx_percentile(x.longest_same_tool_run, 0.99) AS longest_same_tool_run_p99,
     approx_percentile(x.longest_failure_streak, 0.99) AS longest_failure_streak_p99,
     approx_percentile(x.retries_after_failure, 0.99) AS retries_after_failure_p99
   FROM measured x
-  GROUP BY x.persona
+  GROUP BY x.raw_source, x.persona
 ),
 baselined AS (
   SELECT
@@ -199,6 +201,7 @@ baselined AS (
   FROM measured x
   CROSS JOIN params p
   JOIN persona_baseline b ON b.persona IS NOT DISTINCT FROM x.persona
+    AND b.raw_source IS NOT DISTINCT FROM x.raw_source
 )
 SELECT
   x.raw_source,

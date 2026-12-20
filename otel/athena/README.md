@@ -350,7 +350,7 @@ queries. One row per flagged metric of a flagged run, per baseline:
 | `median` | The group's median of `metric`, to two decimals |
 | `mad` | The group's median absolute deviation of `metric` on the raw scale, to two decimals; for reading, not used in `z_score` |
 | `log_median` | The group's median of `ln(1 + metric)`, to three decimals |
-| `log_mad` | The group's median of `\|ln(1 + value) − log_median\|` over its runs, to three decimals; never 0 on a flagged row |
+| `log_mad` | The group's median of `\|ln(1 + value) − log_median\|` over its runs, to three decimals; positive before rounding on a flagged row, so a value under 0.0005 can display as `0.000` |
 | `z_score` | The robust z-score on the log scale, `0.6745 × (ln(1 + value) − log_median) / log_mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
 | `conclusion` | The run's outcome conclusion, from run-features |
 | `hold_applied` | Whether the run's outcome applied a hold, from run-features |
@@ -396,6 +396,7 @@ is given, so a fault common enough to be normal in that window is not flagged.
 The output names repositories and run IDs. Some repositories are private
 (#2882): when copying rows into an issue, which is public, give a private
 repository's runs only as a count.
+
 ## Change points (per-persona daily series)
 
 `queries/persona-daily-series.sql` and
@@ -573,7 +574,8 @@ or above **both** its fixed floor and its persona's p99:
 - the floors are the `params` CTE: `min_same_tool_run` 8,
   `min_failure_streak` 4, `min_retries_after_failure` 6;
 - the p99 is `approx_percentile(…, 0.99)` of the measure over every session of
-  that persona in the 30-day window, flagged or not;
+  that persona and ingest source (`raw_source`) in the 30-day window, flagged
+  or not, so laptop sessions never move a CI persona's p99;
 - a persona with fewer than 20 sessions (`min_persona_sessions`, the #2882
   rule) has no p99 and uses the floor only.
 
@@ -593,7 +595,7 @@ flagging a run of 3. The weekly report applies the same rule per measure.
 | `longest_failure_streak_p99` | The persona's p99 of `longest_failure_streak`; NULL under 20 sessions |
 | `retries_after_failure` | Model turns whose next tool call repeats a tool that failed 1 to 3 events before |
 | `retries_after_failure_p99` | The persona's p99 of `retries_after_failure`; NULL under 20 sessions |
-| `persona_sessions` | Sessions of the persona in the window, the p99's sample |
+| `persona_sessions` | Sessions of the persona and source in the window, the p99's sample |
 | `cost_usd` | The session's cost, to cents; a list-price estimate, not a billed amount |
 | `model_turns` | The session's `api_request` events |
 | `loop_tool_names`, `failure_streak_tool_names`, `retry_tool_names` | The tools behind each measure, sorted; empty when it is 0 |
@@ -666,6 +668,17 @@ their query, for example `run-features.csv`):
 ```sh
 ANOMALY_INPUT_DIR=<dir with the five CSVs> scripts/otel-anomaly-report.sh build /tmp/report
 ```
+
+**Refresh saved queries after a detector change.** Neither the Grafana apply
+nor the weekly report updates an Athena named query: a saved copy keeps the SQL
+it was registered with. After a change to `run-outliers-mad.sql` or
+`tool-loops.sql` (for example #2914's log scale and p99 columns), update each
+saved copy as shown for `cost-per-outcome` above (`update-named-query`), then
+re-export the CSVs. A CSV from before the change carries raw-scale MAD flags
+and no `*_p99` columns; the report counts those as supplied and falls back to
+the fixed loop floors, so it will not say they are legacy. Check that
+`run-outliers-mad.csv` has a `log_mad` column and `tool-loops.csv` a
+`longest_same_tool_run_p99` column before trusting an offline build.
 
 Cost: five queries a week, each billed at the 10 MB minimum at the measured
 volume, about $0.00 a week; each live run prints its scan cost in its summary.

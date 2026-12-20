@@ -721,8 +721,9 @@ PY
     grep -Fq "(x.${m} >= p.min_${m#longest_}" "$q" || { echo "no floor: $m"; false; }
     grep -Fq "AND x.${m} >= coalesce(x.${m}_p99, 0))" "$q" || { echo "no p99 condition: $m"; false; }
   done
-  # the baseline is per persona, joined null-safe (a laptop session can have no persona)
-  grep -Fq "GROUP BY x.persona" "$q"
+  # the baseline is per persona and ingest source, joined null-safe (a laptop session can have no persona)
+  grep -Fq "GROUP BY x.raw_source, x.persona" "$q"
+  grep -Fq "b.raw_source IS NOT DISTINCT FROM x.raw_source" "$q"
   grep -Fq "b.persona IS NOT DISTINCT FROM x.persona" "$q"
   # each p99 is output next to its measure, then the persona's session count
   run python3 - "$q" <<'PY2'
