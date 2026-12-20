@@ -3,17 +3,26 @@
 -- #2882, epic #2703).
 --
 -- One row per Claude session (session_id) whose last event is in the last 30
--- days and that reaches ANY of the thresholds in the params CTE. Every source
+-- days and that reaches ANY of the three thresholds below. Every source
 -- (ci and laptop). Reads otel_agent.session_events only. Each session's events
 -- are ordered by time_unix_nano, then event_sequence as the tie-breaker (the
 -- sequence is a per-process counter, so it alone can interleave a session that
 -- spans processes; ADR-0019 decision 5). An event with no sequence number is
 -- left out.
 --
--- Parameters: edit the one row of the params CTE. Defaults (#2886):
---   min_same_tool_run           8
+-- Parameters: edit the one row of the params CTE. Defaults (#2886, #2914):
+--   min_same_tool_run           8    the fixed floors
 --   min_failure_streak          4
 --   min_retries_after_failure   6
+--   min_persona_sessions        20   the persona p99 applies from this many
+--                                    sessions up (the #2882 rule)
+--
+-- Thresholds are relative to the persona (#2914). A measure trips when it is
+-- at or above BOTH its floor AND its persona's p99: approx_percentile 0.99 of
+-- the measure over every session of that persona in the window (every source,
+-- flagged or not). A persona with fewer than min_persona_sessions sessions
+-- has a NULL p99 and uses the floor only. One fixed floor alone flagged a
+-- fifth of the runs in #2913: dev-lead runs Bash many times in a row by design.
 --
 -- The three measures:
 --   longest_same_tool_run   the longest run of consecutive claude_code.tool_result
@@ -34,6 +43,9 @@
 --                  a billed amount; scripts/lib/token-metrics.sh is still the
 --                  source of truth (ADR-0019 decision 7).
 --   model_turns    api_request events.
+--   *_p99          beside each measure: the persona's p99 of it, NULL under
+--                  min_persona_sessions sessions.
+--   persona_sessions  the persona's sessions in the window.
 --   *_tool_names   the tools behind each measure, sorted: the tool(s) of the
 --                  longest same-tool run, the tools in the longest failure
 --                  streak(s), and the tools retried after a failure. Empty
@@ -50,7 +62,7 @@
 --
 -- Register it as an Athena saved (named) query: see otel/athena/README.md.
 WITH params AS (
-  SELECT 8 AS min_same_tool_run, 4 AS min_failure_streak, 6 AS min_retries_after_failure
+  SELECT 8 AS min_same_tool_run, 4 AS min_failure_streak, 6 AS min_retries_after_failure, 20 AS min_persona_sessions
 ),
 events AS (
   SELECT
@@ -165,6 +177,28 @@ measured AS (
   LEFT JOIN same_tool a ON a.session_id = s.session_id
   LEFT JOIN failure_streak b ON b.session_id = s.session_id
   LEFT JOIN retries c ON c.session_id = s.session_id
+),
+-- The persona baseline (#2914): every session of the persona in the window.
+persona_baseline AS (
+  SELECT
+    x.persona,
+    count(*) AS persona_sessions,
+    approx_percentile(x.longest_same_tool_run, 0.99) AS longest_same_tool_run_p99,
+    approx_percentile(x.longest_failure_streak, 0.99) AS longest_failure_streak_p99,
+    approx_percentile(x.retries_after_failure, 0.99) AS retries_after_failure_p99
+  FROM measured x
+  GROUP BY x.persona
+),
+baselined AS (
+  SELECT
+    x.*,
+    b.persona_sessions,
+    CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_same_tool_run_p99 END AS longest_same_tool_run_p99,
+    CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_failure_streak_p99 END AS longest_failure_streak_p99,
+    CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.retries_after_failure_p99 END AS retries_after_failure_p99
+  FROM measured x
+  CROSS JOIN params p
+  JOIN persona_baseline b ON b.persona IS NOT DISTINCT FROM x.persona
 )
 SELECT
   x.raw_source,
@@ -177,16 +211,20 @@ SELECT
   x.issue_number,
   x.session_id,
   x.longest_same_tool_run,
+  x.longest_same_tool_run_p99,
   x.longest_failure_streak,
+  x.longest_failure_streak_p99,
   x.retries_after_failure,
+  x.retries_after_failure_p99,
+  x.persona_sessions,
   round(x.cost_usd, 2) AS cost_usd,
   x.model_turns,
   x.loop_tool_names,
   x.failure_streak_tool_names,
   x.retry_tool_names
-FROM measured x
+FROM baselined x
 CROSS JOIN params p
-WHERE x.longest_same_tool_run >= p.min_same_tool_run
-   OR x.longest_failure_streak >= p.min_failure_streak
-   OR x.retries_after_failure >= p.min_retries_after_failure
+WHERE (x.longest_same_tool_run >= p.min_same_tool_run AND x.longest_same_tool_run >= coalesce(x.longest_same_tool_run_p99, 0))
+   OR (x.longest_failure_streak >= p.min_failure_streak AND x.longest_failure_streak >= coalesce(x.longest_failure_streak_p99, 0))
+   OR (x.retries_after_failure >= p.min_retries_after_failure AND x.retries_after_failure >= coalesce(x.retries_after_failure_p99, 0))
 ORDER BY x.cost_usd DESC NULLS LAST, x.session_id

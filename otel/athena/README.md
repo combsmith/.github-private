@@ -27,10 +27,10 @@ from the Environment secret of the same name.
 | [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
-| [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features, per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
+| [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features on a log scale, `ln(1 + x)` (#2914), per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
 | [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`queries/cost-per-outcome.sql`](./queries/cost-per-outcome.sql) | Cost per successful outcome (`conclusion` success, no hold) by persona, by persona and repository, and by work item, with the cost to each work item's first success; no ratio under 20 attempts, private repositories as one `private` row (#2887). See [Cost per successful outcome](#cost-per-successful-outcome) |
-| [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when it reaches any threshold (defaults 8, 4, 6, in the `params` CTE) (#2886). See [what it cannot see](#what-tool-loopssql-cannot-see) |
+| [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when a measure reaches both its floor (defaults 8, 4, 6, in the `params` CTE) and its persona's p99 (#2886, #2914). See [Tool loops](#tool-loops) and [what it cannot see](#what-tool-loopssql-cannot-see) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -193,8 +193,8 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/cost-per-outcome.sql)"
    ```
 
-   And the tool-loop query (#2886). To change a threshold, edit the one row of
-   its `params` CTE before you register it, or in the console:
+   And the tool-loop query (#2886). To change a floor or the 20-session rule,
+   edit the one row of its `params` CTE before you register it, or in the console:
 
    ```sh
    aws athena create-named-query --work-group otel --database otel_agent \
@@ -297,9 +297,19 @@ days (the `params` CTE at the top; default 14, at most 28).
 Each run is scored against two baselines: its persona, and its persona and
 ring. For each group and each of `cost_usd`, `model_turns`, `tool_calls`,
 `tool_failures`, `duration_min` and `max_context`, the query takes the median
-and the median absolute deviation (MAD, the median of `|value - median|`).
-A metric's robust z-score is `0.6745 × (value − median) / MAD`; a run is flagged
-when any metric has `|z| ≥ 3.5`.
+and the median absolute deviation (MAD, the median of `|value - median|`), on
+the log scale `ln(1 + x)`. A metric's robust z-score is
+`0.6745 × (ln(1 + value) − log_median) / log_mad`; a run is flagged when any
+metric has `|z| ≥ 3.5`. The raw-scale median and MAD are output too, for
+reading; the z-score is never computed from them.
+
+**Why the log scale (#2914).** All six metrics are heavily right-skewed. On raw
+values the MAD stays small while the tail runs far out, so a robust z of 3.5
+flagged a fifth of the runs in the first weekly report (#2913), almost all of
+them ordinary dev-lead runs. `ln(1 + x)` pulls the tail in, so 3.5 marks a run
+that is far out on a multiplicative scale (several times its persona's
+typical run), not merely in the long tail. The `+ 1` keeps a 0 (no tool
+failures) finite. The Isolation Forest (#2888) uses the same `log1p` scale.
 
 **Why MAD, not mean and standard deviation.** Run cost is heavily skewed: in #2791
 the top 10% of runs carried 49% of the cost. A few very expensive runs pull the mean up and inflate the standard deviation, so a z-score built on
@@ -315,8 +325,8 @@ Guards:
   with its run count only. A metric with fewer than 20 values in a group (a
   NULL cost or context) gets no z-score either.
 - **MAD of 0:** when more than half of a group's runs share one value (often
-  `tool_failures` = 0), the MAD is 0. The query gives no z-score and does not
-  divide, so such a metric flags nothing in that group.
+  `tool_failures` = 0), the log MAD is 0. The query gives no z-score and does
+  not divide, so such a metric flags nothing in that group.
 
 The median and MAD are `approx_percentile` values, as in the other saved
 queries. One row per flagged metric of a flagged run, per baseline:
@@ -338,8 +348,10 @@ queries. One row per flagged metric of a flagged run, per baseline:
 | `metric` | The flagged metric this row is about |
 | `value` | The run's value of `metric`, as run-features defines it (`cost_usd` is a list-price estimate, not a billed amount) |
 | `median` | The group's median of `metric`, to two decimals |
-| `mad` | The group's median absolute deviation of `metric`, to two decimals; never 0 on a flagged row |
-| `z_score` | `0.6745 × (value − median) / mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
+| `mad` | The group's median absolute deviation of `metric` on the raw scale, to two decimals; for reading, not used in `z_score` |
+| `log_median` | The group's median of `ln(1 + metric)`, to three decimals |
+| `log_mad` | The group's median of `\|ln(1 + value) − log_median\|` over its runs, to three decimals; never 0 on a flagged row |
+| `z_score` | The robust z-score on the log scale, `0.6745 × (ln(1 + value) − log_median) / log_mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
 | `conclusion` | The run's outcome conclusion, from run-features |
 | `hold_applied` | Whether the run's outcome applied a hold, from run-features |
 | `unsettled` | From run-features: true while the run is in the 7-day rewrite window; its values and the baseline can still change |
@@ -547,6 +559,45 @@ Until it is updated, the saved copy can still name a repository that is now priv
 | `cost_to_first_success_usd` | On the `work_item` grain: cost of the work item's attempts up to and including its first successful one, in the order they ran; NULL elsewhere |
 | `unsettled` | True when any attempt in the row is unsettled (see [Run features](#run-features)); its values can still change |
 
+## Tool loops
+
+`queries/tool-loops.sql` (#2886, part of #2882) measures three things per
+Claude session, from `session_events` alone, in `event_sequence` order: the
+longest run of results from the same tool, the longest streak of failed tool
+results, and the model turns that retry a tool that just failed. The query's
+header defines each.
+
+**Thresholds relative to the persona (#2914).** A measure trips when it is at
+or above **both** its fixed floor and its persona's p99:
+
+- the floors are the `params` CTE: `min_same_tool_run` 8,
+  `min_failure_streak` 4, `min_retries_after_failure` 6;
+- the p99 is `approx_percentile(…, 0.99)` of the measure over every session of
+  that persona in the 30-day window, flagged or not;
+- a persona with fewer than 20 sessions (`min_persona_sessions`, the #2882
+  rule) has no p99 and uses the floor only.
+
+A session is listed when any measure trips. One fixed floor alone flagged a
+fifth of the runs in #2913: dev-lead runs Bash many times in a row by design,
+so 8 same-tool results is normal for it. The p99 moves the bar to where that
+persona's own sessions become unusual; the floor stops a quiet persona from
+flagging a run of 3. The weekly report applies the same rule per measure.
+
+| Column | Definition |
+|---|---|
+| `raw_source` .. `issue_number` | The run identity (`raw_source`, `repository`, `workflow`, `persona`, `run_id`, `run_attempt`, `pr_number`, `issue_number`); NULL `run_id` for a laptop session |
+| `session_id` | The Claude session |
+| `longest_same_tool_run` | Longest run of consecutive tool results from one tool |
+| `longest_same_tool_run_p99` | The persona's p99 of `longest_same_tool_run`; NULL under 20 sessions |
+| `longest_failure_streak` | Longest run of consecutive failed tool results, of any tool |
+| `longest_failure_streak_p99` | The persona's p99 of `longest_failure_streak`; NULL under 20 sessions |
+| `retries_after_failure` | Model turns whose next tool call repeats a tool that failed 1 to 3 events before |
+| `retries_after_failure_p99` | The persona's p99 of `retries_after_failure`; NULL under 20 sessions |
+| `persona_sessions` | Sessions of the persona in the window, the p99's sample |
+| `cost_usd` | The session's cost, to cents; a list-price estimate, not a billed amount |
+| `model_turns` | The session's `api_request` events |
+| `loop_tool_names`, `failure_streak_tool_names`, `retry_tool_names` | The tools behind each measure, sorted; empty when it is 0 |
+
 ## What tool-loops.sql cannot see
 
 `queries/tool-loops.sql` sees which tool ran, whether it succeeded, and in what
@@ -581,10 +632,10 @@ only flags on those runs.
 
 | Analysis | How the report runs it | A run is flagged when |
 |---|---|---|
-| [Run outliers (median and MAD)](#run-outliers-median-and-mad) | `window_days` raised from 14 to 21, so it covers the window; the baseline then also holds the newest, unsettled week | any metric has `\|z\| ≥ 3.5`, against its persona or persona and ring |
+| [Run outliers (median and MAD)](#run-outliers-median-and-mad) | `window_days` raised from 14 to 21, so it covers the window; the baseline then also holds the newest, unsettled week | any metric has `\|z\| ≥ 3.5` on the `ln(1 + x)` scale, against its persona or persona and ring |
 | [Multivariate outlier runs](#multivariate-outlier-runs) | `run_anomalies.py --top 5` over the windowed run features | it is in its persona's top 5 (a candidate list, not a threshold) |
 | [Change points](#change-points-per-persona-daily-series) | `changepoints.py` at its defaults over the settled days | a change point dated in the window is listed, not counted as a run |
-| [Tool loops](#what-tool-loopssql-cannot-see) | as saved; CI sessions only | any of its three thresholds is reached |
+| [Tool loops](#tool-loops) | as saved; CI sessions only | any of its three measures reaches both its floor and its persona's p99 |
 | [Cost per successful outcome](#cost-per-successful-outcome) | as saved | its work item had no successful attempt and 2 or more failed or held attempts |
 
 **Layout.** A summary table (runs analysed, runs flagged by each method,

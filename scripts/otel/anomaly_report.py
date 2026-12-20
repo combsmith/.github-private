@@ -56,7 +56,10 @@ METHODS = [
 ]
 METHOD_NAME = {k: n for k, n, _ in METHODS}
 
-# tool-loops.sql thresholds (its params CTE, #2886 defaults).
+# tool-loops.sql floors (its params CTE, #2886 defaults). A measure trips at or
+# above both its floor and the persona p99 the query outputs beside it as
+# <measure>_p99 (#2914); an empty p99 (a persona under 20 sessions, or an
+# older result without the column) leaves the floor alone.
 LOOP_MEASURES = [
     ("longest_same_tool_run", 8, "loop_tool_names"),
     ("longest_failure_streak", 4, "failure_streak_tool_names"),
@@ -260,7 +263,11 @@ def load_loops(d, runs, flags):
                 value = float((row.get(measure) or "0").strip() or 0)
             except ValueError:
                 continue
-            if value >= threshold:
+            try:
+                p99 = float((row.get(measure + "_p99") or "").strip() or 0)
+            except ValueError:
+                p99 = 0
+            if value >= max(threshold, p99):
                 flags.add(LOOPS, key, measure, ", ".join(parse_tools(row.get(tools_col))))
 
 

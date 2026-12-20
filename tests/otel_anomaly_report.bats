@@ -508,6 +508,32 @@ PY
   [ "$status" -eq 0 ]
 }
 
+@test "report: a loop measure below its persona's p99 is not a flag; a NULL p99 is the floor only (#2914)" {
+  mkdir -p "${T}/p99"
+  cp "${FIX}"/*.csv "${FIX}"/*.tsv "${T}/p99/"
+  python3 - "${T}/p99/tool-loops.csv" <<'PY'
+import csv, sys
+p = sys.argv[1]
+rows = list(csv.DictReader(open(p)))
+cols = list(rows[0].keys())
+for m in ("longest_same_tool_run", "longest_failure_streak", "retries_after_failure"):
+    cols.insert(cols.index(m) + 1, m + "_p99")
+cols.append("persona_sessions")
+for r in rows:
+    r["longest_same_tool_run_p99"] = r["retries_after_failure_p99"] = ""
+    r["persona_sessions"] = "40"
+    # dev-lead: a failure streak of 4 and 5 is normal (p99 6); 7001 and 7003 drop out
+    r["longest_failure_streak_p99"] = "6" if r["persona"] == "dev-lead" else ""
+with open(p, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=cols, quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(rows)
+PY
+  build_fixture "${T}/p99"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  r="${OUT}/report.md"
+  # 4 with the floors alone; 7009 and 7010 (same-tool run, NULL p99) remain
+  grep -Eq '^\| Runs flagged: tool loops .*\| 2 \|$' "$r" || { cat "$r"; false; }
+}
+
 @test "report: private work-item aggregates are not counted" {
   build_fixture
   [ "$status" -eq 0 ] || { echo "$output"; false; }
