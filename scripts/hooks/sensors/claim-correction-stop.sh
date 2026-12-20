@@ -107,13 +107,24 @@ ccs_diff_state() {
   fi
   # git diff does not see untracked files. One with any non-whitespace byte is a
   # change; a whitespace-only one is not, as above.
+  # Run the scan to a temp file, not a process substitution, so a git failure is seen
+  # and fails open (unknown) instead of reading as "no untracked files".
+  local untracked_list
+  untracked_list="$(mktemp 2>/dev/null)" || { echo unknown; return 0; }
+  if ! git ls-files -z --others --exclude-standard >"$untracked_list" 2>/dev/null; then
+    rm -f "$untracked_list"
+    echo unknown
+    return 0
+  fi
+  local found=empty
   while IFS= read -r -d '' f; do
     if [[ -f "$f" ]] && grep -q '[^[:space:]]' -- "$f" 2>/dev/null; then
-      echo changed
-      return 0
+      found=changed
+      break
     fi
-  done < <(git ls-files -z --others --exclude-standard 2>/dev/null)
-  echo empty
+  done <"$untracked_list"
+  rm -f "$untracked_list"
+  echo "$found"
 }
 
 # ccs_cited_files <text> <dir> — the files the message names that exist under
