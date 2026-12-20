@@ -350,7 +350,7 @@ queries. One row per flagged metric of a flagged run, per baseline:
 | `median` | The group's median of `metric`, to two decimals |
 | `mad` | The group's median absolute deviation of `metric` on the raw scale, to two decimals; for reading, not used in `z_score` |
 | `log_median` | The group's median of `ln(1 + metric)`, to three decimals |
-| `log_mad` | The group's median of `\|ln(1 + value) − log_median\|` over its runs, to three decimals; positive before rounding on a flagged row, so a value under 0.0005 can display as `0.000` |
+| `log_mad` | The group's median of `\|ln(1 + value) − log_median\|` over its runs, to three decimals; on a flagged row it is positive before rounding (the z-score guard requires `log_mad > 0`), but a value under 0.0005 rounds to and displays as `0.000` |
 | `z_score` | The robust z-score on the log scale, `0.6745 × (ln(1 + value) − log_median) / log_mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
 | `conclusion` | The run's outcome conclusion, from run-features |
 | `hold_applied` | Whether the run's outcome applied a hold, from run-features |
