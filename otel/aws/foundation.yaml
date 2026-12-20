@@ -4,9 +4,9 @@ Description: >-
   S3 telemetry bucket, GitHub OIDC provider, the central shipper role (the only
   OIDC subject), the Parquet conversion role on the same subject (#2710), the
   Glue database and Athena workgroup, the read-only weekly anomaly report role
-  and its own workgroup (#2889), the laptop ingest role, and the monthly
-  budget. Every role
-  carries the desk-otel-boundary permissions boundary. This repository is
+  (it writes only its results table, #2907) and its own workgroup (#2889), the
+  laptop ingest role, and the monthly budget. Every role carries the
+  desk-otel-boundary permissions boundary. This repository is
   public: account IDs, ARNs, bucket names and email addresses are parameters or
   derived at deploy time, never literals here.
 
@@ -265,16 +265,18 @@ Resources:
                       - athena-results/*
 
   # The weekly anomaly report (#2889, .github/workflows/otel-anomaly-report.yml,
-  # scripts/otel-anomaly-report.sh). Read-only: it runs SELECTs over otel_agent
-  # in its OWN workgroup, reads parquet/ through Athena, and writes nothing but
-  # that workgroup's query results (athena-results/anomaly-report/). No raw/,
-  # no state/, no partition or table change, no delete. Trusted only from its
-  # own Environment (main only), like the two storage roles.
+  # scripts/otel-anomaly-report.sh). Read-only over the data: it runs SELECTs
+  # over otel_agent in its OWN workgroup, reads parquet/ through Athena, and
+  # writes nothing but that workgroup's query results
+  # (athena-results/anomaly-report/) and its own results table,
+  # parquet/anomaly_results/ (#2907), the one prefix it may also delete in. No
+  # raw/, no state/, no partition or table change. Trusted only from its own
+  # Environment (main only), like the two storage roles.
   AnomalyReportRole:
     Type: AWS::IAM::Role
     Properties:
       RoleName: otel-anomaly-report
-      Description: Weekly OTel anomaly report (#2889); read-only Athena queries over otel_agent.
+      Description: Weekly OTel anomaly report (#2889); read-only Athena queries over otel_agent, writes parquet/anomaly_results/ (#2907).
       MaxSessionDuration: 3600
       PermissionsBoundary: !Sub arn:aws:iam::${AWS::AccountId}:policy/desk-otel-boundary
       AssumeRolePolicyDocument:
@@ -327,6 +329,16 @@ Resources:
                   - s3:AbortMultipartUpload
                   - s3:ListMultipartUploadParts
                 Resource: !Sub '${TelemetryBucket.Arn}/athena-results/anomaly-report/*'
+              # The weekly results table, otel_agent.anomaly_results (#2907): one
+              # CSV per run_date partition, replaced on a rerun (put the new
+              # object, delete the rest of that partition). Nothing else under
+              # parquet/ is writable; listing it is ListReadPrefixes below.
+              - Sid: WriteAnomalyResults
+                Effect: Allow
+                Action:
+                  - s3:PutObject
+                  - s3:DeleteObject
+                Resource: !Sub '${TelemetryBucket.Arn}/parquet/anomaly_results/*'
               - Sid: BucketLocation
                 Effect: Allow
                 Action:
