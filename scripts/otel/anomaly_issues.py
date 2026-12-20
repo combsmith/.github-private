@@ -364,7 +364,7 @@ def det_changepoint(ctx, cfg):
         rel = (a - b) / b if b > 0 else float("inf")
         if rel + 1e-9 < c["min_relative_increase"]:
             continue
-        later = sorted(d for p, s, d, *_ in ctx.changes if p == persona and s == series and d > date)
+        later = sorted(d for p, s, d, *_ in ctx.changes if p == persona and s == series and date < d <= ctx.end)
         stop = to_date(later[0]) if later else to_date(ctx.end) + datetime.timedelta(days=1)
         sustained = (stop - to_date(date)).days
         if sustained < c["min_sustained_days"]:
@@ -498,14 +498,19 @@ def det_loop(ctx, cfg):
         measure = g[span[0]]["measure"]
         numbers = ["| Run | Session | First event | " + measure + " | Session cost (list-price estimate) |",
                    "|---|---|---|---|---|"]
-        priv = 0
+        priv = shown = 0
         for s in sorted(span, key=lambda s: g[s]["day"], reverse=True):
             v = g[s]
             link = ar.run_link(v["key"], ctx.runs[v["key"]], ctx.public)
             if not link:
                 priv += 1
                 continue
+            shown += 1
+            if shown > MAX_ROWS * 2:
+                continue
             numbers.append(f"| {link} | `{ar.clean(s)}` | {v['day']} | {v['value']:g} (threshold {v['threshold']}) | {usd(v['cost'])} |")
+        if shown > MAX_ROWS * 2:
+            numbers.append(f"\nand {shown - MAX_ROWS * 2} more public sessions.")
         if priv:
             numbers += ["", f"Plus {priv} session{'s' if priv != 1 else ''} in private repositories (not named)."]
         numbers += ["", f"Together: {len(span)} sessions, {usd(cost)} (list-price estimate)."]
@@ -589,6 +594,9 @@ def det_nosuccess(ctx, cfg, rows):
             continue  # one 30-day aggregate per grain: no per-item spend to test
         cost = fnum(row.get("cost_usd")) or 0.0
         if cost + 1e-9 < c["min_cost_usd"]:
+            continue
+        # Personas without outcome telemetry show zero failed and held: not evidence of no success.
+        if (fnum(row.get("failed_attempts")) or 0) + (fnum(row.get("held_attempts")) or 0) <= 0:
             continue
         items.append((cost, repo, ar.clean(row.get("work_item_kind")), ar.clean(row.get("work_item_number")), row))
     if not items:

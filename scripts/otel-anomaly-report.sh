@@ -491,14 +491,17 @@ wait_for_dev_lead() {
     sleep "$poll"
     waited=$(( waited + (poll > 0 ? poll : 1) ))
   done
+  local rc=0
   while IFS=$'\t' read -r num since title; do
     GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --remove-label dev-lead >/dev/null 2>&1 || true
     if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
       printf -- '- #%s: no dev-lead run within %ss; the dev-lead label was removed and re-added once\n' "$num" "$wait"
     else
       echo "::warning title=OTel anomaly issues::#${num}: could not re-add the dev-lead label" >&2
+      rc=1
     fi
   done < "$records"
+  return "$rc"
 }
 
 # file_issues <dir> <repo> <week> <mode>: plan the investigation issues and,
@@ -589,10 +592,12 @@ file_issues() {
       printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
       printf -- '- opened #%s (`%s`) and labelled it dev-lead\n' "$num" "$key"
     else
-      echo "::warning title=OTel anomaly issues::#${num}: could not add the dev-lead label" >&2; rc=1
+      # Queue it anyway: wait_for_dev_lead removes and re-adds the label once.
+      printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
+      echo "::warning title=OTel anomaly issues::#${num}: could not add the dev-lead label; will retry" >&2; rc=1
     fi
   done
-  wait_for_dev_lead "$repo" "$records"
+  wait_for_dev_lead "$repo" "$records" || rc=1
   return "$rc"
 }
 
