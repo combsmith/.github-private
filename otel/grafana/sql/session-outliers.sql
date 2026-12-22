@@ -1,6 +1,7 @@
 -- otel/grafana/sql/session-outliers.sql: the most expensive sessions in range with the signals
 -- that usually explain them: subagent share, Opus share, compactions, context size, cache churn
--- and tool failures. share_pct is NULL when the range holds fewer than 20 sessions.
+-- and tool failures, plus when the session last did anything (last_interaction, hours_since_last).
+-- share_pct is NULL when the range holds fewer than 20 sessions.
 -- Dashboard query (#2703). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 WITH s AS (
@@ -39,6 +40,11 @@ bounds AS (
   GROUP BY session_id
 )
 SELECT t.session_id, source, persona, regexp_replace(coalesce(repository, ''), '^[^/]+/', '') AS repository,
+  -- The session's last event anywhere (not clipped to the range), and how long ago that was.
+  -- The store lags real time (shipper every 3 h, Parquet conversion daily), so a small
+  -- hours_since_last means recent, not certainly still running.
+  b.end_ts AS last_interaction,
+  round(date_diff('minute', b.end_ts, CAST(current_timestamp AS timestamp)) / 60.0, 1) AS hours_since_last,
   round(date_diff('millisecond', first_ts, last_ts) / 3600000.0, 1) AS hours,
   round(cost, 2) AS cost,
   CASE WHEN n_sessions >= 20 THEN round(100 * cost / total_cost, 1) END AS share_pct,

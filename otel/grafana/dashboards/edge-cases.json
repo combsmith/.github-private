@@ -98,7 +98,7 @@
       "id": 1,
       "type": "table",
       "title": "Outlier sessions: the most expensive, with the signals that usually explain them",
-      "description": "Sorted by cost. Read across: a high subagent_cost_pct points at the subagents (see the agent table below); high compactions_per_hour or p50_context points at a long-lived context that should restart fresh; a high cache_write_pct means the cache is churning, not being reused. share_pct is NULL for fewer than 20 sessions.",
+      "description": "Sorted by cost. Read across: a high subagent_cost_pct points at the subagents (see the agent table below); high compactions_per_hour or p50_context points at a long-lived context that should restart fresh; a high cache_write_pct means the cache is churning, not being reused. share_pct is NULL for fewer than 20 sessions.\n\nlast_interaction is the session's most recent event, and hours_since_last is how long ago that was: red under 6 h, orange under 24 h. The store lags real time (CI telemetry ships every 3 hours and converts to Parquet once a day), so a recent session may still be running but this table cannot confirm it.",
       "gridPos": {
         "x": 0,
         "y": 0,
@@ -190,6 +190,65 @@
                     {
                       "color": "red",
                       "value": 80
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "last_interaction"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeAsIso"
+              },
+              {
+                "id": "custom.width",
+                "value": 160
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "hours_since_last"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "h"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "basic"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "orange",
+                      "value": 6
+                    },
+                    {
+                      "color": "transparent",
+                      "value": 24
                     }
                   ]
                 }
