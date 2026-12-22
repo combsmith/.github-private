@@ -225,7 +225,7 @@ def load_mad(d, runs, flags):
             if abs(float(row.get("z_score") or "")) < MAD_Z_THRESHOLD:
                 continue
         except ValueError:
-            pass
+            continue
         key = run_key(row)
         if key in runs:
             flags.add(MAD, key, clean(row.get("metric")))
