@@ -504,6 +504,13 @@ wait_for_dev_lead() {
   return "$rc"
 }
 
+# link_sub_issue <repo> <parent> <number>: make <number> a sub-issue of <parent>.
+link_sub_issue() {
+  local repo="$1" parent="$2" num="$3" id
+  id="$(gh api "repos/${repo}/issues/${num}" --jq .id)" && [[ "$id" =~ ^[0-9]+$ ]] \
+    && gh api "repos/${repo}/issues/${parent}/sub_issues" -X POST -F sub_issue_id="$id" >/dev/null
+}
+
 # file_issues <dir> <repo> <week> <mode>: plan the investigation issues and,
 # unless dry-run, carry the plan out. Appends the report section to
 # <dir>/report-full.md.
@@ -551,6 +558,8 @@ file_issues() {
   # the label now (dev-lead's PAT) and is waited on like a new issue.
   local parent records="${dir}/dev-lead-records.tsv"
   : > "$records"
+  parent="$(jq -r '.parent_issue' "$plan")"
+  [[ "$parent" =~ ^[0-9]+$ ]] || die "plan: parent_issue is not a number"
   n="$(jq '.update | length' "$plan")"
   for ((i = 0; i < n; i++)); do
     num="$(jq -r ".update[$i].number" "$plan")"
@@ -560,6 +569,10 @@ file_issues() {
     if jq -e --argjson n "$num" 'any(.[]; .number == $n and ((.labels // []) | any(.name == "dev-lead") | not))' "$issues" >/dev/null 2>&1; then
       since="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
       title="$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .title' "$issues")"
+      # An unlabelled open issue may also have missed its sub-issue link (the
+      # failed run left it unlabelled on purpose): retry it. A failure here
+      # can mean it is already linked, so it is not an error.
+      link_sub_issue "$repo" "$parent" "$num" || true
       if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
         printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
         printf -- '- #%s had no dev-lead label; added it\n' "$num"
@@ -583,8 +596,6 @@ file_issues() {
   # New issues: created WITHOUT dev-lead, made a sub-issue of the parent, then
   # labelled dev-lead in a separate call with dev-lead's PAT. A label added at
   # creation together with others races and can be cancelled.
-  parent="$(jq -r '.parent_issue' "$plan")"
-  [[ "$parent" =~ ^[0-9]+$ ]] || die "plan: parent_issue is not a number"
   n="$(jq '.create | length' "$plan")"
   for ((i = 0; i < n; i++)); do
     title="$(jq -r ".create[$i].title" "$plan")"
@@ -595,9 +606,10 @@ file_issues() {
       echo "::warning title=OTel anomaly issues::could not open the issue for ${key}" >&2; rc=1; continue
     fi
     num="${url##*/}"
-    if ! id="$(gh api "repos/${repo}/issues/${num}" --jq .id)" || [[ ! "$id" =~ ^[0-9]+$ ]] \
-        || ! gh api "repos/${repo}/issues/${parent}/sub_issues" -X POST -F sub_issue_id="$id" >/dev/null; then
-      echo "::warning title=OTel anomaly issues::#${num} could not be added as a sub-issue of #${parent}" >&2; rc=1
+    if ! link_sub_issue "$repo" "$parent" "$num"; then
+      # Leave it without the dev-lead label: the next run sees an unlabelled
+      # open issue, retries the link, then labels it.
+      echo "::warning title=OTel anomaly issues::#${num} could not be added as a sub-issue of #${parent}; it is left unlabelled and retried next run" >&2; rc=1; continue
     fi
     since="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
     if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then

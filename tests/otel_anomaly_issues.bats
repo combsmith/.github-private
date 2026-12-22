@@ -463,6 +463,19 @@ PY
   run ! grep -q $'issue edit 40 .*--add-label dev-lead' "$GH_LOG"
 }
 
+@test "publish: a failed sub-issue link leaves the issue unlabelled and the next run retries the link" {
+  built
+  GH_FAIL_SUB=1 publish
+  [ "$status" -eq 1 ]
+  run ! grep -q $'^pat\tissue edit 101 .*--add-label dev-lead' "$GH_LOG"
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'^gt\tapi repos/combsmith/.github-private/issues/2882/sub_issues -X POST -F sub_issue_id=940' "$GH_LOG"
+  grep -q $'^pat\tissue edit 40 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG"
+}
+
 @test "publish: a dev-lead run with the same title from before the label does not count as started" {
   built
   jq -r '.candidates[].title' "${OUT}/candidates.json" \
