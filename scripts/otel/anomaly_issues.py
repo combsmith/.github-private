@@ -480,7 +480,8 @@ def det_loop(ctx, cfg):
         cost = fnum(row.get("cost_usd")) or 0.0
         for measure, threshold, tools_col in ar.LOOP_MEASURES:
             value = fnum(row.get(measure))
-            if value is None or value < threshold:
+            p99 = fnum(row.get(measure + "_p99")) or 0
+            if value is None or value < max(threshold, p99):
                 continue
             for tool in ar.parse_tools(row.get(tools_col)):
                 g = groups.setdefault((ctx.persona(key), tool, LOOP_PATTERN[measure]), {})

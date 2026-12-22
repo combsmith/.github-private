@@ -256,6 +256,15 @@ nosuccess:2026-W52" ]
   run ! has_key 'loop:dev-lead:Bash:failure-streak'
 }
 
+@test "tool loop: a measure below the persona p99 does not group, even when the session qualified through another" {
+  detect
+  has_key 'loop:dev-lead:Bash:failure-streak'
+  awk 'NR==1{print $0 ",\"longest_failure_streak_p99\""; next} {print $0 ",\"100\""}' \
+    "${FIX}/tool-loops.csv" > "${IN}/tool-loops.csv"
+  detect
+  run ! has_key 'loop:dev-lead:Bash:failure-streak'
+}
+
 @test "cost per outcome: 2x the persona's figure over 20 attempts is a candidate needing 2 weeks; below is not" {
   detect
   has_key 'cpo:dev-lead:combsmith/markets'
