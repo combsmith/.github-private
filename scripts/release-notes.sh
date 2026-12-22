@@ -238,7 +238,7 @@ open_changelog_pr() {
   ensure_changelog
   prepend_changelog "$block"
   git add "$CHANGELOG_FILE"
-  git commit -m "chore: update CHANGELOG for ${SHORT_SHA} [skip ci]"
+  git commit -m "chore: update CHANGELOG for ${SHORT_SHA}"
   git push origin "$branch"
 
   # Open PR
