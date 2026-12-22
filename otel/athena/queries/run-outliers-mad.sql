@@ -9,11 +9,18 @@
 --
 -- Window: runs whose first session event is in the last params.window_days
 -- days (default 14). Set window_days to change it; at most 28, because
--- run-features reads 30 days and a run can span a day boundary.
+-- run-features reads 30 days and a run can span a day boundary. The params
+-- CTE also holds z_threshold, the flag cut-off (default 5.0).
 --
--- Baselines: each run is scored twice, against its persona (baseline
--- 'persona', ring NULL) and against its persona and ring (baseline
--- 'persona_ring'). For each group and each of cost_usd, model_turns,
+-- Run kind (#2935): 'pr' when the run has a pr_number, 'issue' when it has
+-- only an issue_number, 'none' otherwise. It is derived here, not in
+-- run-features.sql, so the copy above stays word for word. A persona can mix
+-- run kinds with very different sizes: dev-lead's PR runs are short and cheap,
+-- its issue runs long, so one persona baseline flags ordinary issue runs.
+--
+-- Baselines: each run is scored twice, against its persona and run kind
+-- (baseline 'persona', ring NULL) and against its persona, ring and run kind
+-- (baseline 'persona_ring'). For each group and each of cost_usd, model_turns,
 -- tool_calls, tool_failures, duration_min and max_context:
 --   median      approx_percentile 0.5 of the metric over the group's runs
 --   mad         approx_percentile 0.5 of |value - median| (median absolute
@@ -26,9 +33,13 @@
 --               z-score on the log scale. NULL, with no division, when the
 --               log MAD is 0 (more than half the runs share one value) or the
 --               value is NULL.
--- A run is flagged when any metric has |z_score| >= 3.5.
+-- A run is flagged when any metric has |z_score| >= params.z_threshold
+-- (default 5.0, #2935: at 3.5, even with the log scale of #2914, 11% of runs
+-- were flagged; with the run-kind split, 5.0 flags under 5%).
+-- scripts/otel/anomaly_report.py uses the same default.
 --
--- The #2882 rule: a group with fewer than 20 runs in the window gets no
+-- The #2882 rule, per group (persona + run kind, or persona + ring + run
+-- kind): a group with fewer than 20 runs in the window gets no
 -- z-score, so it flags nothing. It gets one row_type 'too_few_runs' row with
 -- its run count only. A metric with fewer than 20 non-NULL values in a group
 -- gets no z-score either.
@@ -40,7 +51,7 @@
 -- true are in the 7-day rewrite window and can still change.
 --
 -- Register it as an Athena saved (named) query: see otel/athena/README.md.
-WITH params AS (SELECT 14 AS window_days),
+WITH params AS (SELECT 14 AS window_days, 5.0 AS z_threshold),
 run_events AS (
   SELECT
     e.repository, e.workflow, e.run_id, e.run_attempt,
@@ -129,6 +140,7 @@ long AS (
     g.baseline,
     w.persona,
     CASE WHEN g.baseline = 'persona_ring' THEN w.ring END AS ring,
+    CASE WHEN w.pr_number IS NOT NULL THEN 'pr' WHEN w.issue_number IS NOT NULL THEN 'issue' ELSE 'none' END AS run_kind,
     w.repository, w.workflow, w.run_id, w.run_attempt, w.pr_number, w.first_event_ts,
     w.conclusion, w.hold_applied, w.unsettled,
     m.metric, m.value, ln(1 + m.value) AS log_value
@@ -143,17 +155,17 @@ long AS (
 centred AS (
   SELECT
     l.*,
-    approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS median,
-    approx_percentile(l.log_value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS log_median,
-    count(*) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS group_runs,
-    count(l.value) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS value_runs
+    approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS median,
+    approx_percentile(l.log_value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS log_median,
+    count(*) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS group_runs,
+    count(l.value) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS value_runs
   FROM long l
 ),
 spread AS (
   SELECT
     c.*,
-    approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS mad,
-    approx_percentile(abs(c.log_value - c.log_median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS log_mad
+    approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.run_kind, c.metric) AS mad,
+    approx_percentile(abs(c.log_value - c.log_median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.run_kind, c.metric) AS log_mad
   FROM centred c
 ),
 scored AS (
@@ -167,7 +179,8 @@ run_flags AS (
     z.baseline, z.repository, z.workflow, z.run_id, z.run_attempt,
     array_join(array_sort(array_agg(z.metric)), ', ') AS flagged_metrics
   FROM scored z
-  WHERE abs(z.z_score) >= 3.5
+  CROSS JOIN params p
+  WHERE abs(z.z_score) >= p.z_threshold
   GROUP BY z.baseline, z.repository, z.workflow, z.run_id, z.run_attempt
 )
 SELECT
@@ -175,6 +188,7 @@ SELECT
   z.baseline,
   z.persona,
   z.ring,
+  z.run_kind,
   z.group_runs,
   z.repository,
   z.workflow,
@@ -199,13 +213,15 @@ JOIN run_flags r ON r.baseline = z.baseline
   AND r.workflow IS NOT DISTINCT FROM z.workflow
   AND r.run_id IS NOT DISTINCT FROM z.run_id
   AND r.run_attempt IS NOT DISTINCT FROM z.run_attempt
-WHERE abs(z.z_score) >= 3.5
+CROSS JOIN params p
+WHERE abs(z.z_score) >= p.z_threshold
 UNION ALL
 SELECT
   'too_few_runs' AS row_type,
   s.baseline,
   s.persona,
   s.ring,
+  s.run_kind,
   max(s.group_runs) AS group_runs,
   NULL AS repository,
   NULL AS workflow,
@@ -225,6 +241,6 @@ SELECT
   NULL AS hold_applied,
   NULL AS unsettled
 FROM scored s
-GROUP BY s.baseline, s.persona, s.ring
+GROUP BY s.baseline, s.persona, s.ring, s.run_kind
 HAVING max(s.group_runs) < 20
-ORDER BY row_type, baseline, persona, ring, first_event_ts DESC, repository, run_id, run_attempt, metric
+ORDER BY row_type, baseline, persona, ring, run_kind, first_event_ts DESC, repository, run_id, run_attempt, metric
