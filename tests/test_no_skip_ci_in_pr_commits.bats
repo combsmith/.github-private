@@ -48,5 +48,6 @@ commit_line_count() {
   printf '%s\n' 'git -C "/my repo" commit -m "[skip ci]"' 'git -C '"'"'/another path'"'"' commit -m "[skip ci]"' > "$f"
   run marked_commit_lines "$f"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"[skip ci]"* ]]
+  [[ "$output" == *"/my repo"* ]]
+  [[ "$output" == *"/another path"* ]]
 }
