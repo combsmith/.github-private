@@ -111,7 +111,10 @@ def load_config(path=CONFIG):
         "closed_cooldown_days": _num(cfg.get("closed_cooldown_days"), "closed_cooldown_days", 0, True),
         "precision_weeks": _num(cfg.get("precision_weeks"), "precision_weeks", 1, True),
         "parent_issue": _num(cfg.get("parent_issue"), "parent_issue", 1, True),
+        "max_flag_share": _num(cfg.get("max_flag_share"), "max_flag_share"),
     }
+    if out["max_flag_share"] > 1:
+        die("config: max_flag_share must be at most 1")
     det = cfg["detections"]
 
     def sect(name):
@@ -219,6 +222,7 @@ class Ctx:
         for row in ar.read_csv(path):
             if ar.in_window(row, start, end):
                 self.runs[ar.run_key(row)] = row
+        self.flagged = {}  # detection -> set of run keys it flagged, before any threshold
         self.iforest = self._iforest()
         self.cp_err, self.changes = self._changes()
 
@@ -425,6 +429,7 @@ def det_mad(ctx, cfg):
         if key not in g or z > g[key]["z"]:
             g[key] = {"z": z, "value": fnum(row.get("value")), "median": fnum(row.get("median")),
                       "mad": fnum(row.get("mad")), "baseline": ar.clean(row.get("baseline"))}
+    ctx.flagged[MAD] = {k for g in groups.values() for k in g}
     out = []
     for (persona, metric), g in sorted(groups.items()):
         span = densest([(day_of(ctx.runs[k]), k) for k in g], c["within_days"],
@@ -492,6 +497,7 @@ def det_loop(ctx, cfg):
                 if session not in g or value > g[session]["value"]:
                     g[session] = {"key": key, "value": value, "threshold": threshold, "measure": measure,
                                   "cost": cost, "day": day_of(ctx.runs[key])}
+    ctx.flagged[LOOP] = {v["key"] for g in groups.values() for v in g.values()}
     out = []
     for (persona, tool, pattern), g in sorted(groups.items()):
         def ok(sessions):
@@ -656,8 +662,17 @@ def detect(d, start, end, week, cfg, public):
         rows = _cpo_rows(ctx)
         cands += det_cpo(ctx, cfg, rows)
         cands += det_nosuccess(ctx, cfg, rows)
+    # Flag-rate guard (#2910 AC12): a detection that flags more than
+    # max_flag_share of the window's settled runs is noise, so it files nothing.
+    tuning = []
+    for det, flagged in sorted(ctx.flagged.items()):
+        share = len(flagged) / len(ctx.runs) if ctx.runs else 0.0
+        if share > cfg["max_flag_share"]:
+            tuning.append({"detection": det, "share": share, "flagged": len(flagged), "runs": len(ctx.runs)})
+    over = {t["detection"] for t in tuning}
+    cands = [c for c in cands if c.get("detection") not in over]
     cands.sort(key=lambda c: (-c["impact_usd"], c["key"]))
-    return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands}
+    return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands, "needs_tuning": tuning}
 
 
 # ---------------------------------------------------------------------------
@@ -918,6 +933,16 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
             out += ["", f"{len(rows) - len(cut(rows))} more keys left out for length."]
     else:
         out.append("No detection crossed its threshold, and no open issue was due to close.")
+    out += ["", "### Needs tuning", ""]
+    tuning = doc.get("needs_tuning") or []
+    if tuning:
+        out.append(f"These detections flagged more than {cfg['max_flag_share']:.1%} of the window's settled runs "
+                   "(`max_flag_share`), so they filed no issues this week:")
+        out.append("")
+        for t in tuning:
+            out.append(f"- {DET_NAME[t['detection']]}: {t['share']:.1%} ({t['flagged']} of {t['runs']} runs)")
+    else:
+        out.append("None.")
     out += ["", "### Over the cap", ""]
     if over:
         out.append(f"At most {cfg['max_new_issues_per_week']} new issues are opened per run, largest estimated "

@@ -31,13 +31,17 @@ setup() {
   SCRIPT="${REPO_ROOT}/scripts/otel-anomaly-report.sh"
   PY="${REPO_ROOT}/scripts/otel/anomaly_report.py"
   FIX="${REPO_ROOT}/tests/fixtures/otel-anomaly-issues"
-  CONFIG="${REPO_ROOT}/otel/anomaly-thresholds.json"
+  REAL_CONFIG="${REPO_ROOT}/otel/anomaly-thresholds.json"
   WORKFLOW="${REPO_ROOT}/.github/workflows/otel-anomaly-report.yml"
   T="$BATS_TEST_TMPDIR"
   IN="${T}/in"
   OUT="${T}/out"
   mkdir -p "$IN" "$OUT" "${T}/bin" "${T}/bodies"
   cp "$FIX"/* "$IN/"
+  # The fixtures are 13 runs, so nearly any flag is over the committed
+  # max_flag_share; the guard has its own tests below.
+  CONFIG="${T}/config-no-guard.json"
+  jq '.max_flag_share = 1' "$REAL_CONFIG" > "$CONFIG"
 
   export ANOMALY_TODAY=2026-12-21
   export GITHUB_REPOSITORY=combsmith/.github-private
@@ -66,15 +70,17 @@ case "$1 $2" in
   "pr list") cat "$GH_PRS" ;;
   "run list") cat "$GH_RUNS" ;;
   "issue create")
+    [[ -z "${GH_FAIL_CREATE:-}" ]] || exit 1
     n=$(( $(cat "$GH_SEQ") + 1 )); echo "$n" > "$GH_SEQ"
     [[ -n "$body" ]] && cp "$body" "${GH_BODIES}/create-${n}.md"
     echo "https://github.com/combsmith/.github-private/issues/${n}" ;;
   "issue edit")
+    [[ -z "${GH_FAIL_LABEL:-}" || "$*" != *"--add-label dev-lead"* ]] || exit 1
     [[ -n "$body" ]] && cp "$body" "${GH_BODIES}/edit-${3}.md"
     : ;;
   "api repos/combsmith/.github-private/labels/"*)
     [[ -z "${GH_LABELS_MISSING:-}" ]] || exit 1 ;;
-  "api repos/combsmith/.github-private/issues/"*"/sub_issues") : ;;
+  "api repos/combsmith/.github-private/issues/"*"/sub_issues") [[ -z "${GH_FAIL_SUB:-}" ]] || exit 1 ;;
   "api repos/combsmith/.github-private/issues/"*) echo "9${2##*/}" ;;
   *) : ;;
 esac
@@ -155,6 +161,8 @@ OLD EVIDENCE
 # ---------------------------------------------------------------------------
 
 @test "config: the committed thresholds" {
+  CONFIG="$REAL_CONFIG"
+  [ "$(jq '.max_flag_share' "$CONFIG")" = 0.05 ]
   [ "$(jq '.max_new_issues_per_week' "$CONFIG")" -eq 5 ]
   [ "$(jq '.auto_close_after_quiet_weeks' "$CONFIG")" -eq 3 ]
   [ "$(jq '.closed_cooldown_days' "$CONFIG")" -eq 14 ]
@@ -169,6 +177,7 @@ OLD EVIDENCE
 }
 
 @test "config: every key is documented in otel/athena/README.md" {
+  CONFIG="$REAL_CONFIG"
   readme="${REPO_ROOT}/otel/athena/README.md"
   while IFS= read -r k; do
     grep -qF -- "\`${k}\`" "$readme" || { echo "undocumented: $k"; false; }
@@ -189,6 +198,21 @@ OLD EVIDENCE
   run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
     --config "$(config_with '.detections.iforest.files_issues = true')"
   [ "$status" -eq 2 ]
+}
+
+@test "flag-rate guard: a detection over max_flag_share files nothing and is listed under Needs tuning" {
+  # 13 runs; MAD flags 3 of them (23%), over 5%
+  built "$REAL_CONFIG"
+  run ! has_key 'mad:dev-lead:tool_failures'
+  [ "$(jq -r '.needs_tuning[] | select(.detection == "mad") | .flagged' "${OUT}/candidates.json")" -gt 0 ]
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q 'otel-anomaly key=mad:' "${GH_BODIES}"/create-*.md
+  grep -q '^### Needs tuning' "${OUT}/report-full.md"
+  grep -Eq '^- Median/MAD outlier: [0-9.]+% \([0-9]+ of 13 runs\)' "${OUT}/report-full.md"
+  detect "$IN" "$CONFIG"
+  has_key 'mad:dev-lead:tool_failures'
+  [ "$(jq '.needs_tuning | length' <<< "$output")" -eq 0 ]
 }
 
 # ---------------------------------------------------------------------------
@@ -405,6 +429,48 @@ PY
   [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --remove-label dev-lead$' "$GH_LOG")" -eq 1 ]
   [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG")" -eq 2 ]
   [[ "$output" == *"#101: no dev-lead run within 0s; the dev-lead label was removed and re-added once"* ]]
+}
+
+@test "publish: a failed issue create, sub-issue POST or dev-lead label exits 1" {
+  built
+  GH_FAIL_CREATE=1 publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not open the issue for"* ]]
+  built
+  GH_FAIL_SUB=1 publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not be added as a sub-issue of #2882"* ]]
+  built
+  GH_FAIL_LABEL=1 publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not add the dev-lead label"* ]]
+}
+
+@test "publish: an open issue left without its dev-lead label gets it on the next run" {
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  built
+  GH_FAIL_LABEL=1 publish
+  [ "$status" -eq 1 ]
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'^pat\tissue edit 40 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG"
+  # an issue that already has the label is not touched
+  : > "$GH_LOG"
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 OPEN "" '[{"name":"otel-anomaly"},{"name":"dev-lead"}]' | jq -s . > "$GH_ANOMALY"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'issue edit 40 .*--add-label dev-lead' "$GH_LOG"
+}
+
+@test "publish: a dev-lead run with the same title from before the label does not count as started" {
+  built
+  jq -r '.candidates[].title' "${OUT}/candidates.json" \
+    | jq -R '{displayTitle: ., createdAt: "2000-01-01T00:00:00Z"}' | jq -s . > "$GH_RUNS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --remove-label dev-lead$' "$GH_LOG")" -eq 1 ]
+  [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG")" -eq 2 ]
 }
 
 @test "publish: an open issue with the key gets its body updated, history kept, and no comment" {

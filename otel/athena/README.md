@@ -795,6 +795,7 @@ never in code. A missing or malformed key stops `detect` and `plan` with exit 2.
 | `closed_cooldown_days` | 14 | A key whose issue closed fewer days ago than this files nothing. |
 | `precision_weeks` | 8 | The precision table's look-back, by issue creation date. |
 | `parent_issue` | 2882 | Every new issue is made a sub-issue of this issue. |
+| `max_flag_share` | 0.05 | Flag-rate guard. A run-based detection (MAD, tool loops) that flags more than this share of the window's settled runs files no issues that week; the weekly report lists it under "Needs tuning" with the measured share. |
 | `detections` | | One object per detection, below. |
 | `changepoint` | | Change points (#2885). Key `changepoint:<persona>:<series>`. |
 | `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate` | The series that can file. |

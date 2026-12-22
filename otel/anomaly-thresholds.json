@@ -4,6 +4,7 @@
   "closed_cooldown_days": 14,
   "precision_weeks": 8,
   "parent_issue": 2882,
+  "max_flag_share": 0.05,
   "detections": {
     "changepoint": {
       "series": ["p90_cost_usd", "hold_rate", "failure_rate"],

@@ -547,12 +547,26 @@ file_issues() {
   done
 
   # Updates: the body only. dev-lead does not read comments, so none is posted.
+  # An open issue left without its dev-lead label by a failed earlier run gets
+  # the label now (dev-lead's PAT) and is waited on like a new issue.
+  local parent records="${dir}/dev-lead-records.tsv"
+  : > "$records"
   n="$(jq '.update | length' "$plan")"
   for ((i = 0; i < n; i++)); do
     num="$(jq -r ".update[$i].number" "$plan")"
     jq -r ".update[$i].body" "$plan" > "${dir}/body.md"
     gh issue edit "$num" -R "$repo" --body-file "${dir}/body.md" >/dev/null \
       || { echo "::warning title=OTel anomaly issues::could not update #${num}" >&2; rc=1; }
+    if jq -e --argjson n "$num" 'any(.[]; .number == $n and ((.labels // []) | any(.name == "dev-lead") | not))' "$issues" >/dev/null 2>&1; then
+      since="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+      title="$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .title' "$issues")"
+      if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
+        printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
+        printf -- '- #%s had no dev-lead label; added it\n' "$num"
+      else
+        echo "::warning title=OTel anomaly issues::#${num}: could not add the dev-lead label; will retry next run" >&2; rc=1
+      fi
+    fi
   done
 
   n="$(jq '.close | length' "$plan")"
@@ -569,10 +583,8 @@ file_issues() {
   # New issues: created WITHOUT dev-lead, made a sub-issue of the parent, then
   # labelled dev-lead in a separate call with dev-lead's PAT. A label added at
   # creation together with others races and can be cancelled.
-  local parent records="${dir}/dev-lead-records.tsv"
   parent="$(jq -r '.parent_issue' "$plan")"
   [[ "$parent" =~ ^[0-9]+$ ]] || die "plan: parent_issue is not a number"
-  : > "$records"
   n="$(jq '.create | length' "$plan")"
   for ((i = 0; i < n; i++)); do
     title="$(jq -r ".create[$i].title" "$plan")"
