@@ -1,6 +1,7 @@
 -- otel/grafana/sql/session-outliers.sql: the most expensive sessions in range with the signals
 -- that usually explain them: subagent share, Opus share, compactions, context size, cache churn
--- and tool failures. share_pct is NULL when the range holds fewer than 20 sessions.
+-- and tool failures, plus when the session last did anything (last_interaction, hours_since_last).
+-- share_pct is NULL when the range holds fewer than 20 sessions.
 -- Dashboard query (#2703). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Costs are list-price estimates.
 WITH s AS (
@@ -37,8 +38,22 @@ bounds AS (
                        AND date_format(date_add('day', 7, date_parse($__rawTimeTo('yyyy-MM-dd'), '%Y-%m-%d')), '%Y-%m-%d')
     AND session_id IN (SELECT session_id FROM top)
   GROUP BY session_id
+),
+-- The session's latest event anywhere in the store from the range start on, with no upper
+-- bound, so a session that resumed after the range (or after the bounds padding) shows it.
+latest AS (
+  SELECT session_id, max(event_ts) AS latest_ts
+  FROM otel_agent.session_events
+  WHERE event_date >= $__rawTimeFrom('yyyy-MM-dd')
+    AND session_id IN (SELECT session_id FROM top)
+  GROUP BY session_id
 )
 SELECT t.session_id, source, persona, regexp_replace(coalesce(repository, ''), '^[^/]+/', '') AS repository,
+  -- The session's latest stored event (from the latest CTE, not clipped to the range), and how
+  -- long ago that was. The store lags real time (shipper every 3 h, Parquet conversion daily),
+  -- so a small hours_since_last means recent, not certainly still running.
+  l.latest_ts AS last_interaction,
+  round(date_diff('second', l.latest_ts, CAST(current_timestamp AS timestamp)) / 3600.0, 1) AS hours_since_last,
   round(date_diff('millisecond', first_ts, last_ts) / 3600000.0, 1) AS hours,
   round(cost, 2) AS cost,
   CASE WHEN n_sessions >= 20 THEN round(100 * cost / total_cost, 1) END AS share_pct,
@@ -54,4 +69,5 @@ SELECT t.session_id, source, persona, regexp_replace(coalesce(repository, ''), '
   to_unixtime(b.start_ts) * 1000 - 60000 AS from_ms,
   to_unixtime(b.end_ts) * 1000 + 60000 AS to_ms
 FROM top t JOIN bounds b ON b.session_id = t.session_id
+JOIN latest l ON l.session_id = t.session_id
 ORDER BY cost DESC
