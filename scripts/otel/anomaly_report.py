@@ -27,9 +27,17 @@ private. A private repository's runs appear only as counts: never its name, PR
 or run link. Every line of the output is then scrubbed of ARNs, s3:// URIs, the
 telemetry bucket's name and any other 12-digit number (an AWS account ID).
 
+The `results` command writes the change-point and Isolation Forest results of
+the same directory as CSV rows for otel_agent.anomaly_results
+(otel/athena/ddl/60-anomaly_results.sql, #2907): one row per change point dated
+in the window, per flagged window run, and per "insufficient data" or "skipped"
+entry. The table is in the private telemetry store, so repositories are kept
+as they are; it is never published.
+
 Usage:
   anomaly_report.py window --start S --end E IN.csv OUT.csv
   anomaly_report.py render --dir D --start S --end E --week W
+  anomaly_report.py results --dir D --start S --end E
   anomaly_report.py scrub            (standard input to standard output)
 
 Exit status: 0 on success; 2 on bad input.
@@ -619,6 +627,99 @@ def cmd_window(a):
     return 0
 
 
+# ---------------------------------------------------------------------------
+# results table (#2907)
+# ---------------------------------------------------------------------------
+
+# The CSV columns, in the order of otel/athena/ddl/60-anomaly_results.sql. The
+# partition column, run_date, is in the object's key, not the file.
+RESULT_COLUMNS = [
+    "method", "result", "persona", "metric", "change_date", "level_before",
+    "level_after", "nearby_change", "repository", "workflow", "run_id",
+    "run_attempt", "rank", "score", "est_cost_usd", "top_features", "note",
+    "window_start", "window_end",
+]
+
+
+def csv_field(value):
+    """One field for the table's delimited format (comma, backslash escape, an
+    empty field is NULL): one line, the escape and the comma escaped."""
+    text = " ".join((value or "").split())
+    return text.replace("\\", "\\\\").replace(",", "\\,")
+
+
+def results_rows(d, start, end):
+    """The table's rows (dicts over RESULT_COLUMNS) from changepoints.tsv and
+    iforest.tsv in d. A missing file adds no row: the shell does not store a
+    week whose analyses did not both run."""
+    rows = []
+    base = {"window_start": start, "window_end": end}
+
+    path = os.path.join(d, "changepoints.tsv")
+    if not error_of(d, "changepoints") and os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) < 7 or cols[0] == "result":
+                    continue
+                result, persona, series, date, before, after, nearby = (c.strip() for c in cols[:7])
+                if result == "change" and start <= date <= end:
+                    rows.append(dict(base, method="changepoint", result=result, persona=persona,
+                                     metric=series, change_date=date, level_before=before,
+                                     level_after=after, nearby_change=nearby))
+                elif result == "insufficient data":
+                    rows.append(dict(base, method="changepoint", result=result, persona=persona,
+                                     metric=series, note=f"{date}: {nearby}" if nearby else date))
+
+    path = os.path.join(d, "iforest.tsv")
+    rf_path = os.path.join(d, "run-features-window.csv")
+    if not error_of(d, "iforest") and os.path.exists(path):
+        runs = set()
+        if os.path.exists(rf_path):
+            runs = {run_key(r) for r in read_csv(rf_path) if in_window(r, start, end)}
+        header, persona = None, ""
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                line = line.rstrip("\n")
+                m = re.match(r"^## (.+): skipped: (\d+) runs$", line)
+                if m:
+                    rows.append(dict(base, method="isolation_forest", result="skipped",
+                                     persona=m.group(1).strip(), note=f"{m.group(2)} runs"))
+                    header = None
+                    continue
+                m = re.match(r"^## (.+?) \(", line)
+                if m:
+                    persona, header = m.group(1).strip(), None
+                    continue
+                if not line.strip():
+                    header = None
+                    continue
+                cols = line.split("\t")
+                if cols[0] == "rank":
+                    header = cols
+                    continue
+                if header is None or len(cols) != len(header):
+                    continue
+                row = dict(zip(header, cols))
+                if run_key(row) not in runs:
+                    continue
+                rows.append(dict(base, method="isolation_forest", result="flagged", persona=persona,
+                                 repository=row.get("repository"), workflow=row.get("workflow"),
+                                 run_id=row.get("run_id"), run_attempt=row.get("run_attempt"),
+                                 rank=row.get("rank"), score=row.get("anomaly_score"),
+                                 est_cost_usd=row.get("est_cost_usd"),
+                                 top_features=row.get("most_deviant_features")))
+    return rows
+
+
+def cmd_results(a):
+    out = [",".join(RESULT_COLUMNS)]
+    for row in results_rows(a.dir, a.start, a.end):
+        out.append(",".join(csv_field(row.get(c)) for c in RESULT_COLUMNS))
+    sys.stdout.write("\n".join(out) + "\n")
+    return 0
+
+
 def valid_date(s):
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", s or ""):
         raise argparse.ArgumentTypeError(f"not a YYYY-MM-DD date: {s!r}")
@@ -638,10 +739,16 @@ def main(argv):
     r.add_argument("--start", type=valid_date, required=True)
     r.add_argument("--end", type=valid_date, required=True)
     r.add_argument("--week", type=valid_date, required=True)
+    s = sub.add_parser("results", help="the results table's CSV rows (#2907)")
+    s.add_argument("--dir", required=True)
+    s.add_argument("--start", type=valid_date, required=True)
+    s.add_argument("--end", type=valid_date, required=True)
     sub.add_parser("scrub", help="scrub standard input")
     a = p.parse_args(argv)
     if a.cmd == "window":
         return cmd_window(a)
+    if a.cmd == "results":
+        return cmd_results(a)
     if a.cmd == "scrub":
         sys.stdout.write(scrub(sys.stdin.read()))
         return 0

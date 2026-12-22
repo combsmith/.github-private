@@ -47,7 +47,8 @@ setup() {
   export AWS_LOG="${T}/aws.log"
   export AWS_Q="${T}/queries"
   export GH_LOG="${T}/gh.log"
-  mkdir -p "$AWS_Q" "${T}/bin"
+  export AWS_S3="${T}/s3"
+  mkdir -p "$AWS_Q" "${T}/bin" "$AWS_S3"
   : > "$AWS_LOG"
   : > "$GH_LOG"
   unset ANOMALY_DRY_RUN ANOMALY_INPUT_DIR
@@ -93,8 +94,26 @@ case "$1 $2" in
   "athena stop-query-execution") : ;;
   "s3 cp")
     src="$3" dst="$4"
-    n="${src##*/q}"; n="${n%.csv}"
-    cp "${AWS_FIXTURES:?}/$(csv_for "$n").csv" "$dst" ;;
+    if [[ "$dst" == s3://* ]]; then
+      # an upload (#2907): into the fake bucket store $AWS_S3, or fail
+      [[ -z "${AWS_PUT_FAIL:-}" ]] || exit 1
+      key="${dst#s3://}"
+      mkdir -p "${AWS_S3:?}/${key%/*}"
+      cp "$src" "${AWS_S3}/${key}"
+    else
+      n="${src##*/q}"; n="${n%.csv}"
+      cp "${AWS_FIXTURES:?}/$(csv_for "$n").csv" "$dst"
+    fi ;;
+  "s3 rm")
+    # s3 rm s3://<prefix>/ --recursive [--exclude <name>]: delete every object
+    # under the prefix in the fake store but the excluded one
+    target="${3#s3://}" exclude=""
+    for ((i = 3; i < ${#args[@]}; i++)); do
+      [[ "${args[$i]}" == --exclude ]] && exclude="${args[$((i + 1))]}"
+    done
+    if [[ -d "${AWS_S3:?}/${target}" ]]; then
+      find "${AWS_S3}/${target}" -type f ! -name "${exclude:-/}" -delete
+    fi ;;
   *) echo "unexpected aws call: $*" >&2; exit 1 ;;
 esac
 EOF
@@ -319,8 +338,8 @@ build_fixture() {
   grep -l 'too_few_runs' "$AWS_Q"/*.sql | xargs grep -q 'SELECT 21 AS window_days'
   run ! grep -l 'SELECT 14 AS window_days' "$AWS_Q"/*.sql
   # results are fetched only from the report's own prefix
-  grep '^s3 cp ' "$AWS_LOG" | grep -q 'athena-results/anomaly-report/'
-  [ "$(grep -c '^s3 cp ' "$AWS_LOG")" -eq 5 ]
+  grep '^s3 cp s3://' "$AWS_LOG" | grep -q 'athena-results/anomaly-report/'
+  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 5 ]
   [ -s "${OUT}/report.md" ]
   grep -Eq '^\| Runs analysed .*\| 9 \|$' "${OUT}/report.md"
 }
@@ -442,7 +461,7 @@ PY
   yq '.Outputs.AnomalyReportRoleArn.Value' "$FOUNDATION" | grep -q 'AnomalyReportRole'
 }
 
-@test "foundation: the report role is read-only except for its own query results" {
+@test "foundation: the report role is read-only except for its own query results and the results table" {
   run python3 - "$FOUNDATION" <<'PY'
 import json, subprocess, sys
 doc = json.loads(subprocess.check_output(["yq", "-o=json",
@@ -460,9 +479,13 @@ for s in stmts:
         assert a.split(":")[0] in ("athena", "glue", "s3"), a
         if a.startswith("glue:"):
             assert a in allowed_glue, a
+        # writes: its own query results, and the results table's prefix (#2907)
         if a in ("s3:PutObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"):
-            assert all("/athena-results/anomaly-report/" in r for r in res), (s["Sid"], res)
-        assert a not in ("s3:DeleteObject", "athena:CreateNamedQuery", "athena:DeleteNamedQuery"), a
+            assert all("/athena-results/anomaly-report/" in r or "/parquet/anomaly_results/" in r
+                       for r in res), (s["Sid"], res)
+        if a == "s3:DeleteObject":
+            assert all("/parquet/anomaly_results/" in r for r in res), (s["Sid"], res)
+        assert a not in ("athena:CreateNamedQuery", "athena:DeleteNamedQuery"), a
         if a.startswith("athena:"):
             assert all("AnomalyReportWorkGroup" in r for r in res), (s["Sid"], res)
     for r in res:
@@ -579,4 +602,207 @@ PY
   ANOMALY_INPUT_DIR="${T}/same" run bash "$SCRIPT" build "${T}/same"
   [ "$status" -eq 2 ]
   [ -s "${T}/same/run-features.csv" ]
+}
+
+# ---------------------------------------------------------------------------
+# the stored results: otel_agent.anomaly_results (#2907)
+# ---------------------------------------------------------------------------
+
+# results_csv: the CSV a fixture build leaves for the results table.
+results_csv() { printf '%s' "${OUT}/anomaly-results.csv"; }
+
+@test "results: the build writes one row per change point, flagged run, and insufficient or skipped entry" {
+  build_fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  f="$(results_csv)"
+  [ -s "$f" ]
+  head -n 1 "$f" | grep -qx 'method,result,persona,metric,change_date,level_before,level_after,nearby_change,repository,workflow,run_id,run_attempt,rank,score,est_cost_usd,top_features,note,window_start,window_end'
+  # the two change points dated in the window, with the version change beside them
+  [ "$(grep -c '^changepoint,change,' "$f")" -eq 2 ]
+  grep -q '^changepoint,change,dev-lead,p50_cost_usd,2026-12-06,0.98,2.04,service_version 2.1.40 -> 2.1.40;2.1.41 on 2026-12-05;' "$f"
+  # "no change" series are not results
+  run ! grep -q 'no change' "$f"
+  # one row per insufficient-data series, the reason in note
+  [ "$(grep -c '^changepoint,insufficient data,docs-writer,' "$f")" -eq 3 ]
+  grep -q '^changepoint,insufficient data,docs-writer,p50_cost_usd,.*,2026-12-01..2026-12-03: 3 days\\, fewer than 14,2026-11-30,2026-12-13$' "$f"
+  # the Isolation Forest: flagged window runs with their three features, and the skipped persona
+  grep -Eq '^isolation_forest,flagged,dev-lead,,,,,,combsmith/broodly,Dev Lead,7001,1,1,0.712,4.20,tool_failures z=\+6.1; cost_usd z=\+3.0; model_turns z=\+2.2,,2026-11-30,2026-12-13$' "$f"
+  grep -q '^isolation_forest,skipped,pr-review,.*,3 runs,2026-11-30,2026-12-13$' "$f"
+  # every row has the same number of fields as the header (escaped commas do not split)
+  run python3 - "$f" <<'PY'
+import re, sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+n = len(lines[0].split(","))
+for l in lines[1:]:
+    assert len(re.split(r"(?<!\\),", l)) == n, l
+print("ok")
+PY
+  [ "$output" = "ok" ]
+}
+
+@test "results: a flagged run outside the window is not stored" {
+  mkdir -p "${T}/in"
+  cp "${FIX}"/* "${T}/in/"
+  sed -i '2a 1\t0.900\tcombsmith/broodly\tDev Lead\t999999\t1\t9.99\tcost_usd z=+9.0; tool_calls z=+1.0; model_turns z=+0.5' "${T}/in/iforest.tsv"
+  build_fixture "${T}/in"
+  [ "$status" -eq 0 ]
+  run ! grep -q ',999999,' "$(results_csv)"
+}
+
+@test "results: an offline build makes no aws call and stores nothing" {
+  build_fixture
+  [ "$status" -eq 0 ]
+  [ ! -s "$AWS_LOG" ]
+  [ -z "$(find "$AWS_S3" -type f)" ]
+}
+
+@test "results writer: live, the week's CSV replaces the run_date partition instead of appending" {
+  export AWS_FIXTURES="$FIX"
+  part="${AWS_S3}/otel-agent-telemetry-210987654321-us-east-1/parquet/anomaly_results/run_date=2026-12-21"
+  # an earlier run's objects in the same partition, and another day's partition
+  mkdir -p "$part" "${part%=*}=2026-12-14"
+  echo stale > "${part}/anomaly_results.csv"
+  echo stale > "${part}/part-00000.csv"
+  echo keep > "${part%=*}=2026-12-14/anomaly_results.csv"
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; cat "$AWS_LOG"; false; }
+  # one object, the new one; the other day untouched
+  [ "$(find "$part" -type f | wc -l)" -eq 1 ]
+  cmp -s "${part}/anomaly_results.csv" "$(results_csv)"
+  [ "$(cat "${part%=*}=2026-12-14/anomaly_results.csv")" = keep ]
+  # the upload comes first, to a fixed key, then everything else in that partition is removed
+  grep -n '^s3 ' "$AWS_LOG" | grep -v '^[0-9]*:s3 cp s3://' > "${T}/writes"
+  grep -q "^[0-9]*:s3 cp .*anomaly-results.csv s3://otel-agent-telemetry-210987654321-us-east-1/parquet/anomaly_results/run_date=2026-12-21/anomaly_results.csv" "${T}/writes"
+  grep -q '^[0-9]*:s3 rm s3://otel-agent-telemetry-210987654321-us-east-1/parquet/anomaly_results/run_date=2026-12-21/ --recursive --exclude anomaly_results.csv' "${T}/writes"
+  [ "$(head -n 1 "${T}/writes" | cut -d: -f2 | cut -c1-5)" = "s3 cp" ]
+  # every write is under the one prefix
+  run ! grep -v 'parquet/anomaly_results/run_date=2026-12-21/' "${T}/writes"
+  # a rerun for the same run_date replaces again: still one object, never two
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ]
+  [ "$(find "$part" -type f | wc -l)" -eq 1 ]
+  [ "$(grep -c '^changepoint,change,' "${part}/anomaly_results.csv")" -eq 2 ]
+  # the summary says so, without the bucket
+  [[ "$output" == *"anomaly_results: wrote run_date=2026-12-21"* ]]
+  [[ "$output" != *"otel-agent-telemetry"* && "$output" != *"210987654321"* ]]
+}
+
+@test "results writer: a failed upload deletes nothing and the report still stands" {
+  export AWS_FIXTURES="$FIX" AWS_PUT_FAIL=1
+  part="${AWS_S3}/otel-agent-telemetry-210987654321-us-east-1/parquet/anomaly_results/run_date=2026-12-21"
+  mkdir -p "$part"
+  echo earlier > "${part}/anomaly_results.csv"
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ]
+  [ -s "${OUT}/report.md" ]
+  [ "$(cat "${part}/anomaly_results.csv")" = earlier ]
+  run ! grep -q '^s3 rm ' "$AWS_LOG"
+}
+
+@test "results writer: not stored when an analysis did not run, so a good partition is kept" {
+  export AWS_FIXTURES="$FIX" AWS_FAIL_MATCH=outcome_runs
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"anomaly_results: not stored"* ]]
+  run ! grep -Eq '^s3 (rm|cp [^s])' "$AWS_LOG"
+}
+
+@test "results DDL: otel_agent.anomaly_results, partitioned by run_date under parquet/anomaly_results/" {
+  ddl="${REPO_ROOT}/otel/athena/ddl/60-anomaly_results.sql"
+  [ -f "$ddl" ]
+  grep -q '^CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.anomaly_results (' "$ddl"
+  grep -q '^PARTITIONED BY (run_date string)$' "$ddl"
+  grep -q "^LOCATION 's3://\${OTEL_S3_BUCKET}/parquet/anomaly_results/'$" "$ddl"
+  grep -q "'storage.location.template' = 's3://\${OTEL_S3_BUCKET}/parquet/anomaly_results/run_date=\${run_date}/'" "$ddl"
+  grep -q "'projection.run_date.type' = 'date'" "$ddl"
+  grep -q "'skip.header.line.count' = '1'" "$ddl"
+  grep -q "'serialization.null.format' = ''" "$ddl"
+  grep -q "FIELDS TERMINATED BY ',' ESCAPED BY" "$ddl"
+  # the columns, in the order the writer emits them
+  cols="$(sed -n '/^CREATE EXTERNAL TABLE/,/^)/p' "$ddl" | sed -n 's/^  \([a-z_]*\) [a-z]*,\{0,1\}$/\1/p' | paste -sd, -)"
+  [ "$cols" = "$(build_fixture >/dev/null; head -n 1 "$(results_csv)")" ] || { echo "$cols"; false; }
+  # the score and levels are numbers, the run identity typed like the other tables
+  grep -Eq '^  score double,$' "$ddl"
+  grep -Eq '^  level_before double,$' "$ddl"
+  grep -Eq '^  run_id bigint,$' "$ddl"
+  # it renders with the bucket filled in, and the template is untouched
+  OTEL_S3_BUCKET=example-bucket run bash "${REPO_ROOT}/scripts/otel-parquet.sh" render "$ddl"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"s3://example-bucket/parquet/anomaly_results/run_date=\${run_date}/"* ]]
+}
+
+@test "results foundation: the report role's only new grant is write and delete on parquet/anomaly_results/*" {
+  run python3 - "$FOUNDATION" <<'PY'
+import json, subprocess, sys
+doc = json.loads(subprocess.check_output(["yq", "-o=json",
+    ".Resources.AnomalyReportRole.Properties.Policies", sys.argv[1]]))
+stmts = [s for p in doc for s in p["PolicyDocument"]["Statement"]]
+def lst(v): return v if isinstance(v, list) else [v]
+writes = {"s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload", "s3:ListMultipartUploadParts"}
+w = [s for s in stmts if s["Sid"] == "WriteAnomalyResults"]
+assert len(w) == 1, [s["Sid"] for s in stmts]
+assert set(lst(w[0]["Action"])) == {"s3:PutObject", "s3:DeleteObject"}, w[0]["Action"]
+# yq renders the !Sub tag's argument as a plain string
+assert lst(w[0]["Resource"]) == ["${TelemetryBucket.Arn}/parquet/anomaly_results/*"], w[0]["Resource"]
+# no other statement writes outside the role's own query results
+for s in stmts:
+    if s["Sid"] == "WriteAnomalyResults":
+        continue
+    if writes & set(lst(s["Action"])):
+        assert all("/athena-results/anomaly-report/*" in json.dumps(r) for r in lst(s["Resource"])), s["Sid"]
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # the Grafana workspace role already reads parquet/*: unchanged
+  yq '.Resources' "${REPO_ROOT}/otel/aws/grafana.yaml" | grep -q 'parquet/\*'
+  run ! grep -q 'anomaly_results' "${REPO_ROOT}/otel/aws/grafana.yaml"
+}
+
+@test "results dashboard: two panels read the table through otel/grafana/sql and prune on run_date" {
+  dash="${REPO_ROOT}/otel/grafana/dashboards/anomalies.json"
+  for f in anomaly-changepoints anomaly-iforest-runs; do
+    sql="${REPO_ROOT}/otel/grafana/sql/${f}.sql"
+    [ -f "$sql" ]
+    grep -q 'otel_agent.anomaly_results' "$sql"
+    grep -q "run_date BETWEEN \$__rawTimeFrom('yyyy-MM-dd') AND \$__rawTimeTo('yyyy-MM-dd')" "$sql"
+    grep -q "\"sqlFile\": \"otel/grafana/sql/${f}.sql\"" "$dash"
+  done
+  grep -q 'nearby_change' "${REPO_ROOT}/otel/grafana/sql/anomaly-changepoints.sql"
+  grep -q 'top_features' "${REPO_ROOT}/otel/grafana/sql/anomaly-iforest-runs.sql"
+  grep -q 'session_id' "${REPO_ROOT}/otel/grafana/sql/anomaly-iforest-runs.sql"
+  run python3 - "$dash" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+# the time picker is shown: it selects the stored runs by run_date
+assert d["timepicker"].get("hidden") is not True
+p = {t["sqlFile"]: panel for panel in d["panels"] for t in panel["targets"]}
+iforest = p["otel/grafana/sql/anomaly-iforest-runs.sql"]
+links = [l["url"] for o in iforest["fieldConfig"]["overrides"] for q in o["properties"]
+         if q["id"] == "links" for l in q["value"]]
+assert links and all(u.startswith("/d/otel-session?var-session=${__data.fields.session_id}") for u in links), links
+cp = p["otel/grafana/sql/anomaly-changepoints.sql"]
+assert "change" in cp["title"].lower() and "Isolation Forest" in iforest["title"]
+for panel in (cp, iforest):
+    assert "${persona:regex}" in json.dumps(panel["transformations"]), panel["title"]
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "results: no account ID, bucket name or ARN in the new files" {
+  run grep -En '[0-9]{12}|arn:aws|otel-agent-telemetry-|amazonaws\.com' \
+    "${REPO_ROOT}/otel/athena/ddl/60-anomaly_results.sql" \
+    "${REPO_ROOT}/otel/grafana/sql/anomaly-changepoints.sql" \
+    "${REPO_ROOT}/otel/grafana/sql/anomaly-iforest-runs.sql" \
+    "${REPO_ROOT}/otel/grafana/dashboards/anomalies.json"
+  [ "$status" -eq 1 ]
+  run grep -En '[0-9]{12}|arn:aws:[a-z0-9-]*:[a-z0-9-]*:[0-9]|otel-agent-telemetry-[a-z0-9]' "$SCRIPT" "$PY" "$FOUNDATION"
+  [ "$status" -eq 1 ]
+}
+
+@test "results docs: the table and the role change are documented" {
+  grep -q 'anomaly_results' "$ATHENA_README"
+  grep -q 'parquet/anomaly_results/' "$AWS_README"
+  grep -q 'WriteAnomalyResults' "$AWS_README"
+  grep -q 'anomaly-iforest-runs' "${REPO_ROOT}/otel/grafana/README.md"
 }

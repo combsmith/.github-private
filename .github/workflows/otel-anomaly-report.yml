@@ -22,6 +22,11 @@
 #     this repository and its logs are public: never write its value here, and
 #     never read it as a variable. No bucket is needed: results are read from
 #     each query's own output location.
+#   • Results table (#2907): `analyse` also stores the week's change points and
+#     Isolation Forest runs as the run_date partition of
+#     otel_agent.anomaly_results (parquet/anomaly_results/, the role's only
+#     write beyond its query results), replacing any earlier run that day. The
+#     bucket comes from the workgroup's result location; it is never printed.
 #   • No model call, so AGENTS_PAUSED does not gate it (a fleet pause is for
 #     agents). The budget response (otel/aws/README.md) is to disable it with
 #     the shipper and the Parquet conversion.
