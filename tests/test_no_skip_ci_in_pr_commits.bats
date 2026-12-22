@@ -12,7 +12,7 @@ MARKER_RE='\[(skip ci|ci skip|no ci|skip actions|actions skip)\]|\*\*\*NO_CI\*\*
 
 # Print each `git ... commit` line in $1 that carries a GitHub skip-CI marker.
 marked_commit_lines() {
-  grep -nE 'git( -C "[^"]*")? commit' "$1" | grep -E "$MARKER_RE" || true
+  grep -nE 'git( -C [^ ]+)? commit' "$1" | grep -E "$MARKER_RE" || true
 }
 
 @test "aw-readme-refresh.sh: refresh commit carries no skip-CI marker" {
