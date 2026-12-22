@@ -309,6 +309,7 @@ jobs:
             tests/test_persona_authz_preflight.sh \
             tests/persona_reach_check.bats \
             tests/test_dev_lead_concurrency_guard.bats \
+            tests/test_no_skip_ci_in_pr_commits.bats \
             tests/test_validate_workflow_schedules.bats \
             tests/test_lint_main_push_trigger.bats \
             tests/test_merge_group_required_checks.bats \
