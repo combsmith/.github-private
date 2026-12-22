@@ -15,13 +15,20 @@ marked_commit_lines() {
   grep -nE "git( -C ('[^']*'|\"[^\"]*\"|[^ ]+))? commit" "$1" | grep -E "$MARKER_RE" || true
 }
 
+# Count the `git ... commit` lines in $1, so a test can prove the scan saw one.
+commit_line_count() {
+  grep -cE "git( -C ('[^']*'|\"[^\"]*\"|[^ ]+))? commit" "$1" || true
+}
+
 @test "aw-readme-refresh.sh: refresh commit carries no skip-CI marker" {
+  [ "$(commit_line_count "$REPO_ROOT/scripts/aw-readme-refresh.sh")" -ge 1 ]
   run marked_commit_lines "$REPO_ROOT/scripts/aw-readme-refresh.sh"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
 }
 
 @test "release-notes.sh: changelog commit carries no skip-CI marker" {
+  [ "$(commit_line_count "$REPO_ROOT/scripts/release-notes.sh")" -ge 1 ]
   run marked_commit_lines "$REPO_ROOT/scripts/release-notes.sh"
   [ "$status" -eq 0 ]
   [ -z "$output" ]
