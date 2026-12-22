@@ -16,8 +16,8 @@
 #     under 20 runs; run-features (#2883) has one row per CI run attempt with
 #     its column list, four-key LEFT JOIN to outcomes, partition pruning and the
 #     unsettled marker, each column defined in the README; run-outliers-mad
-#     (#2884) embeds run-features word for word and flags robust z-scores per
-#     persona and per persona and ring, with no z-score under 20 runs or when
+#     (#2884) embeds run-features word for word and flags robust z-scores on
+#     ln(1 + x) (#2914) per persona and per persona and ring, with no z-score under 20 runs or when
 #     the MAD is 0, and says in the README why MAD; every saved query is
 #     listed and registered in the README;
 #     unsettled marker, each column defined in the README; cost-per-outcome
@@ -25,7 +25,8 @@
 #     failed and fallback attempts, gives no ratio under 20 attempts, prices
 #     each work item up to its first success, and folds private repositories
 #     into one 'private' row; the tool-loop query (#2886) orders each session
-#     by event_sequence with parameterised thresholds; every saved query is
+#     by event_sequence with parameterised floors, each also gated on the
+#     persona's p99 from 20 sessions up (#2914); every saved query is
 #     listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
@@ -362,8 +363,8 @@ PY
 
 # The run-outliers-mad columns (#2884), in the order the query returns them.
 RUN_OUTLIERS_COLS=(row_type baseline persona ring group_runs repository workflow run_id
-  run_attempt pr_number first_event_ts flagged_metrics metric value median mad z_score
-  conclusion hold_applied unsettled)
+  run_attempt pr_number first_event_ts flagged_metrics metric value median mad log_median
+  log_mad z_score conclusion hold_applied unsettled)
 
 @test "run-outliers-mad: built on run-features, embedded word for word (#2884)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
@@ -430,27 +431,34 @@ PY
   # two baselines: the persona, and the persona with its ring
   grep -Fq "UNNEST(ARRAY['persona', 'persona_ring']) AS g(baseline)" "$q"
   grep -Fq "CASE WHEN g.baseline = 'persona_ring' THEN w.ring END AS ring" "$q"
-  # median, then the median of the absolute deviations, over the same group
+  # median, then the median of the absolute deviations, over the same group:
+  # on the raw value (kept for reading) and on ln(1 + value), which is scored
+  # (#2914; the metrics are right-skewed, so a raw-scale z flags the long tail)
+  grep -Fq "ln(1 + m.value) AS log_value" "$q"
   grep -Fq "approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS median" "$q"
+  grep -Fq "approx_percentile(l.log_value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS log_median" "$q"
   grep -Fq "approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS mad" "$q"
+  grep -Fq "approx_percentile(abs(c.log_value - c.log_median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS log_mad" "$q"
   # mean and standard deviation are not used: a skewed tail drags both
   run ! grep -Eqi "stddev|avg\(" "$q"
 }
 
-@test "run-outliers-mad: robust z-score with a zero-MAD guard and a 3.5 threshold (#2884)" {
+@test "run-outliers-mad: log-scale robust z-score with a zero-MAD guard and a 3.5 threshold (#2884, #2914)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
-  grep -Fq "0.6745 * (s.value - s.median) / s.mad" "$q"
+  grep -Fq "0.6745 * (s.log_value - s.log_median) / s.log_mad" "$q"
+  # the raw median and MAD are for reading only: nothing is divided by them
+  run ! grep -Fq "(s.value - s.median)" "$q"
   grep -Fq "abs(z.z_score) >= 3.5" "$q"
   # every division by the MAD sits under a guard that the MAD is above 0: when
   # it is 0 there is no z-score, and nothing is divided
   run python3 - "$q" <<'PY'
 import re, sys
 sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
-divs = [m.start() for m in re.finditer(r"/ [a-z]+\.mad\b", sql)]
+divs = [m for m in re.finditer(r"/ [a-z]+\.((?:log_)?mad)\b", sql)]
 assert divs, "no division by the MAD"
-for at in divs:
-    line = sql[:at].rsplit("\n", 1)[1]
-    assert re.search(r"CASE WHEN .*[a-z]+\.mad > 0 .*THEN", line), line
+for m in divs:
+    line = sql[:m.start()].rsplit("\n", 1)[1]
+    assert re.search(r"CASE WHEN .*[a-z]+\." + m.group(1) + r" > 0 .*THEN", line), line
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
@@ -516,6 +524,10 @@ PY
   grep -q "^## Run outliers (median and MAD)$" "$r"
   grep -q "top 10% of runs carried 49% of the cost" "$r"
   grep -q "#2791" "$r"
+  # the z-score is on ln(1 + x), and the README says so (#2914)
+  section="$(awk '/^## Run outliers \(median and MAD\)$/{p=1; next} /^## /{p=0} p' "$r")"
+  grep -Fq 'ln(1 + x)' <<< "$section"
+  grep -Eq '^\| `z_score` \| .*log scale' <<< "$section"
   for c in "${RUN_OUTLIERS_COLS[@]}"; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" "$r" || { echo "no definition: $c"; false; }
   done
@@ -637,12 +649,13 @@ PY
   # session_events only: every FROM a table reads it, never metrics or outcomes
   grep -q "FROM otel_agent.session_events" "$q"
   run ! grep -Eq "otel_agent\.(metrics|run_outcomes|raw_otlp|factory_runs)" "$q"
-  # the thresholds are parameters with the issue's defaults, and a session is
-  # reported when it reaches any one of them
-  grep -Eq "^  SELECT 8 AS min_same_tool_run, 4 AS min_failure_streak, 6 AS min_retries_after_failure$" "$q"
+  # the floors are parameters with the issue's defaults, and a session is
+  # reported when it reaches any one of them (and that measure's persona p99:
+  # see the persona-relative test below)
+  grep -Eq "^  SELECT 8 AS min_same_tool_run, 4 AS min_failure_streak, 6 AS min_retries_after_failure, 20 AS min_persona_sessions$" "$q"
   grep -Eq "longest_same_tool_run >= [a-z]+\.min_same_tool_run" "$q"
-  grep -Eq "OR [a-z]+\.longest_failure_streak >= [a-z]+\.min_failure_streak" "$q"
-  grep -Eq "OR [a-z]+\.retries_after_failure >= [a-z]+\.min_retries_after_failure" "$q"
+  grep -Eq "OR \([a-z]+\.longest_failure_streak >= [a-z]+\.min_failure_streak" "$q"
+  grep -Eq "OR \([a-z]+\.retries_after_failure >= [a-z]+\.min_retries_after_failure" "$q"
   run ! grep -Eq "\b(8|4|6) (AND|OR)\b|>= (8|4|6)\b" "$q"
   # every window runs over one session in time_unix_nano, event_sequence order, and nothing else
   run python3 - "$q" <<'PY'
@@ -693,6 +706,51 @@ PY
   grep -q "event_date >= CAST(current_date - INTERVAL '31' DAY" "$q"
   run bash "$SCRIPT" render "$q"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "tool-loops: each threshold is the fixed floor and the persona's p99; under 20 sessions the floor only (#2914)" {
+  q="${ATHENA}/queries/tool-loops.sql"
+  local m
+  for m in longest_same_tool_run longest_failure_streak retries_after_failure; do
+    # the persona's p99 of the measure over every session in the window
+    grep -Fq "approx_percentile(x.${m}, 0.99) AS ${m}_p99" "$q" || { echo "no p99: $m"; false; }
+    # NULL, so floor only, for a persona under min_persona_sessions sessions
+    grep -Fq "CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.${m}_p99 END AS ${m}_p99" "$q" \
+      || { echo "no 20-session rule: $m"; false; }
+    # flagged at or above both the floor and the persona p99
+    grep -Fq "(x.${m} >= p.min_${m#longest_}" "$q" || { echo "no floor: $m"; false; }
+    grep -Fq "AND x.${m} >= coalesce(x.${m}_p99, 0))" "$q" || { echo "no p99 condition: $m"; false; }
+  done
+  # the baseline is per persona and ingest source, joined null-safe (a laptop session can have no persona)
+  grep -Fq "GROUP BY x.raw_source, x.persona" "$q"
+  grep -Fq "b.raw_source IS NOT DISTINCT FROM x.raw_source" "$q"
+  grep -Fq "b.persona IS NOT DISTINCT FROM x.persona" "$q"
+  # each p99 is output next to its measure, then the persona's session count
+  run python3 - "$q" <<'PY2'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+for m in ("longest_same_tool_run", "longest_failure_streak", "retries_after_failure"):
+    i = cols.index(m)
+    assert cols[i + 1] == m + "_p99", (m, cols)
+assert "persona_sessions" in cols, cols
+PY2
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "tool-loops: the README documents the persona-relative thresholds and the p99 columns (#2914)" {
+  local r="${ATHENA}/README.md" c
+  section="$(awk '/^## Tool loops$/{p=1; next} /^## /{p=0} p' "$r")"
+  [ -n "$section" ] || { echo "no Tool loops section"; false; }
+  grep -q "p99" <<< "$section"
+  grep -q "20 sessions" <<< "$section"
+  for c in longest_same_tool_run longest_same_tool_run_p99 longest_failure_streak longest_failure_streak_p99 \
+    retries_after_failure retries_after_failure_p99 persona_sessions; do
+    grep -Eq "^\| \`${c}\` \| .+ \|$" <<< "$section" || { echo "no definition: $c"; false; }
+  done
 }
 
 @test "readme: every saved query is listed and registered" {
