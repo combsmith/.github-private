@@ -129,6 +129,21 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   [ "$(_decision)" = "block" ]
 }
 
+@test "stop: a scan temp file inside the worktree is not change evidence" {
+  mkdir -p "$REPO_DIR/tmpd"
+  TMPDIR="$REPO_DIR/tmpd" _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "block" ]
+  [ "$(_hb_last diff)" = "empty" ]
+}
+
+@test "stop: an untracked file outside the cwd subdirectory counts as a change" {
+  printf 'echo hi\n' > top.sh
+  run --separate-stderr bash -c 'printf "%s" "$1" | bash "$2"' _ \
+    "$(jq -nc --arg m "$CLAIM_MSG" --arg cwd "$REPO_DIR/scripts" '{session_id:"s",stop_hook_active:false,cwd:$cwd,last_assistant_message:$m}')" "$HOOK"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "changed" ]
+}
+
 # ── no claim allows ────────────────────────────────────────────────────────────
 
 @test "stop: no fix claim with an empty diff allows" {
@@ -233,6 +248,26 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
     run ccs_is_claim "$m"
     [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
   done
+}
+
+@test "ccs_is_claim: negated phrases are not claims" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "not fixed in this branch" "I haven't fixed it" "This has not been fixed." "I have not applied the change"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+}
+
+@test "ccs_is_claim: the fix-reviews summary format is a claim only when N > 0" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  ccs_is_claim "Addressed 1 threads:
+- Thread X: added set -euo pipefail [replied + addressed-marker]"
+  ccs_is_claim "Addressed 3 findings"
+  run ccs_is_claim "Addressed 0 threads:"
+  [ "$status" -eq 1 ]
 }
 
 @test "ccs_decide: blocks only for an unblocked session with a claim and an empty diff" {

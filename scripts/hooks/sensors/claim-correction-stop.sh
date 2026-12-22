@@ -73,15 +73,21 @@ CCS_CLAIM_PHRASES=(
 )
 
 # ccs_is_claim <text> — 0 when the text contains a claim phrase.
+# A negated phrase ("not fixed in", "haven't applied", "has not been fixed") is not
+# a claim: it is removed before matching. The summary format the fix-reviews prompt
+# requires ("Addressed N threads/findings", N > 0) is a claim too; N = 0 is not.
 ccs_is_claim() {
   local text="${1:-}" p
   local -a args=()
   [[ -n "$text" ]] || return 1
   text="${text//’/\'}"
+  text="${text,,}"
+  text="$(printf '%s' "$text" | sed -E "s/(not|never|cannot|n't) +(yet +)?(been +|be +)?(fixed|applied|addressed|committed)/ /g")"
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
   # A here-string, not a pipe: grep -q exits on the first match, and under
   # pipefail the writer's SIGPIPE would turn that match into a failure.
-  grep -qF "${args[@]}" <<< "${text,,}"
+  grep -qF "${args[@]}" <<< "$text" && return 0
+  grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text"
 }
 
 # ccs_diff_state <base_sha> — run in the session's working tree. Echoes:
@@ -107,18 +113,23 @@ ccs_diff_state() {
   fi
   # git diff does not see untracked files. One with any non-whitespace byte is a
   # change; a whitespace-only one is not, as above.
+  # The pathspec ':/' keeps the scan repository-wide when cwd is a subdirectory
+  # (paths print relative to cwd, so -f below still resolves them).
   # Run the scan to a temp file, not a process substitution, so a git failure is seen
   # and fails open (unknown) instead of reading as "no untracked files".
   local untracked_list
   untracked_list="$(mktemp 2>/dev/null)" || { echo unknown; return 0; }
-  if ! git ls-files -z --others --exclude-standard >"$untracked_list" 2>/dev/null; then
+  if ! git ls-files -z --others --exclude-standard -- ':/' >"$untracked_list" 2>/dev/null; then
     rm -f "$untracked_list"
     echo unknown
     return 0
   fi
   local found=empty
   local grc
+  # shellcheck disable=SC2094
   while IFS= read -r -d '' f; do
+    # The scan file itself can sit in the worktree (TMPDIR inside it): not evidence.
+    if [[ "$f" -ef "$untracked_list" ]]; then continue; fi
     if [[ -f "$f" ]]; then
       grc=0
       grep -q '[^[:space:]]' -- "$f" 2>/dev/null || grc=$?
