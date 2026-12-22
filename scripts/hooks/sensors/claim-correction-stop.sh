@@ -157,6 +157,8 @@ ccs_cited_files() {
   while IFS= read -r tok; do
     [[ -n "$tok" ]] || continue
     [[ "$tok" == *..* ]] && continue
+    # a version string (v1.2.3, 2.0.1) is not a file
+    [[ "$tok" =~ ^[vV]?[0-9]+(\.[0-9]+)+$ ]] && continue
     [[ -n "${seen[$tok]:-}" ]] && continue
     seen[$tok]=1
     printf '%s\n' "$tok"

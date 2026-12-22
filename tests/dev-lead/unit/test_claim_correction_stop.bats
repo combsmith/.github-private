@@ -294,6 +294,13 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 
 # ── AC5: shipped only in the canary hooks file, only for fix-reviews ───────────
 
+@test "ccs_cited_files: a version string is not a cited file" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_cited_files "Fixed in v1.2.3 and 2.0.1 via scripts/run.sh" "$PWD"
+  [ "$output" = "scripts/run.sh" ]
+}
+
 @test "hooks file: one Stop command hook with an explicit timeout, gated on the fix-reviews env" {
   [ "$(jq '[.hooks.Stop[].hooks[]] | length' "$HOOKS_FILE")" -eq 1 ]
   [ "$(jq -r '.hooks.Stop[0].hooks[0].type' "$HOOKS_FILE")" = "command" ]
