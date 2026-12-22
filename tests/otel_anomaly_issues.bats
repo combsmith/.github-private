@@ -226,6 +226,24 @@ nosuccess:2026-W52" ]
   run ! has_key 'changepoint:dev-lead:p90_cost_usd'
 }
 
+@test "change point: days after the persona's last observed run do not count as sustained" {
+  # dev-lead's runs end 2026-12-10; the 2026-12-09 shift has two observed days, not five.
+  python3 - "${IN}/run-features-window.csv" <<'PY'
+import csv, sys
+p = sys.argv[1]
+rows = list(csv.reader(open(p, newline="")))
+h = rows[0]
+i, t = h.index("persona"), h.index("first_event_ts")
+keep = [r for r in rows[1:] if not (r[i] == "dev-lead" and r[t][:10] > "2026-12-10")]
+with open(p, "w", newline="") as f:
+    w = csv.writer(f, quoting=csv.QUOTE_ALL)
+    w.writerow(h)
+    w.writerows(keep)
+PY
+  detect
+  run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+}
+
 @test "MAD: 3 runs on one metric within 7 days files; 3 runs over 8 days does not" {
   detect
   has_key 'mad:dev-lead:tool_failures'

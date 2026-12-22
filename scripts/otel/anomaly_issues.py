@@ -366,7 +366,11 @@ def det_changepoint(ctx, cfg):
         if rel + 1e-9 < c["min_relative_increase"]:
             continue
         later = sorted(d for p, s, d, *_ in ctx.changes if p == persona and s == series and date < d <= ctx.end)
-        stop = to_date(later[0]) if later else to_date(ctx.end) + datetime.timedelta(days=1)
+        # changepoints.analyse() reads a persona only through its own last observed day, so the
+        # level cannot be called sustained past it, however long the window runs on.
+        seen = [day_of(r) for k, r in ctx.runs.items() if ctx.persona(k) == persona]
+        last = min(max(seen), ctx.end) if seen else date
+        stop = to_date(later[0]) if later else to_date(last) + datetime.timedelta(days=1)
         sustained = (stop - to_date(date)).days
         if sustained < c["min_sustained_days"]:
             continue
