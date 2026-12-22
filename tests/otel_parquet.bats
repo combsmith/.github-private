@@ -362,7 +362,7 @@ PY
 }
 
 # The run-outliers-mad columns (#2884), in the order the query returns them.
-RUN_OUTLIERS_COLS=(row_type baseline persona ring group_runs repository workflow run_id
+RUN_OUTLIERS_COLS=(row_type baseline persona ring run_kind group_runs repository workflow run_id
   run_attempt pr_number first_event_ts flagged_metrics metric value median mad log_median
   log_mad z_score conclusion hold_applied unsettled)
 
@@ -419,8 +419,8 @@ PY
 
 @test "run-outliers-mad: trailing window parameter, six metrics, persona and persona-and-ring baselines (#2884)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
-  # the window is one parameter, default 14 days
-  grep -Eq "^WITH params AS \(SELECT 14 AS window_days\),$" "$q"
+  # the window and the z threshold are parameters, default 14 days and 5.0 (#2935)
+  grep -Eq "^WITH params AS \(SELECT 14 AS window_days, 5\.0 AS z_threshold\),$" "$q"
   grep -Fq "CAST(f.first_event_ts AS date) >= date_add('day', -p.window_days, current_date)" "$q"
   # the six metrics, each by name and by value
   local m
@@ -435,20 +435,24 @@ PY
   # on the raw value (kept for reading) and on ln(1 + value), which is scored
   # (#2914; the metrics are right-skewed, so a raw-scale z flags the long tail)
   grep -Fq "ln(1 + m.value) AS log_value" "$q"
-  grep -Fq "approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS median" "$q"
-  grep -Fq "approx_percentile(l.log_value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS log_median" "$q"
-  grep -Fq "approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS mad" "$q"
-  grep -Fq "approx_percentile(abs(c.log_value - c.log_median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS log_mad" "$q"
+  grep -Fq "approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS median" "$q"
+  grep -Fq "approx_percentile(l.log_value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS log_median" "$q"
+  grep -Fq "approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.run_kind, c.metric) AS mad" "$q"
+  grep -Fq "approx_percentile(abs(c.log_value - c.log_median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.run_kind, c.metric) AS log_mad" "$q"
   # mean and standard deviation are not used: a skewed tail drags both
   run ! grep -Eqi "stddev|avg\(" "$q"
 }
 
-@test "run-outliers-mad: log-scale robust z-score with a zero-MAD guard and a 3.5 threshold (#2884, #2914)" {
+@test "run-outliers-mad: log-scale robust z-score with a zero-MAD guard and the z_threshold param (#2884, #2914, #2935)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
   grep -Fq "0.6745 * (s.log_value - s.log_median) / s.log_mad" "$q"
   # the raw median and MAD are for reading only: nothing is divided by them
   run ! grep -Fq "(s.value - s.median)" "$q"
-  grep -Fq "abs(z.z_score) >= 3.5" "$q"
+  # both flag conditions (run_flags and the flagged rows) read params.z_threshold;
+  # no literal cut-off is left in the SQL
+  [ "$(grep -c "abs(z.z_score) >= p.z_threshold" "$q")" -eq 2 ]
+  run ! grep -Eq "z_score\) >= [0-9]" "$q"
+  [ "$(_sql_body "$q" | grep -c "CROSS JOIN params p")" -eq 3 ]
   # every division by the MAD sits under a guard that the MAD is above 0: when
   # it is 0 there is no z-score, and nothing is divided
   run python3 - "$q" <<'PY'
@@ -459,6 +463,31 @@ assert divs, "no division by the MAD"
 for m in divs:
     line = sql[:m.start()].rsplit("\n", 1)[1]
     assert re.search(r"CASE WHEN .*[a-z]+\." + m.group(1) + r" > 0 .*THEN", line), line
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "run-outliers-mad: both baselines are split by run kind, derived here and not in run-features (#2935)" {
+  q="${ATHENA}/queries/run-outliers-mad.sql"
+  # pr when the run has a PR, issue when it has only an issue, none otherwise
+  grep -Fq "CASE WHEN w.pr_number IS NOT NULL THEN 'pr' WHEN w.issue_number IS NOT NULL THEN 'issue' ELSE 'none' END AS run_kind" "$q"
+  # run-features stays as it is: the drift test above holds it verbatim
+  run ! grep -q "run_kind" "${ATHENA}/queries/run-features.sql"
+  # every baseline window (median, MAD, the run counts) partitions by run kind,
+  # so the 20-run minimum is per persona + run kind and persona + ring + run kind
+  run python3 - "$q" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+parts = re.findall(r"OVER \(PARTITION BY ([^)]*)\)", sql)
+assert len(parts) == 6, parts
+for p in parts:
+    a = p.split(".")[0]
+    assert p == f"{a}.baseline, {a}.persona, {a}.ring, {a}.run_kind, {a}.metric", p
+small = sql.split("'too_few_runs' AS row_type", 1)[1]
+assert "GROUP BY s.baseline, s.persona, s.ring, s.run_kind\n" in small, small
+for side in sql.split("\nUNION ALL\n"):
+    sel = side.rsplit("\nSELECT\n", 1)[1].split("\nFROM", 1)[0]
+    assert re.search(r"^  [sz]\.run_kind,$", sel, re.M), sel
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
@@ -475,7 +504,7 @@ PY
 @test "run-outliers-mad: a group under 20 runs flags nothing and reports its run count only (#2884)" {
   q="${ATHENA}/queries/run-outliers-mad.sql"
   # the run count is per baseline group, the same partition as the median
-  grep -Fq "count(*) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS group_runs" "$q"
+  grep -Fq "count(*) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.run_kind, l.metric) AS group_runs" "$q"
   # no z-score at all under 20 runs, so no flag can come from a small group
   run python3 - "$q" <<'PY'
 import re, sys
@@ -528,6 +557,14 @@ PY
   section="$(awk '/^## Run outliers \(median and MAD\)$/{p=1; next} /^## /{p=0} p' "$r")"
   grep -Fq 'ln(1 + x)' <<< "$section"
   grep -Eq '^\| `z_score` \| .*log scale' <<< "$section"
+  # the run-kind split and the threshold, with the measured shares (#2935)
+  grep -Fq 'z_threshold' <<< "$section"
+  grep -Fq '`|z| ≥ 5.0`' <<< "$section"
+  grep -Fq '| PR runs (`pr_number` set) | 1200 | 0.43 | 2.4 | $0.16 | $0.36 | 5 |' <<< "$section"
+  grep -Fq '| Issue runs (`issue_number` only) | 243 | 1.3 | 20.1 | $0.35 | $2.33 | 10 |' <<< "$section"
+  grep -Fq '| **persona + run kind** | **5.0** | **57** | **3.8%** |' <<< "$section"
+  grep -Eq '^\| `run_kind` \| .*`pr`.*`issue`.*`none`' <<< "$section"
+  run ! grep -Fq '≥ 3.5' <<< "$section"
   for c in "${RUN_OUTLIERS_COLS[@]}"; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" "$r" || { echo "no definition: $c"; false; }
   done

@@ -73,6 +73,10 @@ LOOP_MEASURES = [
     ("longest_failure_streak", 4, "failure_streak_tool_names"),
     ("retries_after_failure", 6, "retry_tool_names"),
 ]
+# run-outliers-mad.sql's params.z_threshold default (#2935). A flagged row
+# under it (a saved query registered before the threshold moved from 3.5) is
+# not counted, so the report and the query flag the same runs.
+MAD_Z_THRESHOLD = 5.0
 # A work item with no successful attempt is flagged when at least this many of
 # its attempts failed or were held: spend that repeatedly did not turn into a
 # result. Personas with no outcome record (all but dev-lead) never reach it.
@@ -209,9 +213,18 @@ def load_mad(d, runs, flags):
         kind = (row.get("row_type") or "").strip()
         if kind == "too_few_runs":
             if (row.get("baseline") or "").strip() == "persona":
-                skipped.append(f"{clean(row.get('persona')) or '(no persona)'} ({clean(row.get('group_runs'))} runs)")
+                # a group is a persona and run kind (#2935); an older result
+                # has no run_kind column
+                run_kind = clean(row.get("run_kind"))
+                kind_text = f"{run_kind}, " if run_kind else ""
+                skipped.append(f"{clean(row.get('persona')) or '(no persona)'} ({kind_text}{clean(row.get('group_runs'))} runs)")
             continue
         if kind != "flagged" or (row.get("unsettled") or "").strip().lower() != "false":
+            continue
+        try:
+            if abs(float(row.get("z_score") or "")) < MAD_Z_THRESHOLD:
+                continue
+        except ValueError:
             continue
         key = run_key(row)
         if key in runs:
