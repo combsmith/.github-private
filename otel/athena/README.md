@@ -28,7 +28,7 @@ from the Environment secret of the same name.
 | [`queries/expensive-runs.sql`](./queries/expensive-runs.sql) | One row per CI run attempt with Claude cost (a full engine fallback has none), with its cost drivers: API requests, tool calls, Bash share, sessions, hold, and whether it is in the top decile of its persona's cost (#2791) |
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
-| [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features on a log scale, `ln(1 + x)` (#2914), per persona and per persona and ring, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
+| [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features on a log scale, `ln(1 + x)` (#2914), per persona and per persona and ring, each split by run kind (PR, issue or none; #2935), flagged at `\|z\| ≥ 5.0`, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
 | [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`queries/cost-per-outcome.sql`](./queries/cost-per-outcome.sql) | Cost per successful outcome (`conclusion` success, no hold) by persona, by persona and repository, and by work item, with the cost to each work item's first success; no ratio under 20 attempts, private repositories as one `private` row (#2887). See [Cost per successful outcome](#cost-per-successful-outcome) |
 | [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when a measure reaches both its floor (defaults 8, 4, 6, in the `params` CTE) and its persona's p99 (#2886, #2914). See [Tool loops](#tool-loops) and [what it cannot see](#what-tool-loopssql-cannot-see) |
@@ -295,34 +295,67 @@ copied into it word for word (Athena has no include), and a test fails if the
 copy drifts. It keeps the runs whose first event is in the last `window_days`
 days (the `params` CTE at the top; default 14, at most 28).
 
-Each run is scored against two baselines: its persona, and its persona and
-ring. For each group and each of `cost_usd`, `model_turns`, `tool_calls`,
+Each run is scored against two baselines: its persona and run kind, and its
+persona, ring and run kind. The run kind is `pr` when the run has a
+`pr_number`, `issue` when it has only an `issue_number`, and `none` otherwise;
+the query derives it, so run-features is unchanged. For each group and each of
+`cost_usd`, `model_turns`, `tool_calls`,
 `tool_failures`, `duration_min` and `max_context`, the query takes the median
 and the median absolute deviation (MAD, the median of `|value - median|`), on
 the log scale `ln(1 + x)`. A metric's robust z-score is
 `0.6745 × (ln(1 + value) − log_median) / log_mad`; a run is flagged when any
-metric has `|z| ≥ 3.5`. The raw-scale median and MAD are output too, for
-reading; the z-score is never computed from them.
+metric has `|z| ≥ 5.0`. The threshold is `z_threshold` in the `params` CTE
+(default 5.0, #2935); the weekly report uses the same value. The raw-scale
+median and MAD are output too, for reading; the z-score is never computed from
+them.
 
 **Why the log scale (#2914).** All six metrics are heavily right-skewed. On raw
 values the MAD stays small while the tail runs far out, so a robust z of 3.5
 flagged a fifth of the runs in the first weekly report (#2913), almost all of
-them ordinary dev-lead runs. `ln(1 + x)` pulls the tail in, so 3.5 marks a run
-that is far out on a multiplicative scale (several times its persona's
+them ordinary dev-lead runs. `ln(1 + x)` pulls the tail in, so a flag marks a
+run that is far out on a multiplicative scale (several times its persona's
 typical run), not merely in the long tail. The `+ 1` keeps a 0 (no tool
 failures) finite. The Isolation Forest (#2888) uses the same `log1p` scale.
+
+**Why split by run kind, and why 5.0 (#2935).** On the log scale the MAD
+baselines still flagged 100 of 915 runs (10.9%) in the 2026-12-22 report
+rerun, against a target of at most 5%. Almost every flag was a dev-lead
+`duration_min` or `cost_usd` on the high side: the dev-lead persona mixes two
+populations (last 21 days):
+
+| dev-lead runs | Runs | Median duration (min) | p90 duration | Median cost | p90 cost | Median turns |
+|---|---:|---:|---:|---:|---:|---:|
+| PR runs (`pr_number` set) | 1200 | 0.43 | 2.4 | $0.16 | $0.36 | 5 |
+| Issue runs (`issue_number` only) | 243 | 1.3 | 20.1 | $0.35 | $2.33 | 10 |
+
+The persona's median (0.5 min, $0.18) comes from the short PR runs, so an
+ordinary issue implementation run (9 min, $1.14) scored as an outlier. Low-side
+flags were 0 for every metric. Measured share of runs flagged (this query, 21-day
+window, 1510 runs):
+
+| Grouping | `\|z\|` threshold | Runs flagged | Share |
+|---|---:|---:|---:|
+| persona (before #2935) | 3.5 | 158 | 10.5% |
+| persona (before #2935) | 5.0 | 107 | 7.1% |
+| persona + run kind | 3.5 | 125 | 8.3% |
+| persona + run kind | 4.5 | 72 | 4.8% |
+| **persona + run kind** | **5.0** | **57** | **3.8%** |
+
+So both baselines are split by run kind, and the threshold is 5.0.
 
 **Why MAD, not mean and standard deviation.** Run cost is heavily skewed: in #2791
 the top 10% of runs carried 49% of the cost. A few very expensive runs pull the mean up and inflate the standard deviation, so a z-score built on
 them hides the very runs it should flag. The median and the MAD barely move
 when the tail grows, so the baseline stays where the typical run is. 0.6745
-scales the MAD to match a standard deviation on normal data, and 3.5 is the
-usual cut-off for this score (Iglewicz and Hoaglin).
+scales the MAD to match a standard deviation on normal data. 3.5 is the usual
+cut-off for this score (Iglewicz and Hoaglin); this query uses 5.0 because run
+metrics are far from normal even on the log scale (see above).
 
 Guards:
 
-- **Fewer than 20 runs** (the #2882 rule): a group with fewer than 20 runs in
-  the window gets no z-score and flags nothing. It gets one `too_few_runs` row
+- **Fewer than 20 runs** (the #2882 rule): a group (persona and run kind, or
+  persona, ring and run kind) with fewer than 20 runs in the window gets no
+  z-score and flags nothing. It gets one `too_few_runs` row
   with its run count only. A metric with fewer than 20 values in a group (a
   NULL cost or context) gets no z-score either.
 - **MAD of 0:** when more than half of a group's runs share one value (often
@@ -334,10 +367,11 @@ queries. One row per flagged metric of a flagged run, per baseline:
 
 | Column | Definition |
 |---|---|
-| `row_type` | `flagged` for a flagged run's metric; `too_few_runs` for a group under 20 runs, which has only its key and `group_runs` |
-| `baseline` | `persona` (the run against every run of its persona) or `persona_ring` (against its persona's runs in the same ring) |
+| `row_type` | `flagged` for a flagged run's metric; `too_few_runs` for a group under 20 runs, which has only its key (`baseline`, `persona`, `ring`, `run_kind`) and `group_runs` |
+| `baseline` | `persona` (the run against every run of its persona and run kind) or `persona_ring` (against its persona's runs of the same run kind in the same ring) |
 | `persona` | The persona the baseline is for |
 | `ring` | The ring of a `persona_ring` baseline; NULL for a `persona` baseline |
+| `run_kind` | The run kind the baseline is for: `pr` when the run has a `pr_number`, `issue` when it has only an `issue_number`, `none` otherwise (#2935) |
 | `group_runs` | Runs in the baseline group in the window |
 | `repository` | The run's repository, from run-features |
 | `workflow` | The run's workflow name, from run-features |
@@ -352,7 +386,7 @@ queries. One row per flagged metric of a flagged run, per baseline:
 | `mad` | The group's median absolute deviation of `metric` on the raw scale, to two decimals; for reading, not used in `z_score` |
 | `log_median` | The group's median of `ln(1 + metric)`, to three decimals |
 | `log_mad` | The group's median of `\|ln(1 + value) − log_median\|` over its runs, to three decimals; on a flagged row it is positive before rounding (the z-score guard requires `log_mad > 0`), but a value under 0.0005 rounds to and displays as `0.000` |
-| `z_score` | The robust z-score on the log scale, `0.6745 × (ln(1 + value) − log_median) / log_mad`, to two decimals; at least 3.5 in absolute value on a flagged row |
+| `z_score` | The robust z-score on the log scale, `0.6745 × (ln(1 + value) − log_median) / log_mad`, to two decimals; at least `z_threshold` (default 5.0) in absolute value on a flagged row |
 | `conclusion` | The run's outcome conclusion, from run-features |
 | `hold_applied` | Whether the run's outcome applied a hold, from run-features |
 | `unsettled` | From run-features: true while the run is in the 7-day rewrite window; its values and the baseline can still change |
@@ -636,7 +670,7 @@ only flags on those runs.
 
 | Analysis | How the report runs it | A run is flagged when |
 |---|---|---|
-| [Run outliers (median and MAD)](#run-outliers-median-and-mad) | `window_days` raised from 14 to 21, so it covers the window; the baseline then also holds the newest, unsettled week | any metric has `\|z\| ≥ 3.5` on the `ln(1 + x)` scale, against its persona or persona and ring |
+| [Run outliers (median and MAD)](#run-outliers-median-and-mad) | `window_days` raised from 14 to 21, so it covers the window; the baseline then also holds the newest, unsettled week | any metric has `\|z\| ≥ 5.0` (`z_threshold`) on the `ln(1 + x)` scale, against its persona and run kind or persona, ring and run kind; the report also drops a flagged row under 5.0, from a saved query registered before #2935 |
 | [Multivariate outlier runs](#multivariate-outlier-runs) | `run_anomalies.py --top 5` over the windowed run features | it is in its persona's top 5 (a candidate list, not a threshold) |
 | [Change points](#change-points-per-persona-daily-series) | `changepoints.py` at its defaults over the settled days | a change point dated in the window is listed, not counted as a run |
 | [Tool loops](#tool-loops) | as saved; CI sessions only | any of its three measures reaches both its floor and its persona's p99 |
@@ -695,12 +729,13 @@ ANOMALY_INPUT_DIR=<dir with the five CSVs> scripts/otel-anomaly-report.sh build 
 **Refresh saved queries after a detector change.** Neither the Grafana apply
 nor the weekly report updates an Athena named query: a saved copy keeps the SQL
 it was registered with. After a change to `run-outliers-mad.sql` or
-`tool-loops.sql` (for example #2914's log scale and p99 columns), update each
+`tool-loops.sql` (for example #2914's log scale and p99 columns, or #2935's
+run kind and 5.0 threshold), update each
 saved copy as shown for `cost-per-outcome` above (`update-named-query`), then
 re-export the CSVs. A CSV from before the change carries raw-scale MAD flags
 and no `*_p99` columns; the report counts those as supplied and falls back to
 the fixed loop floors, so it will not say they are legacy. Check that
-`run-outliers-mad.csv` has a `log_mad` column and `tool-loops.csv` a
+`run-outliers-mad.csv` has `log_mad` and `run_kind` columns and `tool-loops.csv` a
 `longest_same_tool_run_p99` column before trusting an offline build.
 
 Cost: five queries a week, each billed at the 10 MB minimum at the measured

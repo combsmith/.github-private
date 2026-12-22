@@ -232,6 +232,15 @@ for panel in d["panels"]:
                 assert all(l["url"].startswith("/d/otel-session?var-session=${__data.fields.session_id}") for l in p["value"])
 base = sorted(pathlib.Path(f).name for f in files)
 assert base.count("run-outliers-mad.sql") == 2, base
+# both run-outliers panels show run_kind and describe the persona + run kind
+# baselines and the z_threshold default of 5.0 (#2935)
+for p in d["panels"]:
+    if not any(t["sqlFile"].endswith("run-outliers-mad.sql") for t in p.get("targets", [])):
+        continue
+    hidden = [x["options"].get("excludeByName", {}) for x in p.get("transformations", []) if x["id"] == "organize"]
+    assert all(not h.get("run_kind") for h in hidden), p["title"]
+    assert "run_kind" in p["description"] and "|z_score| >= 5.0" in p["description"], p["title"]
+    assert "3.5" not in p["description"], p["title"]
 assert base.count("tool-loops.sql") == 1, base
 assert base.count("cost-per-outcome.sql") == 4, base
 loops = [p for p in d["panels"] if any(t["sqlFile"].endswith("tool-loops.sql") for t in p.get("targets", []))][0]

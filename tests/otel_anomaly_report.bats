@@ -214,10 +214,29 @@ build_fixture() {
   grep -Eq '^\| Flagged runs in private repositories .*\| 2 \|$' "$r"
 }
 
+@test "report: a MAD flag under the z threshold (5.0, as the SQL default) is not counted (#2935)" {
+  # the fixture's 7003 flag is at z 4.20, from a saved query still on 3.5
+  grep -Fq '"7003","2","7","2026-12-04 09:00:00.000","duration_min","duration_min","6.0","1.00","0.40","4.20"' \
+    "${FIX}/run-outliers-mad.csv"
+  build_fixture
+  r="${OUT}/report.md"
+  grep -Eq '^\| Runs flagged: MAD baselines .*\| 4 \|$' "$r"
+  # the report's threshold is the query's params default
+  run python3 - "$PY" "${REPO_ROOT}/otel/athena/queries/run-outliers-mad.sql" <<'PY'
+import re, sys
+py, sql = open(sys.argv[1]).read(), open(sys.argv[2]).read()
+a = re.search(r"^MAD_Z_THRESHOLD = ([0-9.]+)$", py, re.M).group(1)
+b = re.search(r"([0-9.]+) AS z_threshold\b", sql).group(1)
+assert float(a) == float(b) == 5.0, (a, b)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "report: personas skipped for low volume, per method" {
   build_fixture
   r="${OUT}/report.md"
-  grep -Eq '^\| Personas skipped: MAD baselines .*\| docs-writer \(6 runs\) \|$' "$r"
+  # a MAD group is a persona and run kind (#2935); only persona baselines are listed
+  grep -Eq '^\| Personas skipped: MAD baselines .*\| docs-writer \(issue, 6 runs\) \|$' "$r"
   grep -Eq '^\| Personas skipped: Isolation Forest .*\| pr-review \(3 runs\) \|$' "$r"
   grep -Eq '^\| Personas skipped: change points .*\| docs-writer \|$' "$r"
 }
