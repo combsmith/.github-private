@@ -15,11 +15,17 @@
 -- 'persona', ring NULL) and against its persona and ring (baseline
 -- 'persona_ring'). For each group and each of cost_usd, model_turns,
 -- tool_calls, tool_failures, duration_min and max_context:
---   median  approx_percentile 0.5 of the metric over the group's runs
---   mad     approx_percentile 0.5 of |value - median| (median absolute deviation)
---   z_score 0.6745 * (value - median) / mad, the robust z-score. NULL, with no
---           division, when the MAD is 0 (more than half the runs share one
---           value) or the value is NULL.
+--   median      approx_percentile 0.5 of the metric over the group's runs
+--   mad         approx_percentile 0.5 of |value - median| (median absolute
+--               deviation). median and mad are on the raw value, for reading.
+--   log_median  the same two on ln(1 + value), the scale that is scored
+--   log_mad     (#2914): the metrics are right-skewed, and on raw values a
+--               robust z of 3.5 flags the whole long tail. run_anomalies.py
+--               (#2888) uses the same log1p scale.
+--   z_score     0.6745 * (ln(1 + value) - log_median) / log_mad, the robust
+--               z-score on the log scale. NULL, with no division, when the
+--               log MAD is 0 (more than half the runs share one value) or the
+--               value is NULL.
 -- A run is flagged when any metric has |z_score| >= 3.5.
 --
 -- The #2882 rule: a group with fewer than 20 runs in the window gets no
@@ -125,7 +131,7 @@ long AS (
     CASE WHEN g.baseline = 'persona_ring' THEN w.ring END AS ring,
     w.repository, w.workflow, w.run_id, w.run_attempt, w.pr_number, w.first_event_ts,
     w.conclusion, w.hold_applied, w.unsettled,
-    m.metric, m.value
+    m.metric, m.value, ln(1 + m.value) AS log_value
   FROM windowed w
   CROSS JOIN UNNEST(ARRAY['persona', 'persona_ring']) AS g(baseline)
   CROSS JOIN UNNEST(
@@ -138,6 +144,7 @@ centred AS (
   SELECT
     l.*,
     approx_percentile(l.value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS median,
+    approx_percentile(l.log_value, 0.5) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS log_median,
     count(*) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS group_runs,
     count(l.value) OVER (PARTITION BY l.baseline, l.persona, l.ring, l.metric) AS value_runs
   FROM long l
@@ -145,13 +152,14 @@ centred AS (
 spread AS (
   SELECT
     c.*,
-    approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS mad
+    approx_percentile(abs(c.value - c.median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS mad,
+    approx_percentile(abs(c.log_value - c.log_median), 0.5) OVER (PARTITION BY c.baseline, c.persona, c.ring, c.metric) AS log_mad
   FROM centred c
 ),
 scored AS (
   SELECT
     s.*,
-    CASE WHEN s.group_runs >= 20 AND s.value_runs >= 20 AND s.mad > 0 THEN 0.6745 * (s.value - s.median) / s.mad END AS z_score
+    CASE WHEN s.group_runs >= 20 AND s.value_runs >= 20 AND s.log_mad > 0 THEN 0.6745 * (s.log_value - s.log_median) / s.log_mad END AS z_score
   FROM spread s
 ),
 run_flags AS (
@@ -179,6 +187,8 @@ SELECT
   z.value,
   round(z.median, 2) AS median,
   round(z.mad, 2) AS mad,
+  round(z.log_median, 3) AS log_median,
+  round(z.log_mad, 3) AS log_mad,
   round(z.z_score, 2) AS z_score,
   z.conclusion,
   z.hold_applied,
@@ -208,6 +218,8 @@ SELECT
   NULL AS value,
   NULL AS median,
   NULL AS mad,
+  NULL AS log_median,
+  NULL AS log_mad,
   NULL AS z_score,
   NULL AS conclusion,
   NULL AS hold_applied,
