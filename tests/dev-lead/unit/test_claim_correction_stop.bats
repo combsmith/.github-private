@@ -326,3 +326,10 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   [ "$(_decision)" = "block" ]
   [ "$(_hb_count)" -eq 1 ]
 }
+
+@test "heartbeat: a claiming continuation invocation records claim true" {
+  _run_hook "$(_stop_input "$CLAIM_MSG" true)"
+  [ "$status" -eq 0 ]
+  [ "$(_hb_last claim)" = "true" ]
+  [ "$(_hb_last decision)" = "allow" ]
+}

@@ -244,6 +244,10 @@ main() {
   _ccs_sid="$(printf '%s' "$input" | jq -r '.session_id // ""' 2>/dev/null)" || _ccs_sid=""
   _ccs_active="$(printf '%s' "$input" | jq -r '.stop_hook_active == true' 2>/dev/null)" || _ccs_active="false"
 
+  msg="$(ccs_last_message "$input")"
+  if ccs_is_claim "$msg"; then
+    _ccs_claim="true"
+  fi
   if [[ "$_ccs_active" = "true" ]] || [[ -z "$base" ]]; then
     _ccs_decision="allow"
     return 0
@@ -254,9 +258,7 @@ main() {
     return 0
   fi
 
-  msg="$(ccs_last_message "$input")"
-  if ccs_is_claim "$msg"; then
-    _ccs_claim="true"
+  if [[ "$_ccs_claim" = "true" ]]; then
     _ccs_diff="$(ccs_diff_state "$base")"
   fi
   if ccs_already_blocked "${CLAIM_CORRECTION_HEARTBEAT:-}" "$_ccs_sid"; then
