@@ -92,7 +92,12 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   the separate `publish` job holds `issues: write` and no AWS identity. Without the Environment secret
   `OTEL_ANOMALY_REPORT_ROLE_ARN` and variable `OTEL_AWS_REGION` it runs dry-run and makes no AWS call. It makes no
   model call (logic: `scripts/otel-anomaly-report.sh`, `scripts/otel/anomaly_report.py`; tests:
-  `tests/otel_anomaly_report.bats`). It must not be removed by template syncs.
+  `tests/otel_anomaly_report.bats`). Since #2910 `publish` also plans and, when `GH_PAT_DON_PETRY` is available (otherwise it only prints the plan and files nothing), opens, updates or closes one `OTel anomaly:`
+  investigation issue per detection over its threshold in `otel/anomaly-thresholds.json` (label `otel-anomaly`,
+  sub-issues of #2882, at most `max_new_issues_per_week` new ones), and routes each new one to dev-lead with a
+  separate `dev-lead` label call made with dev-lead's credential `GH_PAT_DON_PETRY` (a PAT bridge, §5 of the
+  agentic interaction model); it holds `actions: read` to check a dev-lead run started (logic:
+  `scripts/otel/anomaly_issues.py`; tests: `tests/otel_anomaly_issues.bats`). It must not be removed by template syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.
   It is one half of the #655 **stale-base / semantic-revert** guard: it fails a PR that deletes any file under
   `tests/` unless a maintainer adds the `ack-test-deletion` label, so a silent test removal becomes a deliberate,

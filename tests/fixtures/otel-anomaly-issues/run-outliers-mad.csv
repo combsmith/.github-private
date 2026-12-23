@@ -1,0 +1,8 @@
+"row_type","baseline","persona","ring","group_runs","repository","workflow","run_id","run_attempt","pr_number","first_event_ts","flagged_metrics","metric","value","median","mad","z_score","conclusion","hold_applied","unsettled"
+"flagged","persona","dev-lead","","40","combsmith/broodly","Dev Lead","8001","1","","2026-12-01 09:00:00.000","tool_failures","tool_failures","9","1.00","0.40","13.49","success","false","false"
+"flagged","persona_ring","dev-lead","next","40","combsmith/broodly","Dev Lead","8001","1","","2026-12-01 09:00:00.000","tool_failures","tool_failures","9","1.00","0.40","13.49","success","false","false"
+"flagged","persona","dev-lead","","40","combsmith/broodly","Dev Lead","8002","1","","2026-12-03 09:00:00.000","tool_failures","tool_failures","7","1.00","0.40","10.12","success","false","false"
+"flagged","persona","dev-lead","","40","combsmith/secret-app","Dev Lead","8003","1","","2026-12-07 09:00:00.000","tool_failures","tool_failures","6","1.00","0.40","8.43","success","false","false"
+"flagged","persona","dev-lead","","40","combsmith/markets","Dev Lead","8004","1","","2026-12-05 09:00:00.000","cost_usd","cost_usd","12.00","1.00","0.40","6.00","success","false","false"
+"flagged","persona","pr-review","","40","combsmith/TalkTerm","PR Review","8005","1","","2026-12-06 09:00:00.000","cost_usd","cost_usd","3.00","0.50","0.40","5.00","success","false","false"
+"too_few_runs","persona","docs-writer","","6","","","","","","","","","","","","","","",""

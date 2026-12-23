@@ -1,0 +1,902 @@
+#!/usr/bin/env bats
+# Tests for the OTel anomaly investigation issues (#2910, part of #2882, epic
+# #2703): otel/anomaly-thresholds.json, scripts/otel/anomaly_issues.py (through
+# anomaly_report.py detect / plan) and the publish step of
+# scripts/otel-anomaly-report.sh.
+#
+# Covers:
+#   - each threshold, just below (no candidate) and at or above (candidate),
+#     over the fixtures in tests/fixtures/otel-anomaly-issues/ (window
+#     2026-11-30 .. 2026-12-13, week 2026-12-21);
+#   - Isolation Forest alone files nothing; its flag is listed as corroboration;
+#   - the thresholds come from the config;
+#   - publish against a gh stub: an issue per new key, created without dev-lead,
+#     made a sub-issue of #2882, then labelled dev-lead in a separate call with
+#     dev-lead's PAT, re-labelled once when no dev-lead run starts; an open key
+#     gets its body updated with no comment; a recently closed key does nothing;
+#     an old closed key opens a new issue linking it; the cap and its ranking;
+#     auto-close; cost per outcome's consecutive weeks; the precision table;
+#     dry run writes nothing;
+#   - privacy: no private repository by name or link, no account ID, ARN,
+#     bucket; costs labelled list-price estimates.
+#
+# No network: gh is a stub. Needs python3 and jq.
+# Run:
+#   scripts/test-local.sh tests/otel_anomaly_issues.bats
+
+bats_require_minimum_version 1.5.0
+
+setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
+  SCRIPT="${REPO_ROOT}/scripts/otel-anomaly-report.sh"
+  PY="${REPO_ROOT}/scripts/otel/anomaly_report.py"
+  FIX="${REPO_ROOT}/tests/fixtures/otel-anomaly-issues"
+  REAL_CONFIG="${REPO_ROOT}/otel/anomaly-thresholds.json"
+  WORKFLOW="${REPO_ROOT}/.github/workflows/otel-anomaly-report.yml"
+  T="$BATS_TEST_TMPDIR"
+  IN="${T}/in"
+  OUT="${T}/out"
+  mkdir -p "$IN" "$OUT" "${T}/bin" "${T}/bodies"
+  cp "$FIX"/* "$IN/"
+  # The fixtures are 13 runs, so nearly any flag is over the committed
+  # max_flag_share; the guard has its own tests below.
+  CONFIG="${T}/config-no-guard.json"
+  jq '.max_flag_share = 1' "$REAL_CONFIG" > "$CONFIG"
+
+  export ANOMALY_TODAY=2026-12-21
+  export GITHUB_REPOSITORY=combsmith/.github-private
+  export GH_TOKEN=gt DEV_LEAD_TOKEN=pat
+  export ANOMALY_DEV_LEAD_WAIT_SECONDS=0 ANOMALY_DEV_LEAD_POLL_SECONDS=0
+  unset ANOMALY_ISSUES_DRY_RUN GITHUB_EVENT_NAME OTEL_GRAFANA_URL ANOMALY_INPUT_DIR ANOMALY_DRY_RUN
+  export GH_LOG="${T}/gh.log" GH_SEQ="${T}/seq" GH_BODIES="${T}/bodies"
+  export GH_REPORTS="${T}/reports.json" GH_ANOMALY="${T}/anomaly.json" GH_PRS="${T}/prs.json" GH_RUNS="${T}/runs.json"
+  : > "$GH_LOG"
+  echo 100 > "$GH_SEQ"
+  for f in "$GH_REPORTS" "$GH_ANOMALY" "$GH_PRS" "$GH_RUNS"; do echo '[]' > "$f"; done
+
+  # gh stub: every call logged as "<GH_TOKEN><TAB><args>"; a --body-file is
+  # copied to $GH_BODIES/<create|edit>-<number>.md.
+  cat > "${T}/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\t%s\n' "${GH_TOKEN:-}" "$*" >> "${GH_LOG:?}"
+body=""
+args=("$@")
+for ((i = 0; i < ${#args[@]}; i++)); do
+  [[ "${args[$i]}" == --body-file ]] && body="${args[$((i + 1))]}"
+done
+case "$1 $2" in
+  "issue list")
+    if [[ "$*" == *"--label otel-anomaly-report"* ]]; then cat "$GH_REPORTS"; else cat "$GH_ANOMALY"; fi ;;
+  "pr list") cat "$GH_PRS" ;;
+  "run list") cat "$GH_RUNS" ;;
+  "issue create")
+    [[ -z "${GH_FAIL_CREATE:-}" ]] || exit 1
+    n=$(( $(cat "$GH_SEQ") + 1 )); echo "$n" > "$GH_SEQ"
+    [[ -n "$body" ]] && cp "$body" "${GH_BODIES}/create-${n}.md"
+    echo "https://github.com/combsmith/.github-private/issues/${n}" ;;
+  "issue edit")
+    [[ -z "${GH_FAIL_LABEL:-}" || "$*" != *"--add-label dev-lead"* ]] || exit 1
+    [[ -n "$body" ]] && cp "$body" "${GH_BODIES}/edit-${3}.md"
+    : ;;
+  "api repos/combsmith/.github-private/labels/"*)
+    [[ -z "${GH_LABELS_MISSING:-}" ]] || exit 1 ;;
+  "api repos/combsmith/.github-private/issues/"*"/sub_issues") [[ -z "${GH_FAIL_SUB:-}" ]] || exit 1 ;;
+  "api repos/combsmith/.github-private/issues/"*) echo "9${2##*/}" ;;
+  *) : ;;
+esac
+EOF
+  chmod +x "${T}/bin/gh"
+  export PATH="${T}/bin:${PATH}"
+}
+
+# detect [dir] [config]: candidates over the fixtures.
+detect() {
+  run python3 "$PY" detect --dir "${1:-$IN}" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "${2:-$CONFIG}"
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  KEYS="$(jq -r '.candidates[].key' <<< "$output")"
+}
+
+has_key() { grep -qxF -- "$1" <<< "$KEYS"; }
+
+# set_cell <csv> <match column> <match value> <column> <value>
+set_cell() {
+  python3 - "$@" <<'PY'
+import csv, sys
+path, mcol, mval, col, val = sys.argv[1:]
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys())
+for r in rows:
+    if r[mcol] == mval:
+        r[col] = val
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+# config_with <jq filter>: a copy of the config, changed.
+config_with() {
+  jq "$1" "$CONFIG" > "${T}/cfg.json"
+  echo "${T}/cfg.json"
+}
+
+# built [config]: a build directory holding report.md, title and candidates.json.
+built() {
+  detect "$IN" "${1:-$CONFIG}"
+  printf '%s\n' "$output" > "${OUT}/candidates.json"
+  printf '<!-- otel-anomaly-report week-of=2026-12-21 -->\n\nthe report\n' > "${OUT}/report.md"
+  printf 'OTel anomaly report 2026-12-21\n' > "${OUT}/title"
+}
+
+publish() { run bash "$SCRIPT" publish "$OUT"; }
+
+# issue_json <number> <key> <last flagged> [state] [closedAt] [labels json]
+issue_json() {
+  local body labels='[{"name":"otel-anomaly"}]'
+  [[ -z "${6:-}" ]] || labels="$6"
+  body="<!-- otel-anomaly key=$2 -->
+<!-- otel-anomaly-last-flagged $3 -->
+
+intro
+<!-- otel-anomaly-evidence:start -->
+## Evidence (week of $3)
+
+OLD EVIDENCE
+<!-- otel-anomaly-evidence:end -->
+
+## Flag history
+
+<!-- otel-anomaly-history:start -->
+- $3: first flagged
+<!-- otel-anomaly-history:end -->
+"
+  jq -n --argjson n "$1" --arg b "$body" --arg s "${4:-OPEN}" --arg c "${5:-}" --arg d "${3}T08:00:00Z" \
+    --argjson l "$labels" \
+    '{number: $n, title: "OTel anomaly: x", body: $b, state: $s, closedAt: (if $c == "" then null else $c end), createdAt: $d, labels: $l}'
+}
+
+# ---------------------------------------------------------------------------
+# config
+# ---------------------------------------------------------------------------
+
+@test "config: the committed thresholds" {
+  CONFIG="$REAL_CONFIG"
+  [ "$(jq '.max_flag_share' "$CONFIG")" = 0.05 ]
+  [ "$(jq '.max_new_issues_per_week' "$CONFIG")" -eq 5 ]
+  [ "$(jq '.auto_close_after_quiet_weeks' "$CONFIG")" -eq 3 ]
+  [ "$(jq '.closed_cooldown_days' "$CONFIG")" -eq 14 ]
+  [ "$(jq '.precision_weeks' "$CONFIG")" -eq 8 ]
+  [ "$(jq '.parent_issue' "$CONFIG")" -eq 2882 ]
+  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate"],"min_relative_increase":0.25,"min_sustained_days":5}' ]
+  [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6}' ]
+  [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
+  [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
+  [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
+  [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
+}
+
+@test "config: every key is documented in otel/athena/README.md" {
+  CONFIG="$REAL_CONFIG"
+  readme="${REPO_ROOT}/otel/athena/README.md"
+  while IFS= read -r k; do
+    grep -qF -- "\`${k}\`" "$readme" || { echo "undocumented: $k"; false; }
+  done < <(jq -r 'paths | map(select(type == "string")) | last' "$CONFIG" | sort -u)
+}
+
+@test "config: the thresholds are read from it, not from code" {
+  detect
+  has_key 'mad:dev-lead:tool_failures'
+  detect "$IN" "$(config_with '.detections.mad.min_runs = 4')"
+  run ! has_key 'mad:dev-lead:tool_failures'
+}
+
+@test "config: a bad config exits 2; Isolation Forest may not file" {
+  run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "$(config_with 'del(.max_new_issues_per_week)')"
+  [ "$status" -eq 2 ]
+  run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "$(config_with '.detections.iforest.files_issues = true')"
+  [ "$status" -eq 2 ]
+}
+
+@test "flag-rate guard: a detection over max_flag_share files nothing and is listed under Needs tuning" {
+  # 13 runs; MAD flags 3 of them (23%), over 5%
+  built "$REAL_CONFIG"
+  run ! has_key 'mad:dev-lead:tool_failures'
+  [ "$(jq -r '.needs_tuning[] | select(.detection == "mad") | .flagged' "${OUT}/candidates.json")" -gt 0 ]
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q 'otel-anomaly key=mad:' "${GH_BODIES}"/create-*.md
+  grep -q '^### Needs tuning' "${OUT}/report-full.md"
+  grep -Eq '^- Median/MAD outlier: [0-9.]+% \([0-9]+ of 13 runs\)' "${OUT}/report-full.md"
+  detect "$IN" "$CONFIG"
+  has_key 'mad:dev-lead:tool_failures'
+  [ "$(jq '.needs_tuning | length' <<< "$output")" -eq 0 ]
+}
+
+# ---------------------------------------------------------------------------
+# detections: at the threshold and just below it
+# ---------------------------------------------------------------------------
+
+@test "detect: the fixtures give one candidate per key, largest impact first" {
+  detect
+  [ "$KEYS" = "mad:dev-lead:cost_usd
+loop:dev-lead:Bash:failure-streak
+changepoint:dev-lead:p90_cost_usd
+cpo:dev-lead:combsmith/markets
+mad:dev-lead:tool_failures
+nosuccess:2026-W52" ]
+  jq -e '.candidates | all(.title | startswith("OTel anomaly: "))' <<< "$output"
+}
+
+@test "change point: +25% sustained 5 days files; +24.5%, 4 days, a downward shift or another series does not" {
+  detect
+  has_key 'changepoint:dev-lead:p90_cost_usd'
+  run ! has_key 'changepoint:dev-lead:hold_rate'      # downward
+  run ! has_key 'changepoint:dev-lead:p50_cost_usd'   # not a watched series
+  sed -i 's/\t2\.00\t2\.50\t/\t2.00\t2.49\t/' "${IN}/changepoints.tsv"
+  detect
+  run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+  cp "${FIX}/changepoints.tsv" "${IN}/"
+  sed -i 's/p90_cost_usd\t2026-12-09/p90_cost_usd\t2026-12-10/' "${IN}/changepoints.tsv"
+  detect
+  run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+}
+
+@test "change point: a later change point ends the new level" {
+  printf 'change\tdev-lead\tp90_cost_usd\t2026-12-12\t2.50\t1.00\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+}
+
+@test "change point: days after the persona's last observed run do not count as sustained" {
+  # dev-lead's runs end 2026-12-10; the 2026-12-09 shift has two observed days, not five.
+  python3 - "${IN}/run-features-window.csv" <<'PY'
+import csv, sys
+p = sys.argv[1]
+rows = list(csv.reader(open(p, newline="")))
+h = rows[0]
+i, t = h.index("persona"), h.index("first_event_ts")
+keep = [r for r in rows[1:] if not (r[i] == "dev-lead" and r[t][:10] > "2026-12-10")]
+with open(p, "w", newline="") as f:
+    w = csv.writer(f, quoting=csv.QUOTE_ALL)
+    w.writerow(h)
+    w.writerows(keep)
+PY
+  detect
+  run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+}
+
+@test "MAD: 3 runs on one metric within 7 days files; 3 runs over 8 days does not" {
+  detect
+  has_key 'mad:dev-lead:tool_failures'
+  set_cell "${IN}/run-features-window.csv" run_id 8003 first_event_ts '2026-12-08 09:00:00.000'
+  detect
+  run ! has_key 'mad:dev-lead:tool_failures'
+}
+
+@test "MAD: one run with z = 6 on cost_usd files; z = 5.99 does not" {
+  detect
+  has_key 'mad:dev-lead:cost_usd'
+  run ! has_key 'mad:pr-review:cost_usd'   # z = 5
+  set_cell "${IN}/run-outliers-mad.csv" run_id 8004 z_score 5.99
+  detect
+  run ! has_key 'mad:dev-lead:cost_usd'
+}
+
+@test "tool loop: 3 sessions with one tool within 7 days costing \$5 files; \$4.99 or 2 sessions does not" {
+  detect
+  has_key 'loop:dev-lead:Bash:failure-streak'
+  run ! has_key 'loop:pr-review:Read:same-tool'   # one session
+  set_cell "${IN}/tool-loops.csv" session_id s8 cost_usd 0.99
+  detect
+  run ! has_key 'loop:dev-lead:Bash:failure-streak'
+  cp "${FIX}/tool-loops.csv" "${IN}/"
+  set_cell "${IN}/tool-loops.csv" session_id s8 raw_source laptop
+  detect
+  run ! has_key 'loop:dev-lead:Bash:failure-streak'
+}
+
+@test "tool loop: a measure below the persona p99 does not group, even when the session qualified through another" {
+  detect
+  has_key 'loop:dev-lead:Bash:failure-streak'
+  awk 'NR==1{print $0 ",\"longest_failure_streak_p99\""; next} {print $0 ",\"100\""}' \
+    "${FIX}/tool-loops.csv" > "${IN}/tool-loops.csv"
+  detect
+  run ! has_key 'loop:dev-lead:Bash:failure-streak'
+}
+
+@test "cost per outcome: 2x the persona's figure over 20 attempts is a candidate needing 2 weeks; below is not" {
+  detect
+  has_key 'cpo:dev-lead:combsmith/markets'
+  [ "$(jq '.candidates[] | select(.key == "cpo:dev-lead:combsmith/markets") | .streak_required' <<< "$output")" -eq 2 ]
+  run ! has_key 'cpo:dev-lead:private'   # 1.5x
+  set_cell "${IN}/cost-per-outcome.csv" cost_per_success_usd 4.00 cost_per_success_usd 3.99
+  detect
+  run ! has_key 'cpo:dev-lead:combsmith/markets'
+  cp "${FIX}/cost-per-outcome.csv" "${IN}/"
+  set_cell "${IN}/cost-per-outcome.csv" cost_per_success_usd 4.00 attempts 19
+  detect
+  run ! has_key 'cpo:dev-lead:combsmith/markets'
+}
+
+@test "no success: \$5 with no successful attempt makes the weekly roll-up; \$4.99 does not" {
+  detect
+  has_key 'nosuccess:2026-W52'
+  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:2026-W52") | .evidence' <<< "$output")"
+  [[ "$ev" == *"https://github.com/combsmith/broodly/pull/51"* ]]
+  [[ "$ev" != *"pull/61"* ]]   # $1.00
+  set_cell "${IN}/cost-per-outcome.csv" cost_usd 5.00 cost_usd 4.99
+  detect
+  run ! has_key 'nosuccess:2026-W52'
+}
+
+@test "no success: held-only attempts file; zero failed and zero held does not" {
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 failed_attempts 0
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 2
+  detect
+  has_key 'nosuccess:2026-W52'
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 0
+  detect
+  run ! has_key 'nosuccess:2026-W52'
+}
+
+@test "mad: the impact is a weekly figure (the window is two weeks)" {
+  detect
+  [ "$(jq '.candidates[] | select(.key == "mad:dev-lead:cost_usd") | .impact_usd' <<< "$output")" = 5.5 ]
+}
+
+@test "auto-close: a markdown-emphasised or host-suffixed PR reference" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  echo '[{"number": 7, "title": "fix", "body": "Closes _#50_"}]' > "$GH_PRS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+  echo '[{"number": 7, "title": "fix", "body": "see https://notgithub.com/combsmith/.github-private/issues/50"}]' > "$GH_PRS"
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+}
+
+@test "precision: an open issue with a stale not-seen-again label is not counted as decided" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-14 OPEN "" '[{"name":"otel-anomaly"},{"name":"otel-anomaly:not-seen-again"}]' | jq -s . > "$GH_ANOMALY"
+  run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'| Tool loop | 1 | 1 | 0 | 0 | 0 | 0 | n/a |'* ]]
+}
+
+@test "Isolation Forest alone files nothing" {
+  for f in run-outliers-mad tool-loops cost-per-outcome; do
+    head -n 1 "${FIX}/${f}.csv" > "${IN}/${f}.csv"
+  done
+  head -n 1 "${FIX}/changepoints.tsv" > "${IN}/changepoints.tsv"
+  detect
+  [ -z "$KEYS" ]
+  # and the flagged runs are in the window
+  grep -q $'\t8001\t' "${IN}/iforest.tsv"
+}
+
+@test "Isolation Forest corroboration is listed in the other detection's evidence" {
+  detect
+  ev="$(jq -r '.candidates[] | select(.key == "mad:dev-lead:tool_failures") | .evidence' <<< "$output")"
+  block="$(awk '/^### Isolation Forest/{p=1; next} /^### /{p=0} p' <<< "$ev")"
+  [[ "$block" == *"actions/runs/8001/attempts/1"*"anomaly score 0.712"* ]]
+}
+
+@test "an analysis that did not run is reported as not run, not as quiet" {
+  echo "FAILED: x" > "${IN}/tool-loops.error"
+  detect
+  [ "$(jq '.ran.loop' <<< "$output")" = false ]
+  run ! has_key 'loop:dev-lead:Bash:failure-streak'
+}
+
+@test "the body is self-contained: threshold, numbers, links, corroboration, version, hypothesis" {
+  detect
+  ev="$(jq -r '.candidates[] | select(.key == "mad:dev-lead:tool_failures") | .evidence' <<< "$output")"
+  [[ "$ev" == *"**Threshold crossed:** 3 runs of dev-lead flagged on tool_failures within 7 days"* ]]
+  [[ "$ev" == *"| 13.49 |"* ]]
+  [[ "$ev" == *"https://github.com/combsmith/broodly/pull/51"* ]]
+  [[ "$ev" == *"### Isolation Forest corroboration"* ]]
+  [[ "$ev" == *"Claude Code version of these runs: 2.1.41 (3 runs)"* ]]
+  [[ "$ev" == *"### Hypothesis"* ]]
+  ev="$(jq -r '.candidates[] | select(.key == "changepoint:dev-lead:p90_cost_usd") | .evidence' <<< "$output")"
+  [[ "$ev" == *"| dev-lead | p90_cost_usd | 2026-12-09 | 2 | 2.5 | +25% | 5 |"* ]]
+  [[ "$ev" == *"ring next -> stable on 2026-12-08"* ]]
+}
+
+# ---------------------------------------------------------------------------
+# publish: filing
+# ---------------------------------------------------------------------------
+
+@test "publish: one issue per new key, created without dev-lead, sub-issue of #2882, then labelled by dev-lead's PAT" {
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; cat "$GH_LOG"; false; }
+  # five new keys (cpo waits for its second week)
+  [ "$(grep -c $'\tissue create .*--title OTel anomaly: ' "$GH_LOG")" -eq 5 ]
+  run ! grep -E $'\tissue create .*--label ([^ ]*,)?dev-lead( |,|$)' "$GH_LOG"
+  grep $'\tissue create .*--title OTel anomaly: ' "$GH_LOG" | grep -q -- '--label otel-anomaly --body-file'
+  for n in 101 102 103 104 105; do
+    grep -qx $'gt\tapi repos/combsmith/.github-private/issues/2882/sub_issues -X POST -F sub_issue_id=9'"$n" "$GH_LOG"
+    grep -qx $'pat\tissue edit '"$n"$' -R combsmith/.github-private --add-label dev-lead' "$GH_LOG"
+    # the label call comes after the create, as its own call
+    c="$(grep -n $'\tissue create' "$GH_LOG" | sed -n "$((n - 100))p" | cut -d: -f1)"
+    l="$(grep -n $'\tissue edit '"$n"' .*--add-label dev-lead' "$GH_LOG" | head -n 1 | cut -d: -f1)"
+    [ "$l" -gt "$c" ]
+    grep -q '^<!-- otel-anomaly key=[^ ]* -->$' "${GH_BODIES}/create-${n}.md"
+  done
+  # only the label calls use the PAT
+  [ "$(grep -c '^pat' "$GH_LOG")" -eq "$(grep -c $'^pat\tissue edit [0-9]* -R combsmith/.github-private --\\(add\\|remove\\)-label dev-lead$' "$GH_LOG")" ]
+  run ! grep -q $'\tissue comment' "$GH_LOG"
+}
+
+@test "publish: issues opened in order of impact, the report lists them" {
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'key=mad:dev-lead:cost_usd -->' "${GH_BODIES}/create-101.md"
+  grep -q 'key=loop:dev-lead:Bash:failure-streak -->' "${GH_BODIES}/create-102.md"
+  grep -q 'key=nosuccess:2026-W52 -->' "${GH_BODIES}/create-105.md"
+  r="${GH_BODIES}/edit-17.md"
+  [ ! -e "$r" ]
+  grep -q '^## Investigation issues (#2910)' "${OUT}/report-full.md"
+  grep -q '^| `mad:dev-lead:cost_usd` | new issue | \$5.50 |' "${OUT}/report-full.md"
+  grep -q '^| `cpo:dev-lead:combsmith/markets` | waiting: crossed in 1 of 2 consecutive weekly runs |' "${OUT}/report-full.md"
+}
+
+@test "publish: the dev-lead label is not re-added when a dev-lead run started" {
+  built
+  jq -r '.candidates[].title' "${OUT}/candidates.json" \
+    | jq -R '{displayTitle: ., createdAt: "2099-01-01T00:00:00Z"}' | jq -s . > "$GH_RUNS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\trun list -R combsmith/.github-private --workflow dev-lead.yml --event issues' "$GH_LOG"
+  run ! grep -q -- '--remove-label dev-lead' "$GH_LOG"
+  [ "$(grep -c $'^pat\tissue edit 101 .*--add-label dev-lead' "$GH_LOG")" -eq 1 ]
+}
+
+@test "publish: with no dev-lead run, the label is removed and re-added once" {
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --remove-label dev-lead$' "$GH_LOG")" -eq 1 ]
+  [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG")" -eq 2 ]
+  [[ "$output" == *"#101: no dev-lead run within 0s; the dev-lead label was removed and re-added once"* ]]
+}
+
+@test "publish: a failed issue create, sub-issue POST or dev-lead label exits 1" {
+  built
+  GH_FAIL_CREATE=1 publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not open the issue for"* ]]
+  built
+  GH_FAIL_SUB=1 publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not be added as a sub-issue of #2882"* ]]
+  built
+  GH_FAIL_LABEL=1 publish
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not add the dev-lead label"* ]]
+}
+
+@test "publish: an open issue left without its dev-lead label gets it on the next run" {
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  built
+  GH_FAIL_LABEL=1 publish
+  [ "$status" -eq 1 ]
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'^pat\tissue edit 40 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG"
+  # an issue that already has the label is not touched
+  : > "$GH_LOG"
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 OPEN "" '[{"name":"otel-anomaly"},{"name":"dev-lead"}]' | jq -s . > "$GH_ANOMALY"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'issue edit 40 .*--add-label dev-lead' "$GH_LOG"
+}
+
+@test "publish: a failed sub-issue link leaves the issue unlabelled and the next run retries the link" {
+  built
+  GH_FAIL_SUB=1 publish
+  [ "$status" -eq 1 ]
+  run ! grep -q $'^pat\tissue edit 101 .*--add-label dev-lead' "$GH_LOG"
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'^gt\tapi repos/combsmith/.github-private/issues/2882/sub_issues -X POST -F sub_issue_id=940' "$GH_LOG"
+  grep -q $'^pat\tissue edit 40 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG"
+}
+
+@test "publish: a dev-lead run with the same title from before the label does not count as started" {
+  built
+  jq -r '.candidates[].title' "${OUT}/candidates.json" \
+    | jq -R '{displayTitle: ., createdAt: "2000-01-01T00:00:00Z"}' | jq -s . > "$GH_RUNS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --remove-label dev-lead$' "$GH_LOG")" -eq 1 ]
+  [ "$(grep -c $'^pat\tissue edit 101 -R combsmith/.github-private --add-label dev-lead$' "$GH_LOG")" -eq 2 ]
+}
+
+@test "publish: an open issue with the key gets its body updated, history kept, and no comment" {
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'^gt\tissue edit 40 -R combsmith/.github-private --body-file ' "$GH_LOG"
+  b="${GH_BODIES}/edit-40.md"
+  run ! grep -q 'OLD EVIDENCE' "$b"
+  grep -q '^## Evidence (week of 2026-12-21)' "$b"
+  grep -q '^- 2026-12-07: first flagged$' "$b"
+  grep -q '^- 2026-12-21: re-flagged' "$b"
+  grep -q '^<!-- otel-anomaly-last-flagged 2026-12-21 -->$' "$b"
+  run ! grep -q 'key=mad:dev-lead:cost_usd' "${GH_BODIES}"/create-*.md
+  run ! grep -q $'\tissue comment' "$GH_LOG"
+  [ "$(grep -c $'\tissue create .*--title OTel anomaly: ' "$GH_LOG")" -eq 4 ]
+}
+
+@test "publish: a key closed under 14 days ago does nothing" {
+  issue_json 41 'mad:dev-lead:cost_usd' 2026-12-07 CLOSED 2026-12-08T10:00:00Z \
+    '[{"name":"otel-anomaly"},{"name":"otel-anomaly:fixed"}]' | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q 'key=mad:dev-lead:cost_usd' "${GH_BODIES}"/create-*.md
+  run ! grep -q $'\tissue edit 41' "$GH_LOG"
+  grep -q '^| `mad:dev-lead:cost_usd` | none: #41 closed on 2026-12-08, under 14 days ago |' "${OUT}/report-full.md"
+}
+
+@test "publish: a key closed 14 or more days ago opens a new issue linking the old one" {
+  issue_json 41 'mad:dev-lead:cost_usd' 2026-11-30 CLOSED 2026-12-07T10:00:00Z | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'key=mad:dev-lead:cost_usd' "${GH_BODIES}/create-101.md"
+  grep -q 'An earlier issue for this key, #41, was closed on 2026-12-07' "${GH_BODIES}/create-101.md"
+}
+
+@test "publish: the cap keeps the largest impacts; the rest are listed under Over the cap" {
+  built "$(config_with '.max_new_issues_per_week = 2')"
+  cp "${T}/cfg.json" "${T}/cap.json"
+  # plan reads the committed config: run it through the CLI with the capped one
+  run python3 "$PY" plan --candidates "${OUT}/candidates.json" --issues "$GH_ANOMALY" --reports "$GH_REPORTS" \
+    --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private --config "${T}/cap.json"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq -r '[.create[].key] | join(" ")' <<< "$output")" = "mad:dev-lead:cost_usd loop:dev-lead:Bash:failure-streak" ]
+  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:2026-W52" ]
+  sec="$(jq -r '.report_section' <<< "$output")"
+  over="$(awk '/^### Over the cap/{p=1; next} /^### /{p=0} p' <<< "$sec")"
+  [[ "$over" == *'- `mad:dev-lead:tool_failures` ($1.90 a week)'* ]]
+  [[ "$over" == *'- `nosuccess:2026-W52`'* ]]
+  [[ "$over" != *'mad:dev-lead:cost_usd'* ]]
+}
+
+@test "publish: an updated open issue does not count against the cap" {
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  built
+  run python3 "$PY" plan --candidates "${OUT}/candidates.json" --issues "$GH_ANOMALY" --reports "$GH_REPORTS" \
+    --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private \
+    --config "$(config_with '.max_new_issues_per_week = 1')"
+  [ "$(jq '.update | length' <<< "$output")" -eq 1 ]
+  [ "$(jq -r '.create[0].key' <<< "$output")" = "loop:dev-lead:Bash:failure-streak" ]
+}
+
+@test "publish: issues already opened this week use up the cap, closed or not" {
+  { issue_json 60 'mad:dev-lead:cost_usd' 2026-12-21; issue_json 61 'loop:dev-lead:Bash:failure-streak' 2026-12-21; } | jq -s . > "$GH_ANOMALY"
+  jq '.[0].createdAt = "2026-12-21T01:00:00Z" | .[1].createdAt = "2026-12-22T01:00:00Z" | .[1].state = "CLOSED" | .[1].closedAt = "2026-12-22T02:00:00Z"' "$GH_ANOMALY" > "${T}/a.json"
+  built
+  run python3 "$PY" plan --candidates "${OUT}/candidates.json" --issues "${T}/a.json" --reports "$GH_REPORTS" \
+    --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-23 --repo combsmith/.github-private \
+    --config "$(config_with '.max_new_issues_per_week = 2')"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq '.create | length' <<< "$output")" -eq 0 ]
+}
+
+@test "auto-close: an open key not flagged for 3 weekly runs is closed as not-seen-again" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx $'gt\tissue edit 50 -R combsmith/.github-private --add-label otel-anomaly:not-seen-again' "$GH_LOG"
+  grep -q $'^gt\tissue close 50 -R combsmith/.github-private --reason not planned --comment Closed by the weekly OTel anomaly report: `loop:dev-lead:Read:same-tool` was not flagged again for 3 weekly runs' "$GH_LOG"
+}
+
+@test "auto-close: not after 2 quiet weeks, not with an open PR, not when its analysis did not run" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+
+  : > "$GH_LOG"
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  echo '[{"number": 7, "title": "fix loops", "body": "Closes #50"}]' > "$GH_PRS"
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+  grep -q '#50 kept open: an open PR references it' "${OUT}/report-full.md"
+
+  : > "$GH_LOG"
+  echo '[]' > "$GH_PRS"
+  jq '.ran.loop = false' "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+}
+
+@test "auto-close: an open PR for another repository's issue with the same number does not keep it open" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  echo '[{"number": 7, "title": "fix", "body": "Fixes https://github.com/combsmith/ContentTwin/issues/50 and other/repo#50"}]' > "$GH_PRS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+  echo '[{"number": 7, "title": "fix", "body": "Fixes https://github.com/combsmith/.github-private/issues/50"}]' > "$GH_PRS"
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+}
+
+@test "auto-close: weeks whose analysis failed do not count as quiet (last report's quiet marker)" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  printf '[{"number": 16, "title": "OTel anomaly report 2026-12-14", "body": "x\\n<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=1 -->\\n"}]' > "$GH_REPORTS"
+  built
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+  grep -q '^<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=2 -->$' "${OUT}/report-full.md"
+}
+
+@test "cost per outcome: files in the second consecutive week, from last week's report marker" {
+  printf '[{"number": 16, "title": "OTel anomaly report 2026-12-14", "body": "x\\n<!-- otel-anomaly-streaks cpo:dev-lead:combsmith/markets=1 -->\\n"}]' > "$GH_REPORTS"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -l 'key=cpo:dev-lead:combsmith/markets' "${GH_BODIES}"/create-*.md
+  grep -q '^<!-- otel-anomaly-streaks cpo:dev-lead:combsmith/markets=2 -->$' "${OUT}/report-full.md"
+  # and the weekly report is updated with the section
+  grep -q $'\tissue create .*--title OTel anomaly report 2026-12-21' "$GH_LOG"
+}
+
+@test "cost per outcome: one week alone files nothing and starts the streak" {
+  built
+  publish
+  run ! grep -q 'key=cpo:' "${GH_BODIES}"/create-*.md
+  grep -q '^<!-- otel-anomaly-streaks cpo:dev-lead:combsmith/markets=1 -->$' "${OUT}/report-full.md"
+}
+
+@test "labels: otel-anomaly and the four outcome labels are created when missing" {
+  built
+  GH_LABELS_MISSING=1 run bash "$SCRIPT" publish "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  for l in otel-anomaly otel-anomaly:fixed otel-anomaly:wont-fix otel-anomaly:false-positive otel-anomaly:not-seen-again; do
+    grep -q $'\tlabel create '"$l"' -R combsmith/.github-private ' "$GH_LOG" || { echo "missing $l"; false; }
+  done
+}
+
+@test "precision: issues filed and outcomes per detection over the last 8 weeks" {
+  {
+    issue_json 60 'mad:dev-lead:a' 2026-12-01 CLOSED 2026-12-05T00:00:00Z '[{"name":"otel-anomaly"},{"name":"otel-anomaly:fixed"}]'
+    issue_json 61 'mad:dev-lead:b' 2026-12-01 CLOSED 2026-12-05T00:00:00Z '[{"name":"otel-anomaly"},{"name":"otel-anomaly:false-positive"}]'
+    issue_json 62 'mad:dev-lead:c' 2026-12-14
+    issue_json 63 'loop:x:y:retries' 2026-12-01 CLOSED 2026-12-05T00:00:00Z '[{"name":"otel-anomaly"},{"name":"otel-anomaly:wont-fix"}]'
+    issue_json 64 'mad:dev-lead:old' 2026-10-01 CLOSED 2026-10-05T00:00:00Z '[{"name":"otel-anomaly"},{"name":"otel-anomaly:fixed"}]'
+  } | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  r="${OUT}/report-full.md"
+  grep -q '^### Precision, last 8 weeks' "$r"
+  grep -qx '| Median/MAD outlier | 3 | 1 | 1 | 0 | 1 | 0 | 50% |' "$r"
+  grep -qx '| Tool loop | 1 | 0 | 0 | 1 | 0 | 0 | 100% |' "$r"
+  grep -qx '| Change point | 0 | 0 | 0 | 0 | 0 | 0 | n/a |' "$r"
+}
+
+# ---------------------------------------------------------------------------
+# dry run and missing token
+# ---------------------------------------------------------------------------
+
+@test "dry run: prints the issues and bodies, writes nothing" {
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  built
+  ANOMALY_ISSUES_DRY_RUN=true run bash "$SCRIPT" publish "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"DRY-RUN"* ]]
+  [[ "$output" == *"### would open: OTel anomaly: dev-lead Bash failure-streak loops in 3 sessions"* ]]
+  [[ "$output" == *"### would update #40"*"## Evidence (week of 2026-12-21)"* ]]
+  [[ "$output" == *"The report it would publish"*"## Investigation issues (#2910)"* ]]
+  run ! grep -Eq $'\t(issue (create|edit|close|comment)|label create|api .* -X POST)' "$GH_LOG"
+  run ! grep -q '^pat' "$GH_LOG"
+}
+
+@test "dry run: the default on pull requests" {
+  built
+  GITHUB_EVENT_NAME=pull_request run bash "$SCRIPT" publish "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"DRY-RUN"* ]]
+  run ! grep -Eq $'\t(issue (create|edit|close)|label create|api .* -X POST)' "$GH_LOG"
+}
+
+@test "no dev-lead token: the plan is printed, no investigation issue is written, the report is published" {
+  built
+  DEV_LEAD_TOKEN='' run bash "$SCRIPT" publish "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"DEV_LEAD_TOKEN is not set"* ]]
+  run ! grep -q $'\tissue create .*OTel anomaly: ' "$GH_LOG"
+  grep -q $'\tissue create .*--title OTel anomaly report 2026-12-21' "$GH_LOG"
+  grep -q '^Not filed this week: the job had no dev-lead token' "${OUT}/report-full.md"
+}
+
+@test "report section: shortened to the room the report leaves, the streak marker kept" {
+  built
+  plan_with() {
+    run python3 "$PY" plan --candidates "${OUT}/candidates.json" --issues "$GH_ANOMALY" --reports "$GH_REPORTS" \
+      --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private \
+      --config "$(config_with '.max_new_issues_per_week = 0')" "$@"
+  }
+  plan_with
+  full="$(jq -r '.report_section' <<< "$output")"
+  plan_with --max-section-chars 1000
+  short="$(jq -r '.report_section' <<< "$output")"
+  [ "${#short}" -lt "${#full}" ]
+  [[ "$short" == *"<!-- otel-anomaly-streaks cpo:dev-lead:combsmith/markets=1 -->"* ]]
+  [[ "$short" == *"left out for length"* || "$short" == *"and 5 more"* ]]
+  # the publish step passes the room the report leaves
+  grep -q -- '--max-section-chars "\$room"' "$SCRIPT"
+}
+
+# ---------------------------------------------------------------------------
+# privacy
+# ---------------------------------------------------------------------------
+
+@test "privacy: no private repository by name or link, no account ID, ARN or bucket; costs are estimates" {
+  # a tool name carrying an ARN, in three loop sessions
+  set_cell "${IN}/tool-loops.csv" session_id s6 failure_streak_tool_names '[mcp__aws__arn:aws:s3:::otel-agent-telemetry-210987654321-us-east-1]'
+  set_cell "${IN}/tool-loops.csv" session_id s7 failure_streak_tool_names '[mcp__aws__arn:aws:s3:::otel-agent-telemetry-210987654321-us-east-1]'
+  set_cell "${IN}/tool-loops.csv" session_id s8 failure_streak_tool_names '[mcp__aws__arn:aws:s3:::otel-agent-telemetry-210987654321-us-east-1]'
+  printf '<!-- otel-anomaly-report week-of=2026-12-21 -->\n' > "${OUT}/report.md"
+  printf 'OTel anomaly report 2026-12-21\n' > "${OUT}/title"
+  detect
+  printf '%s\n' "$output" > "${OUT}/candidates.json"
+  [ "$(grep -c '^loop:dev-lead:' <<< "$KEYS")" -eq 1 ]
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  for f in "${OUT}/candidates.json" "${OUT}/report-full.md" "${GH_BODIES}"/create-*.md; do
+    for bad in secret-app ghsa 'runs/8003' 'runs/8008' 'pull/9)' 'pull/3)' 210987654321 'arn:aws' 's3://' otel-agent-telemetry; do
+      if grep -qF -- "$bad" "$f"; then
+        echo "$f contains '$bad':"; grep -nF -- "$bad" "$f"; false
+      fi
+    done
+    # every repository link is to a public repository
+    while IFS= read -r repo; do
+      [[ "$repo" =~ ^combsmith/(broodly|markets|incubator|TalkTerm|\.github-private)$ ]] || { echo "link to $repo in $f"; false; }
+    done < <(grep -Eo 'https://github\.com/[^/ )]+/[^/ )]+' "$f" | sed 's#https://github.com/##' | sort -u)
+  done
+  for f in "${GH_BODIES}"/create-*.md; do
+    grep -q 'list-price estimate' "$f"
+  done
+  # the private run is a count
+  grep -l 'Plus 1 run in a private repository' "${GH_BODIES}"/create-*.md
+}
+
+# ---------------------------------------------------------------------------
+# build, workflow, docs, CI
+# ---------------------------------------------------------------------------
+
+@test "build: writes candidates.json beside the report" {
+  mkdir -p "${T}/q"
+  cp "${REPO_ROOT}/tests/fixtures/otel-anomaly-report/"* "${T}/q/"
+  ANOMALY_INPUT_DIR="${T}/q" run bash "$SCRIPT" build "${T}/b"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  jq -e '.candidates | type == "array"' "${T}/b/candidates.json"
+  [[ "$output" == *"investigation candidates: "* ]]
+}
+
+@test "workflow: candidates travel in the artifact; publish holds the PAT for the label only, actions: read, a dry-run input" {
+  run python3 - "$WORKFLOW" <<'PY'
+import sys, yaml
+wf = yaml.safe_load(open(sys.argv[1]))
+on = wf.get("on", wf.get(True))
+assert on["workflow_dispatch"]["inputs"]["issues_dry_run"]["type"] == "boolean"
+a, p = wf["jobs"]["analyse"], wf["jobs"]["publish"]
+up = [s for s in a["steps"] if "upload-artifact" in s.get("uses", "")][0]
+assert "candidates.json" in up["with"]["path"], up
+assert p["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "read", "actions": "read"}, p["permissions"]
+assert p["timeout-minutes"] >= 25, p["timeout-minutes"]
+step = [s for s in p["steps"] if "publish" in s.get("run", "")][0]
+env = step["env"]
+assert env["GH_TOKEN"] == "${{ github.token }}", env
+assert env["DEV_LEAD_TOKEN"] == "${{ secrets.GH_PAT_DON_PETRY }}", env
+assert "inputs.issues_dry_run" in env["ANOMALY_ISSUES_DRY_RUN"], env
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "docs: the investigation issues are described" {
+  readme="${REPO_ROOT}/otel/athena/README.md"
+  grep -q '^## Investigation issues' "$readme"
+  for w in otel-anomaly:fixed otel-anomaly:wont-fix otel-anomaly:false-positive otel-anomaly:not-seen-again \
+           'otel/anomaly-thresholds.json' 'DEV_LEAD_TOKEN' 'ANOMALY_ISSUES_DRY_RUN'; do
+    grep -qF -- "$w" "$readme" || { echo "missing $w"; false; }
+  done
+}
+
+@test "ci: the OTel job runs this suite" {
+  grep -q 'tests/otel_anomaly_issues.bats' "${REPO_ROOT}/.github/workflows/lint.yml"
+}
+
+@test "auto-close: a detection the flag-rate guard suppressed does not count a quiet week" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.needs_tuning = [{"detection": "loop", "share": 0.5, "flagged": 5, "runs": 10}] | .candidates |= map(select(.detection != "loop"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "auto-close: a change point series with insufficient data is not a quiet week" {
+  issue_json 50 'changepoint:dev-lead:p90_cost_usd' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.ran.changepoint = true | .unevaluated_keys = ["changepoint:dev-lead:p90_cost_usd"]
+      | .candidates |= map(select(.key != "changepoint:dev-lead:p90_cost_usd"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "auto-close: a change point series with no row at all is not a quiet week" {
+  issue_json 50 'changepoint:dev-lead:hold_rate' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.ran.changepoint = true | .evaluated_keys = [] | .unevaluated_keys = []
+      | .candidates |= map(select(.detection != "changepoint"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "auto-close: a MAD persona with too few baseline runs is not a quiet week" {
+  issue_json 50 'mad:dev-lead:cost_usd' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.ran.mad = true | .unevaluated_prefixes = ["mad:dev-lead:"]
+      | .candidates |= map(select(.detection != "mad"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "detect: a persona too_few_runs row is listed as an unevaluated MAD prefix" {
+  built
+  jq -e '.unevaluated_prefixes | index("mad:docs-writer:")' "${OUT}/candidates.json" >/dev/null
+}
+
+@test "precision: renders the table from the given issues" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'### Precision, last'* ]]
+  [[ "$output" == *'| Tool loop | 1 | 1 |'* ]]
+}
+
+@test "body limit: a section that fits beside the cut note is kept and the report is cut to nothing" {
+  d="${T}/lim"; mkdir -p "$d"
+  { printf 'report line\n%.0s' $(seq 1 100); printf '## Investigation issues (#2910)\n'; head -c 64800 /dev/zero | tr '\0' 'x'; printf '\n'; } > "${d}/report-full.md"
+  # extract the function: the script dispatches on $1 when sourced
+  fn="$(sed -n '/^enforce_body_limit() {/,/^}/p' "$SCRIPT")"
+  run bash -c "$fn"$'\n'"enforce_body_limit '$d'"
+  [ "$status" -eq 0 ]
+  [ "$(wc -c < "${d}/report-full.md")" -le 65000 ]
+  grep -q '^## Investigation issues (#2910)' "${d}/report-full.md"
+}
+
+@test "body limit: a section alone over the limit fails and leaves the body alone" {
+  d="${T}/lim2"; mkdir -p "$d"
+  { printf 'report line\n'; printf '## Investigation issues (#2910)\n'; head -c 65100 /dev/zero | tr '\0' 'x'; printf '\n'; } > "${d}/report-full.md"
+  fn="$(sed -n '/^enforce_body_limit() {/,/^}/p' "$SCRIPT")"
+  cp "${d}/report-full.md" "${d}/before.md"
+  run bash -c "$fn"$'\n'"enforce_body_limit '$d'"
+  [ "$status" -eq 1 ]
+  cmp -s "${d}/before.md" "${d}/report-full.md"
+}
