@@ -452,7 +452,7 @@ def det_mad(ctx, cfg):
             continue
         persona = ctx.persona(key)
         metric = ar.clean(row.get("metric"))
-        group_counts[(persona, metric)] = group_counts.get((persona, metric), 0) + 1
+        group_counts[(persona, metric)] = None  # counted below from all settled runs
         z = fnum(row.get("z_score"))
         if z is None or abs(z) < ar.MAD_Z_THRESHOLD:
             continue  # the weekly report counts a flag only at or above the threshold
@@ -466,7 +466,11 @@ def det_mad(ctx, cfg):
             ctx.insufficient_prefixes.add(prefix)
         else:
             ctx.evaluated.add(prefix)
-    for (persona, metric), count in sorted(group_counts.items()):
+    for (persona, metric) in sorted(group_counts):
+        # flagged rows are only the outliers: count every settled run of the persona
+        # that has a value for the metric, which is the population the query scored
+        count = sum(1 for k in ctx.runs
+                    if ctx.persona(k) == persona and fnum(ctx.runs[k].get(metric)) is not None)
         full_key = f"{MAD}:{key_part(persona)}:{key_part(metric)}"
         if count < MAD_MIN_GROUP_RUNS:
             ctx.insufficient.add(full_key)
