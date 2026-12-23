@@ -39,6 +39,10 @@ claude-opus-4-1*	2025-01-01	15.00	1.50	18.75	75.00
 claude-opus-4-0*	2025-01-01	15.00	1.50	18.75	75.00
 claude-opus-4-*	2025-11-01	5.00	0.50	6.25	25.00
 claude-opus-5-5*	2026-09-22	4.00	0.20	5.00	20.00
+# Opus 5.6: same rates as Opus 5.5, in its own row (no claude-opus-5-* glob exists, so
+# without one its calls had no price). Verified against
+# https://platform.claude.com/docs/en/about-claude/pricing (2026-12-23).
+claude-opus-5-6*	2026-12-21	4.00	0.20	5.00	20.00
 claude-sonnet-4-*	2025-01-01	3.00	0.30	3.75	15.00
 claude-sonnet-5-*	2026-06-30	2.00	0.20	2.50	10.00
 # Sonnet 5's $2/$10 launch pricing is now the standard rate: the scheduled
