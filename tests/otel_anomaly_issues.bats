@@ -856,6 +856,22 @@ PY
   run ! grep -q $'\tissue close 50' "$GH_LOG" || false
 }
 
+@test "auto-close: a MAD persona with too few baseline runs is not a quiet week" {
+  issue_json 50 'mad:dev-lead:cost_usd' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.ran.mad = true | .unevaluated_prefixes = ["mad:dev-lead:"]
+      | .candidates |= map(select(.detection != "mad"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "detect: a persona too_few_runs row is listed as an unevaluated MAD prefix" {
+  built
+  jq -e '.unevaluated_prefixes | index("mad:docs-writer:")' "${OUT}/candidates.json" >/dev/null
+}
+
 @test "precision: renders the table from the given issues" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-14 | jq -s . > "$GH_ANOMALY"
   run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21

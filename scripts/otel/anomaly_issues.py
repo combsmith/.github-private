@@ -226,6 +226,7 @@ class Ctx:
         self.flagged = {}  # detection -> set of run keys it flagged, before any threshold
         self.iforest = self._iforest()
         self.insufficient = set()
+        self.insufficient_prefixes = set()
         self.evaluated = set()
         self.cp_err, self.changes = self._changes()
 
@@ -424,7 +425,12 @@ def det_mad(ctx, cfg):
     path = os.path.join(ctx.d, "run-outliers-mad.csv")
     groups = {}
     for row in ar.read_csv(path):
-        if (row.get("row_type") or "").strip() != "flagged":
+        kind = (row.get("row_type") or "").strip()
+        if kind == "too_few_runs" and (row.get("baseline") or "").strip() == "persona":
+            # a persona group under 20 runs got no z-scores: its silence is not evidence
+            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(ar.clean(row.get('persona')))}:")
+            continue
+        if kind != "flagged":
             continue
         key = ar.run_key(row)
         if key not in ctx.runs:
@@ -687,7 +693,8 @@ def detect(d, start, end, week, cfg, public):
     cands = [c for c in cands if c.get("detection") not in over]
     cands.sort(key=lambda c: (-c["impact_usd"], c["key"]))
     return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands, "needs_tuning": tuning,
-            "unevaluated_keys": sorted(ctx.insufficient), "evaluated_keys": sorted(ctx.evaluated)}
+            "unevaluated_keys": sorted(ctx.insufficient),
+            "unevaluated_prefixes": sorted(ctx.insufficient_prefixes), "evaluated_keys": sorted(ctx.evaluated)}
 
 
 # ---------------------------------------------------------------------------
@@ -869,6 +876,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     for t in doc.get("needs_tuning") or []:
         ran[t.get("detection")] = False
     unevaluated = set(doc.get("unevaluated_keys") or [])
+    unevaluated_prefixes = tuple(doc.get("unevaluated_prefixes") or [])
     evaluated = set(doc["evaluated_keys"]) if "evaluated_keys" in doc else None
     quiet_n = cfg["auto_close_after_quiet_weeks"]
     for k, mine in sorted(by_key.items()):
@@ -879,7 +887,8 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             continue
         # a change point series with no row at all (every value null) was not evaluated either
         missing = evaluated is not None and det == CHANGEPOINT and k not in evaluated
-        if not ran.get(det, False) or k in unevaluated or missing:
+        if (not ran.get(det, False) or k in unevaluated or missing
+                or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
             # its analysis did not run this week: no evidence either way; keep the count
             if k in prev_quiet:
                 quiet_counts[k] = prev_quiet[k]
