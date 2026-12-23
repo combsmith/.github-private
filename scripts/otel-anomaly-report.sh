@@ -562,6 +562,10 @@ file_issues() {
     mv "${dir}/report-cut.md" "${dir}/report-full.md"
     echo "::warning title=OTel anomaly issues::the report was cut to fit the investigation section in the issue body limit" >&2
   fi
+  if (( $(wc -c < "${dir}/section.md") > 65000 )); then
+    # The markers are never cut (next week's run reads them): say so loudly.
+    echo "::warning title=OTel anomaly issues::the investigation section alone exceeds the issue body limit; the report issue update may fail" >&2
+  fi
   cat "${dir}/section.md" >> "${dir}/report-full.md"
 
   if [[ "$mode" == dry-run ]]; then
@@ -693,9 +697,26 @@ finish_report() {
     echo "::warning title=OTel anomaly issues::could not refresh the precision table after the writes" >&2
   fi
   if [[ -s "${dir}/failures.txt" ]]; then
-    printf '\n### Actions that failed this run\n\nThe table above states what was planned. These writes failed:\n\n' \
-      >> "${dir}/report-full.md"
-    cat "${dir}/failures.txt" >> "${dir}/report-full.md"
+    # The list is known only after the writes, so it gets what the body has left
+    # under GitHub's 65,536-character limit; lines past that are counted, not dropped silently.
+    local head_txt left kept total
+    head_txt=$'\n### Actions that failed this run\n\nThe table above states what was planned. These writes failed:\n\n'
+    left=$(( 65000 - $(wc -c < "${dir}/report-full.md") - ${#head_txt} - 120 ))
+    (( left > 0 )) || left=0
+    total="$(wc -l < "${dir}/failures.txt")"
+    if (( $(wc -c < "${dir}/failures.txt") <= left )); then
+      cp "${dir}/failures.txt" "${dir}/failures-cut.txt"
+    else
+      head -c "$left" "${dir}/failures.txt" | sed '$d' > "${dir}/failures-cut.txt" || true
+    fi
+    kept="$(wc -l < "${dir}/failures-cut.txt")"
+    printf '%s' "$head_txt" >> "${dir}/report-full.md"
+    cat "${dir}/failures-cut.txt" >> "${dir}/report-full.md"
+    if (( kept < total )); then
+      printf '\n_%s more failed writes left out to keep the issue body within its size limit; see the job log._\n' \
+        "$(( total - kept ))" >> "${dir}/report-full.md"
+      echo "::warning title=OTel anomaly issues::the failed-actions list was cut to fit the issue body limit" >&2
+    fi
   fi
 }
 
