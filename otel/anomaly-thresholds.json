@@ -1,0 +1,37 @@
+{
+  "max_new_issues_per_week": 5,
+  "auto_close_after_quiet_weeks": 3,
+  "closed_cooldown_days": 14,
+  "precision_weeks": 8,
+  "parent_issue": 2882,
+  "max_flag_share": 0.05,
+  "detections": {
+    "changepoint": {
+      "series": ["p90_cost_usd", "hold_rate", "failure_rate"],
+      "min_relative_increase": 0.25,
+      "min_sustained_days": 5
+    },
+    "mad": {
+      "min_runs": 3,
+      "within_days": 7,
+      "single_run_metric": "cost_usd",
+      "single_run_min_z": 6
+    },
+    "loop": {
+      "min_sessions": 3,
+      "within_days": 7,
+      "min_cost_usd": 5
+    },
+    "cpo": {
+      "min_ratio_to_persona": 2,
+      "min_attempts": 20,
+      "consecutive_runs": 2
+    },
+    "nosuccess": {
+      "min_cost_usd": 5
+    },
+    "iforest": {
+      "files_issues": false
+    }
+  }
+}
