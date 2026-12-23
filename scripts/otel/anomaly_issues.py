@@ -70,6 +70,7 @@ CPO_WINDOW_DAYS = 30
 MAX_ROWS = 10
 # run-outliers-mad.sql's #2882 rule: a group under 20 runs gets no z-score.
 MAD_MIN_GROUP_RUNS = 20
+MAD_METRICS = ["cost_usd", "model_turns", "tool_calls", "tool_failures", "duration_min", "max_context"]
 
 KEY_RE = re.compile(r"<!-- otel-anomaly key=(\S+) -->")
 LAST_RE = re.compile(r"<!-- otel-anomaly-last-flagged (\d{4}-\d{2}-\d{2}) -->")
@@ -431,19 +432,11 @@ def det_mad(ctx, cfg):
     c = cfg[MAD]
     path = os.path.join(ctx.d, "run-outliers-mad.csv")
     groups = {}
-    # Insufficiency is judged on the settled runs the candidates come from, grouped
-    # by the same dimensions as the query (persona + metric): a group under 20 of them
-    # in the window was not evaluated, so its silence is not evidence.
-    persona_counts = {}
-    group_counts = {}
-    for k in ctx.runs:
-        persona = ctx.persona(k)
-        persona_counts[persona] = persona_counts.get(persona, 0) + 1
+    too_few = set()
     for row in ar.read_csv(path):
         kind = (row.get("row_type") or "").strip()
         if kind == "too_few_runs" and (row.get("baseline") or "").strip() == "persona":
-            # a persona group under 20 runs got no z-scores either
-            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(persona_of(row))}:")
+            too_few.add(persona_of(row))  # blocks only a persona with under 20 settled runs, below
             continue
         if kind != "flagged":
             continue
@@ -452,7 +445,6 @@ def det_mad(ctx, cfg):
             continue
         persona = ctx.persona(key)
         metric = ar.clean(row.get("metric"))
-        group_counts[(persona, metric)] = None  # counted below from all settled runs
         z = fnum(row.get("z_score"))
         if z is None or abs(z) < ar.MAD_Z_THRESHOLD:
             continue  # the weekly report counts a flag only at or above the threshold
@@ -460,22 +452,33 @@ def det_mad(ctx, cfg):
         if key not in g or z > g[key]["z"]:
             g[key] = {"z": z, "value": fnum(row.get("value")), "median": fnum(row.get("median")),
                       "mad": fnum(row.get("mad")), "baseline": ar.clean(row.get("baseline"))}
+    # Evaluation is judged on the settled runs, grouped like the query's persona baseline
+    # (persona, run kind, metric): the query scores a group only with at least 20 non-NULL
+    # values. A (persona, metric) key is evaluated when any run-kind group reaches that; a
+    # persona under 20 settled runs has no such group at all. A flagged row is only an
+    # outlier, so it says nothing about how many runs were scored.
+    kind_counts = {}
+    persona_counts = {}
+    for k, r in ctx.runs.items():
+        persona = ctx.persona(k)
+        persona_counts[persona] = persona_counts.get(persona, 0) + 1
+        kind = "pr" if ar.clean(r.get("pr_number")) else "issue" if ar.clean(r.get("issue_number")) else "none"
+        for metric in MAD_METRICS:
+            if fnum(r.get(metric)) is not None:
+                n = kind_counts.setdefault((persona, metric), {})
+                n[kind] = n.get(kind, 0) + 1
+    for persona in too_few:
+        if persona_counts.get(persona, 0) < MAD_MIN_GROUP_RUNS:
+            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(persona)}:")
     for persona, n in persona_counts.items():
-        prefix = f"{MAD}:{key_part(persona)}:"
         if n < MAD_MIN_GROUP_RUNS:
-            ctx.insufficient_prefixes.add(prefix)
-        else:
-            ctx.evaluated.add(prefix)
-    for (persona, metric) in sorted(group_counts):
-        # flagged rows are only the outliers: count every settled run of the persona
-        # that has a value for the metric, which is the population the query scored
-        count = sum(1 for k in ctx.runs
-                    if ctx.persona(k) == persona and fnum(ctx.runs[k].get(metric)) is not None)
-        full_key = f"{MAD}:{key_part(persona)}:{key_part(metric)}"
-        if count < MAD_MIN_GROUP_RUNS:
-            ctx.insufficient.add(full_key)
-        else:
-            ctx.evaluated.add(full_key)
+            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(persona)}:")
+        for metric in MAD_METRICS:
+            full_key = f"{MAD}:{key_part(persona)}:{key_part(metric)}"
+            if max(kind_counts.get((persona, metric), {}).values(), default=0) >= MAD_MIN_GROUP_RUNS:
+                ctx.evaluated.add(full_key)
+            else:
+                ctx.insufficient.add(full_key)
     ctx.flagged[MAD] = {k for g in groups.values() for k in g}
     out = []
     for (persona, metric), g in sorted(groups.items()):
@@ -937,11 +940,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             continue
         # a change point series with no row at all (every value null) was not evaluated either
         missing = evaluated is not None and det == CHANGEPOINT and k not in evaluated
-        # a MAD group (persona, metric) or persona is evaluated if tracked at either level
-        if evaluated is not None and det == MAD:
-            prefix = f"{MAD}:{k.split(':', 2)[1]}:"
-            if k not in evaluated and prefix not in evaluated:
-                missing = True
+        # a MAD key (persona, metric) is evaluated only when the detector says so
+        if evaluated is not None and det == MAD and k not in evaluated:
+            missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
             # its analysis did not run this week: no evidence either way; keep the count

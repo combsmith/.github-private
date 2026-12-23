@@ -1010,8 +1010,8 @@ PY
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q $'\tissue close 50' "$GH_LOG" || false
-  # 20 settled runs in the window: evaluated, and quiet
-  add_runs 9 dev-lead
+  # 20 settled runs of one run kind (the 3 existing "none" runs plus 17): evaluated, and quiet
+  add_runs 17 dev-lead
   built
   run ! jq -e '.unevaluated_prefixes | index("mad:dev-lead:")' "${OUT}/candidates.json" || false
   : > "$GH_LOG"
@@ -1048,7 +1048,7 @@ PY
   issue_json 51 'mad:ghost-persona:model_turns' 2026-11-30 | jq -s . > "$GH_ANOMALY"
   reports_between
   built
-  jq -e '.evaluated_keys | index("mad:dev-lead:") == null' "${OUT}/candidates.json" >/dev/null || true
+  jq -e '.evaluated_keys | index("mad:dev-lead:") == null' "${OUT}/candidates.json" >/dev/null
   run ! jq -e '.evaluated_keys | index("mad:ghost-persona:")' "${OUT}/candidates.json" || false
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
