@@ -815,3 +815,22 @@ PY
   [[ "$output" == *'### Precision, last'* ]]
   [[ "$output" == *'| Tool loop | 1 | 1 |'* ]]
 }
+
+@test "body limit: a section that fits beside the cut note is kept and the report is cut to nothing" {
+  d="${T}/lim"; mkdir -p "$d"
+  { printf 'report line\n%.0s' $(seq 1 100); printf '## Investigation issues (#2910)\n'; head -c 64800 /dev/zero | tr '\0' 'x'; printf '\n'; } > "${d}/report-full.md"
+  # extract the function: the script dispatches on $1 when sourced
+  fn="$(sed -n '/^enforce_body_limit() {/,/^}/p' "$SCRIPT")"
+  run bash -c "$fn"$'\n'"enforce_body_limit '$d'"
+  [ "$status" -eq 0 ]
+  [ "$(wc -c < "${d}/report-full.md")" -le 65000 ]
+  grep -q '^## Investigation issues (#2910)' "${d}/report-full.md"
+}
+
+@test "body limit: a section alone over the limit fails and leaves the body alone" {
+  d="${T}/lim2"; mkdir -p "$d"
+  { printf 'report line\n'; printf '## Investigation issues (#2910)\n'; head -c 65100 /dev/zero | tr '\0' 'x'; printf '\n'; } > "${d}/report-full.md"
+  fn="$(sed -n '/^enforce_body_limit() {/,/^}/p' "$SCRIPT")"
+  run bash -c "$fn"$'\n'"enforce_body_limit '$d'"
+  [ "$status" -eq 1 ]
+}

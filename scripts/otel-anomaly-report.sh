@@ -725,19 +725,24 @@ finish_report() {
 # section, with the markers next week's run reads, is never cut: the report in
 # front of it is cut at a line boundary. Returns 1 when the section alone is too big.
 enforce_body_limit() {
-  local dir="$1" size budget limit=65000
+  local dir="$1" size budget limit=65000 tail_size note_size
   local full="${dir}/report-full.md"
+  local note=$'\n_The report was cut to keep the investigation markers within the issue body limit._\n'
   size="$(wc -c < "$full")"
   (( size <= limit )) && return 0
   awk '/^## Investigation issues \(#2910\)/{exit} {print}' "$full" > "${dir}/body-head.md"
   awk '/^## Investigation issues \(#2910\)/{f=1} f' "$full" > "${dir}/body-tail.md"
-  budget=$(( limit - $(wc -c < "${dir}/body-tail.md") - 120 ))
-  if (( budget <= 0 )); then
+  tail_size="$(wc -c < "${dir}/body-tail.md")"
+  note_size="$(printf '%s' "$note" | wc -c)"
+  # The head may be cut to nothing: only a tail that cannot fit beside the note is too big.
+  budget=$(( limit - tail_size - note_size - 1 ))
+  if (( budget < 0 )); then
     echo "::error title=OTel anomaly issues::the investigation section alone exceeds the issue body limit; the report issue is not updated so its lifecycle markers are kept" >&2
     return 1
   fi
+  # head -c may cut mid-line; sed drops that partial last line (budget 0 leaves nothing)
   head -c "$budget" "${dir}/body-head.md" | sed '$d' > "$full"
-  printf '\n_The report was cut to keep the investigation markers within the issue body limit._\n' >> "$full"
+  printf '%s' "$note" >> "$full"
   cat "${dir}/body-tail.md" >> "$full"
   echo "::warning title=OTel anomaly issues::the report was cut to fit the final issue body limit" >&2
 }
