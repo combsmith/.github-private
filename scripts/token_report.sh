@@ -498,7 +498,7 @@ render_token_report() {
     printf -- '- ⚠️ **%s call(s) had no price** in the table and are excluded from cost (marked `*`).\n' \
       "$(_fmt_int "$unpriced")"
   fi
-  if [ "${over100k:-0}" -gt 0 ]; then
+  if [[ "${over100k:-0}" -gt 0 ]]; then
     printf -- '- ⚠️ **%s %s call(s) recorded over 100,000 prompt tokens** (input + cache, summed per run); requests over 100,000 bill at 5×, so their cost may be under-reported.\n' \
       "$(_fmt_int "$over100k")" "$tiered_model"
   fi
