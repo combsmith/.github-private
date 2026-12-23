@@ -739,8 +739,11 @@ enforce_body_limit() {
   tail_size="$(wc -c < "${dir}/body-tail.md")"
   note_size="$(printf '%s' "$note" | wc -c)"
   # The head may be cut to nothing: only a tail that cannot fit beside the note is too big.
-  budget=$(( limit - tail_size - note_size - 1 ))
+  budget=$(( limit - tail_size - note_size ))
   if (( budget < 0 )); then
+    budget=0
+  fi
+  if (( tail_size + note_size > limit )); then
     echo "::error title=OTel anomaly issues::the investigation section alone exceeds the issue body limit; the report issue is not updated so its lifecycle markers are kept" >&2
     return 1
   fi
