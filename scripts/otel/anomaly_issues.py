@@ -984,7 +984,8 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
         out.append("None.")
     out += ["", "### Over the cap", ""]
     if over:
-        out.append(f"At most {cfg['max_new_issues_per_week']} new issues are opened per run, largest estimated "
+        out.append(f"At most {cfg['max_new_issues_per_week']} new issues are opened per reporting week "
+                   "(issues already opened this week use up slots), largest estimated "
                    "weekly impact first. Not opened this week:")
         out.append("")
         shown = cut(over[:30])
