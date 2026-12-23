@@ -1,13 +1,13 @@
 #!/usr/bin/env bats
 # Unit tests for engine.sh — Claude model tier assignments and chains.
 #
-# Verifies that Opus 5.5 (claude-opus-5-5) and Opus 4.8 (claude-opus-4-8) are
+# Verifies that Opus 5.6 (claude-opus-5-6) and Opus 4.8 (claude-opus-4-8) are
 # wired into the correct tiers and fallback chains for the claude engine:
 #   triage  → haiku-4-5    (unchanged)
 #   action  → sonnet-5-5    (#1978, was sonnet-5)
-#   deep    → opus-5-5     (#1898, was opus-4-8)
-#   audit   → opus-5-5     (#1901, was fable-5, deprecating Fable)
-#   single  → opus-5-5     (#1901, was fable-5, deprecating Fable)
+#   deep    → opus-5-6     (was opus-5-5, #1898)
+#   audit   → opus-5-6     (was opus-5-5, #1901)
+#   single  → opus-5-6     (was opus-5-5, #1901)
 
 SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 ENGINE_SCRIPT="$SCRIPT_DIR/scripts/engine.sh"
@@ -58,19 +58,19 @@ _source_engine() {
 
 # ── Tier default model assignments ───────────────────────────────────────────
 
-@test "new-models: ENGINE_AUDIT_MODEL is claude-opus-5-5 for claude engine (#1901)" {
+@test "new-models: ENGINE_AUDIT_MODEL is claude-opus-5-6 for claude engine (#1901)" {
   _source_engine "claude"
-  [ "$ENGINE_AUDIT_MODEL" = "claude-opus-5-5" ]
+  [ "$ENGINE_AUDIT_MODEL" = "claude-opus-5-6" ]
 }
 
-@test "new-models: ENGINE_SINGLE_MODEL is claude-opus-5-5 for claude engine (#1901)" {
+@test "new-models: ENGINE_SINGLE_MODEL is claude-opus-5-6 for claude engine (#1901)" {
   _source_engine "claude"
-  [ "$ENGINE_SINGLE_MODEL" = "claude-opus-5-5" ]
+  [ "$ENGINE_SINGLE_MODEL" = "claude-opus-5-6" ]
 }
 
-@test "new-models: ENGINE_DEEP_MODEL is claude-opus-5-5 for claude engine (#1898)" {
+@test "new-models: ENGINE_DEEP_MODEL is claude-opus-5-6 for claude engine (#1898)" {
   _source_engine "claude"
-  [ "$ENGINE_DEEP_MODEL" = "claude-opus-5-5" ]
+  [ "$ENGINE_DEEP_MODEL" = "claude-opus-5-6" ]
 }
 
 @test "new-models: ENGINE_ACTION_MODEL is claude-sonnet-5-5 (#1978)" {
@@ -85,12 +85,12 @@ _source_engine() {
 
 # ── Fallback chain configuration ──────────────────────────────────────────────
 
-@test "new-models: CLAUDE_AUDIT_MODEL_CHAIN starts with claude-opus-5-5 (#1901)" {
+@test "new-models: CLAUDE_AUDIT_MODEL_CHAIN starts with claude-opus-5-6 (#1901)" {
   _source_engine "claude"
   local first
   first="${CLAUDE_AUDIT_MODEL_CHAIN%%,*}"
   first="${first// /}"
-  [ "$first" = "claude-opus-5-5" ]
+  [ "$first" = "claude-opus-5-6" ]
   [[ "$CLAUDE_AUDIT_MODEL_CHAIN" != *"claude-fable-5"* ]]
 }
 
@@ -108,12 +108,12 @@ _source_engine() {
   [[ "$CLAUDE_AUDIT_MODEL_CHAIN" == *"claude-opus-4-7"* ]]
 }
 
-@test "new-models: CLAUDE_SINGLE_MODEL_CHAIN starts with claude-opus-5-5 (#1901)" {
+@test "new-models: CLAUDE_SINGLE_MODEL_CHAIN starts with claude-opus-5-6 (#1901)" {
   _source_engine "claude"
   local first
   first="${CLAUDE_SINGLE_MODEL_CHAIN%%,*}"
   first="${first// /}"
-  [ "$first" = "claude-opus-5-5" ]
+  [ "$first" = "claude-opus-5-6" ]
   [[ "$CLAUDE_SINGLE_MODEL_CHAIN" != *"claude-fable-5"* ]]
 }
 
@@ -126,12 +126,12 @@ _source_engine() {
   [ "$second" = "claude-opus-4-8" ]
 }
 
-@test "new-models: CLAUDE_DEEP_MODEL_CHAIN starts with claude-opus-5-5 (#1898)" {
+@test "new-models: CLAUDE_DEEP_MODEL_CHAIN starts with claude-opus-5-6 (#1898)" {
   _source_engine "claude"
   local first
   first="${CLAUDE_DEEP_MODEL_CHAIN%%,*}"
   first="${first// /}"
-  [ "$first" = "claude-opus-5-5" ]
+  [ "$first" = "claude-opus-5-6" ]
 }
 
 @test "new-models: CLAUDE_ACTION_MODEL_CHAIN leads with sonnet-5-5 and falls back to opus-5-5 (not opus-4-8/4-7) — #1978, #1900" {
@@ -150,18 +150,18 @@ _source_engine() {
 
 # ── Intent dispatch returns new tier defaults ─────────────────────────────────
 
-@test "new-models: model_for_intent(fix-issue) returns claude-opus-5-5 (#1898)" {
+@test "new-models: model_for_intent(fix-issue) returns claude-opus-5-6 (#1898)" {
   _source_engine "claude"
   local result
   result="$(model_for_intent "fix-issue")"
-  [ "$result" = "claude-opus-5-5" ]
+  [ "$result" = "claude-opus-5-6" ]
 }
 
-@test "new-models: model_for_intent(human) returns claude-opus-5-5 (#1898)" {
+@test "new-models: model_for_intent(human) returns claude-opus-5-6 (#1898)" {
   _source_engine "claude"
   local result
   result="$(model_for_intent "human")"
-  [ "$result" = "claude-opus-5-5" ]
+  [ "$result" = "claude-opus-5-6" ]
 }
 
 @test "new-models: model_for_intent(fix-reviews) returns claude-sonnet-5-5 (#1978)" {
@@ -173,15 +173,15 @@ _source_engine() {
 
 # ── Chain fallback behaviour with new models ──────────────────────────────────
 
-@test "new-models: audit opus-5-5 rate-limited → opus-4-8 tried (#1901)" {
+@test "new-models: audit opus-5-6 rate-limited → opus-4-8 tried (#1901)" {
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=hit your limit|claude-opus-4-8=audit ok"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=hit your limit|claude-opus-4-8=audit ok"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "audit"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "audit"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
   [[ "$output" == *"audit ok"* ]]
   [[ "$output" != *"hit your limit"* ]]
@@ -189,26 +189,26 @@ _source_engine() {
 
 @test "new-models: audit chain fully exhausted → exit 2 (#1901)" {
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=1|claude-opus-4-7=1"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=429 too many|claude-opus-4-8=429 too many|claude-opus-4-7=429 too many"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=1|claude-opus-4-7=1"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=429 too many|claude-opus-4-8=429 too many|claude-opus-4-7=429 too many"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "audit"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "audit"
 
   [ "$status" -eq 2 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
   grep -q "claude-opus-4-7" "$MODEL_RECORD"
 }
 
-@test "new-models: deep opus-5-5 rate-limited → opus-4-8 safety hop tried (#1957)" {
+@test "new-models: deep opus-5-6 rate-limited → opus-4-8 safety hop tried (#1957)" {
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=quota exceeded|claude-opus-4-8=deep result ok"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=quota exceeded|claude-opus-4-8=deep result ok"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "deep"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
 }
 
@@ -227,15 +227,15 @@ _source_engine() {
   ! grep -q "claude-opus-4-7" "$MODEL_RECORD"
 }
 
-@test "new-models: passing tier default opus-5-5 expands to full deep chain on rate-limit (#1898)" {
+@test "new-models: passing tier default opus-5-6 expands to full deep chain on rate-limit (#1898)" {
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=1|claude-sonnet-5-5=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=429 too many|claude-opus-4-8=429 too many|claude-sonnet-5-5=ok"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=1|claude-sonnet-5-5=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=429 too many|claude-opus-4-8=429 too many|claude-sonnet-5-5=ok"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "deep"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
   grep -q "claude-sonnet-5-5" "$MODEL_RECORD"
 }

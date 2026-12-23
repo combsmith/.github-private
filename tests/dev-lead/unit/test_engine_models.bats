@@ -29,7 +29,7 @@ _engine() {
 # ── Parsing ───────────────────────────────────────────────────────────────────
 
 @test "parse: unset → defaults (Claude deep chain, Gemini deep is 3.1-pro-preview)" {
-  [ "$(ai_models_chain claude deep)" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_chain claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
   [ "$(ai_models_chain gemini triage)" = "gemini-3.8-flash,gemini-3.1-pro-preview" ]
   [ "$(ai_models_chain gemini action)" = "gemini-3.8-flash,gemini-3.1-pro-preview" ]
   [ "$(ai_models_chain gemini deep)" = "gemini-3.1-pro-preview,gemini-3.8-flash" ]
@@ -75,7 +75,7 @@ _engine() {
 
 @test "problems: unknown key, missing '=', invalid id and empty list are reported and ignored" {
   export AI_MODELS_CLAUDE="deeep=claude-opus-4-8; claude-sonnet-5; deep=claude opus; triage=,"
-  [ "$(ai_models_chain claude deep)" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_chain claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
   [ "$(ai_models_chain claude triage)" = "claude-haiku-4-5-20251001,claude-sonnet-5-5,claude-sonnet-5" ]
   run ai_models_problems
   [[ "$output" == *"unknown key 'deeep'"* ]]
@@ -86,9 +86,9 @@ _engine() {
 
 @test "parse: an unusable last entry for a key drops an earlier one (the default applies)" {
   export AI_MODELS_CLAUDE="deep=claude-sonnet-5; deep=not valid"
-  [ "$(ai_models_chain claude deep)" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_chain claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
   export AI_MODELS_CLAUDE="deep=claude-sonnet-5; deep=,"
-  [ "$(ai_models_chain claude deep)" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_chain claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
 }
 
 @test "problems: an invalid model id drops the whole entry (no half-parsed chain)" {
@@ -108,23 +108,23 @@ _engine() {
 
 # ── Claude via engine.sh ──────────────────────────────────────────────────────
 
-@test "claude: defaults (chains, per-tier primaries) — audit/single on opus-5-5 (#1901), sonnet 5.5 default (#1978)" {
+@test "claude: defaults (chains, per-tier primaries) — audit/single on opus-5-6 (#1901), sonnet 5.5 default (#1978)" {
   run _engine claude CLAUDE_DEEP_MODEL_CHAIN CLAUDE_AUDIT_MODEL_CHAIN CLAUDE_SINGLE_MODEL_CHAIN ENGINE_TRIAGE_MODEL ENGINE_DEEP_MODEL ENGINE_AUDIT_MODEL ENGINE_ACTION_MODEL ENGINE_SINGLE_MODEL
-  [[ "$output" == *"CLAUDE_DEEP_MODEL_CHAIN=claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5"* ]]
-  [[ "$output" == *"CLAUDE_AUDIT_MODEL_CHAIN=claude-opus-5-5,claude-opus-4-8,claude-opus-4-7"* ]]
-  [[ "$output" == *"CLAUDE_SINGLE_MODEL_CHAIN=claude-opus-5-5,claude-opus-4-8,claude-opus-4-7"* ]]
+  [[ "$output" == *"CLAUDE_DEEP_MODEL_CHAIN=claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5"* ]]
+  [[ "$output" == *"CLAUDE_AUDIT_MODEL_CHAIN=claude-opus-5-6,claude-opus-4-8,claude-opus-4-7"* ]]
+  [[ "$output" == *"CLAUDE_SINGLE_MODEL_CHAIN=claude-opus-5-6,claude-opus-4-8,claude-opus-4-7"* ]]
   [[ "$output" == *"ENGINE_TRIAGE_MODEL=claude-haiku-4-5-20251001"* ]]
-  [[ "$output" == *"ENGINE_DEEP_MODEL=claude-opus-5-5"* ]]
-  [[ "$output" == *"ENGINE_AUDIT_MODEL=claude-opus-5-5"* ]]
+  [[ "$output" == *"ENGINE_DEEP_MODEL=claude-opus-5-6"* ]]
+  [[ "$output" == *"ENGINE_AUDIT_MODEL=claude-opus-5-6"* ]]
   [[ "$output" == *"ENGINE_ACTION_MODEL=claude-sonnet-5-5"* ]]
-  [[ "$output" == *"ENGINE_SINGLE_MODEL=claude-opus-5-5"* ]]
+  [[ "$output" == *"ENGINE_SINGLE_MODEL=claude-opus-5-6"* ]]
   [[ "$output" != *"claude-fable-5"* ]]
 }
 
-@test "claude: default log label reads 'audit: opus 5.5 [opus 4.8, opus 4.7]' (#1901)" {
+@test "claude: default log label reads 'audit: opus 5.6 [opus 4.8, opus 4.7]' (#1901)" {
   run _engine claude ENGINE_LABEL ENGINE_SINGLE_LABEL
-  [[ "$output" == *"audit: opus 5.5 [opus 4.8, opus 4.7]"* ]]
-  [[ "$output" == *"single-reviewer mode: opus 5.5 [opus 4.8, opus 4.7]"* ]]
+  [[ "$output" == *"audit: opus 5.6 [opus 4.8, opus 4.7]"* ]]
+  [[ "$output" == *"single-reviewer mode: opus 5.6 [opus 4.8, opus 4.7]"* ]]
 }
 
 @test "claude: AI_MODELS_CLAUDE sets the tier chain, its primary and the log label" {
@@ -467,7 +467,7 @@ STUB
 }
 
 # ── Fable 5 / 5.1 deprecation warning (#1901) ───────────────────────────────────
-# Fable 5 and 5.1 are deprecated: audit/single default to claude-opus-5-5 and
+# Fable 5 and 5.1 are deprecated: audit/single default to claude-opus-5-6 and
 # claude-fable-5-2 is the preferred Fable. A chain that still NAMES claude-fable-5
 # or claude-fable-5-1 (via AI_MODELS_CLAUDE or a per-tier CLAUDE_<TIER>_MODEL_CHAIN)
 # is still HONOURED as a stop-gap, but warns once; claude-fable-5-2 never warns.
@@ -477,7 +477,7 @@ STUB
   [ -z "$(ai_models_fable_deprecation)" ]
   export AI_MODELS_CLAUDE="audit=claude-fable-5,claude-opus-4-8"
   [[ "$(ai_models_fable_deprecation)" == *"claude-fable"* ]]
-  [[ "$(ai_models_fable_deprecation)" == *"claude-opus-5-5"* ]]
+  [[ "$(ai_models_fable_deprecation)" == *"claude-opus-5-6"* ]]
   unset AI_MODELS_CLAUDE
   export CLAUDE_SINGLE_MODEL_CHAIN="claude-fable-5"
   [[ "$(ai_models_fable_deprecation)" == *"claude-fable"* ]]

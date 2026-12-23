@@ -109,6 +109,39 @@ setup() {
   [ "$output" = "4.0" ]
 }
 
+@test "price_for: a dated or suffixed opus 5.6 id takes the 5.6 row" {
+  local id
+  for id in "claude-opus-5-6-20261221" "claude-opus-5-6[1m]"; do
+    run price_for "$id" "2026-12-21"
+    [ "$output" = "4.00 0.20 5.00 20.00" ]
+  done
+}
+
+# Both rows carry the same rates, so the shipped table cannot show which one matched.
+# A copy with a different 5.6 rate can.
+@test "price_for: opus 5.5 keeps its own row after opus 5.6 takes effect" {
+  local table="$BATS_TEST_TMPDIR/pricing.tsv"
+  awk 'BEGIN { FS = OFS = "\t" } $1 == "claude-opus-5-6*" { $3 = "9.00" } { print }' \
+    "$PRICING_TABLE" > "$table"
+  PRICING_TABLE="$table"
+  run price_for "claude-opus-5-6" "2026-12-22"
+  [ "$output" = "9.00 0.20 5.00 20.00" ]
+  run price_for "claude-opus-5-5" "2026-12-22"
+  [ "$output" = "4.00 0.20 5.00 20.00" ]
+}
+
+# validate-ai-engines.py already requires a price for every active model in
+# config/ai-engines.json. The A/B defaults live in the workflow, outside that check.
+@test "model-ab.yml: both default models have a price row" {
+  local ids id
+  ids="$(grep -oE 'default: "claude-[^"]+"' "${BATS_TEST_DIRNAME}/../.github/workflows/model-ab.yml" | cut -d'"' -f2)"
+  [ "$(wc -l <<< "$ids")" -eq 2 ]
+  while IFS= read -r id; do
+    run price_for "$id" "2026-12-21"
+    [ -n "$output" ]
+  done <<< "$ids"
+}
+
 # Fable 5.2 has its own row: the claude-fable-5-2* glob beats claude-fable-5*, so it
 # takes $8/$40 (cache read 2.5% of input), and bare claude-fable-5 keeps its rate.
 @test "price_for: bare claude-fable-5 before 5.2 effective_from (2026-11-08) → \$10 / \$1.00 / \$12.50 / \$50.00" {

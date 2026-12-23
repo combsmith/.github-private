@@ -71,10 +71,10 @@ this table falls behind):
 | Key | `AI_MODELS_CLAUDE` | `AI_MODELS_GEMINI` | `AI_MODELS_COPILOT` |
 |---|---|---|---|
 | `triage` | `claude-haiku-4-5-20251001,claude-sonnet-5-5,claude-sonnet-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
-| `deep` | `claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
-| `audit` | `claude-opus-5-5,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `deep` | `claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `audit` | `claude-opus-5-6,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
 | `action` | `claude-sonnet-5-5,claude-sonnet-5,claude-opus-5-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
-| `single` | `claude-opus-5-5,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `single` | `claude-opus-5-6,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
 | `duck` | `claude-sonnet-5-5` | the first `triage` model | the `triage` model |
 | `fable` | `claude-fable-5-2` | — | — |
 
@@ -104,7 +104,7 @@ stay for the tests and the model A/B runner, and operators should not set them.
 An unknown key, an entry without `=`, or a malformed model id is ignored, and
 that tier keeps the file's chain. Each problem is logged once per run as a
 `::warning::`. The run log's `engine:` line shows the chains in use, for
-example `deep: opus 5.5 [opus 4.8, sonnet 5.5]`.
+example `deep: opus 5.6 [opus 4.8, sonnet 5.5]`.
 
 ## The engine configuration file (config/ai-engines.json)
 
@@ -238,8 +238,8 @@ the chains stay the single source of truth:
 | `haiku` | `triage` |
 | `fable` | none — the `AI_MODELS_CLAUDE` key `fable` |
 
-`fable` names no engine tier: no tier defaults to Fable (audit and single stay on
-opus 5.5, #1901), so it runs only where a caller names the family. The one caller in
+`fable` names no engine tier: no tier defaults to Fable (audit and single run
+opus 5.6), so it runs only where a caller names the family. The one caller in
 PR review is the opt-in tier 4 "adjudicate" (below). It resolves to
 `CLAUDE_FABLE_MODEL_CHAIN`'s first model when set, else the `fable=` entry of
 `AI_MODELS_CLAUDE` (one model), else the default `claude-fable-5-2` — Fable 5.2,
@@ -329,7 +329,7 @@ table are allow-listed.
   names each throttled key by its position ("API key 1 of 3"), never by its
   value.
 - **Model chains inside a provider** (for example Claude's deep tier
-  `claude-opus-5-5 → claude-opus-4-8 → claude-sonnet-5-5`) are walked before any
+  `claude-opus-5-6 → claude-opus-4-8 → claude-sonnet-5-5`) are walked before any
   cross-provider fallback. The file sets them, and `AI_MODELS_*` overrides
   them (above).
 
