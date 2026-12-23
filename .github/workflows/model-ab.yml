@@ -1,5 +1,5 @@
 name: Model A/B (non-regression)
-# readme-report: Manually dispatched Opus 5.5 vs 4.8 held-out A/B + liveness/effort probe.
+# readme-report: Manually dispatched candidate vs incumbent (default Opus 5.6 vs 5.5) held-out A/B + liveness/effort probe.
 
 # Phase 2 of the deep-tier promotion epic (#1895, story #1950; unblocks #1899 and
 # #1901). #1897 was closed with OFFLINE evidence only — its live ACs (AC-1 A/B,
@@ -30,12 +30,12 @@ on:
       candidate:
         description: "Candidate (new) model id to score against the incumbent"
         required: false
-        default: "claude-opus-5-5"  # model-pin-ok: A/B test requires specific model versions for non-regression check (#1950, #1978, #1979)
+        default: "claude-opus-5-6"  # model-pin-ok: A/B test requires specific model versions for non-regression check (#1950, #1978, #1979)
         type: string
       incumbent:
         description: "Incumbent (current) model id — the non-regression baseline"
         required: false
-        default: "claude-opus-4-8"  # model-pin-ok: A/B test requires specific model versions for non-regression check (#1950, #1978, #1979)
+        default: "claude-opus-5-5"  # model-pin-ok: A/B test requires specific model versions for non-regression check (#1950, #1978, #1979)
         type: string
       sets:
         description: "Space-separated held-out sets; each must have evals/<set>/holdout (frozen sets only)"

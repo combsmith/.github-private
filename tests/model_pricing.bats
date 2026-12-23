@@ -92,6 +92,23 @@ setup() {
   [ -z "$output" ]
 }
 
+# Opus 5.6 (launched 2026-12-21) has its own row at the Opus 5.5 rates. Without it the id
+# matches no glob: its calls drop out of cost reports and its ET multiplier falls to 1.0.
+@test "price_for: opus 5.6 pinned at effective_from (2026-12-21) → \$4 / \$0.20 / \$5 / \$20" {
+  run price_for "claude-opus-5-6" "2026-12-21"
+  [ "$output" = "4.00 0.20 5.00 20.00" ]
+}
+
+@test "price_for: opus 5.6 before effective_from (2026-12-20) → empty (no retroactive guess)" {
+  run price_for "claude-opus-5-6" "2026-12-20"
+  [ -z "$output" ]
+}
+
+@test "et_multiplier_for: opus 5.6 → 4.0, not the 1.0 of an unpriced model" {
+  run et_multiplier_for "claude-opus-5-6" "2026-12-21"
+  [ "$output" = "4.0" ]
+}
+
 # Fable 5.2 has its own row: the claude-fable-5-2* glob beats claude-fable-5*, so it
 # takes $8/$40 (cache read 2.5% of input), and bare claude-fable-5 keeps its rate.
 @test "price_for: bare claude-fable-5 before 5.2 effective_from (2026-11-08) → \$10 / \$1.00 / \$12.50 / \$50.00" {
