@@ -767,8 +767,9 @@ report and the open PRs, then:
 | A closed issue has the key, closed longer ago | A new issue, linking the old one. |
 | An open key not flagged for `auto_close_after_quiet_weeks` weeks, and no open PR references it | Closed with `otel-anomaly:not-seen-again` and a one-line reason. A key whose analysis did not run this week is not counted as quiet. |
 
-At most `max_new_issues_per_week` new issues are opened per run, largest
-estimated weekly cost impact first; the rest are listed in the report under
+At most `max_new_issues_per_week` new issues are opened per reporting week
+(issues already opened since the week's Monday, closed or not, use up slots),
+largest estimated weekly cost impact first; the rest are listed in the report under
 "Over the cap" with their keys. Updating an open issue does not count against
 the cap.
 
@@ -826,7 +827,7 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 
 | Key | Default | Meaning |
 |---|---|---|
-| `max_new_issues_per_week` | 5 | New issues opened per run at most, ranked by estimated weekly cost impact. |
+| `max_new_issues_per_week` | 5 | New issues opened per reporting week at most, ranked by estimated weekly cost impact. |
 | `auto_close_after_quiet_weeks` | 3 | Weeks since an open key was last flagged before it is closed as `otel-anomaly:not-seen-again`. |
 | `closed_cooldown_days` | 14 | A key whose issue closed fewer days ago than this files nothing. |
 | `precision_weeks` | 8 | The precision table's look-back, by issue creation date. |

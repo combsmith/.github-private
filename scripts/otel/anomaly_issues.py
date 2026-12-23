@@ -850,7 +850,12 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
                         "previous": last["number"] if last else None,
                         "body": new_body(c, week, last, repo)})
     creates.sort(key=lambda x: (-x["impact_usd"], x["key"]))
-    cap = cfg["max_new_issues_per_week"]
+    # The cap covers the reporting week, not one run: issues already opened since the
+    # week's Monday (closed or not) use up slots, so a rerun or a manual dispatch cannot exceed it.
+    week_d = to_date(week)
+    already = sum(1 for i in issues if key_of(i.get("body")) and LABEL in labels_of(i)
+                  and i.get("createdAt") and to_date(i["createdAt"]) >= week_d)
+    cap = max(0, cfg["max_new_issues_per_week"] - already)
     filed, over = creates[:cap], creates[cap:]
     for x in filed:
         rows.append((x["key"], "new issue" + (f" (earlier: #{x['previous']})" if x["previous"] else ""), x["impact_usd"]))

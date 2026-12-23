@@ -585,6 +585,17 @@ PY
   [ "$(jq -r '.create[0].key' <<< "$output")" = "loop:dev-lead:Bash:failure-streak" ]
 }
 
+@test "publish: issues already opened this week use up the cap, closed or not" {
+  { issue_json 60 'mad:dev-lead:cost_usd' 2026-12-21; issue_json 61 'loop:dev-lead:Bash:failure-streak' 2026-12-21; } | jq -s . > "$GH_ANOMALY"
+  jq '.[0].createdAt = "2026-12-21T01:00:00Z" | .[1].createdAt = "2026-12-22T01:00:00Z" | .[1].state = "CLOSED" | .[1].closedAt = "2026-12-22T02:00:00Z"' "$GH_ANOMALY" > "${T}/a.json"
+  built
+  run python3 "$PY" plan --candidates "${OUT}/candidates.json" --issues "${T}/a.json" --reports "$GH_REPORTS" \
+    --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-23 --repo combsmith/.github-private \
+    --config "$(config_with '.max_new_issues_per_week = 2')"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(jq '.create | length' <<< "$output")" -eq 0 ]
+}
+
 @test "auto-close: an open key not flagged for 3 weekly runs is closed as not-seen-again" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
   built
@@ -868,6 +879,8 @@ PY
   d="${T}/lim2"; mkdir -p "$d"
   { printf 'report line\n'; printf '## Investigation issues (#2910)\n'; head -c 65100 /dev/zero | tr '\0' 'x'; printf '\n'; } > "${d}/report-full.md"
   fn="$(sed -n '/^enforce_body_limit() {/,/^}/p' "$SCRIPT")"
+  cp "${d}/report-full.md" "${d}/before.md"
   run bash -c "$fn"$'\n'"enforce_body_limit '$d'"
   [ "$status" -eq 1 ]
+  cmp -s "${d}/before.md" "${d}/report-full.md"
 }
