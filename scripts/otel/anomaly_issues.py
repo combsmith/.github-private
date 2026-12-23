@@ -434,7 +434,11 @@ def det_mad(ctx, cfg):
     # Insufficiency is judged on the settled runs the candidates come from, grouped
     # by the same dimensions as the query (persona + metric): a group under 20 of them
     # in the window was not evaluated, so its silence is not evidence.
+    persona_counts = {}
     group_counts = {}
+    for k in ctx.runs:
+        persona = ctx.persona(k)
+        persona_counts[persona] = persona_counts.get(persona, 0) + 1
     for row in ar.read_csv(path):
         kind = (row.get("row_type") or "").strip()
         if kind == "too_few_runs" and (row.get("baseline") or "").strip() == "persona":
@@ -456,6 +460,12 @@ def det_mad(ctx, cfg):
         if key not in g or z > g[key]["z"]:
             g[key] = {"z": z, "value": fnum(row.get("value")), "median": fnum(row.get("median")),
                       "mad": fnum(row.get("mad")), "baseline": ar.clean(row.get("baseline"))}
+    for persona, n in persona_counts.items():
+        prefix = f"{MAD}:{key_part(persona)}:"
+        if n < MAD_MIN_GROUP_RUNS:
+            ctx.insufficient_prefixes.add(prefix)
+        else:
+            ctx.evaluated.add(prefix)
     for (persona, metric), count in sorted(group_counts.items()):
         full_key = f"{MAD}:{key_part(persona)}:{key_part(metric)}"
         if count < MAD_MIN_GROUP_RUNS:
@@ -923,9 +933,11 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             continue
         # a change point series with no row at all (every value null) was not evaluated either
         missing = evaluated is not None and det == CHANGEPOINT and k not in evaluated
-        # a MAD group (persona, metric) with no runs in the window was not evaluated either
-        if evaluated is not None and det == MAD and k not in evaluated:
-            missing = True
+        # a MAD group (persona, metric) or persona is evaluated if tracked at either level
+        if evaluated is not None and det == MAD:
+            prefix = f"{MAD}:{k.split(':', 2)[1]}:"
+            if k not in evaluated and prefix not in evaluated:
+                missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
             # its analysis did not run this week: no evidence either way; keep the count
