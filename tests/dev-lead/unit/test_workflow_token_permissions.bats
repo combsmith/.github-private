@@ -1,0 +1,67 @@
+#!/usr/bin/env bats
+# OpenSSF Scorecard Token-Permissions (#216): the top-level `permissions:` of a
+# workflow must be read-only, and any write scope must sit on the job that needs it.
+#
+# Scorecard scores the top-level block: a top-level `contents: write`,
+# `actions: write` or `packages: write` scores the check 0/10, and `write-all`, or
+# no top-level block at all, does too. Write scopes set on a job are allowed.
+# Moving a write scope from the top level onto the one job that uses it leaves the
+# token that job gets the same, so it changes no behaviour.
+#
+# Read with awk, not a YAML library: the unit job installs only Bats (#2162).
+
+SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
+WORKFLOW_DIR="$SCRIPT_DIR/.github/workflows"
+
+# top_level_permissions <file> — print the top-level permissions value(s), one per
+# line: the inline value (`{}`, `read-all`, `write-all`) or each `scope: level`
+# of the block form, with comments stripped. Prints MISSING when there is no
+# top-level `permissions:` key.
+top_level_permissions() {
+  awk '
+    /^permissions:/ {
+      found = 1
+      v = $0
+      sub(/^permissions:[[:space:]]*/, "", v)
+      sub(/[[:space:]]*#.*$/, "", v)
+      if (v != "") { print v; exit }
+      inblock = 1
+      next
+    }
+    inblock && /^[[:space:]]*(#.*)?$/ { next }
+    inblock && /^[^[:space:]]/        { inblock = 0; exit }
+    inblock {
+      sub(/[[:space:]]+#.*$/, "")
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      print
+    }
+    END { if (!found) print "MISSING" }
+  ' "$1"
+}
+
+@test "the top-level permissions parser reads the block, inline and missing forms" {
+  local f="$BATS_TEST_TMPDIR/wf.yml"
+  printf 'on: push\npermissions:\n  contents: read  # why\n\n  issues: write\njobs: {}\n' >"$f"
+  [ "$(top_level_permissions "$f")" = "$(printf 'contents: read\nissues: write')" ]
+  printf 'on: push\npermissions: write-all # all of it\njobs: {}\n' >"$f"
+  [ "$(top_level_permissions "$f")" = "write-all" ]
+  printf 'on: push\njobs:\n  a:\n    permissions:\n      contents: write\n' >"$f"
+  [ "$(top_level_permissions "$f")" = "MISSING" ]
+}
+
+@test "Scorecard Token-Permissions (#216): no workflow grants a write scope at the top level" {
+  local f perms bad=""
+  for f in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
+    [ -f "$f" ] || continue
+    perms="$(top_level_permissions "$f")"
+    if [ "$perms" = "MISSING" ]; then
+      bad+="${f#"$SCRIPT_DIR"/}: no top-level permissions block"$'\n'
+    elif printf '%s\n' "$perms" | grep -qE '(^write-all$|:[[:space:]]*write$)'; then
+      bad+="${f#"$SCRIPT_DIR"/}: $(printf '%s' "$perms" | tr '\n' ',')"$'\n'
+    fi
+  done
+  if [ -n "$bad" ]; then
+    printf 'Top-level permissions must be read-only; move each write scope to its job:\n%s' "$bad" >&2
+    return 1
+  fi
+}

@@ -21,9 +21,10 @@ on:
       - 'build.gradle'
       - 'build.gradle.kts'
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: dependency-advisory-${{ github.event.pull_request.number }}
@@ -35,6 +36,9 @@ jobs:
     # (neutral, not red) and `fleet-paused` below reports why.
     if: vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
     timeout-minutes: 15
     env:
       # Operator model override for the family resolver (ai_model_for_family, #1979).

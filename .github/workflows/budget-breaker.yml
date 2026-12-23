@@ -97,9 +97,10 @@ on:
     types: [completed]
   # No workflow_dispatch, and no other trigger: see the header.
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write  # the trip / clear notice on the tracking issue
 
 # One run at a time, and at most one waiting: GitHub keeps a single pending run
 # per group and a newer arrival replaces it. The replaced run loses nothing: the
@@ -113,6 +114,9 @@ concurrency:
 jobs:
   breaker:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write  # the trip / clear notice on the tracking issue
     timeout-minutes: 10
     steps:
       - name: Checkout
