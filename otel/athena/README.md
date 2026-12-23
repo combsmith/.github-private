@@ -655,8 +655,9 @@ log. Do not add a key to the allowlist for this (#2886).
 dispatch) and opens one issue, `OTel anomaly report YYYY-MM-DD`, labelled
 `otel-anomaly-report`. The date is the Monday of the week the run falls in;
 a second run in the same week updates that issue, even a closed one, and never
-opens another. The report opens no cause issue: it ends with a checklist for
-the person triaging it, who files one issue per real cause.
+opens another. A detection that crosses its threshold opens its own
+investigation issue for dev-lead (#2910, see [Investigation issues](#investigation-issues));
+the report ends with a checklist for the person triaging the rest.
 
 Logic: [`scripts/otel-anomaly-report.sh`](../../scripts/otel-anomaly-report.sh)
 (queries, the two scripts, the issue) and
@@ -739,6 +740,135 @@ the fixed loop floors, so it will not say they are legacy. Check that
 
 Cost: five queries a week, each billed at the 10 MB minimum at the measured
 volume, about $0.00 a week; each live run prints its scan cost in its summary.
+
+## Investigation issues
+
+The weekly report job (#2910, part of #2882) turns a detection that crosses a
+threshold into an investigation issue for dev-lead, so an anomaly is looked at
+without waiting for a person to read the report.
+
+Logic: [`scripts/otel/anomaly_issues.py`](../../scripts/otel/anomaly_issues.py)
+(`anomaly_report.py detect` and `plan`) and the publish step of
+[`scripts/otel-anomaly-report.sh`](../../scripts/otel-anomaly-report.sh).
+Tests: `tests/otel_anomaly_issues.bats`.
+
+**How it runs.** The `analyse` job evaluates each detection against the config
+and writes `candidates.json` beside the report: one candidate per dedup key,
+its estimated weekly cost impact and its evidence, already scrubbed and with
+private repositories as counts. It travels to the `publish` job with the
+report. `publish` reads the `otel-anomaly` issues (open and closed), last week's
+report and the open PRs, then:
+
+| Case | What happens |
+|---|---|
+| New key | An issue titled `OTel anomaly: ...`, labelled `otel-anomaly`, with the hidden marker `<!-- otel-anomaly key=... -->`, made a sub-issue of `parent_issue` through the sub-issues API. It is created **without** `dev-lead`; `dev-lead` is added in a separate call (a label added at creation with others races and can be cancelled). |
+| An open issue has the key | Its body is rewritten: the evidence section is replaced and a dated line is added to its flag history. No comment from the job: the evidence lives in the body (dev-lead may read eligible human comments, but nothing depends on them). |
+| A closed issue has the key, closed less than `closed_cooldown_days` ago | Nothing. |
+| A closed issue has the key, closed longer ago | A new issue, linking the old one. |
+| An open key not flagged for `auto_close_after_quiet_weeks` weeks, and no open PR references it | Closed with `otel-anomaly:not-seen-again` and a one-line reason. A key whose analysis did not run this week is not counted as quiet. |
+
+At most `max_new_issues_per_week` new issues are opened per reporting week
+(issues already opened since the week's Monday, closed or not, use up slots),
+largest estimated weekly cost impact first; the rest are listed in the report under
+"Over the cap" with their keys. Updating an open issue does not count against
+the cap.
+
+**Routing to dev-lead.** The `dev-lead` label is added with dev-lead's own
+credential, `GH_PAT_DON_PETRY`, passed as `DEV_LEAD_TOKEN`: a label added with
+`GITHUB_TOKEN` starts no workflow ([agentic interaction model §5](../../docs/agentic-interaction-model.md#5-the-github_token-event-boundary-rule-and-sanctioned-bridges),
+Bridge A). Every other call uses the job's `github.token`. The job then waits
+up to 15 minutes for a `dev-lead.yml` run on each new issue; for any with none,
+it removes and re-adds the label once. Without `DEV_LEAD_TOKEN` the report is
+still published, but the plan is only printed and no investigation issue is
+opened, updated or closed. While the fleet is paused (`AGENTS_PAUSED`), dev-lead
+skips the label event, as it does for any issue labelled during a pause.
+
+**The issue body is self-contained**, because dev-lead has no Athena access and
+no run should depend on an evidence comment (eligible human comments may be read, but an auto-close posts a one-line reason): the detection and the threshold it crossed; the numbers
+(values, baselines, z-scores, or levels before and after); the public runs, PRs
+and sessions involved, with links; any Isolation Forest corroboration; the
+Claude Code versions and rings of the runs and any version or ring change a
+change point lines up with; a one-paragraph hypothesis; and the Anomalies
+dashboard (`otel-anomalies`). It tells dev-lead the expected outcome: find the
+cause in this repository's prompts, scripts or workflows, and either open a fix
+PR, or write its findings into the PR or issue and close the issue with an
+outcome label.
+
+**Outcome labels**, created by the job when missing:
+
+| Label | Meaning |
+|---|---|
+| `otel-anomaly:fixed` | A fix was merged. |
+| `otel-anomaly:wont-fix` | Real, but not worth a change. |
+| `otel-anomaly:false-positive` | Not a real anomaly. |
+| `otel-anomaly:not-seen-again` | Closed by the job after the quiet weeks. |
+
+The weekly report gains a precision table per detection type over the last
+`precision_weeks` weeks: issues filed, how many are open, and how many carry
+each outcome label. Precision is fixed plus won't-fix over every issue with an
+outcome label. Use it to tune the config.
+
+**Dry run.** `ANOMALY_ISSUES_DRY_RUN=true`, the dispatch input
+`issues_dry_run`, or any `pull_request*` event prints the issues it would open
+and the bodies it would update, and writes nothing: no label, no issue, no body
+and no report.
+
+**Privacy.** As for the report: a private repository appears only as a count,
+never by name, PR or run link; a private cost-per-outcome row is keyed
+`private`. No account ID, bucket name or ARN appears; every body is scrubbed.
+Every cost is a list-price estimate. The Grafana workspace URL is not written
+into an issue (its ID is kept as a secret).
+
+### The config: `otel/anomaly-thresholds.json`
+
+Every investigation-issue threshold lives in [`otel/anomaly-thresholds.json`](../anomaly-thresholds.json);
+the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floors) stay in the saved queries and
+`scripts/otel/anomaly_report.py`, and the config's thresholds apply on top of them. A missing or malformed key stops `detect` and `plan` with exit 2.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `max_new_issues_per_week` | 5 | New issues opened per reporting week at most, ranked by estimated weekly cost impact. |
+| `auto_close_after_quiet_weeks` | 3 | Weeks since an open key was last flagged before it is closed as `otel-anomaly:not-seen-again`. |
+| `closed_cooldown_days` | 14 | A key whose issue closed fewer days ago than this files nothing. |
+| `precision_weeks` | 8 | The precision table's look-back, by issue creation date. |
+| `parent_issue` | 2882 | Every new issue is made a sub-issue of this issue. |
+| `max_flag_share` | 0.05 | Flag-rate guard. A run-based detection (MAD, tool loops) that flags more than this share of the window's settled runs files no issues that week; the weekly report lists it under "Needs tuning" with the measured share. |
+| `detections` | | One object per detection, below. |
+| `changepoint` | | Change points (#2885). Key `changepoint:<persona>:<series>`. |
+| `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate` | The series that can file. |
+| `changepoint`.`min_relative_increase` | 0.25 | Upward shift, after over before, at least this much (25%). A downward shift never files. |
+| `changepoint`.`min_sustained_days` | 5 | Days the new level holds: to the next change point of the series, or to the window's last day. |
+| `mad` | | Median/MAD outliers (#2884). Key `mad:<persona>:<metric>`. |
+| `mad`.`min_runs` | 3 | Runs of one persona flagged on the same metric ... |
+| `mad`.`within_days` | 7 | ... within this many calendar days. |
+| `mad`.`single_run_metric` | `cost_usd` | ... or one run on this metric ... |
+| `mad`.`single_run_min_z` | 6 | ... with z at least this. |
+| `loop` | | Tool loops (#2886). Key `loop:<persona>:<tool>:<pattern>`, pattern `same-tool`, `failure-streak` or `retries` (the tool-loops.sql measure). |
+| `loop`.`min_sessions` | 3 | CI sessions over any loop threshold with the same tool ... |
+| `loop`.`within_days` | 7 | ... within this many calendar days ... |
+| `loop`.`min_cost_usd` | 5 | ... together costing at least this (list-price estimate). |
+| `cpo` | | Cost per outcome (#2887). Key `cpo:<persona>:<repository>`, `private` for the private aggregate. |
+| `cpo`.`min_ratio_to_persona` | 2 | Cost per success at least this multiple of the persona's org-wide figure ... |
+| `cpo`.`min_attempts` | 20 | ... over at least this many attempts ... |
+| `cpo`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs. Each report carries a hidden `otel-anomaly-streaks` marker; the next week's run reads it. |
+| `nosuccess` | | Work items with no success (#2887). One weekly roll-up, key `nosuccess:<YYYY-Www>`. Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
+| `nosuccess`.`min_cost_usd` | 5 | Total spend of a work item with no successful attempt at least this. |
+| `iforest` | | Isolation Forest (#2888). |
+| `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |
+
+**Estimated weekly cost impact** (for ranking only; list-price estimates): a
+change point, the relative increase (capped at 10x) times the persona's weekly
+spend in the window; a MAD key, the excess over the median for `cost_usd`, else
+the cost of the runs involved; a tool loop, the cost of the sessions; cost per
+outcome, the excess cost per success times the successes, per week of the
+query's 30 days; no success, the items' spend per week of the 30 days.
+
+To try it by hand over a build directory:
+
+```sh
+python3 scripts/otel/anomaly_report.py detect --dir /tmp/report \
+  --start 2026-11-30 --end 2026-12-13 --week 2026-12-21
+```
 
 ## Cost against the ADR-0019 ceiling ($50/month)
 

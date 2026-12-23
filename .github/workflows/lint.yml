@@ -406,6 +406,7 @@ jobs:
       - name: Run OTel suites
         run: |
           scripts/run-bats.sh \
+            tests/otel_anomaly_issues.bats \
             tests/otel_anomaly_report.bats \
             tests/otel_attrs.bats \
             tests/otel_aws_grafana.bats \

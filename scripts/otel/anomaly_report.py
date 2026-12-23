@@ -34,11 +34,16 @@ in the window, per flagged window run, and per "insufficient data" or "skipped"
 entry. The table is in the private telemetry store, so repositories are kept
 as they are; it is never published.
 
+Investigation issues (#2910): the `detect` and `plan` commands are in
+anomaly_issues.py, which reads the thresholds from otel/anomaly-thresholds.json.
+
 Usage:
   anomaly_report.py window --start S --end E IN.csv OUT.csv
   anomaly_report.py render --dir D --start S --end E --week W
   anomaly_report.py results --dir D --start S --end E
   anomaly_report.py scrub            (standard input to standard output)
+  anomaly_report.py detect ...       (anomaly_issues.py detect)
+  anomaly_report.py plan ...         (anomaly_issues.py plan)
 
 Exit status: 0 on success; 2 on bad input.
 """
@@ -580,7 +585,9 @@ def render(d, start, end, week, public):
 
     checklist = [
         "", "## Triage checklist", "",
-        "This report opens no issue itself. For the person triaging it:", "",
+        "Detections over their thresholds are candidates for their own investigation issues for dev-lead, "
+        "subject to the weekly cap, the dev-lead token and dry-run (see \"Investigation issues\" below). "
+        "For the person triaging the rest:", "",
         "- [ ] For each cluster, read two or three of its runs and name the cause, or mark it noise in a comment here.",
         "- [ ] For each change point, compare runs from the days either side in `run-features.sql`; a version or ring change beside it is a candidate cause, not a proof.",
         "- [ ] Glance at the single flags; promote any with a cause you can name.",
@@ -740,6 +747,9 @@ def valid_date(s):
 
 
 def main(argv):
+    if argv[:1] in (["detect"], ["plan"], ["precision"]):
+        import anomaly_issues
+        return anomaly_issues.main(argv)
     p = argparse.ArgumentParser(description="Weekly OTel anomaly report (#2889).")
     sub = p.add_subparsers(dest="cmd", required=True)
     w = sub.add_parser("window", help="keep settled run-features rows in the window")

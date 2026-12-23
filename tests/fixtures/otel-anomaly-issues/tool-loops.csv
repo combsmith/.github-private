@@ -1,0 +1,6 @@
+"raw_source","repository","workflow","persona","run_id","run_attempt","pr_number","issue_number","session_id","longest_same_tool_run","longest_failure_streak","retries_after_failure","cost_usd","model_turns","loop_tool_names","failure_streak_tool_names","retry_tool_names"
+"ci","combsmith/incubator","Dev Lead","dev-lead","8006","1","","","s6","2","5","0","2.00","20","[Bash]","[Bash]","[]"
+"ci","combsmith/incubator","Dev Lead","dev-lead","8007","1","","","s7","1","4","0","2.00","20","[Bash]","[Bash]","[]"
+"ci","combsmith/broodly-ghsa-abcd-1234","Dev Lead","dev-lead","8008","1","","","s8","1","6","0","1.00","20","[Bash]","[Bash]","[]"
+"ci","combsmith/TalkTerm","PR Review","pr-review","8009","1","","","s9","9","0","0","0.50","20","[Read]","[]","[]"
+"laptop","","","","","","","","s-l","20","9","9","9.00","40","[Bash]","[Bash]","[Bash]"
