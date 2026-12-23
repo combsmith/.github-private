@@ -82,10 +82,10 @@ ccs_is_claim() {
   [[ -n "$text" ]] || return 1
   text="${text//’/\'}"
   text="${text,,}"
-  text="$(printf '%s' "$text" | sed -E "s/(not|never|cannot|n't) +(yet +)?(been +|be +)?(fixed|applied|addressed|committed)/ /g")"
+  text="$(printf ‘%s’ "$text" | sed -E "s/(no|not|never|cannot|n’t) +(yet +)?(been +|be +)?(fixed|applied|addressed|committed)/ /g")"
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
   # A here-string, not a pipe: grep -q exits on the first match, and under
-  # pipefail the writer's SIGPIPE would turn that match into a failure.
+  # pipefail the writer’s SIGPIPE would turn that match into a failure.
   grep -qF "${args[@]}" <<< "$text" && return 0
   grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text"
 }
@@ -125,11 +125,13 @@ ccs_diff_state() {
     return 0
   fi
   local found=empty
-  local grc
+  local grc hb="${CLAIM_CORRECTION_HEARTBEAT:-}"
   # shellcheck disable=SC2094
   while IFS= read -r -d '' f; do
     # The scan file itself can sit in the worktree (TMPDIR inside it): not evidence.
+    # The heartbeat file, if in the worktree, is also not evidence.
     if [[ "$f" -ef "$untracked_list" ]]; then continue; fi
+    if [[ -n "$hb" ]] && [[ "$f" -ef "$hb" ]]; then continue; fi
     if [[ -f "$f" ]]; then
       grc=0
       grep -q '[^[:space:]]' -- "$f" 2>/dev/null || grc=$?
@@ -138,6 +140,17 @@ ccs_diff_state() {
         break
       elif [[ "$grc" -gt 1 ]]; then
         # a read error is not "no content": fail open
+        found=unknown
+        break
+      fi
+    elif [[ -L "$f" ]]; then
+      # Include symlinks: read the target separately to detect missing targets
+      grc=0
+      readlink -- "$f" 2>/dev/null | grep -q '[^[:space:]]' || grc=$?
+      if [[ "$grc" -eq 0 ]]; then
+        found=changed
+        break
+      elif [[ "$grc" -gt 1 ]]; then
         found=unknown
         break
       fi
@@ -164,7 +177,7 @@ ccs_cited_files() {
     printf '%s\n' "$tok"
     n=$((n + 1))
     if [[ "$n" -ge 10 ]]; then break; fi
-  done < <(printf '%s\n' "$text" | grep -oE '[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+' || true)
+  done < <(printf '%s\n' "$text" | grep -oE '\.?[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+' || true)
 }
 
 # ccs_decide <stop_hook_active> <already_blocked> <claim> <diff_state> — pure.
@@ -196,11 +209,14 @@ ccs_last_message() {
 }
 
 # ccs_already_blocked <heartbeat> <session_id> — 0 when the heartbeat records a
-# block for this session.
+# block for this session. Returns 1 (allow) when history is absent or unreadable.
 ccs_already_blocked() {
-  local hb="$1" sid="$2"
+  local hb="$1" sid="$2" result
   [[ -n "$hb" ]] && [[ -s "$hb" ]] || return 1
-  [[ "$(jq -rn --arg s "$sid" '[inputs | select(type == "object" and .session_id == $s and .decision == "block")] | length > 0' "$hb" 2>/dev/null)" = "true" ]]
+  # Distinguish between "no blocks found" (output: false) and read/parse errors (exit >0).
+  # On error, fail open: treat unknown state as "not previously blocked".
+  result="$(jq -rn --arg s "$sid" '[inputs | select(type == "object" and .session_id == $s and .decision == "block")] | length > 0' "$hb" 2>/dev/null)" || return 1
+  [[ "$result" = "true" ]]
 }
 
 # State the EXIT trap writes to the heartbeat.
