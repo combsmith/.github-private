@@ -9,6 +9,10 @@ name: Model A/B (non-regression)
 # metric — `model-ab.sh claude-opus-5-5 claude-opus-4-8` exits 0 — had no execution  # model-pin-ok: A/B test non-regression metric for #1950, #1978, #1979
 # path. This workflow gives it one.
 #
+# That 5.5 vs 4.8 comparison is finished. The defaults below now compare the next
+# Opus candidate, 5.6, with the current default, 5.5. Read a run's evidence against
+# the candidate and incumbent it records, not against the history above.
+#
 # workflow_dispatch ONLY (no schedule, no pull_request): every run spends tokens
 # (2 models x N held-out sets, plus a live probe), so it is a deliberate maintainer
 # action, never automatic. The maintainer's session dispatches it once after merge
