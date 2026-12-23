@@ -24,6 +24,7 @@ top_level_permissions() {
       v = $0
       sub(/^permissions:[[:space:]]*/, "", v)
       sub(/[[:space:]]*#.*$/, "", v)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
       if (v != "") { print v; exit }
       inblock = 1
       next
@@ -47,6 +48,12 @@ top_level_permissions() {
   [ "$(top_level_permissions "$f")" = "write-all" ]
   printf 'on: push\njobs:\n  a:\n    permissions:\n      contents: write\n' >"$f"
   [ "$(top_level_permissions "$f")" = "MISSING" ]
+}
+
+@test "the top-level permissions parser trims trailing whitespace from an inline value" {
+  local f="$BATS_TEST_TMPDIR/wf.yml"
+  printf 'on: push\npermissions: write-all  \njobs: {}\n' >"$f"
+  [ "$(top_level_permissions "$f")" = "write-all" ]
 }
 
 @test "Scorecard Token-Permissions (#216): no workflow grants a write scope at the top level" {
