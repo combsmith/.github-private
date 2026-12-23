@@ -164,7 +164,7 @@ setup() {
   run render_token_report "$tmp" 7 1 1 2026-10-09
   rm -rf "$tmp"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"1 claude-haiku-5-5 call(s) had a prompt over 100,000 tokens"* ]]
+  [[ "$output" == *"1 claude-haiku-5-5 call(s) recorded over 100,000 prompt tokens"* ]]
 }
 
 @test "render_token_report: no over-100K line when no haiku 5.5 prompt crosses it — #2115" {
@@ -178,7 +178,7 @@ setup() {
   rm -rf "$tmp"
   [ "$status" -eq 0 ]
   [[ "$output" == *"Total cost"* ]]
-  [[ "$output" != *"over 100,000 tokens"* ]]
+  [[ "$output" != *"over 100,000 prompt tokens"* ]]
 }
 
 @test "render_token_report: empty dir yields a no-data message" {
