@@ -431,18 +431,10 @@ def det_mad(ctx, cfg):
     c = cfg[MAD]
     path = os.path.join(ctx.d, "run-outliers-mad.csv")
     groups = {}
-    # Insufficiency is judged on the settled runs the candidates come from, not
-    # on the query's wider baseline: a persona under 20 of them in the window
-    # was not evaluated, so its silence is not evidence.
-    counts = {}
-    for k in ctx.runs:
-        counts[ctx.persona(k)] = counts.get(ctx.persona(k), 0) + 1
-    for persona, n in counts.items():
-        prefix = f"{MAD}:{key_part(persona)}:"
-        if n < MAD_MIN_GROUP_RUNS:
-            ctx.insufficient_prefixes.add(prefix)
-        else:
-            ctx.evaluated.add(prefix)
+    # Insufficiency is judged on the settled runs the candidates come from, grouped
+    # by the same dimensions as the query (persona + metric): a group under 20 of them
+    # in the window was not evaluated, so its silence is not evidence.
+    group_counts = {}
     for row in ar.read_csv(path):
         kind = (row.get("row_type") or "").strip()
         if kind == "too_few_runs" and (row.get("baseline") or "").strip() == "persona":
@@ -454,14 +446,22 @@ def det_mad(ctx, cfg):
         key = ar.run_key(row)
         if key not in ctx.runs:
             continue
+        persona = ctx.persona(key)
         metric = ar.clean(row.get("metric"))
+        group_counts[(persona, metric)] = group_counts.get((persona, metric), 0) + 1
         z = fnum(row.get("z_score"))
         if z is None or abs(z) < ar.MAD_Z_THRESHOLD:
             continue  # the weekly report counts a flag only at or above the threshold
-        g = groups.setdefault((ctx.persona(key), metric), {})
+        g = groups.setdefault((persona, metric), {})
         if key not in g or z > g[key]["z"]:
             g[key] = {"z": z, "value": fnum(row.get("value")), "median": fnum(row.get("median")),
                       "mad": fnum(row.get("mad")), "baseline": ar.clean(row.get("baseline"))}
+    for (persona, metric), count in sorted(group_counts.items()):
+        full_key = f"{MAD}:{key_part(persona)}:{key_part(metric)}"
+        if count < MAD_MIN_GROUP_RUNS:
+            ctx.insufficient.add(full_key)
+        else:
+            ctx.evaluated.add(full_key)
     ctx.flagged[MAD] = {k for g in groups.values() for k in g}
     out = []
     for (persona, metric), g in sorted(groups.items()):
@@ -923,8 +923,8 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             continue
         # a change point series with no row at all (every value null) was not evaluated either
         missing = evaluated is not None and det == CHANGEPOINT and k not in evaluated
-        # a MAD persona with no runs in the window was not evaluated either
-        if evaluated is not None and det == MAD and f"{MAD}:{k.split(':', 2)[1]}:" not in evaluated:
+        # a MAD group (persona, metric) with no runs in the window was not evaluated either
+        if evaluated is not None and det == MAD and k not in evaluated:
             missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
