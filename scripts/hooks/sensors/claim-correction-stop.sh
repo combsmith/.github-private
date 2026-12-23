@@ -87,17 +87,17 @@ ccs_is_claim() {
   text="$(printf '%s' "$text" | sed -E \
     -e "s/(no|not|never|cannot|n't) +(yet +)?(been +|be +)?(fixed|applied|addressed|committed)/ /g" \
     -e "s/no +fix +(was +|been +)?(applied|made)/ /g" \
-    -e "s/(was|were|already|previously|originally) +fixed +in/ /g")"
+    -e "s/(was|were|already|previously|originally) +(fixed|applied|addressed|committed) +in/ /g")"
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
   # A here-string, not a pipe: grep -q exits on the first match, and under
   # pipefail the writer’s SIGPIPE would turn that match into a failure.
   grep -qF "${args[@]}" <<< "$text" && return 0
   grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
-  # A summary whose list entries are all deferred/skipped/outdated/not-valid
+  # A summary whose list entries are all deferred/skipped/outdated/invalid/not-valid
   # makes no fix claim (deferral needs no fix and is valid on no-commit passes).
   local entries deferred
   entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
-  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE 'deferred|skipped|outdated|not valid' || true)"
+  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE 'deferred|skipped|outdated|invalid|not valid' || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
   return 0
 }
