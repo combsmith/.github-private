@@ -612,3 +612,51 @@ EOF
   [ "$status" -ne 0 ]
   [ ! -s "$LOG" ] || [ "$(grep -c '"op":"create_issue"' "$LOG")" -eq 0 ]
 }
+
+# ── #2830: plan text is model-written; mutations.sh redacts it before posting ──
+# Live mode (DRY_RUN=0) with `gh` stubbed: the stub appends every argument and
+# any stdin to $TMP/gh.posted. The fake tokens are the shapes redact_secrets
+# matches; they are not credentials.
+_mutations_live_stub() {
+  mkdir -p "$TMP/bin"
+  cat >"$TMP/bin/gh" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$GH_POSTED"
+case "$*" in
+  *"--input -"*) cat >>"$GH_POSTED"; echo '{"number":12,"id":3456}' ;;
+  *graphql*) echo "https://github.com/combsmith/incubator/discussions/5#c1" ;;
+esac
+exit 0
+SH
+  chmod +x "$TMP/bin/gh"
+  export GH_POSTED="$TMP/gh.posted"
+  : >"$GH_POSTED"
+}
+
+@test "#2830: mutations.sh redacts a secret in a discussion comment, a close comment and a new issue" {
+  _mutations_live_stub
+  run env PATH="$TMP/bin:$PATH" DRY_RUN=0 GH_POSTED="$GH_POSTED" bash -c '
+    source "$1/lib/mutations.sh"
+    comment_on_discussion D_x combsmith/incubator "plan note: ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"
+    close_issue combsmith/.github-private 41 "superseded; key AKIAIOSFODNN7EXAMPLE was in the old plan"
+    create_issue combsmith/.github-private "Story sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000" "body github_pat_testdummyvalue1234567890" initiative
+  ' _ "$PLANNER_DIR"
+  echo "$output" >&2; cat "$GH_POSTED" >&2
+  [ "$status" -eq 0 ]
+  grep -qF 'plan note: ***REDACTED-GH-TOKEN***' "$GH_POSTED"
+  grep -qF 'superseded; key ***REDACTED-AWS-KEY*** was in the old plan' "$GH_POSTED"
+  grep -qF '"title":"Story ***REDACTED-API-KEY***"' "$GH_POSTED"
+  grep -qF '"body":"body ***REDACTED-GH-PAT***"' "$GH_POSTED"
+  ! grep -qE 'ghp_FAKE|AKIAIOSFODNN7EXAMPLE|sk-ant-FAKE|github_pat_testdummy' "$GH_POSTED" || false
+}
+
+@test "#2830: the DRY_RUN log records the redacted bodies too" {
+  run env DRY_RUN=1 DRY_RUN_LOG="$LOG" bash -c '
+    source "$1/lib/mutations.sh"
+    comment_on_discussion D_x combsmith/incubator "plan note: ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"
+    create_issue combsmith/.github-private "t" "body ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234" initiative >/dev/null
+  ' _ "$PLANNER_DIR"
+  [ "$status" -eq 0 ]
+  [ "$(grep '"op":"comment_on_discussion"' "$LOG" | jq -r '.body')" = 'plan note: ***REDACTED-GH-TOKEN***' ]
+  [ "$(grep '"op":"create_issue"' "$LOG" | jq -r '.body')" = 'body ***REDACTED-GH-TOKEN***' ]
+}

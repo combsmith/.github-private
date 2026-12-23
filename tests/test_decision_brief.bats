@@ -740,6 +740,38 @@ post_disc() {
   jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md:part-2 -->\n")) | .body | test("superseded")' "$TMP/comments.json" >/dev/null
 }
 
+# ── #2830: Mary's package is model-written; it is redacted before it is posted ──
+# The fake token is the shape redact_secrets matches; it is not a credential. The
+# PEM block is assembled from pieces so no literal key header is committed.
+@test "post-discussion (#2830): a secret in a package file or the status summary is redacted in the posted comments" {
+  pkg="$(copy_good)"
+  printf '\nThe scraper log printed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 once.\n' >>"$pkg/brief.md"
+  jq -n '{recommendation:"go (key sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000)", score:7, sources:[]}' >"$TMP/status.json"
+  mock_gh_disc
+  STATUS_PATH="$TMP/status.json" post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq -e '[.[] | .body] | join("\n") | contains("The scraper log printed ***REDACTED-GH-TOKEN*** once.")' "$TMP/comments.json" >/dev/null
+  jq -e '[.[] | .body] | join("\n") | contains("**Recommendation:** go (key ***REDACTED-API-KEY***)")' "$TMP/comments.json" >/dev/null
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$TMP/comments.json" "$GH_LOG.req" || false
+  ! grep -qF 'sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000' "$TMP/comments.json" "$GH_LOG.req" || false
+}
+
+@test "post-discussion (#2830): a PEM block longer than a part is redacted whole, before the file is split" {
+  pkg="$(copy_good)"
+  local dashes="-----" i
+  {
+    printf '\n%sBEGIN RSA PRIVATE KEY%s\n' "$dashes" "$dashes"
+    for i in $(seq 1 30); do printf 'FAKEKEYBODYLINE%02dAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$i"; done
+    printf '%sEND RSA PRIVATE KEY%s\n' "$dashes" "$dashes"
+  } >>"$pkg/market-research.md"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1200 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  grep -qF '***REDACTED-PRIVATE-KEY***' "$TMP/comments.json"
+  ! grep -qF 'FAKEKEYBODYLINE' "$TMP/comments.json" "$GH_LOG.req" || false
+  ! grep -qF 'PRIVATE KEY-----' "$TMP/comments.json" || false
+}
+
 # heads — the marker line of every comment on the stub Discussion, in thread order.
 heads() { jq -r '.[] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'|' -; }
 

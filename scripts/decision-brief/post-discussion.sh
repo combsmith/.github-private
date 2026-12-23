@@ -83,6 +83,11 @@ if ! [[ "$MAX_COMMENT_CHARS" =~ ^[0-9]+$ ]] || (( MAX_COMMENT_CHARS < 1000 || MA
   echo "::error::MAX_COMMENT_CHARS must be an integer from 1000 to 65536, got '$MAX_COMMENT_CHARS'" >&2; exit 1
 fi
 
+# redact_secrets (#2830): Mary's package and status are model-written and land on
+# a public Discussion, so they are scrubbed of credential-shaped text first.
+# shellcheck source=../lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
+
 _is_dry_run() { [[ "${DRY_RUN:-0}" == "1" ]]; }
 _dry_log() { printf '%s\n' "$1" >>"${DRY_RUN_LOG:-./dry-run.jsonl}"; }
 
@@ -133,7 +138,7 @@ if [[ -n "${STATUS_PATH:-}" && -s "${STATUS_PATH}" ]] && jq -e . "$STATUS_PATH" 
     "**Recommendation:** " + ((.recommendation // "see brief") | tostring) +
     " · **Score:** " + ((.score // "see brief") | tostring) +
     " · **Sources cited:** " + ((.sources // []) | length | tostring)
-  ' "$STATUS_PATH")"
+  ' "$STATUS_PATH" | redact_secrets)"
 fi
 brief_footer="$(cat <<EOF
 
@@ -329,7 +334,9 @@ for file in brief.md market-research.md ost.md; do
   fi
   budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - marker_reserve - 8 ))
   (( budget >= 200 )) || { echo "::error::MAX_COMMENT_CHARS=${MAX_COMMENT_CHARS} leaves no room for ${file} after its heading" >&2; exit 1; }
-  _render "$PACKAGE_DIR/$file" >"$work/${file}.render"
+  # Redact the whole file before it is split (#2830): a PEM block cut across two
+  # parts would leave its body lines in the part that lacks the BEGIN line.
+  _render "$PACKAGE_DIR/$file" | redact_secrets >"$work/${file}.render"
   # Room for the footnote definitions every part may need to repeat.
   fn_defs="$(LC_ALL=C awk '/^\[\^[^] ]+\]:/ { f = 1 } f && (/^\[\^[^] ]+\]:/ || /^( {2,}|\t)/) { print; next } { f = 0 }' "$work/${file}.render" | LC_ALL=C wc -c)"
   fn_defs="${fn_defs//[[:space:]]/}"

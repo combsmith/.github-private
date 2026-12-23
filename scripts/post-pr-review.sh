@@ -43,6 +43,10 @@ source "$POST_PR_SCRIPT_DIR/lib/merge-queue-dequeue.sh"
 # review-one-pr.sh and the tier-4 note/marker builder.
 # shellcheck source=lib/adjudicate.sh
 source "$POST_PR_SCRIPT_DIR/lib/adjudicate.sh"
+# redact_secrets (#2830): the verdict body and summary are model-written and land
+# on a public PR, so they are scrubbed of credential-shaped text before posting.
+# shellcheck source=lib/redact.sh
+source "$POST_PR_SCRIPT_DIR/lib/redact.sh"
 
 # The account this run acts as and the secret holding its PAT — named in the
 # #1874 loud-failure diagnostic so a stranded approval points straight at the
@@ -199,7 +203,10 @@ maybe_post_deferred_partial_evidence() {
 # Extract fields from verdict
 DECISION=$(jq -r '.decision' "$VERDICT_JSON")
 RISK=$(jq -r '.risk' "$VERDICT_JSON")
-BODY=$(jq -r '.body // ""' "$VERDICT_JSON")
+# The body is model-written: redact it once here (#2830), so every artifact built
+# from it (approval review, fix-request, gate blocker) posts the scrubbed text.
+# Marker checks below run on the redacted body; redaction never touches a marker.
+BODY=$(jq -r '.body // ""' "$VERDICT_JSON" | redact_secrets)
 # metadata_only (#1551): the reviewer sets this true when EVERY blocking finding
 # is fixable by editing PR metadata alone (body / labels / linked issues) with no
 # code change. Absent/false ⇒ current behavior (no digest stamp, commit-only
@@ -975,7 +982,7 @@ $BODY_WITHOUT_OLD_MARKER"
     # AC2 (#1754): leave a visible artifact, not just a label. Upsert a single
     # marker-keyed comment stating the escalation, the cycle it happened at, and
     # why. Updated in place on re-escalation so it never becomes sweep noise.
-    ESC_SUMMARY=$(jq -r '.summary // ""' "$VERDICT_JSON")
+    ESC_SUMMARY=$(jq -r '.summary // ""' "$VERDICT_JSON" | redact_secrets)
     # Stamp a fresh reset timestamp on every (re-)escalation. The comment is
     # PATCHed in place, so its createdAt is frozen at the FIRST escalation; a
     # later in-place re-escalation would otherwise keep the original reset time

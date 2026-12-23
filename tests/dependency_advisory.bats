@@ -112,6 +112,8 @@ cat <<'BODY'
 
 All dependency changes appear low-risk. No action required.
 BODY
+# ADVISORY_EXTRA lets a test put text (e.g. a leaked token) into the model output.
+[ -n "${ADVISORY_EXTRA:-}" ] && printf '%s\n' "$ADVISORY_EXTRA"
 exit 0
 SH
   chmod +x "$BIN/claude"
@@ -182,4 +184,25 @@ claude_calls() { local n; n="$(cat "$CLAUDE_COUNT_FILE")"; echo "${n:-0}"; }
   [ "$status" -eq 0 ]
   [ "$(claude_calls)" -eq 0 ]
   ! grep -q "ARGS: pr comment" "$GH_LOG"
+}
+
+# --- #2830: the model-written advisory is redacted before it is posted -------
+# The fake token is the shape redact_secrets matches; it is not a credential.
+
+@test "#2830: a secret in the advisory body is redacted in the new PR comment" {
+  run_advisory CLAUDE_FAIL_ATTEMPTS=0 \
+    ADVISORY_EXTRA="Saw ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 in the lockfile log."
+  [ "$status" -eq 0 ]
+  grep -q "ARGS: pr comment 5" "$GH_LOG"
+  grep -qF '***REDACTED-GH-TOKEN***' "$GH_LOG"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$GH_LOG" || false
+}
+
+@test "#2830: a secret in the advisory body is redacted when an existing comment is updated" {
+  run_advisory CLAUDE_FAIL_ATTEMPTS=0 EXISTING_COMMENT_ID=4242 \
+    ADVISORY_EXTRA="key sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000"
+  [ "$status" -eq 0 ]
+  grep -q "issues/comments/4242" "$GH_LOG"
+  grep -qF '***REDACTED-API-KEY***' "$GH_LOG"
+  ! grep -qF 'sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000' "$GH_LOG" || false
 }

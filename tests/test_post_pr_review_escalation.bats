@@ -603,3 +603,46 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   [ "$status" -eq 101 ]
   ! grep -q 'Tier 4' "$COMMENT_OUT" || false
 }
+
+# ── #2830: model-written verdict text is redacted before it is posted ────────
+# The fake token is the shape redact_secrets matches; it is not a credential.
+FAKE_TOKEN="ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"
+
+@test "#2830: a secret in an approve verdict body is redacted in the posted review" {
+  local body="<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
+
+## Automated review — APPROVED
+The log showed token ${FAKE_TOKEN} in the env."
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2; cat "$REVIEW_OUT" >&2
+  [ "$status" -eq 0 ]
+  grep -q '\*\*\*REDACTED-GH-TOKEN\*\*\*' "$REVIEW_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$REVIEW_OUT" || false
+  # The approval marker survives redaction.
+  grep -q "<!-- pr-review-agent v1 sha=${SHA} decision=approved" "$REVIEW_OUT"
+}
+
+@test "#2830: a secret in a fix-request verdict body is redacted in the posted comment" {
+  fix_request_setup
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg b "- remove the hard-coded key ${FAKE_TOKEN} from config.sh" \
+    '{decision:"escalate", risk:"LOW", summary:"needs a fix", body:$b}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'fix requested' "$COMMENT_OUT"
+  grep -q '\*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+}
+
+@test "#2830: a secret in an escalation summary is redacted in the escalation comment" {
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg s "a human must rotate ${FAKE_TOKEN}" \
+    '{decision:"escalate", risk:"LOW", summary:$s, body:"- some finding"}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 101 ]
+  grep -q '\*\*Reviewer summary:\*\* a human must rotate \*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+}

@@ -1,0 +1,46 @@
+#!/usr/bin/env bats
+# #2830: `aw.sh safe-output apply` posts the issue-triage comment the model wrote
+# on a public issue. The comment must pass through redact_secrets first. `gh` is
+# stubbed; it records the posted --body-file content.
+#
+# The fake token is the shape redact_secrets matches; it is not a credential.
+
+setup() {
+  ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+  BIN="$BATS_TEST_TMPDIR/bin"
+  mkdir -p "$BIN"
+  export POSTED="$BATS_TEST_TMPDIR/posted.txt"
+  : >"$POSTED"
+  cat >"$BIN/gh" <<'SH'
+#!/usr/bin/env bash
+if [ "$1 $2" = "issue comment" ]; then
+  prev=""
+  for a in "$@"; do
+    [ "$prev" = "--body-file" ] && cat "$a" >"$POSTED"
+    prev="$a"
+  done
+fi
+exit 0
+SH
+  chmod +x "$BIN/gh"
+  export PATH="$BIN:$PATH"
+  RESULT="$BATS_TEST_TMPDIR/result.json"
+}
+
+@test "#2830: a secret in the triage comment is redacted in the posted issue comment" {
+  jq -n '{labels:["bug"], comment:"Thanks! Your log leaked ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234, please rotate it."}' >"$RESULT"
+  cd "$ROOT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  echo "$output" >&2; cat "$POSTED" >&2
+  [ "$status" -eq 0 ]
+  grep -qF 'Thanks! Your log leaked ***REDACTED-GH-TOKEN***, please rotate it.' "$POSTED"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$POSTED" || false
+}
+
+@test "#2830: a triage comment with no secret is posted unchanged" {
+  jq -n '{labels:["bug"], comment:"Thanks for the report."}' >"$RESULT"
+  cd "$ROOT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$POSTED")" = "Thanks for the report." ]
+}

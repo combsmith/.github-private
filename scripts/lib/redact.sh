@@ -3,7 +3,10 @@
 #
 # Extracted so every caller reuses one definition rather than re-implementing it
 # (the drift .github-private#1775 AC #4 exists to prevent). Sourced by
-# scripts/dev-lead-fix-reviews.sh and scripts/lib/persona-runner.sh. Defines a
+# scripts/dev-lead-fix-reviews.sh, scripts/lib/persona-runner.sh, engine.sh and
+# every script that posts model-written text to GitHub (#2830: post-pr-review.sh,
+# aw.sh, aw-dependency-advisory.sh, decision-brief/post-discussion.sh,
+# initiative-planner/lib/mutations.sh, dev-lead-fix-issue.sh). Defines a
 # function only; runs nothing at source time and does not call `set`.
 
 # redact_secrets: scrub common credential token formats from stdin → stdout.
