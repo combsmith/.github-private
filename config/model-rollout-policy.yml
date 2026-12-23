@@ -1,0 +1,119 @@
+# config/model-rollout-policy.yml — the rules automated model onboarding is judged by
+# (#2116, epic #2113). The decision record behind every value is ADR-0022
+# (docs/architecture/adr/0022-model-rollout-default-promotion-and-pause.md); the
+# values are the maintainer's decisions on discussion #2095 (2026-10-09) and the
+# refinement on #2116 (2026-12-23). None is open, so none may be TBD.
+#
+# scripts/validate-model-rollout-policy.py checks this file's keys and types
+# (tests: tests/test_validate_model_rollout_policy.bats). Change a value here, not in
+# a script; change what a value means through a new ADR.
+#
+# Ring dwell and sample rules are NOT copied here. They live in the `gate` knobs of
+# release/registry.yml and in standards/canary-rings.json in combsmith/.github;
+# `rings.dwell_and_sample_from` points at them.
+version: 1
+
+# What "the default for a (family, tier)" is, and how a promotion edits the chain.
+default:
+  # The default is the first model of tasks.<tier>.<provider> in this file.
+  chain_source: config/ai-engines.json
+  # A promotion changes only the chain head. The chain's existing next hop stays
+  # the next hop; the previous default is not inserted behind the new head
+  # (it may share the new head's rate limit, as Opus 5.5 did with 5.6, #2944).
+  fallback_order: keep_existing_next_hop
+
+# Stage 5: held-out quality. Pass is non-regression, not proof of improvement.
+quality_gate:
+  comparator: scripts/evals/model-ab.sh
+  pass_exit_code: 0
+  # Tiers that decide how much review a PR gets also need false-approves
+  # no higher than the incumbent's.
+  routing_tiers: [triage]
+  routing_max_false_approves: incumbent
+  # The triage and deep-review held-out sets have 5 cases each, so a pass is a
+  # floor, not proof; shadow and canary carry the rest.
+  holdout_cases_per_set: 5
+
+# Stage 7: cost per invocation, in USD (never tokens). The evidence method is to
+# re-price the incumbent's records with cost_usd under the candidate model.
+cost:
+  unit: usd_per_invocation
+  max_increase_pct: 10
+  evidence_method: reprice_incumbent_records
+
+# Stage 7: latency per invocation against the incumbent.
+latency:
+  p50_max_increase_pct: 10
+  p95_max_increase_pct: 25
+
+# Spend cap per model, evaluation plus shadow runs, by tier.
+spend_cap_usd:
+  triage: 25
+  action: 25
+  deep: 100
+  audit: 100
+  single: 100
+
+# Stage 6: shadow runs on real PRs, for routing tiers.
+shadow:
+  window_cap_days: 14
+
+rings:
+  # Ring spike cap: the existing default in standards/canary-rings.json.
+  spike_cap_multiplier: 3
+  # Where ring dwell and sample rules live. Read them there.
+  dwell_and_sample_from:
+    - release/registry.yml#reusables.<agent>.gate
+    - combsmith/.github:standards/canary-rings.json
+
+refusal:
+  # A refusal at triage escalates the PR to deep review; it does not fall back
+  # to the next hop and does not fail the review.
+  at_triage: escalate_to_deep
+  # Pause when the refusal rate on real traffic is above 2x the incumbent's,
+  # or above 1% absolute.
+  pause_above_incumbent_multiplier: 2
+  pause_above_absolute_pct: 1
+
+# Calls over 100K prompt tokens are billed at a higher rate on some models.
+# They are reported, never gated on.
+large_prompts:
+  report_over_tokens: 100000
+  gate: false
+
+# When a model may become the eval judge. A default change never moves the judge.
+eval_judge:
+  min_days_as_stable_default: 14
+  min_calibration_agreement_pct: 95
+  require_no_borderline_bias: true
+
+# A candidate's data-retention requirement. The organization does not use zero
+# data retention (maintainer, #2944), so a requirement of up to 30 days (what
+# Opus 5.6 needs) is accepted. Anything longer pauses for a human.
+data_retention:
+  max_required_days: 30
+
+# One repository variable stops detection and promotion: set it to `true` (like
+# AGENTS_PAUSED). A paused pipeline cuts and merges nothing.
+kill_switch:
+  repository_variable: MODEL_ROLLOUT_PAUSED
+
+# One rollout in flight per (family, tier); a newer model queues behind it.
+concurrency:
+  max_rollouts_in_flight_per_family_tier: 1
+
+# The only reasons the pipeline pauses for a human (discussion #2095, plus the
+# refinement on #2116). INSUFFICIENT data waits and retries; it never passes.
+pause_triggers:
+  - holdout_regression
+  - compatibility_mismatch
+  - liveness_or_probe_failure
+  - refusal_or_error_rate_spike
+  - cost_beyond_tolerance
+  - latency_beyond_tolerance
+  - spike_cap_breach
+  - budget_exhausted
+  - infra_failure_after_retries
+  - price_change_invalidates_cost_evidence
+  - data_retention_not_acceptable
+insufficient_data: wait
