@@ -585,8 +585,9 @@ def render(d, start, end, week, public):
 
     checklist = [
         "", "## Triage checklist", "",
-        "Detections over their thresholds open their own investigation issues for dev-lead "
-        "(see \"Investigation issues\" below). For the person triaging the rest:", "",
+        "Detections over their thresholds are candidates for their own investigation issues for dev-lead, "
+        "subject to the weekly cap, the dev-lead token and dry-run (see \"Investigation issues\" below). "
+        "For the person triaging the rest:", "",
         "- [ ] For each cluster, read two or three of its runs and name the cause, or mark it noise in a comment here.",
         "- [ ] For each change point, compare runs from the days either side in `run-features.sql`; a version or ring change beside it is a candidate cause, not a proof.",
         "- [ ] Glance at the single flags; promote any with a cause you can name.",

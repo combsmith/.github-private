@@ -223,9 +223,9 @@ OLD EVIDENCE
   detect
   [ "$KEYS" = "mad:dev-lead:cost_usd
 loop:dev-lead:Bash:failure-streak
-mad:dev-lead:tool_failures
 changepoint:dev-lead:p90_cost_usd
 cpo:dev-lead:combsmith/markets
+mad:dev-lead:tool_failures
 nosuccess:2026-W52" ]
   jq -e '.candidates | all(.title | startswith("OTel anomaly: "))' <<< "$output"
 }
@@ -332,6 +332,42 @@ PY
   run ! has_key 'nosuccess:2026-W52'
 }
 
+@test "no success: held-only attempts file; zero failed and zero held does not" {
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 failed_attempts 0
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 2
+  detect
+  has_key 'nosuccess:2026-W52'
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 0
+  detect
+  run ! has_key 'nosuccess:2026-W52'
+}
+
+@test "mad: the impact is a weekly figure (the window is two weeks)" {
+  detect
+  [ "$(jq '.candidates[] | select(.key == "mad:dev-lead:cost_usd") | .impact_usd' <<< "$output")" = 5.5 ]
+}
+
+@test "auto-close: a markdown-emphasised or host-suffixed PR reference" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  echo '[{"number": 7, "title": "fix", "body": "Closes _#50_"}]' > "$GH_PRS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+  echo '[{"number": 7, "title": "fix", "body": "see https://notgithub.com/combsmith/.github-private/issues/50"}]' > "$GH_PRS"
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+}
+
+@test "precision: an open issue with a stale not-seen-again label is not counted as decided" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-14 OPEN "" '[{"name":"otel-anomaly"},{"name":"otel-anomaly:not-seen-again"}]' | jq -s . > "$GH_ANOMALY"
+  run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'| Tool loop | 1 | 1 | 0 | 0 | 0 | 0 | n/a |'* ]]
+}
+
 @test "Isolation Forest alone files nothing" {
   for f in run-outliers-mad tool-loops cost-per-outcome; do
     head -n 1 "${FIX}/${f}.csv" > "${IN}/${f}.csv"
@@ -407,7 +443,7 @@ PY
   r="${GH_BODIES}/edit-17.md"
   [ ! -e "$r" ]
   grep -q '^## Investigation issues (#2910)' "${OUT}/report-full.md"
-  grep -q '^| `mad:dev-lead:cost_usd` | new issue | \$11.00 |' "${OUT}/report-full.md"
+  grep -q '^| `mad:dev-lead:cost_usd` | new issue | \$5.50 |' "${OUT}/report-full.md"
   grep -q '^| `cpo:dev-lead:combsmith/markets` | waiting: crossed in 1 of 2 consecutive weekly runs |' "${OUT}/report-full.md"
 }
 
@@ -531,10 +567,10 @@ PY
     --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private --config "${T}/cap.json"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '[.create[].key] | join(" ")' <<< "$output")" = "mad:dev-lead:cost_usd loop:dev-lead:Bash:failure-streak" ]
-  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "mad:dev-lead:tool_failures changepoint:dev-lead:p90_cost_usd nosuccess:2026-W52" ]
+  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:2026-W52" ]
   sec="$(jq -r '.report_section' <<< "$output")"
   over="$(awk '/^### Over the cap/{p=1; next} /^### /{p=0} p' <<< "$sec")"
-  [[ "$over" == *'- `mad:dev-lead:tool_failures` ($3.80 a week)'* ]]
+  [[ "$over" == *'- `mad:dev-lead:tool_failures` ($1.90 a week)'* ]]
   [[ "$over" == *'- `nosuccess:2026-W52`'* ]]
   [[ "$over" != *'mad:dev-lead:cost_usd'* ]]
 }
@@ -588,6 +624,7 @@ PY
   echo '[{"number": 7, "title": "fix", "body": "Fixes https://github.com/combsmith/.github-private/issues/50"}]' > "$GH_PRS"
   : > "$GH_LOG"
   publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q $'\tissue close 50' "$GH_LOG"
 }
 

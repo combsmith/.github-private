@@ -783,7 +783,7 @@ opened, updated or closed. While the fleet is paused (`AGENTS_PAUSED`), dev-lead
 skips the label event, as it does for any issue labelled during a pause.
 
 **The issue body is self-contained**, because dev-lead has no Athena access and
-no run should depend on a comment (eligible human comments may be read, but the job posts none): the detection and the threshold it crossed; the numbers
+no run should depend on an evidence comment (eligible human comments may be read, but an auto-close posts a one-line reason): the detection and the threshold it crossed; the numbers
 (values, baselines, z-scores, or levels before and after); the public runs, PRs
 and sessions involved, with links; any Isolation Forest corroboration; the
 Claude Code versions and rings of the runs and any version or ring change a
@@ -820,8 +820,9 @@ into an issue (its ID is kept as a secret).
 
 ### The config: `otel/anomaly-thresholds.json`
 
-Every threshold lives in [`otel/anomaly-thresholds.json`](../anomaly-thresholds.json),
-never in code. A missing or malformed key stops `detect` and `plan` with exit 2.
+Every investigation-issue threshold lives in [`otel/anomaly-thresholds.json`](../anomaly-thresholds.json);
+the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floors) stay in the saved queries and
+`scripts/otel/anomaly_report.py`, and the config's thresholds apply on top of them. A missing or malformed key stops `detect` and `plan` with exit 2.
 
 | Key | Default | Meaning |
 |---|---|---|

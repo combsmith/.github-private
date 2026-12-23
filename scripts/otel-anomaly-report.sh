@@ -495,13 +495,15 @@ wait_for_dev_lead() {
   done
   local rc=0
   while IFS=$'\t' read -r num since title; do
-    if ! GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --remove-label dev-lead >/dev/null 2>&1 \
-        && GH_TOKEN="$DEV_LEAD_TOKEN" gh issue view "$num" -R "$repo" --json labels --jq '.labels[].name' 2>/dev/null \
-          | grep -qx dev-lead; then
-      # the removal was rejected and the label is still there: do not claim a recovery
-      note_failure "#${num}: could not remove the dev-lead label to re-add it"
-      rc=1
-      continue
+    if ! GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --remove-label dev-lead >/dev/null 2>&1; then
+      # the removal was rejected: go on only when a successful read confirms the label is gone
+      local names
+      if ! names="$(GH_TOKEN="$DEV_LEAD_TOKEN" gh issue view "$num" -R "$repo" --json labels --jq '.labels[].name' 2>/dev/null)" \
+          || grep -qx dev-lead <<< "$names"; then
+        note_failure "#${num}: could not remove the dev-lead label to re-add it"
+        rc=1
+        continue
+      fi
     fi
     if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
       printf -- '- #%s: no dev-lead run within %ss; the dev-lead label was removed and re-added once\n' "$num" "$wait"
@@ -701,12 +703,14 @@ finish_report() {
     # under GitHub's 65,536-character limit; lines past that are counted, not dropped silently.
     local head_txt left kept total
     head_txt=$'\n### Actions that failed this run\n\nThe table above states what was planned. These writes failed:\n\n'
-    left=$(( 65000 - $(wc -c < "${dir}/report-full.md") - ${#head_txt} - 120 ))
-    (( left > 0 )) || left=0
+    left=$(( 65000 - $(wc -c < "${dir}/report-full.md") - ${#head_txt} ))
     total="$(wc -l < "${dir}/failures.txt")"
     if (( $(wc -c < "${dir}/failures.txt") <= left )); then
       cp "${dir}/failures.txt" "${dir}/failures-cut.txt"
     else
+      # keep room for the omission note only when the list is cut
+      left=$(( left - 120 ))
+      (( left > 0 )) || left=0
       head -c "$left" "${dir}/failures.txt" | sed '$d' > "${dir}/failures-cut.txt" || true
     fi
     kept="$(wc -l < "${dir}/failures-cut.txt")"

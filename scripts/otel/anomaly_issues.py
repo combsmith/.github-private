@@ -450,6 +450,8 @@ def det_mad(ctx, cfg):
             impact = sum(max(0.0, (g[k]["value"] or 0) - (g[k]["median"] or 0)) for k in keys)
         else:
             impact = sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
+        # the runs span the whole window: report a weekly figure, like the other detections
+        impact *= 7 / ((to_date(ctx.end) - to_date(ctx.start)).days + 1)
         crossed = []
         if span:
             crossed.append(f"{len(span)} runs of {persona} flagged on {metric} within {c['within_days']} days "
@@ -615,9 +617,12 @@ def det_nosuccess(ctx, cfg, rows):
         cost = fnum(row.get("cost_usd")) or 0.0
         if cost + 1e-9 < c["min_cost_usd"]:
             continue
-        # Personas without outcome telemetry show zero failed: not evidence of no success. A held-only
-        # row (a success that applied a hold) is not a failed attempt either.
-        if (fnum(row.get("failed_attempts")) or 0) <= 0:
+        # Personas without outcome telemetry show zero failed and zero held: not evidence of no
+        # success. A work item with held attempts and no success files (#2910 AC13).
+        bad = (fnum(row.get("failed_attempts")) or 0) + (fnum(row.get("held_attempts")) or 0)
+        if "attempts" in row:
+            bad = min(bad, fnum(row.get("attempts")) or 0)
+        if bad <= 0:
             continue
         items.append((cost, repo, ar.clean(row.get("work_item_kind")), ar.clean(row.get("work_item_number")), row))
     if not items:
@@ -781,9 +786,9 @@ def linked_open_pr(number, prs, repo):
     qualified with another repository is not a link."""
     r = re.escape(repo)
     pat = re.compile(
-        rf"(?<![\w./-])#{number}(?!\d)"
-        rf"|(?<![\w.-]){r}#{number}(?!\d)"
-        rf"|github\.com/{r}/(?:issues|pull)/{number}(?!\d)", re.IGNORECASE)
+        rf"(?<![A-Za-z0-9./-])#{number}(?!\d)"
+        rf"|(?<![A-Za-z0-9.-]){r}#{number}(?!\d)"
+        rf"|(?<![A-Za-z0-9.-])github\.com/{r}/(?:issues|pull)/{number}(?!\d)", re.IGNORECASE)
     return [p.get("number") for p in prs if pat.search((p.get("body") or "") + " " + (p.get("title") or ""))]
 
 
@@ -916,6 +921,9 @@ def precision(issues, week, cfg):
             t["open"] += 1
         labels = labels_of(i)
         for o in OUTCOMES:
+            # an open issue is not decided: a stale outcome label (a failed close) does not count
+            if o == "not-seen-again" and (i.get("state") or "").upper() == "OPEN":
+                continue
             if f"{LABEL}:{o}" in labels:
                 t[o] += 1
     out = ["| Detection | Filed | Open | " + " | ".join(f"`{LABEL}:{o}`" for o in OUTCOMES) + " | Precision |",
