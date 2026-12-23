@@ -333,3 +333,22 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   [ "$(_hb_last claim)" = "true" ]
   [ "$(_hb_last decision)" = "allow" ]
 }
+
+@test "ccs_is_claim: historical references and negated forms are not claims" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "This was fixed in #123 upstream" "It is already fixed in main" "I haven’t applied the fix" "No fix applied"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+  ccs_is_claim "Fixed in scripts/foo.sh: added the guard"
+}
+
+@test "ccs_is_claim: a summary of only deferred or skipped entries is not a claim" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "Addressed 1 threads:
+- Thread X: deferred — out of scope [replied + deferred ref=#5]"
+  [ "$status" -eq 1 ]
+}

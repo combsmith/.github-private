@@ -82,12 +82,24 @@ ccs_is_claim() {
   [[ -n "$text" ]] || return 1
   text="${text//’/\'}"
   text="${text,,}"
-  text="$(printf ‘%s’ "$text" | sed -E "s/(no|not|never|cannot|n’t) +(yet +)?(been +|be +)?(fixed|applied|addressed|committed)/ /g")"
+  # Negations ("not fixed", "haven't applied", "no fix applied") and historical
+  # references ("was fixed in #123", "already fixed in") are not claims.
+  text="$(printf '%s' "$text" | sed -E \
+    -e "s/(no|not|never|cannot|n't) +(yet +)?(been +|be +)?(fixed|applied|addressed|committed)/ /g" \
+    -e "s/no +fix +(was +|been +)?(applied|made)/ /g" \
+    -e "s/(was|were|already|previously|originally) +fixed +in/ /g")"
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
   # A here-string, not a pipe: grep -q exits on the first match, and under
   # pipefail the writer’s SIGPIPE would turn that match into a failure.
   grep -qF "${args[@]}" <<< "$text" && return 0
-  grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text"
+  grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
+  # A summary whose list entries are all deferred/skipped/outdated/not-valid
+  # makes no fix claim (deferral needs no fix and is valid on no-commit passes).
+  local entries deferred
+  entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
+  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE 'deferred|skipped|outdated|not valid' || true)"
+  if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
+  return 0
 }
 
 # ccs_diff_state <base_sha> — run in the session's working tree. Echoes:
@@ -146,12 +158,15 @@ ccs_diff_state() {
     elif [[ -L "$f" ]]; then
       # Include symlinks: read the target separately to detect missing targets
       grc=0
-      readlink -- "$f" 2>/dev/null | grep -q '[^[:space:]]' || grc=$?
-      if [[ "$grc" -eq 0 ]]; then
-        found=changed
-        break
-      elif [[ "$grc" -gt 1 ]]; then
+      # Capture first: in a pipeline an empty readlink makes grep exit 1 and masks
+      # a readlink failure (pipefail reports grep's status).
+      local target
+      if ! target="$(readlink -- "$f" 2>/dev/null)"; then
         found=unknown
+        break
+      fi
+      if [[ "$target" == *[![:space:]]* ]]; then
+        found=changed
         break
       fi
     fi
