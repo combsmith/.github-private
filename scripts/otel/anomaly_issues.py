@@ -427,8 +427,8 @@ def det_mad(ctx, cfg):
             continue
         metric = ar.clean(row.get("metric"))
         z = fnum(row.get("z_score"))
-        if z is None:
-            continue
+        if z is None or abs(z) < ar.MAD_Z_THRESHOLD:
+            continue  # the weekly report counts a flag only at or above the threshold
         g = groups.setdefault((ctx.persona(key), metric), {})
         if key not in g or z > g[key]["z"]:
             g[key] = {"z": z, "value": fnum(row.get("value")), "median": fnum(row.get("median")),
