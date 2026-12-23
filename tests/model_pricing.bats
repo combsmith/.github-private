@@ -137,7 +137,7 @@ setup() {
   ids="$(grep -oE 'default: "claude-[^"]+"' "${BATS_TEST_DIRNAME}/../.github/workflows/model-ab.yml" | cut -d'"' -f2)"
   [ "$(wc -l <<< "$ids")" -eq 2 ]
   while IFS= read -r id; do
-    run price_for "$id" "$(date -u +%F)"
+    run price_for "$id" "2026-12-21"
     [ -n "$output" ]
   done <<< "$ids"
 }
