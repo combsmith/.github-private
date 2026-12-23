@@ -2316,12 +2316,17 @@ _mark_engine_exhausted() {
 # configuration and returns 0; returns 1 when there is none. Claude is never listed:
 # _claude_chain_invoke tells it to ignore such files. The review bots' .gemini/
 # config.yaml and styleguide.md are not CLI configuration, so they do not count.
+# Copilot also reads repository hooks from .github/copilot/settings*.json and the
+# cross-tool .claude/settings*.json (#2810), so Copilot never writes in a checkout
+# that has a .claude/settings.json, this repository included.
 _engine_project_config_present() {
   local _path
   local -a _paths=()
   case "${1:-}" in
     gemini)  _paths=(.gemini/settings.json .gemini/extensions .gemini/.env .env) ;;
-    copilot) _paths=(.github/hooks .github/mcp.json .mcp.json .vscode/mcp.json) ;;
+    copilot) _paths=(.github/hooks .github/mcp.json .mcp.json .vscode/mcp.json
+                     .github/copilot/settings.json .github/copilot/settings.local.json
+                     .claude/settings.json .claude/settings.local.json) ;;
   esac
   for _path in "${_paths[@]}"; do
     if [[ -e "$_path" ]]; then
