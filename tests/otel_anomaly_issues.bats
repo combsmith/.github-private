@@ -776,9 +776,22 @@ PY
 @test "auto-close: a change point series with insufficient data is not a quiet week" {
   issue_json 50 'changepoint:dev-lead:p90_cost_usd' 2026-11-30 | jq -s . > "$GH_ANOMALY"
   built
-  jq '.ran.changepoint = true | .unevaluated_keys = ["changepoint:dev-lead:p90_cost_usd"]' \
+  jq '.ran.changepoint = true | .unevaluated_keys = ["changepoint:dev-lead:p90_cost_usd"]
+      | .candidates |= map(select(.key != "changepoint:dev-lead:p90_cost_usd"))' \
     "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
   publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "auto-close: a change point series with no row at all is not a quiet week" {
+  issue_json 50 'changepoint:dev-lead:hold_rate' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.ran.changepoint = true | .evaluated_keys = [] | .unevaluated_keys = []
+      | .candidates |= map(select(.detection != "changepoint"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q $'\tissue close 50' "$GH_LOG" || false
 }
 

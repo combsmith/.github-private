@@ -550,7 +550,19 @@ file_issues() {
   python3 "$REPORT_PY" plan --candidates "${dir}/candidates.json" --issues "$issues" \
     --reports "${dir}/gh-reports.json" --prs "$prs" --week "$week" --today "$TODAY" \
     --repo "$repo" --max-section-chars "$room" > "$plan" || return 1
-  jq -r '.report_section' "$plan" >> "${dir}/report-full.md"
+  # The lifecycle markers in the section are read by next week's run and are never
+  # cut. When the section still does not fit beside the report, the report is cut
+  # at a line boundary instead.
+  jq -r '.report_section' "$plan" > "${dir}/section.md"
+  local budget=$(( 65000 - $(wc -c < "${dir}/section.md") ))
+  (( budget > 0 )) || budget=0
+  if (( $(wc -c < "${dir}/report-full.md") > budget )); then
+    head -c "$budget" "${dir}/report-full.md" | sed '$d' > "${dir}/report-cut.md"
+    printf '\n_The report was cut to keep the investigation markers within the issue body limit._\n' >> "${dir}/report-cut.md"
+    mv "${dir}/report-cut.md" "${dir}/report-full.md"
+    echo "::warning title=OTel anomaly issues::the report was cut to fit the investigation section in the issue body limit" >&2
+  fi
+  cat "${dir}/section.md" >> "${dir}/report-full.md"
 
   if [[ "$mode" == dry-run ]]; then
     printf '\n**DRY-RUN**: nothing is written: no label, no issue, no body, no report.\n'
@@ -603,7 +615,12 @@ file_issues() {
     title="$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .title' "$issues")"
     # It may also have missed its sub-issue link (the failed run left it
     # unlabelled on purpose): retry it. A failure can mean it is already linked.
-    link_sub_issue "$repo" "$parent" "$num" || true
+    # A failed link is fine only when a read confirms the parent is already set;
+    # otherwise it stays unlabelled (the recovery loop retries it next run).
+    if ! link_sub_issue "$repo" "$parent" "$num" \
+        && [[ "$(gh api "repos/${repo}/issues/${num}/parent" --jq .number 2>/dev/null || true)" != "$parent" ]]; then
+      note_failure "#${num} could not be linked to parent #${parent}; it is left unlabelled and retried next run"; rc=1; continue
+    fi
     if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
       printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
       printf -- '- #%s had no dev-lead label; added it\n' "$num"
