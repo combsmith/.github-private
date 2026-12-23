@@ -68,6 +68,8 @@ LOOP_PATTERN = {
 CPO_WINDOW_DAYS = 30
 # Rows listed per evidence table before "and N more".
 MAX_ROWS = 10
+# run-outliers-mad.sql's #2882 rule: a group under 20 runs gets no z-score.
+MAD_MIN_GROUP_RUNS = 20
 
 KEY_RE = re.compile(r"<!-- otel-anomaly key=(\S+) -->")
 LAST_RE = re.compile(r"<!-- otel-anomaly-last-flagged (\d{4}-\d{2}-\d{2}) -->")
@@ -192,6 +194,11 @@ def key_part(text):
     return re.sub(r"-{2,}", "-", text)
 
 
+def persona_of(row):
+    """A row's persona as every key and table names it."""
+    return ar.clean(row.get("persona")) or "(no persona)"
+
+
 def iso_week(week):
     y, w, _ = to_date(week).isocalendar()
     return f"{y}-W{w:02d}"
@@ -231,7 +238,7 @@ class Ctx:
         self.cp_err, self.changes = self._changes()
 
     def persona(self, key):
-        return ar.clean(self.runs[key].get("persona")) or "(no persona)"
+        return persona_of(self.runs[key])
 
     def ok(self, name):
         path = os.path.join(self.d, name)
@@ -424,11 +431,20 @@ def det_mad(ctx, cfg):
     c = cfg[MAD]
     path = os.path.join(ctx.d, "run-outliers-mad.csv")
     groups = {}
+    # Insufficiency is judged on the settled runs the candidates come from, not
+    # on the query's wider baseline: a persona under 20 of them in the window
+    # was not evaluated, so its silence is not evidence.
+    counts = {}
+    for k in ctx.runs:
+        counts[ctx.persona(k)] = counts.get(ctx.persona(k), 0) + 1
+    for persona, n in counts.items():
+        if n < MAD_MIN_GROUP_RUNS:
+            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(persona)}:")
     for row in ar.read_csv(path):
         kind = (row.get("row_type") or "").strip()
         if kind == "too_few_runs" and (row.get("baseline") or "").strip() == "persona":
-            # a persona group under 20 runs got no z-scores: its silence is not evidence
-            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(ar.clean(row.get('persona')))}:")
+            # a persona group under 20 runs got no z-scores either
+            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(persona_of(row))}:")
             continue
         if kind != "flagged":
             continue
@@ -573,13 +589,16 @@ def det_cpo(ctx, cfg, rows):
         cps = fnum(row.get("cost_per_success_usd"))
         attempts = int(fnum(row.get("attempts")) or 0)
         base = org.get(persona)
+        repo = ar.clean(row.get("repository"))
+        public = ar.is_public(repo, ctx.public)
+        key = f"cpo:{key_part(persona)}:{key_part(repo if public else 'private')}"
         if cps is None or base is None or attempts < c["min_attempts"]:
+            # no ratio could be judged (too few attempts, or no success): not a quiet week
+            ctx.insufficient.add(key)
             continue
         ratio = cps / base
         if ratio + 1e-9 < c["min_ratio_to_persona"]:
             continue
-        repo = ar.clean(row.get("repository"))
-        public = ar.is_public(repo, ctx.public)
         shown = repo if public else "private repositories (one aggregate)"
         succ = int(fnum(row.get("successful_attempts")) or 0)
         impact = max(0.0, cps - base) * succ * 7 / CPO_WINDOW_DAYS
@@ -600,7 +619,7 @@ def det_cpo(ctx, cfg, rows):
                "work items with the persona's typical run, and check the prompts or scripts specific to "
                "this repository's workflows.")
         out.append(candidate(
-            ctx, CPO, f"cpo:{key_part(persona)}:{key_part(repo if public else 'private')}",
+            ctx, CPO, key,
             f"{persona} cost per success {ratio:.1f}x in {shown}", impact,
             f"cost per success at least {c['min_ratio_to_persona']:g}x the persona's org-wide figure over at "
             f"least {c['min_attempts']} attempts, in {c['consecutive_runs']} consecutive weekly runs "
@@ -815,6 +834,19 @@ def _prev_marker(reports, week, regex):
     return False, {}
 
 
+def reported_weeks(reports):
+    """The weeks (Mondays) that have a weekly report issue."""
+    out = set()
+    for r in reports:
+        m = re.fullmatch(r"OTel anomaly report (\d{4}-\d{2}-\d{2})", r.get("title") or "")
+        if m:
+            try:
+                out.add(to_date(m.group(1)))
+            except ValueError:
+                pass
+    return out
+
+
 def prev_streaks(reports, week):
     return _prev_marker(reports, week, STREAK_RE)[1]
 
@@ -870,6 +902,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     closes = []
     quiet_counts = {}
     quiet_known, prev_quiet = _prev_marker(reports, week, QUIET_RE)
+    reported = reported_weeks(reports)
     ran = dict(doc.get("ran", {}))
     # A detection the flag-rate guard suppressed was evaluated, but its candidates were dropped, so
     # silence says nothing about its open keys: treat it like one that did not run.
@@ -900,8 +933,14 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             last = to_date(m.group(1)) if m else to_date(i.get("createdAt") or week)
             calendar = (to_date(week) - last).days // 7
             # Count weeks actually observed quiet (an analysis that failed or a
-            # missed run is not one); without last week's marker, the calendar.
-            quiet = min(calendar, prev_quiet.get(k, 0) + 1) if quiet_known else calendar
+            # missed run is not one). Without last week's marker, count this run
+            # and the weeks since the last flag that have a report: a week with
+            # no report was not observed.
+            if quiet_known:
+                quiet = min(calendar, prev_quiet.get(k, 0) + 1)
+            else:
+                seen = sum(1 for d in reported if last < d < to_date(week))
+                quiet = min(calendar, seen + 1)
             quiet_counts[k] = quiet
             if quiet < quiet_n:
                 continue

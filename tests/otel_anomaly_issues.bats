@@ -74,6 +74,7 @@ case "$1 $2" in
     n=$(( $(cat "$GH_SEQ") + 1 )); echo "$n" > "$GH_SEQ"
     [[ -n "$body" ]] && cp "$body" "${GH_BODIES}/create-${n}.md"
     echo "https://github.com/combsmith/.github-private/issues/${n}" ;;
+  "issue close") [[ -z "${GH_FAIL_CLOSE:-}" ]] || exit 1 ;;
   "issue edit")
     [[ -z "${GH_FAIL_LABEL:-}" || "$*" != *"--add-label dev-lead"* ]] || exit 1
     [[ -n "$body" ]] && cp "$body" "${GH_BODIES}/edit-${3}.md"
@@ -130,6 +131,34 @@ built() {
 }
 
 publish() { run bash "$SCRIPT" publish "$OUT"; }
+
+# weekly_reports <monday>...: the weekly report issues for those weeks, with no
+# quiet marker (a report from before the marker), as the gh list returns them.
+weekly_reports() {
+  local w n=10
+  for w in "$@"; do
+    n=$((n + 1))
+    jq -n --argjson n "$n" --arg t "OTel anomaly report ${w}" '{number: $n, title: $t, body: "x"}'
+  done | jq -s . > "$GH_REPORTS"
+}
+# The two weeks between a 2026-11-30 flag and this week, 2026-12-21, both reported.
+reports_between() { weekly_reports 2026-12-07 2026-12-14; }
+
+# add_runs <n> <persona>: n more settled runs of the persona in the window.
+add_runs() {
+  python3 - "${IN}/run-features-window.csv" "$1" "$2" <<'PY'
+import csv, sys
+path, n, persona = sys.argv[1], int(sys.argv[2]), sys.argv[3]
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys())
+for i in range(n):
+    r = dict(rows[-1]); r["persona"] = persona; r["run_id"] = str(9000 + i)
+    rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
 
 # issue_json <number> <key> <last flagged> [state] [closedAt] [labels json]
 issue_json() {
@@ -349,6 +378,7 @@ PY
 
 @test "auto-close: a markdown-emphasised or host-suffixed PR reference" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between   # both weeks since the flag were reported
   built
   echo '[{"number": 7, "title": "fix", "body": "Closes _#50_"}]' > "$GH_PRS"
   publish
@@ -598,6 +628,7 @@ PY
 
 @test "auto-close: an open key not flagged for 3 weekly runs is closed as not-seen-again" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between   # both weeks since the flag were reported
   built
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -607,6 +638,7 @@ PY
 
 @test "auto-close: not after 2 quiet weeks, not with an open PR, not when its analysis did not run" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-07 | jq -s . > "$GH_ANOMALY"
+  reports_between   # both weeks since the flag were reported
   built
   publish
   run ! grep -q $'\tissue close 50' "$GH_LOG"
@@ -627,6 +659,7 @@ PY
 
 @test "auto-close: an open PR for another repository's issue with the same number does not keep it open" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between   # both weeks since the flag were reported
   built
   echo '[{"number": 7, "title": "fix", "body": "Fixes https://github.com/combsmith/ContentTwin/issues/50 and other/repo#50"}]' > "$GH_PRS"
   publish
@@ -899,4 +932,114 @@ PY
   run bash -c "$fn"$'\n'"enforce_body_limit '$d'"
   [ "$status" -eq 1 ]
   cmp -s "${d}/before.md" "${d}/report-full.md"
+}
+
+# ---------------------------------------------------------------------------
+# deferred edge cases from #2912 (#2937)
+# ---------------------------------------------------------------------------
+
+@test "auto-close: a re-flagged open issue loses a not-seen-again label left by a failed close (#2937)" {
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 OPEN "" \
+    '[{"name":"otel-anomaly"},{"name":"otel-anomaly:not-seen-again"},{"name":"dev-lead"}]' | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'^gt\tissue edit 40 -R combsmith/.github-private --body-file ' "$GH_LOG"
+  grep -qx $'gt\tissue edit 40 -R combsmith/.github-private --remove-label otel-anomaly:not-seen-again' "$GH_LOG"
+  # without the label, nothing is removed
+  issue_json 40 'mad:dev-lead:cost_usd' 2026-12-07 OPEN "" '[{"name":"otel-anomaly"},{"name":"dev-lead"}]' | jq -s . > "$GH_ANOMALY"
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q -- '--remove-label otel-anomaly:not-seen-again' "$GH_LOG"
+}
+
+@test "auto-close: a failed close takes the outcome label off again and exits 1 (#2937)" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between
+  built
+  GH_FAIL_CLOSE=1 publish
+  [ "$status" -eq 1 ] || { echo "$output"; false; }
+  grep -qx $'gt\tissue edit 50 -R combsmith/.github-private --add-label otel-anomaly:not-seen-again' "$GH_LOG"
+  grep -q $'^gt\tissue close 50 ' "$GH_LOG"
+  grep -qx $'gt\tissue edit 50 -R combsmith/.github-private --remove-label otel-anomaly:not-seen-again' "$GH_LOG"
+}
+
+@test "auto-close: without last week's quiet marker, a week with no report is not a quiet week (#2937)" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  # no report since the flag: only this week was observed quiet
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+  grep -q '^<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=1 -->$' "${OUT}/report-full.md"
+  # one of the two weeks between was reported (the last, without a marker): two quiet weeks
+  weekly_reports 2026-12-14
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+  grep -q '^<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=2 -->$' "${OUT}/report-full.md"
+  # both reported: three quiet weeks, closed
+  reports_between
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+}
+
+@test "detect: a too_few_runs row with no persona gives the prefix the candidate keys use (#2937)" {
+  printf '"too_few_runs","persona","","","6","","","","","","","","","","","","","","",""\n' >> "${IN}/run-outliers-mad.csv"
+  for id in 8001 8002 8003; do
+    set_cell "${IN}/run-features-window.csv" run_id "$id" persona ""
+    set_cell "${IN}/run-outliers-mad.csv" run_id "$id" persona ""
+  done
+  built
+  jq -e '.candidates | any(.key == "mad:_no_persona_:tool_failures")' "${OUT}/candidates.json" >/dev/null
+  jq -e '.unevaluated_prefixes | index("mad:_no_persona_:")' "${OUT}/candidates.json" >/dev/null
+  run ! jq -e '.unevaluated_prefixes | index("mad:none:")' "${OUT}/candidates.json" || false
+}
+
+@test "auto-close: a MAD persona under 20 settled runs in the window is not a quiet week, whatever the query's baseline (#2937)" {
+  issue_json 50 'mad:dev-lead:model_turns' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between
+  # dev-lead has 11 settled runs in the window; its rows say 40 runs in the query's baseline
+  built
+  jq -e '.unevaluated_prefixes | index("mad:dev-lead:")' "${OUT}/candidates.json" >/dev/null
+  jq -e '.unevaluated_prefixes | index("mad:pr-review:")' "${OUT}/candidates.json" >/dev/null
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+  # 20 settled runs in the window: evaluated, and quiet
+  add_runs 9 dev-lead
+  built
+  run ! jq -e '.unevaluated_prefixes | index("mad:dev-lead:")' "${OUT}/candidates.json" || false
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+}
+
+@test "auto-close: a cost-per-outcome key with no cost per success, or too few attempts, is not a quiet week (#2937)" {
+  issue_json 50 'cpo:dev-lead:combsmith/broodly' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between
+  # evaluated at 0.75x: quiet, so closed
+  built
+  run ! jq -e '.unevaluated_keys | index("cpo:dev-lead:combsmith/broodly")' "${OUT}/candidates.json" || false
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+  # no success in the 30 days: no ratio, so not a quiet week
+  set_cell "${IN}/cost-per-outcome.csv" cost_per_success_usd 1.50 cost_per_success_usd ""
+  built
+  jq -e '.unevaluated_keys | index("cpo:dev-lead:combsmith/broodly")' "${OUT}/candidates.json" >/dev/null
+  : > "$GH_LOG"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+  # under min_attempts: not judged either
+  cp "${FIX}/cost-per-outcome.csv" "${IN}/"
+  set_cell "${IN}/cost-per-outcome.csv" cost_per_success_usd 1.50 attempts 19
+  built
+  jq -e '.unevaluated_keys | index("cpo:dev-lead:combsmith/broodly")' "${OUT}/candidates.json" >/dev/null
 }
