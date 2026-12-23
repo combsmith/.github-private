@@ -578,6 +578,19 @@ PY
   run ! grep -q $'\tissue close 50' "$GH_LOG"
 }
 
+@test "auto-close: an open PR for another repository's issue with the same number does not keep it open" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  echo '[{"number": 7, "title": "fix", "body": "Fixes https://github.com/combsmith/ContentTwin/issues/50 and other/repo#50"}]' > "$GH_PRS"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q $'\tissue close 50' "$GH_LOG"
+  echo '[{"number": 7, "title": "fix", "body": "Fixes https://github.com/combsmith/.github-private/issues/50"}]' > "$GH_PRS"
+  : > "$GH_LOG"
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG"
+}
+
 @test "auto-close: weeks whose analysis failed do not count as quiet (last report's quiet marker)" {
   issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
   printf '[{"number": 16, "title": "OTel anomaly report 2026-12-14", "body": "x\\n<!-- otel-anomaly-quiet loop:dev-lead:Read:same-tool=1 -->\\n"}]' > "$GH_REPORTS"

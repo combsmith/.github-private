@@ -775,8 +775,15 @@ def updated_body(body, c, week, repo):
     return ar.scrub(pre + HI_START + "\n" + "\n".join(lines) + "\n" + HI_END + post)
 
 
-def linked_open_pr(number, prs):
-    pat = re.compile(rf"(?:#|/issues/){number}(?!\d)")
+def linked_open_pr(number, prs, repo):
+    """Open PRs whose title or body references issue `number` of `repo`: a bare
+    `#N`, `owner/repo#N` or a github.com URL for this repository. A reference
+    qualified with another repository is not a link."""
+    r = re.escape(repo)
+    pat = re.compile(
+        rf"(?<![\w./-])#{number}(?!\d)"
+        rf"|(?<![\w.-]){r}#{number}(?!\d)"
+        rf"|github\.com/{r}/(?:issues|pull)/{number}(?!\d)", re.IGNORECASE)
     return [p.get("number") for p in prs if pat.search((p.get("body") or "") + " " + (p.get("title") or ""))]
 
 
@@ -879,7 +886,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             quiet_counts[k] = quiet
             if quiet < quiet_n:
                 continue
-            if linked_open_pr(i["number"], prs):
+            if linked_open_pr(i["number"], prs, repo):
                 rows.append((k, f"quiet {quiet} weeks; #{i['number']} kept open: an open PR references it", None))
                 continue
             closes.append({"number": i["number"], "key": k,
