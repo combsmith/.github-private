@@ -452,15 +452,17 @@ ensure_label() {
 # print_plan <plan.json> <verb prefix>: the plan as Markdown (step summary).
 print_plan() {
   jq -r --arg w "$2" '
+    def usd: . as $n | (($n * 100 | round)) as $c
+      | "$\($c / 100 | floor | tostring).\(("0" + ($c % 100 | tostring))[-2:])";
     "\n## Investigation issues\n",
     (if (.create | length) + (.update | length) + (.close | length) == 0 then "Nothing to open, update or close." else empty end),
-    (.create[] | "### \($w)open: \(.title)\n\nKey `\(.key)`, estimated weekly impact $\(.impact_usd) (list-price estimate)" +
+    (.create[] | "### \($w)open: \(.title)\n\nKey `\(.key)`, estimated weekly impact \(.impact_usd | usd) (list-price estimate)" +
       (if .previous then ", earlier issue #\(.previous)" else "" end) +
       ".\n\n<details><summary>Body</summary>\n\n\(.body)\n</details>\n"),
     (.update[] | "### \($w)update #\(.number) (`\(.key)`)\n\n<details><summary>New body</summary>\n\n\(.body)\n</details>\n"),
     (.close[] | "### \($w)close #\(.number) (`\(.key)`) as otel-anomaly:not-seen-again\n\n\(.reason)\n"),
     (if (.over_cap | length) > 0 then "### Over the cap\n" else empty end),
-    (.over_cap[] | "- `\(.key)`: \(.title) ($\(.impact_usd) a week)")
+    (.over_cap[] | "- `\(.key)`: \(.title) (\(.impact_usd | usd) a week)")
   ' "$1"
 }
 
@@ -493,15 +495,30 @@ wait_for_dev_lead() {
   done
   local rc=0
   while IFS=$'\t' read -r num since title; do
-    GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --remove-label dev-lead >/dev/null 2>&1 || true
+    if ! GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --remove-label dev-lead >/dev/null 2>&1 \
+        && GH_TOKEN="$DEV_LEAD_TOKEN" gh issue view "$num" -R "$repo" --json labels --jq '.labels[].name' 2>/dev/null \
+          | grep -qx dev-lead; then
+      # the removal was rejected and the label is still there: do not claim a recovery
+      note_failure "#${num}: could not remove the dev-lead label to re-add it"
+      rc=1
+      continue
+    fi
     if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
       printf -- '- #%s: no dev-lead run within %ss; the dev-lead label was removed and re-added once\n' "$num" "$wait"
     else
-      echo "::warning title=OTel anomaly issues::#${num}: could not re-add the dev-lead label" >&2
+      note_failure "#${num}: could not re-add the dev-lead label"
       rc=1
     fi
   done < "$records"
   return "$rc"
+}
+
+# note_failure <text>: a write that failed. Warned now, and listed in the published
+# report (finish_report), whose plan section says what was planned, not what happened.
+FAILURES_FILE=""
+note_failure() {
+  echo "::warning title=OTel anomaly issues::$1" >&2
+  [[ -z "$FAILURES_FILE" ]] || printf -- '- %s\n' "$1" >> "$FAILURES_FILE"
 }
 
 # link_sub_issue <repo> <parent> <number>: make <number> a sub-issue of <parent>.
@@ -517,6 +534,8 @@ link_sub_issue() {
 file_issues() {
   local dir="$1" repo="$2" week="$3" mode="$4" n i num url id title key since room rc=0
   local plan="${dir}/plan.json" issues="${dir}/gh-anomaly-issues.json" prs="${dir}/gh-prs.json"
+  FAILURES_FILE="${dir}/failures.txt"
+  : > "$FAILURES_FILE"
   gh issue list -R "$repo" --label "$ISSUE_LABEL" --state all --limit 500 \
     --json number,title,body,state,closedAt,createdAt,labels > "$issues" \
     || { echo "otel-anomaly-report: could not list the ${ISSUE_LABEL} issues" >&2; return 1; }
@@ -553,7 +572,7 @@ file_issues() {
     ensure_label "$repo" "${ISSUE_LABEL}:${i}" C5DEF5 "Outcome of an OTel anomaly investigation (#2910)"
   done
 
-  # Updates: the body only. dev-lead does not read comments, so none is posted.
+  # Updates: the body only. The evidence lives there, so no comment is posted.
   # An open issue left without its dev-lead label by a failed earlier run gets
   # the label now (dev-lead's PAT) and is waited on like a new issue.
   local parent records="${dir}/dev-lead-records.tsv"
@@ -565,22 +584,35 @@ file_issues() {
     num="$(jq -r ".update[$i].number" "$plan")"
     jq -r ".update[$i].body" "$plan" > "${dir}/body.md"
     gh issue edit "$num" -R "$repo" --body-file "${dir}/body.md" >/dev/null \
-      || { echo "::warning title=OTel anomaly issues::could not update #${num}" >&2; rc=1; }
-    if jq -e --argjson n "$num" 'any(.[]; .number == $n and ((.labels // []) | any(.name == "dev-lead") | not))' "$issues" >/dev/null 2>&1; then
-      since="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
-      title="$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .title' "$issues")"
-      # An unlabelled open issue may also have missed its sub-issue link (the
-      # failed run left it unlabelled on purpose): retry it. A failure here
-      # can mean it is already linked, so it is not an error.
-      link_sub_issue "$repo" "$parent" "$num" || true
-      if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
-        printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
-        printf -- '- #%s had no dev-lead label; added it\n' "$num"
-      else
-        echo "::warning title=OTel anomaly issues::#${num}: could not add the dev-lead label; will retry next run" >&2; rc=1
-      fi
+      || { note_failure "could not update #${num}"; rc=1; }
+    # A re-flagged open issue must not keep an outcome label from a close that failed.
+    if jq -e --argjson n "$num" --arg l "${ISSUE_LABEL}:not-seen-again" 'any(.[]; .number == $n and ((.labels // []) | any(.name == $l)))' "$issues" >/dev/null 2>&1; then
+      gh issue edit "$num" -R "$repo" --remove-label "${ISSUE_LABEL}:not-seen-again" >/dev/null \
+        || { note_failure "could not remove a stale ${ISSUE_LABEL}:not-seen-again from #${num}"; rc=1; }
     fi
   done
+
+  # Every open investigation left without its dev-lead label by a failed earlier
+  # run gets it now, whatever this week's keys are and outside the new-issue cap.
+  # Issues about to be closed are left alone.
+  local skip
+  skip="$(jq -c '[.close[].number]' "$plan")"
+  while IFS= read -r num; do
+    [[ "$num" =~ ^[0-9]+$ ]] || continue
+    since="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
+    title="$(jq -r --argjson n "$num" '.[] | select(.number == $n) | .title' "$issues")"
+    # It may also have missed its sub-issue link (the failed run left it
+    # unlabelled on purpose): retry it. A failure can mean it is already linked.
+    link_sub_issue "$repo" "$parent" "$num" || true
+    if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
+      printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
+      printf -- '- #%s had no dev-lead label; added it\n' "$num"
+    else
+      note_failure "#${num}: could not add the dev-lead label; will retry next run"; rc=1
+    fi
+  done < <(jq -r --argjson skip "$skip" '.[] | select((.state // "" | ascii_upcase) == "OPEN")
+      | select((.labels // []) | any(.name == "dev-lead") | not)
+      | select(.number as $n | $skip | index($n) | not) | .number' "$issues")
 
   n="$(jq '.close | length' "$plan")"
   for ((i = 0; i < n; i++)); do
@@ -589,7 +621,9 @@ file_issues() {
         && gh issue close "$num" -R "$repo" --reason "not planned" --comment "$(jq -r ".close[$i].reason" "$plan")" >/dev/null; then
       :
     else
-      echo "::warning title=OTel anomaly issues::could not close #${num}" >&2; rc=1
+      # the outcome label must not stay on an issue that is still open
+      gh issue edit "$num" -R "$repo" --remove-label "${ISSUE_LABEL}:not-seen-again" >/dev/null 2>&1 || true
+      note_failure "could not close #${num}"; rc=1
     fi
   done
 
@@ -603,13 +637,13 @@ file_issues() {
     jq -r ".create[$i].body" "$plan" > "${dir}/body.md"
     if ! url="$(gh issue create -R "$repo" --title "$title" --label "$ISSUE_LABEL" --body-file "${dir}/body.md")" \
         || [[ ! "${url##*/}" =~ ^[0-9]+$ ]]; then
-      echo "::warning title=OTel anomaly issues::could not open the issue for ${key}" >&2; rc=1; continue
+      note_failure "could not open the issue for ${key}"; rc=1; continue
     fi
     num="${url##*/}"
     if ! link_sub_issue "$repo" "$parent" "$num"; then
       # Leave it without the dev-lead label: the next run sees an unlabelled
       # open issue, retries the link, then labels it.
-      echo "::warning title=OTel anomaly issues::#${num} could not be added as a sub-issue of #${parent}; it is left unlabelled and retried next run" >&2; rc=1; continue
+      note_failure "#${num} could not be added as a sub-issue of #${parent}; it is left unlabelled and retried next run"; rc=1; continue
     fi
     since="$(date -u -d '-2 minutes' +%Y-%m-%dT%H:%M:%SZ)"
     if GH_TOKEN="$DEV_LEAD_TOKEN" gh issue edit "$num" -R "$repo" --add-label dev-lead >/dev/null; then
@@ -618,11 +652,34 @@ file_issues() {
     else
       # Queue it anyway: wait_for_dev_lead removes and re-adds the label once.
       printf '%s\t%s\t%s\n' "$num" "$since" "$title" >> "$records"
-      echo "::warning title=OTel anomaly issues::#${num}: could not add the dev-lead label; will retry" >&2; rc=1
+      note_failure "#${num}: could not add the dev-lead label; will retry"; rc=1
     fi
   done
   wait_for_dev_lead "$repo" "$records" || rc=1
   return "$rc"
+}
+
+# finish_report <dir> <repo> <week>: after live writes, the published report
+# gets the precision table rendered from the issues as they now stand, and the
+# list of writes that failed (the plan section states what was planned).
+finish_report() {
+  local dir="$1" repo="$2" week="$3"
+  local fresh="${dir}/gh-anomaly-issues-after.json" tmp="${dir}/report-full.md.tmp"
+  if gh issue list -R "$repo" --label "$ISSUE_LABEL" --state all --limit 500 \
+      --json number,title,body,state,closedAt,createdAt,labels > "$fresh" \
+      && python3 "$REPORT_PY" precision --issues "$fresh" --week "$week" > "${dir}/precision.md"; then
+    awk '/^### Precision, last /{exit} {print}' "${dir}/report-full.md" > "$tmp"
+    cat "${dir}/precision.md" >> "$tmp"
+    mv "$tmp" "${dir}/report-full.md"
+  else
+    rm -f "$tmp"
+    echo "::warning title=OTel anomaly issues::could not refresh the precision table after the writes" >&2
+  fi
+  if [[ -s "${dir}/failures.txt" ]]; then
+    printf '\n### Actions that failed this run\n\nThe table above states what was planned. These writes failed:\n\n' \
+      >> "${dir}/report-full.md"
+    cat "${dir}/failures.txt" >> "${dir}/report-full.md"
+  fi
 }
 
 cmd_publish() {
@@ -654,6 +711,7 @@ cmd_publish() {
 
   if [[ -s "${dir}/candidates.json" ]]; then
     file_issues "$dir" "$repo" "$week" "$mode" || rc=1
+    [[ "$mode" != live ]] || finish_report "$dir" "$repo" "$week"
   else
     echo "::warning title=OTel anomaly issues::no candidates.json in the build: no investigation issue is filed" >&2
   fi

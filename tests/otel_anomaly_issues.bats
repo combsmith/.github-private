@@ -740,7 +740,7 @@ assert on["workflow_dispatch"]["inputs"]["issues_dry_run"]["type"] == "boolean"
 a, p = wf["jobs"]["analyse"], wf["jobs"]["publish"]
 up = [s for s in a["steps"] if "upload-artifact" in s.get("uses", "")][0]
 assert "candidates.json" in up["with"]["path"], up
-assert p["permissions"] == {"contents": "read", "issues": "write", "actions": "read"}, p["permissions"]
+assert p["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "read", "actions": "read"}, p["permissions"]
 assert p["timeout-minutes"] >= 25, p["timeout-minutes"]
 step = [s for s in p["steps"] if "publish" in s.get("run", "")][0]
 env = step["env"]
@@ -762,4 +762,30 @@ PY
 
 @test "ci: the OTel job runs this suite" {
   grep -q 'tests/otel_anomaly_issues.bats' "${REPO_ROOT}/.github/workflows/lint.yml"
+}
+
+@test "auto-close: a detection the flag-rate guard suppressed does not count a quiet week" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.needs_tuning = [{"detection": "loop", "share": 0.5, "flagged": 5, "runs": 10}] | .candidates |= map(select(.detection != "loop"))' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "auto-close: a change point series with insufficient data is not a quiet week" {
+  issue_json 50 'changepoint:dev-lead:p90_cost_usd' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  built
+  jq '.ran.changepoint = true | .unevaluated_keys = ["changepoint:dev-lead:p90_cost_usd"]' \
+    "${OUT}/candidates.json" > "${T}/c.json" && mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  run ! grep -q $'\tissue close 50' "$GH_LOG" || false
+}
+
+@test "precision: renders the table from the given issues" {
+  issue_json 50 'loop:dev-lead:Read:same-tool' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'### Precision, last'* ]]
+  [[ "$output" == *'| Tool loop | 1 | 1 |'* ]]
 }

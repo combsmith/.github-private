@@ -155,6 +155,7 @@ jobs:
     permissions:
       contents: read
       issues: write
+      pull-requests: read
       actions: read
     steps:
       - name: Checkout

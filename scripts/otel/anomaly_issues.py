@@ -23,6 +23,7 @@ issues").
 
 Usage:
   anomaly_issues.py detect --dir D --start S --end E --week W [--config C]
+  anomaly_issues.py precision --issues F --week W [--config C]
   anomaly_issues.py plan --candidates F --issues F --reports F --prs F
                          --week W --today T --repo OWNER/REPO [--config C]
 
@@ -224,6 +225,7 @@ class Ctx:
                 self.runs[ar.run_key(row)] = row
         self.flagged = {}  # detection -> set of run keys it flagged, before any threshold
         self.iforest = self._iforest()
+        self.insufficient = set()
         self.cp_err, self.changes = self._changes()
 
     def persona(self, key):
@@ -267,6 +269,8 @@ class Ctx:
                 cols = line.rstrip("\n").split("\t")
                 if len(cols) >= 7 and cols[0] == "change":
                     rows.append(tuple(ar.clean(c) for c in cols[1:7]))
+                elif len(cols) >= 3 and cols[0] == "insufficient data":
+                    self.insufficient.add(f"{CHANGEPOINT}:{key_part(cols[1])}:{key_part(cols[2])}")
         return None, rows
 
     def weekly_spend(self, persona):
@@ -607,8 +611,9 @@ def det_nosuccess(ctx, cfg, rows):
         cost = fnum(row.get("cost_usd")) or 0.0
         if cost + 1e-9 < c["min_cost_usd"]:
             continue
-        # Personas without outcome telemetry show zero failed and held: not evidence of no success.
-        if (fnum(row.get("failed_attempts")) or 0) + (fnum(row.get("held_attempts")) or 0) <= 0:
+        # Personas without outcome telemetry show zero failed: not evidence of no success. A held-only
+        # row (a success that applied a hold) is not a failed attempt either.
+        if (fnum(row.get("failed_attempts")) or 0) <= 0:
             continue
         items.append((cost, repo, ar.clean(row.get("work_item_kind")), ar.clean(row.get("work_item_number")), row))
     if not items:
@@ -672,7 +677,8 @@ def detect(d, start, end, week, cfg, public):
     over = {t["detection"] for t in tuning}
     cands = [c for c in cands if c.get("detection") not in over]
     cands.sort(key=lambda c: (-c["impact_usd"], c["key"]))
-    return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands, "needs_tuning": tuning}
+    return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands, "needs_tuning": tuning,
+            "unevaluated_keys": sorted(ctx.insufficient)}
 
 
 # ---------------------------------------------------------------------------
@@ -704,9 +710,10 @@ def new_body(c, week, previous, repo):
         "",
         "## For dev-lead",
         "",
-        "Everything known about this anomaly is in this body: there is no Athena access from a dev-lead run, "
-        "and comments here are not read. When the detection fires again, the job rewrites the evidence "
-        "below and adds a line to the history; it never comments.",
+        "Everything the job knows about this anomaly is in this body: there is no Athena access from a dev-lead "
+        "run. Eligible human comments may also be read, but do not rely on one for evidence. When the detection "
+        "fires again, the job rewrites the evidence below and adds a line to the history; it posts no comment "
+        "of its own, apart from the one it leaves when it closes the issue.",
         "",
         "Expected outcome: find the cause in this repository's prompts (`prompts/`), scripts (`scripts/`) "
         "or workflows (`.github/workflows/`), and either",
@@ -835,7 +842,12 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     closes = []
     quiet_counts = {}
     quiet_known, prev_quiet = _prev_marker(reports, week, QUIET_RE)
-    ran = doc.get("ran", {})
+    ran = dict(doc.get("ran", {}))
+    # A detection the flag-rate guard suppressed was evaluated, but its candidates were dropped, so
+    # silence says nothing about its open keys: treat it like one that did not run.
+    for t in doc.get("needs_tuning") or []:
+        ran[t.get("detection")] = False
+    unevaluated = set(doc.get("unevaluated_keys") or [])
     quiet_n = cfg["auto_close_after_quiet_weeks"]
     for k, mine in sorted(by_key.items()):
         if k in flagged:
@@ -843,7 +855,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         det = k.split(":", 1)[0]
         if not any((i.get("state") or "").upper() == "OPEN" for i in mine):
             continue
-        if not ran.get(det, False):
+        if not ran.get(det, False) or k in unevaluated:
             # its analysis did not run this week: no evidence either way; keep the count
             if k in prev_quiet:
                 quiet_counts[k] = prev_quiet[k]
@@ -955,11 +967,15 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
             out.append(f"- and {len(over) - len(shown)} more")
     else:
         out.append("None.")
-    out += ["", f"### Precision, last {cfg['precision_weeks']} weeks", "",
-            "Issues filed per detection and their outcome labels. Precision is fixed plus won't-fix over every "
-            "issue with an outcome label. Use it to tune `otel/anomaly-thresholds.json`.", ""]
-    out += precision(issues, week, cfg)
+    out += [""] + precision_block(issues, week, cfg)
     return ar.scrub("\n".join(out)) + "\n"
+
+
+def precision_block(issues, week, cfg):
+    return [f"### Precision, last {cfg['precision_weeks']} weeks", "",
+            "Issues filed per detection and their outcome labels. Precision is fixed plus won't-fix over every "
+            "issue with an outcome label. Use it to tune `otel/anomaly-thresholds.json`.", ""] + \
+        precision(issues, week, cfg)
 
 
 # ---------------------------------------------------------------------------
@@ -997,8 +1013,18 @@ def main(argv):
     pl.add_argument("--max-section-chars", type=int, default=None,
                     help="shorten the report section to fit (the report issue's remaining room)")
     pl.add_argument("--config", default=CONFIG)
+    pr = sub.add_parser("precision")
+    pr.add_argument("--issues", required=True)
+    pr.add_argument("--week", type=ar.valid_date, required=True)
+    pr.add_argument("--config", default=CONFIG)
     a = p.parse_args(argv)
     cfg = load_config(a.config)
+    if a.cmd == "precision":
+        issues = read_json(a.issues, "issues")
+        if not isinstance(issues, list):
+            die("gh JSON must be a list")
+        sys.stdout.write(ar.scrub("\n".join(precision_block(issues, a.week, cfg))) + "\n")
+        return 0
     if a.cmd == "detect":
         doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public())
         sys.stdout.write(ar.scrub(json.dumps(doc, indent=1, sort_keys=True)) + "\n")

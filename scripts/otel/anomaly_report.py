@@ -746,7 +746,7 @@ def valid_date(s):
 
 
 def main(argv):
-    if argv[:1] in (["detect"], ["plan"]):
+    if argv[:1] in (["detect"], ["plan"], ["precision"]):
         import anomaly_issues
         return anomaly_issues.main(argv)
     p = argparse.ArgumentParser(description="Weekly OTel anomaly report (#2889).")

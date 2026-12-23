@@ -762,7 +762,7 @@ report and the open PRs, then:
 | Case | What happens |
 |---|---|
 | New key | An issue titled `OTel anomaly: ...`, labelled `otel-anomaly`, with the hidden marker `<!-- otel-anomaly key=... -->`, made a sub-issue of `parent_issue` through the sub-issues API. It is created **without** `dev-lead`; `dev-lead` is added in a separate call (a label added at creation with others races and can be cancelled). |
-| An open issue has the key | Its body is rewritten: the evidence section is replaced and a dated line is added to its flag history. No comment: dev-lead does not read comments. |
+| An open issue has the key | Its body is rewritten: the evidence section is replaced and a dated line is added to its flag history. No comment from the job: the evidence lives in the body (dev-lead may read eligible human comments, but nothing depends on them). |
 | A closed issue has the key, closed less than `closed_cooldown_days` ago | Nothing. |
 | A closed issue has the key, closed longer ago | A new issue, linking the old one. |
 | An open key not flagged for `auto_close_after_quiet_weeks` weeks, and no open PR references it | Closed with `otel-anomaly:not-seen-again` and a one-line reason. A key whose analysis did not run this week is not counted as quiet. |
@@ -783,7 +783,7 @@ opened, updated or closed. While the fleet is paused (`AGENTS_PAUSED`), dev-lead
 skips the label event, as it does for any issue labelled during a pause.
 
 **The issue body is self-contained**, because dev-lead has no Athena access and
-does not read comments: the detection and the threshold it crossed; the numbers
+no run should depend on a comment (eligible human comments may be read, but the job posts none): the detection and the threshold it crossed; the numbers
 (values, baselines, z-scores, or levels before and after); the public runs, PRs
 and sessions involved, with links; any Isolation Forest corroboration; the
 Claude Code versions and rings of the runs and any version or ring change a

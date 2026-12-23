@@ -444,7 +444,7 @@ a, p = jobs["analyse"], jobs["publish"]
 assert a["environment"] == "otel-anomaly-report"
 assert a["permissions"] == {"contents": "read", "id-token": "write"}, a["permissions"]
 # actions: read to see the dev-lead runs the investigation issues start (#2910)
-assert p["permissions"] == {"contents": "read", "issues": "write", "actions": "read"}, p["permissions"]
+assert p["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "read", "actions": "read"}, p["permissions"]
 assert "environment" not in p
 assert p["needs"] == "analyse"
 assert "publish" in p["if"]
