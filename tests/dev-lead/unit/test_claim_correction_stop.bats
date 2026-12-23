@@ -49,7 +49,7 @@ _stop_input() {
 
 # _run_hook <stdin_json>
 _run_hook() {
-  run --separate-stderr bash -c 'printf "%s" "$1" | bash "$2"' _ "$1" "$HOOK"
+  run --separate-stderr bash "$HOOK" <<< "$1"
 }
 
 _decision() { [[ -n "$output" ]] && printf '%s' "$output" | jq -r '.decision // "allow"' 2>/dev/null || echo allow; }
@@ -138,8 +138,7 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 
 @test "stop: an untracked file outside the cwd subdirectory counts as a change" {
   printf 'echo hi\n' > top.sh
-  run --separate-stderr bash -c 'printf "%s" "$1" | bash "$2"' _ \
-    "$(jq -nc --arg m "$CLAIM_MSG" --arg cwd "$REPO_DIR/scripts" '{session_id:"s",stop_hook_active:false,cwd:$cwd,last_assistant_message:$m}')" "$HOOK"
+  run --separate-stderr bash "$HOOK" <<< "$(jq -nc --arg m "$CLAIM_MSG" --arg cwd "$REPO_DIR/scripts" '{session_id:"s",stop_hook_active:false,cwd:$cwd,last_assistant_message:$m}')"
   [ "$(_decision)" = "allow" ]
   [ "$(_hb_last diff)" = "changed" ]
 }

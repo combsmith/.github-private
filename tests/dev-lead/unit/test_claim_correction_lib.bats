@@ -134,7 +134,6 @@ _hb() {  # _hb <session> <decision>
 FIX_REVIEWS_SCRIPT="$SCRIPT_DIR/scripts/dev-lead-fix-reviews.sh"
 
 _setup_build_and_run() {
-  eval "$(sed -n '/^build_and_run() {/,/^}/p' "$FIX_REVIEWS_SCRIPT")"
   export DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR"
   DEV_LEAD_DRY_RUN=false
   PASS_REPLY_RECORD=""
@@ -168,6 +167,9 @@ _setup_build_and_run() {
     fi
     return 0
   }
+
+  sed -n '/^build_and_run() {/,/^}/p' "$FIX_REVIEWS_SCRIPT" > "$BATS_TEST_TMPDIR/build_and_run.sh" || return 1
+  source "$BATS_TEST_TMPDIR/build_and_run.sh"
 }
 
 @test "build_and_run fix-reviews: the hook runs, blocks once, and the run records blocked=true" {
