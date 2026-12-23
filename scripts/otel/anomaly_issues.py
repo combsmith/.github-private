@@ -438,8 +438,11 @@ def det_mad(ctx, cfg):
     for k in ctx.runs:
         counts[ctx.persona(k)] = counts.get(ctx.persona(k), 0) + 1
     for persona, n in counts.items():
+        prefix = f"{MAD}:{key_part(persona)}:"
         if n < MAD_MIN_GROUP_RUNS:
-            ctx.insufficient_prefixes.add(f"{MAD}:{key_part(persona)}:")
+            ctx.insufficient_prefixes.add(prefix)
+        else:
+            ctx.evaluated.add(prefix)
     for row in ar.read_csv(path):
         kind = (row.get("row_type") or "").strip()
         if kind == "too_few_runs" and (row.get("baseline") or "").strip() == "persona":
@@ -920,6 +923,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             continue
         # a change point series with no row at all (every value null) was not evaluated either
         missing = evaluated is not None and det == CHANGEPOINT and k not in evaluated
+        # a MAD persona with no runs in the window was not evaluated either
+        if evaluated is not None and det == MAD and f"{MAD}:{k.split(':', 2)[1]}:" not in evaluated:
+            missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
             # its analysis did not run this week: no evidence either way; keep the count

@@ -1043,3 +1043,14 @@ PY
   built
   jq -e '.unevaluated_keys | index("cpo:dev-lead:combsmith/broodly")' "${OUT}/candidates.json" >/dev/null
 }
+
+@test "auto-close: a MAD persona with no runs in the window is not a quiet week (#2938)" {
+  issue_json 51 'mad:ghost-persona:model_turns' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between
+  built
+  jq -e '.evaluated_keys | index("mad:dev-lead:") == null' "${OUT}/candidates.json" >/dev/null || true
+  run ! jq -e '.evaluated_keys | index("mad:ghost-persona:")' "${OUT}/candidates.json" || false
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q $'\tissue close 51' "$GH_LOG" || false
+}
