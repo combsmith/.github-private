@@ -388,7 +388,7 @@ ai_engines_overrides() {
 
 # ai_models_fable_deprecation — one deprecation line when a *configured* Claude
 # chain still names a retired Fable (claude-fable-5 or claude-fable-5-1), else
-# nothing. Fable 5 was deprecated in #1901 (audit/single moved to opus-5-5) and
+# nothing. Fable 5 was deprecated in #1901 (audit/single moved to opus-5-5, now opus-5-6) and
 # Fable 5.1 is superseded by Fable 5.2, the preferred Fable; a chain naming
 # claude-fable-5-2 does not warn. Both match only as a whole id: the bare id, its
 # -YYYYMMDD snapshot, or either with a [...] context suffix (never a prefix, so
@@ -433,7 +433,7 @@ ai_models_fable_deprecation() {
     *,claude-fable-5-1"["*"]",*|*,claude-fable-5-1-$d8"["*"]",*) found=1 ;;
   esac
   [[ -n "$found" ]] || return 0
-  printf '%s' "claude-fable-5 and claude-fable-5-1 are deprecated (#1901): audit/single default to claude-opus-5-5 (chain claude-opus-5-5,claude-opus-4-8,claude-opus-4-7), and claude-fable-5-2 is the preferred Fable. The configured model is still honoured as a stop-gap — repoint it to claude-opus-5-5, or to claude-fable-5-2 where Fable is wanted."
+  printf '%s' "claude-fable-5 and claude-fable-5-1 are deprecated (#1901): audit/single default to claude-opus-5-6 (chain claude-opus-5-6,claude-opus-4-8,claude-opus-4-7), and claude-fable-5-2 is the preferred Fable. The configured model is still honoured as a stop-gap — repoint it to claude-opus-5-6, or to claude-fable-5-2 where Fable is wanted."
 }
 
 # ai_model_for_family <family> — the current concrete model id for a Claude model
@@ -441,7 +441,7 @@ ai_models_fable_deprecation() {
 # (#1979, companion combsmith/.github#1199). The families map to the tiers
 # whose primary is that family, and the id is that tier's chain FIRST model — the
 # existing chains stay the single source of truth:
-#     opus   → deep    (default primary claude-opus-5-5)
+#     opus   → deep    (default primary claude-opus-5-6)
 #     sonnet → action  (default primary claude-sonnet-5-5)
 #     haiku  → triage  (default primary claude-haiku-4-5-20251001)
 #     fable  → fable   (no engine tier; the AI_MODELS_CLAUDE `fable` key,
