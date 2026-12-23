@@ -26,7 +26,7 @@ agents/                   # Copilot custom agent profiles (org-wide)
 prompts/                  # Prompt libraries used by workflows
 scripts/                  # Shell orchestration for GitHub Actions
 frameworks/               # Installed agentic frameworks (git subtree)
-  bmad-bgreat-suite/      # bmad-bgreat-suite @ ae8914e84b87: SRE, DevOps, and Security agents
+  bmad-bgreat-suite/      # bmad-bgreat-suite @ ae8914e84b87: SRE and DevOps agents and workflows
   bmad-method/            # BMAD-METHOD v6.8.0: multi-agent development lifecycle
   bmad-test-architecture/ # bmad-method-test-architecture-enterprise v1.19.0
 .github/workflows/        # Scheduled automation (PR review, health checks)
@@ -39,7 +39,7 @@ frameworks/               # Installed agentic frameworks (git subtree)
 | [`agentic-workflows`](agents/agentic-workflows.md) | Agentic workflow orchestration | `@agentic-workflows` in any org repo |
 | [`compliance-auditor`](agents/compliance-auditor.md) | Audit repo against org standards | `@compliance-auditor` in any org repo |
 | [`feature-ideator`](agents/feature-ideator.md) | Generate and prioritize feature ideas | `@feature-ideator` in any org repo |
-| [`pr-reviewer`](agents/pr-reviewer.md) | Cascading PR review (triage → deep → security audit) with cross-engine adversarial review (see also [`pr-review-trigger.yml`](.github/workflows/pr-review-trigger.yml) for scheduled automation) | `@pr-reviewer` in any org PR |
+| [`pr-reviewer`](agents/pr-reviewer.md) | Cascading PR review (triage → deep → security audit) with cross-engine adversarial review (see also [`pr-review-trigger.yml`](.github/workflows/pr-review-trigger.yml) for scheduled automation) | Select `pr-reviewer` in the Copilot agents panel, VS Code, JetBrains, or Copilot CLI |
 | [`why-not-approved`](agents/why-not-approved.md) | Explain why pr-review has not approved a PR, and what would change that, by running the real gate chain read-only | Select `why-not-approved` in the Copilot agents panel, or run `bash scripts/pr-approval-diagnostic.sh <pr-url>` from this repository |
 
 ## Automated Workflows
@@ -74,6 +74,7 @@ Scheduled workflows post reports and dashboards as issues or run summaries for m
 | [`daily-pr-review-health.yml`](.github/workflows/daily-pr-review-health.yml) | Daily PR-review health check — flags PR-review agent failures as an issue |
 | [`docs-health-check.yml`](.github/workflows/docs-health-check.yml) | Docs health check — flags stale/broken docs as an issue |
 | [`engine-token-liveness.yml`](.github/workflows/engine-token-liveness.yml) | Engine-token liveness monitor — asserts dev-lead/pr-review caller stubs are not failing at the "Engine token preflight" step, and escalates a sustained fleet-wide outage that would otherwise go unalerted (#1587) |
+| [`hooks-probe.yml`](.github/workflows/hooks-probe.yml) | Manually dispatched probe of whether and how Claude Code hooks load and fire in CI |
 | [`model-ab.yml`](.github/workflows/model-ab.yml) | Manually dispatched Opus 5.5 vs 4.8 held-out A/B + liveness/effort probe |
 | [`premature-closure-audit.yml`](.github/workflows/premature-closure-audit.yml) | Premature-closure audit — flags issues closed as completed with no merged closing PR, and OPEN issues carrying an unbacked completion claim (#1445) |
 | [`reviewer-report.yml`](.github/workflows/reviewer-report.yml) | Reviewer scorecard (per workflow-run summary) — per-reviewer PR-review activity |
