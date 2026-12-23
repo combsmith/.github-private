@@ -404,7 +404,7 @@ process_repo() {
   fi
 
   ( cd "$dir" && setup_git_identity ) || return 1
-  git -C "$dir" commit -q -m "docs: refresh org READMEs from live state (automated) [skip ci]" || return 1
+  git -C "$dir" commit -q -m "docs: refresh org READMEs from live state (automated)" || return 1
   # Push the rolling branch, tolerating a mid-run stale-lease race (see push_branch_with_retry).
   if ! push_branch_with_retry "$dir" "$BRANCH" "$full_repo"; then
     echo "::error::readme-refresh: $full_repo: git push to $BRANCH failed after $PUSH_RETRY_ATTEMPTS attempts — READMEs NOT updated (check GH_TOKEN write access / branch state)" >&2
