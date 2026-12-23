@@ -6,10 +6,24 @@
 #     five #2882 analyses (MAD baselines, change points, tool loops, cost per
 #     outcome, Isolation Forest) over the 14 newest settled days and opens one
 #     issue a week, `OTel anomaly report <Monday>`, labelled
-#     otel-anomaly-report; a later run in the same week updates it. It opens
-#     no cause issue. Logic: scripts/otel-anomaly-report.sh and
-#     scripts/otel/anomaly_report.py. Tests: tests/otel_anomaly_report.bats.
-#     Read otel/athena/README.md ("Weekly anomaly report").
+#     otel-anomaly-report; a later run in the same week updates it. Logic:
+#     scripts/otel-anomaly-report.sh and scripts/otel/anomaly_report.py.
+#     Tests: tests/otel_anomaly_report.bats. Read otel/athena/README.md
+#     ("Weekly anomaly report").
+#   • Investigation issues (#2910): a detection over its threshold in
+#     otel/anomaly-thresholds.json opens one `OTel anomaly:` issue per key
+#     (label otel-anomaly, a sub-issue of #2882), or updates the open one's
+#     body, or closes a quiet one; at most max_new_issues_per_week new ones.
+#     Logic: scripts/otel/anomaly_issues.py. Tests:
+#     tests/otel_anomaly_issues.bats. Read otel/athena/README.md
+#     ("Investigation issues").
+#   • Routing to dev-lead: an issue is created WITHOUT dev-lead, then labelled
+#     dev-lead in a separate call with dev-lead's own credential,
+#     GH_PAT_DON_PETRY (DEV_LEAD_TOKEN): a label added with github.token starts
+#     no workflow (docs/agentic-interaction-model.md §5, Bridge A). Every other
+#     call uses github.token. Without the PAT the plan is only printed. The job
+#     then waits up to 15 minutes for a dev-lead.yml run (actions: read) and
+#     re-adds the label once if none started.
 #   • Two jobs. `analyse` declares its OWN `otel-anomaly-report` Environment
 #     (deployment rule: main only) and assumes its OWN read-only role,
 #     otel-anomaly-report (otel/aws/foundation.yaml AnomalyReportRole): it can
@@ -44,6 +58,11 @@ on:
     inputs:
       dry_run:
         description: "Print the window and the queries only; make no AWS call and open no issue"
+        required: false
+        default: false
+        type: boolean
+      issues_dry_run:
+        description: "Build the report, then print the investigation issues it would open and the bodies it would update; write nothing"
         required: false
         default: false
         type: boolean
@@ -112,8 +131,9 @@ jobs:
             echo "publish=true" >> "$GITHUB_OUTPUT"
           fi
 
-      # Only the rendered report and its title travel: the raw query results
-      # name private repositories and stay on this runner.
+      # Only the rendered report, its title and the investigation candidates
+      # (scrubbed, private repositories as counts) travel: the raw query
+      # results name private repositories and stay on this runner.
       - name: Upload the report
         if: ${{ steps.build.outputs.publish == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
@@ -122,6 +142,7 @@ jobs:
           path: |
             ${{ runner.temp }}/otel-anomaly-report/report.md
             ${{ runner.temp }}/otel-anomaly-report/title
+            ${{ runner.temp }}/otel-anomaly-report/candidates.json
           retention-days: 7
           if-no-files-found: error
 
@@ -129,10 +150,13 @@ jobs:
     needs: analyse
     if: ${{ needs.analyse.outputs.publish == 'true' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    # up to 15 minutes waiting for dev-lead runs to start
+    timeout-minutes: 30
     permissions:
       contents: read
       issues: write
+      pull-requests: read
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -145,8 +169,11 @@ jobs:
           name: otel-anomaly-report
           path: ${{ runner.temp }}/otel-anomaly-report
 
-      - name: Open or update the week's report issue
+      - name: File the investigation issues, then open or update the week's report issue
         env:
           GH_TOKEN: ${{ github.token }}
+          # dev-lead's declared credential, used only for the dev-lead label
+          DEV_LEAD_TOKEN: ${{ secrets.GH_PAT_DON_PETRY }}
+          ANOMALY_ISSUES_DRY_RUN: ${{ inputs.issues_dry_run && 'true' || 'false' }}
           REPORT_DIR: ${{ runner.temp }}/otel-anomaly-report
         run: bash scripts/otel-anomaly-report.sh publish "$REPORT_DIR" >> "$GITHUB_STEP_SUMMARY"

@@ -52,6 +52,9 @@ setup() {
   : > "$AWS_LOG"
   : > "$GH_LOG"
   unset ANOMALY_DRY_RUN ANOMALY_INPUT_DIR
+  # publish: CI sets GITHUB_EVENT_NAME=pull_request, which forces the
+  # investigation issues' dry run (#2910; tests/otel_anomaly_issues.bats).
+  unset GITHUB_EVENT_NAME ANOMALY_ISSUES_DRY_RUN DEV_LEAD_TOKEN
 
   # aws stub. start-query-execution saves the SQL to $AWS_Q/<n>.sql and prints
   # q<n>; get-query-execution reports SUCCEEDED with an output location, or
@@ -440,7 +443,8 @@ jobs = wf["jobs"]
 a, p = jobs["analyse"], jobs["publish"]
 assert a["environment"] == "otel-anomaly-report"
 assert a["permissions"] == {"contents": "read", "id-token": "write"}, a["permissions"]
-assert p["permissions"] == {"contents": "read", "issues": "write"}, p["permissions"]
+# actions: read to see the dev-lead runs the investigation issues start (#2910)
+assert p["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "read", "actions": "read"}, p["permissions"]
 assert "environment" not in p
 assert p["needs"] == "analyse"
 assert "publish" in p["if"]
