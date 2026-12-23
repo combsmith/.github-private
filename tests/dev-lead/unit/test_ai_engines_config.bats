@@ -56,7 +56,7 @@ _engine() {
 @test "file: the path resolves next to the lib, not the working directory" {
   cd "$BATS_TEST_TMPDIR"
   [ "$(ai_engines_config_path)" = "$CONFIG" ]
-  [ "$(ai_models_default claude deep)" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_default claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
 }
 
 @test "file: ai_models_default reads each chain from the file" {
@@ -259,7 +259,7 @@ _engine() {
   ai_engines_config_load
   rm -f "$FIXTURE"
   # Served from the cache: the file is gone.
-  [ "$(ai_models_default claude deep)" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_default claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
   # Pointing at another path rereads (and so fails here).
   export AI_ENGINES_CONFIG="$BATS_TEST_TMPDIR/other.json"
   run ai_models_default claude deep
@@ -385,7 +385,7 @@ _engine() {
   export AI_MODELS_GEMINI="audit=gemini-3.8-flash"
   run ai_engines_overrides
   [ "$status" -eq 0 ]
-  [[ "$output" == *"AI_MODELS_CLAUDE deep=claude-opus-4-8 (file: claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5)"* ]]
+  [[ "$output" == *"AI_MODELS_CLAUDE deep=claude-opus-4-8 (file: claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5)"* ]]
   [[ "$output" == *"AI_MODELS_GEMINI audit=gemini-3.8-flash (file: gemini-3.1-pro-preview,gemini-3.8-flash)"* ]]
   # A key equal to the file is not an override worth folding back.
   [[ "$output" != *"triage"* ]]

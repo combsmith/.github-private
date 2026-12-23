@@ -23,18 +23,26 @@
         "The id is bare claude-sonnet-5: the claude-sonnet-5-0 spelling shipped by #1100 returns 404, so every hop to it fell through (#1957)."
       ]
     },
+    "claude-opus-5-6": {
+      "provider": "claude",
+      "status": "active",
+      "notes": [
+        "Primary of deep, audit and single.",
+        "Its default reasoning effort is medium; engine.sh pins --effort high for deep, audit and single."
+      ]
+    },
     "claude-opus-5-5": {
       "provider": "claude",
       "status": "active",
       "notes": [
-        "Deep primary (#1898), audit and single primary (#1901), action's last hop (#1900).",
-        "Its default reasoning effort is medium; engine.sh pins --effort high for deep, audit and single."
+        "action's last hop (#1900).",
+        "Not a fallback behind claude-opus-5-6: the two share a rate limit, so the next hop there is claude-opus-4-8."
       ]
     },
     "claude-opus-4-8": {
       "provider": "claude",
       "status": "active",
-      "notes": ["Known-good second hop behind claude-opus-5-5 in deep, audit and single (#1957). Min cacheable prefix 4096 tokens."]
+      "notes": ["Known-good second hop behind claude-opus-5-6 in deep, audit and single (#1957). Min cacheable prefix 4096 tokens."]
     },
     "claude-opus-4-7": {
       "provider": "claude",
@@ -88,12 +96,12 @@
       "copilot": ["openai/o4-mini"]
     },
     "deep": {
-      "claude": ["claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-5-5"],
+      "claude": ["claude-opus-5-6", "claude-opus-4-8", "claude-sonnet-5-5"],
       "gemini": ["gemini-3.1-pro-preview", "gemini-3.8-flash"],
       "copilot": ["openai/o4-mini"]
     },
     "audit": {
-      "claude": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-7"],
+      "claude": ["claude-opus-5-6", "claude-opus-4-8", "claude-opus-4-7"],
       "gemini": ["gemini-3.1-pro-preview", "gemini-3.8-flash"],
       "copilot": ["openai/o4-mini"]
     },
@@ -103,7 +111,7 @@
       "copilot": ["openai/o4-mini"]
     },
     "single": {
-      "claude": ["claude-opus-5-5", "claude-opus-4-8", "claude-opus-4-7"],
+      "claude": ["claude-opus-5-6", "claude-opus-4-8", "claude-opus-4-7"],
       "gemini": ["gemini-3.1-pro-preview", "gemini-3.8-flash"],
       "copilot": ["openai/o4-mini"]
     },
