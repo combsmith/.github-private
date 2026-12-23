@@ -720,6 +720,28 @@ finish_report() {
   fi
 }
 
+# enforce_body_limit <dir>: the final body (after finish_report added the precision
+# table and the failed-actions list) must fit GitHub's limit. The investigation
+# section, with the markers next week's run reads, is never cut: the report in
+# front of it is cut at a line boundary. Returns 1 when the section alone is too big.
+enforce_body_limit() {
+  local dir="$1" size budget limit=65000
+  local full="${dir}/report-full.md"
+  size="$(wc -c < "$full")"
+  (( size <= limit )) && return 0
+  awk '/^## Investigation issues \(#2910\)/{exit} {print}' "$full" > "${dir}/body-head.md"
+  awk '/^## Investigation issues \(#2910\)/{f=1} f' "$full" > "${dir}/body-tail.md"
+  budget=$(( limit - $(wc -c < "${dir}/body-tail.md") - 120 ))
+  if (( budget <= 0 )); then
+    echo "::error title=OTel anomaly issues::the investigation section alone exceeds the issue body limit; the report issue is not updated so its lifecycle markers are kept" >&2
+    return 1
+  fi
+  head -c "$budget" "${dir}/body-head.md" | sed '$d' > "$full"
+  printf '\n_The report was cut to keep the investigation markers within the issue body limit._\n' >> "$full"
+  cat "${dir}/body-tail.md" >> "$full"
+  echo "::warning title=OTel anomaly issues::the report was cut to fit the final issue body limit" >&2
+}
+
 cmd_publish() {
   local dir="${1:-}" repo="${GITHUB_REPOSITORY:-}" title number week mode=live rc=0
   [[ -n "$dir" && -s "${dir}/report.md" && -s "${dir}/title" ]] || die "publish: no built report in '${dir}'"
@@ -750,6 +772,7 @@ cmd_publish() {
   if [[ -s "${dir}/candidates.json" ]]; then
     file_issues "$dir" "$repo" "$week" "$mode" || rc=1
     [[ "$mode" != live ]] || finish_report "$dir" "$repo" "$week"
+    enforce_body_limit "$dir" || { rc=1; [[ "$mode" == dry-run ]] || return "$rc"; }
   else
     echo "::warning title=OTel anomaly issues::no candidates.json in the build: no investigation issue is filed" >&2
   fi
