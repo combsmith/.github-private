@@ -115,7 +115,7 @@ ccs_diff_state() {
   # Same test as finalize_review_application (#2263): --numstat, not --name-only,
   # because --name-only lists a file even when -w leaves nothing to show.
   numstat="$(git diff -w --numstat "$base" -- 2>/dev/null)" || rc=$?
-  if [ "$rc" -ne 0 ]; then
+  if [[ "$rc" -ne 0 ]]; then
     echo unknown
     return 0
   fi

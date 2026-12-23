@@ -61,7 +61,7 @@ cc_after_hop() {
     blocks="${counts##* }"
     [[ "$sessions" =~ ^[0-9]+$ ]] || sessions=0
     [[ "$blocks" =~ ^[0-9]+$ ]] || blocks=0
-    [ "$blocks" -gt 0 ] && blocked="true"
+    [[ "$blocks" -gt 0 ]] && blocked="true"
   fi
   [[ "$served" = "true" ]] || served="false"
   if [[ "$served" = "true" ]] && [[ "$beat" = "missing" ]]; then
