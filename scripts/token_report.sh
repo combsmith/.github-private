@@ -467,12 +467,18 @@ render_token_report() {
     return 0
   fi
 
-  # Totals (cost over priced calls; ET over all): et, cost, input, cache_read, cache_write, output, unknown
-  local totals total_et total_cost total_in total_cr total_cw total_out unpriced
-  totals="$(awk -F'\t' '{ et += $9; inp += $5; cr += $6; cw += $12; out += $7;
-      if ($10 == 1) cost += $8; else unk++ }
-    END { printf "%.4f\t%.6f\t%d\t%d\t%d\t%d\t%d", et, cost, inp, cr, cw, out, unk }' "$enriched")"
-  IFS=$'\t' read -r total_et total_cost total_in total_cr total_cw total_out unpriced <<< "$totals"
+  # Totals (cost over priced calls; ET over all): et, cost, input, cache_read, cache_write,
+  # output, unknown, and over100k — calls to the tiered model ($tiered_model, prefix
+  # match) whose prompt (input + cache_read + cache_write) is over 100,000 tokens. Those
+  # bill at 5x the table's rate, which the table does not model, so they are counted,
+  # not gated (#2115).
+  local tiered_model="claude-haiku-5-5" # model-pin-ok: Haiku 5.5 alone has the 100K price tier the counter reports
+  local totals total_et total_cost total_in total_cr total_cw total_out unpriced over100k
+  totals="$(awk -F'\t' -v tiered="$tiered_model" '{ et += $9; inp += $5; cr += $6; cw += $12; out += $7;
+      if ($10 == 1) cost += $8; else unk++
+      if (index($4, tiered) == 1 && $5 + $6 + $12 > 100000) big++ }
+    END { printf "%.4f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d", et, cost, inp, cr, cw, out, unk, big }' "$enriched")"
+  IFS=$'\t' read -r total_et total_cost total_in total_cr total_cw total_out unpriced over100k <<< "$totals"
 
   printf 'Estimated USD cost, priced per `scripts/lib/model-pricing.tsv` at each call'"'"'s date '
   printf '(input + cache-read + cache-write + output). '
@@ -489,6 +495,10 @@ render_token_report() {
   if [ "${unpriced:-0}" -gt 0 ]; then
     printf -- '- ⚠️ **%s call(s) had no price** in the table and are excluded from cost (marked `*`).\n' \
       "$(_fmt_int "$unpriced")"
+  fi
+  if [ "${over100k:-0}" -gt 0 ]; then
+    printf -- '- ⚠️ **%s %s call(s) had a prompt over 100,000 tokens** (input + cache); they bill at 5× and their cost is under-reported.\n' \
+      "$(_fmt_int "$over100k")" "$tiered_model"
   fi
   printf '\n'
 
