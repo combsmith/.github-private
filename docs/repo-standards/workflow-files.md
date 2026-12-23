@@ -174,7 +174,7 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   template instead.
 - **Exception:** `model-ab.yml` (#1950, epic #1895) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is a `workflow_dispatch`-ONLY (no schedule, no
-  `pull_request`) maintainer action that runs the Opus 5.5-vs-4.8 held-out non-regression A/B
+  `pull_request`) maintainer action that runs the Opus 5.6-vs-5.5 (default inputs) held-out non-regression A/B
   (`scripts/evals/model-ab.sh` via the testable wrapper `scripts/evals/model-ab-dispatch.sh`, tests in
   `tests/test_model_ab_dispatch.bats`) plus a candidate liveness/effort probe. It is in the same
   org-private-automation class as `skill-eval-report.yml` (runs eval scripts against a frozen held-out

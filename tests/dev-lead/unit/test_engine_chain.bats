@@ -168,28 +168,28 @@ _source_engine() {
 
 # ── End-to-end: agentic respects per-tier chain selection ────────────────────
 
-@test "agentic: deep tier opus-5-5 rate-limited → opus-4-8 tried (CLAUDE_DEEP_MODEL_CHAIN)" {
+@test "agentic: deep tier opus-5-6 rate-limited → opus-4-8 tried (CLAUDE_DEEP_MODEL_CHAIN)" {
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=service overload|claude-opus-4-8=deep result"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=service overload|claude-opus-4-8=deep result"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "deep"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
 
   [ "$status" -eq 0 ]
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
   ! grep -q "claude-sonnet-5" "$MODEL_RECORD"
 }
 
-@test "agentic: audit tier opus-5-5 rate-limited → opus-4-8 tried (CLAUDE_AUDIT_MODEL_CHAIN, #1901)" {
+@test "agentic: audit tier opus-5-6 rate-limited → opus-4-8 tried (CLAUDE_AUDIT_MODEL_CHAIN, #1901)" {
   _source_engine "claude"
-  # Default CLAUDE_AUDIT_MODEL_CHAIN = opus-5-5,opus-4-8,opus-4-7 — opus-5-5 is first
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=usage limit reached|claude-opus-4-8=audit ok"
+  # Default CLAUDE_AUDIT_MODEL_CHAIN = opus-5-6,opus-4-8,opus-4-7 — opus-5-6 is first
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=usage limit reached|claude-opus-4-8=audit ok"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "audit"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "audit"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
 }
 
@@ -206,36 +206,36 @@ _source_engine() {
   [[ "$CLAUDE_TRIAGE_MODEL_CHAIN" != *"claude-sonnet-4-6"* ]]
 }
 
-@test "opus-5-5 deep swap (#1898, #1957, #1978): deep chain default is opus-5-5 → opus-4-8 → claude-sonnet-5-5" {
+@test "opus-5-6 deep swap (#1898, #1957, #1978): deep chain default is opus-5-6 → opus-4-8 → claude-sonnet-5-5" {
   _source_engine "claude"
-  [ "$CLAUDE_DEEP_MODEL_CHAIN" = "claude-opus-5-5,claude-opus-4-8,claude-sonnet-5-5" ]
-  # opus-5-5 leads; the model it replaced is the known-good safety hop (#1957).
-  [ "${CLAUDE_DEEP_MODEL_CHAIN%%,*}" = "claude-opus-5-5" ]
+  [ "$CLAUDE_DEEP_MODEL_CHAIN" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
+  # opus-5-6 leads. The next hop is opus-4-8 (#1957), not opus-5-5, which shares its rate limit.
+  [ "${CLAUDE_DEEP_MODEL_CHAIN%%,*}" = "claude-opus-5-6" ]
   [[ "$CLAUDE_DEEP_MODEL_CHAIN" != *"claude-sonnet-4-6"* ]]
   [[ "$CLAUDE_DEEP_MODEL_CHAIN" != *"sonnet-5-0"* ]]
 }
 
-@test "opus-5-5 deep swap (#1898): ENGINE_DEEP_MODEL is claude-opus-5-5" {
+@test "opus-5-6 deep swap (#1898): ENGINE_DEEP_MODEL is claude-opus-5-6" {
   _source_engine "claude"
-  [ "$ENGINE_DEEP_MODEL" = "claude-opus-5-5" ]
+  [ "$ENGINE_DEEP_MODEL" = "claude-opus-5-6" ]
 }
 
-@test "opus-5-5 deep swap (#1898): ENGINE_LABEL deep tier reads opus 5.5, not opus 4.8" {
+@test "opus-5-6 deep swap (#1898): ENGINE_LABEL deep tier reads opus 5.6, not opus 4.8" {
   _source_engine "claude"
-  [[ "$ENGINE_LABEL" == *"deep: opus 5.5 ["* ]]
+  [[ "$ENGINE_LABEL" == *"deep: opus 5.6 ["* ]]
   [[ "$ENGINE_LABEL" != *"deep: opus 4.8"* ]]
 }
 
-@test "opus-5-5 deep swap (#1898, #1978): deep opus-5-5 and opus-4-8 rate-limited → claude-sonnet-5-5 reached" {
+@test "opus-5-6 deep swap (#1898, #1978): deep opus-5-6 and opus-4-8 rate-limited → claude-sonnet-5-5 reached" {
   _source_engine "claude"
   # Deep primary and safety hop throttle; the walk must reach the sonnet fallback.
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=1|claude-sonnet-5-5=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=429 too many requests|claude-opus-4-8=429 too many requests|claude-sonnet-5-5=sonnet 5.5 did the work"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=1|claude-sonnet-5-5=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=429 too many requests|claude-opus-4-8=429 too many requests|claude-sonnet-5-5=sonnet 5.5 did the work"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "deep"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-sonnet-5-5" "$MODEL_RECORD"
   [[ "$output" == *"sonnet 5.5 did the work"* ]]
 }
@@ -370,18 +370,18 @@ _source_engine() {
 
 @test "agentic: explicit model arg differing from tier default is honored (no chain expansion)" {
   _source_engine "claude"
-  # Caller pins haiku for deep tier (overriding default opus-5-5 → sonnet chain).
-  # Chain expansion would record opus-5-5+sonnet; pinning must record ONLY haiku.
+  # Caller pins haiku for deep tier (overriding default opus-5-6 → sonnet chain).
+  # Chain expansion would record opus-5-6+sonnet; pinning must record ONLY haiku.
   export STUB_ENGINE_EXIT=0
 
   run run_agentic "$TEST_PROMPT" "claude-haiku-4-5-20251001" "deep"
 
   [ "$status" -eq 0 ]
-  # Only one invocation, and it's the pinned model — not opus-5-5 or sonnet.
+  # Only one invocation, and it's the pinned model — not opus-5-6 or sonnet.
   [ "$(wc -l < "$MODEL_RECORD")" -eq 1 ]
   grep -q "claude-haiku-4-5-20251001" "$MODEL_RECORD"
   ! grep -q "claude-sonnet-5" "$MODEL_RECORD" || false
-  ! grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  ! grep -q "claude-opus-5-6" "$MODEL_RECORD"
 }
 
 @test "writer: explicit model arg differing from action default is honored (no chain expansion)" {
@@ -399,22 +399,22 @@ _source_engine() {
 
 @test "agentic: passing tier default model still expands to full chain on rate-limit" {
   # Regression guard for the pin-check above: when caller passes the tier
-  # default (opus-5-5), chain expansion still works (opus-5-5 → opus-4-8 safety hop).
+  # default (opus-5-6), chain expansion still works (opus-5-6 → opus-4-8 safety hop).
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-5=1|claude-opus-4-8=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-5=429 too many|claude-opus-4-8=ok"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=429 too many|claude-opus-4-8=ok"
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "deep"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  grep -q "claude-opus-5-6" "$MODEL_RECORD"
   grep -q "claude-opus-4-8" "$MODEL_RECORD"
 }
 
-# ── #1898 AC-3 / #1901 AC-2: reasoning-effort pin (opus-5-5 CLI default is medium) ─
-# Story-2 (#1897) AC-4 finding: claude-opus-5-5's CLI/API default reasoning effort
+# ── #1898 AC-3 / #1901 AC-2: reasoning-effort pin (opus-5-6 CLI default is medium) ─
+# claude-opus-5-6's CLI/API default reasoning effort (like opus-5-5's, #1897 AC-4)
 # is `medium`, below `high`. #1898 pinned `--effort high` on the deep tier;
-# #1901 moves audit + single onto opus-5-5 too, so the pin now also covers those
+# #1901 moved audit + single onto Opus too, so the pin now also covers those
 # two tiers (deep|audit|single). triage and action keep the CLI default (they run
 # cheaper models where the extra thinking spend is not warranted). These guard
 # that scoping.
@@ -427,14 +427,14 @@ _source_engine() {
   export STUB_ENGINE_RECORD_ARGS="$args_rec"
   export STUB_ENGINE_EXIT=0
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "deep"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
 
   [ "$status" -eq 0 ]
   grep -q -- "--effort high" "$args_rec"
   rm -f "$args_rec"
 }
 
-@test "effort (#1901): audit tier passes --effort high to claude (opus-5-5)" {
+@test "effort (#1901): audit tier passes --effort high to claude (opus-5-6)" {
   _source_engine "claude"
   local args_rec
   args_rec="$(mktemp)"
@@ -442,14 +442,14 @@ _source_engine() {
   export STUB_ENGINE_RECORD_ARGS="$args_rec"
   export STUB_ENGINE_EXIT=0
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "audit"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "audit"
 
   [ "$status" -eq 0 ]
   grep -q -- "--effort high" "$args_rec"
   rm -f "$args_rec"
 }
 
-@test "effort (#1901): single tier passes --effort high to claude (opus-5-5)" {
+@test "effort (#1901): single tier passes --effort high to claude (opus-5-6)" {
   _source_engine "claude"
   local args_rec
   args_rec="$(mktemp)"
@@ -457,7 +457,7 @@ _source_engine() {
   export STUB_ENGINE_RECORD_ARGS="$args_rec"
   export STUB_ENGINE_EXIT=0
 
-  run run_agentic "$TEST_PROMPT" "claude-opus-5-5" "single"
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "single"
 
   [ "$status" -eq 0 ]
   grep -q -- "--effort high" "$args_rec"

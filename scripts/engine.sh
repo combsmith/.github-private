@@ -352,7 +352,7 @@ set_engine_config() {
       # (the subscription cap is shared — #206). Source, highest first: the
       # per-tier CLAUDE_<TIER>_MODEL_CHAIN env, then AI_MODELS_CLAUDE, then the
       # defaults in lib/engine-models.sh (where the model notes live: Sonnet 5 id
-      # #1957, opus-5-5 deep #1898, opus-5-5 audit/single + Fable 5 deprecation
+      # #1957, opus-5-6 deep/audit/single + Fable 5 deprecation
       # #1901, the effort-pin rule).
       CLAUDE_TRIAGE_MODEL_CHAIN="${CLAUDE_TRIAGE_MODEL_CHAIN:-$(ai_models_chain claude triage)}"
       CLAUDE_DEEP_MODEL_CHAIN="${CLAUDE_DEEP_MODEL_CHAIN:-$(ai_models_chain claude deep)}"
@@ -1964,7 +1964,7 @@ _run_agentic_direct() {
       # Reasoning-effort pin (#1898 AC-3; #1901 AC-2; Story-2/#1897 AC-4 finding):
       # the deep tier model's CLI/API default reasoning effort is `medium` (levels
       # low/medium/high/xhigh/max) — below `high`. The deep, audit and single
-      # tiers all run opus-5-5 (audit/single moved off Fable in #1901), so each
+      # tiers all run opus-5-6 (audit/single moved off Fable in #1901), so each
       # explicitly pins `--effort high` — otherwise dropping Fable would silently
       # lower audit/single reasoning effort. triage/action keep the CLI default
       # (they run cheaper models where the extra thinking spend is not warranted).
