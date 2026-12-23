@@ -617,6 +617,7 @@ def det_cpo(ctx, cfg, rows):
             ctx.insufficient.add(key)
             continue
         ratio = cps / base
+        ctx.evaluated.add(key)  # a ratio was judged for this key: silence below is a quiet week
         if ratio + 1e-9 < c["min_ratio_to_persona"]:
             continue
         shown = repo if public else "private repositories (one aggregate)"
@@ -942,6 +943,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         missing = evaluated is not None and det == CHANGEPOINT and k not in evaluated
         # a MAD key (persona, metric) is evaluated only when the detector says so
         if evaluated is not None and det == MAD and k not in evaluated:
+            missing = True
+        # a CPO key with no persona_repository row had no attempts in the window: nothing was judged
+        if evaluated is not None and det == CPO and k not in evaluated:
             missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
