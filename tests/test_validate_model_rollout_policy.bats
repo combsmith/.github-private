@@ -272,3 +272,25 @@ d['cost']['max_increase_pct'] = 'TBD'"
   _fails_with "kill_switch: missing"
   [[ "$output" == *"cost.max_increase_pct: TBD"* ]]
 }
+
+@test "a non-finite number fails" {
+  _mutate "d['eval_judge']['min_calibration_agreement_pct'] = float('nan')"
+  _validate
+  _fails_with "eval_judge.min_calibration_agreement_pct: must be a finite number"
+  _mutate "d['cost']['max_increase_pct'] = float('inf')"
+  _validate
+  _fails_with "cost.max_increase_pct: must be a finite number"
+}
+
+@test "a duplicate mapping key fails as invalid YAML" {
+  printf 'version: 1\nversion: 1\n' > "$FIXTURE"
+  _validate
+  _fails_with "duplicate key"
+}
+
+@test "invalid UTF-8 is reported, not a traceback" {
+  printf '\377\376bad' > "$FIXTURE"
+  _validate
+  _fails_with "could not read"
+  [[ "$output" != *"Traceback"* ]]
+}

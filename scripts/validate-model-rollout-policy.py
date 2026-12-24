@@ -17,6 +17,7 @@ of problems; `main()` does the reading and printing (ADR-0004). Every failure is
 printed as a ::error:: line. Exit 0 when the file is valid, 1 otherwise.
 """
 import argparse
+import math
 import re
 import sys
 from pathlib import Path
@@ -127,6 +128,22 @@ SCHEMA = {
 SUPPORTED_VERSIONS = (1,)
 
 
+class _UniqueKeyLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys instead of last-wins."""
+
+    def construct_mapping(self, node, deep=False):
+        seen = set()
+        for key_node, _ in node.value:
+            key = self.construct_object(key_node, deep=True)
+            if isinstance(key, (str, int, float, bool)) or key is None:
+                if key in seen:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, f"duplicate key {key!r}", key_node.start_mark
+                    )
+                seen.add(key)
+        return super().construct_mapping(node, deep)
+
+
 def _find_tbd(node, path, problems):
     """Report every string containing TBD, at any depth."""
     if isinstance(node, dict):
@@ -160,6 +177,9 @@ def _check_leaf(value, spec, path, problems):
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             problems.append(f"{path}: must be a number")
             return
+        if isinstance(value, float) and not math.isfinite(value):
+            problems.append(f"{path}: must be a finite number")
+            return
         if kind == "int" and not isinstance(value, int):
             problems.append(f"{path}: must be an integer")
             return
@@ -185,7 +205,11 @@ def _check_leaf(value, spec, path, problems):
             problems.append(f"{path}: must not be empty")
             return
         for i, item in enumerate(value):
-            _check_leaf(item, spec["item"], f"{path}[{i}]", problems)
+            child = f"{path}[{i}]"
+            if isinstance(spec["item"], dict) and "type" not in spec["item"]:
+                _check_node(item, spec["item"], child, problems)
+            else:
+                _check_leaf(item, spec["item"], child, problems)
         if spec["unique"]:
             seen = set()
             for item in value:
@@ -240,11 +264,11 @@ def main(argv=None):
 
     try:
         text = args.policy.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeError) as exc:
         error(f"could not read {args.policy}: {exc}")
         return 1
     try:
-        policy = yaml.safe_load(text)
+        policy = yaml.load(text, Loader=_UniqueKeyLoader)  # noqa: S506 - SafeLoader subclass
     except yaml.YAMLError as exc:
         error(f"{args.policy} is not valid YAML: {exc}")
         return 1

@@ -81,7 +81,8 @@ We will run onboarding with these decisions, and their values live in the policy
 - The pipeline **may advance through every ring to `stable` with no human** on the happy path.
 - **Pass means non-regression**, not proof of improvement. New models are assumed to be equal or
   better; the gates only need to catch problems.
-- **New families and lines are onboarded automatically**, like new versions of a line already in use.
+- **New versions of an existing family or line are onboarded automatically.** A wholly new family needs
+  the resolver and family metadata (`ai_model_for_family`) extended first.
 - **No notifications.** The onboarding issue is the audit trail: every stage result and the decision
   are recorded on it.
 - **A refusal at triage escalates the PR to deep review.** It does not fall back to the next hop and it
