@@ -236,7 +236,9 @@ window, when no `otel-grafana-apply.yml` run is going.
    aws cloudformation create-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
      --change-set-name grafana-13-2 --template-body file://otel/aws/grafana.yaml \
      --capabilities CAPABILITY_NAMED_IAM \
-     --parameters ParameterKey=BucketName,UsePreviousValue=true ParameterKey=GithubSubjectPrefix,UsePreviousValue=true
+     --parameters ParameterKey=BucketName,UsePreviousValue=true ParameterKey=WorkGroup,UsePreviousValue=true \\
+       ParameterKey=Database,UsePreviousValue=true ParameterKey=DeployEnvironment,UsePreviousValue=true \\
+       ParameterKey=GithubSubjectPrefix,UsePreviousValue=true
    # Creation is asynchronous: wait for it before you describe the change set.
    aws cloudformation wait change-set-create-complete --profile <admin-profile> --stack-name desk-otel-grafana \
      --change-set-name grafana-13-2
@@ -253,7 +255,7 @@ window, when no `otel-grafana-apply.yml` run is going.
    ```
 
 2. Wait for the workspace to return to `ACTIVE` with the new version:
-   `aws grafana describe-workspace --workspace-id <id> --query 'workspace.[status,grafanaVersion]'`.
+   `aws grafana describe-workspace --profile <admin-profile> --workspace-id <id> --query 'workspace.[status,grafanaVersion]'`.
 3. Update `grafana-athena-datasource` and `netsage-sankey-panel` (Administration, Plugins).
 4. Re-apply the dashboards: `gh workflow run otel-grafana-apply.yml --ref main`. Every dashboard
    must report `ok`.
