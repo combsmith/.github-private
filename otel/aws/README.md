@@ -186,7 +186,7 @@ own role. The dashboards, the data source and the script that loads them are in
 
 | Resource | Purpose |
 |---|---|
-| Workspace `otel-agent` | Grafana 12.4, current-account access, sign-in through IAM Identity Center (`AWS_SSO`), the Athena data source. Customer-managed permissions: the workspace uses the role below, and nothing else. |
+| Workspace `otel-agent` | Grafana 13.2 (#2951), current-account access, sign-in through IAM Identity Center (`AWS_SSO`), the Athena data source. Customer-managed permissions: the workspace uses the role below, and nothing else. |
 | Role `desk-otel-grafana` | Trusted only by `grafana.amazonaws.com` from this account. Runs queries in the `otel` workgroup, reads the `otel_agent` Glue catalog, `parquet/*` and `raw/source=factory/*`, and writes `athena-results/*`. It cannot read other `raw/` data or `state/`. |
 | Role `otel-grafana-deployer` | The deploy-on-merge role (#2841), assumed by `.github/workflows/otel-grafana-apply.yml`. Trusted only through the GitHub OIDC provider from `foundation.yaml`, with `aud = sts.amazonaws.com` and `sub = <repository subject prefix>:environment:otel-grafana`: only jobs in its own Environment, `otel-grafana` (main only), can assume it, and neither storage role's Environment can. It may describe the workspace and list, mint and delete service-account tokens on this workspace only. IAM cannot narrow a token call to one service account, so the workflow names the apply service account itself. No storage access. |
 
@@ -223,6 +223,40 @@ Then grant the maintainer's user the workspace Admin role
 (`aws grafana update-permissions`), create a service account for the apply
 script, and load the dashboards as [`../grafana/README.md`](../grafana/README.md)
 describes. Deleting the stack removes the workspace and its dashboards.
+
+### Upgrade the Grafana version (#2951)
+
+The upgrade is **one way**: there is no downgrade, and it can't be paused or cancelled. The workspace
+is read-only for up to about 10 minutes. AWS does not update the installed plugins. Do it in a quiet
+window, when no `otel-grafana-apply.yml` run is going.
+
+1. Update the stack with a change set, and check that the only change is `Modify` on `Workspace`.
+
+   ```sh
+   aws cloudformation create-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
+     --change-set-name grafana-13-2 --template-body file://otel/aws/grafana.yaml \
+     --capabilities CAPABILITY_NAMED_IAM \
+     --parameters ParameterKey=BucketName,UsePreviousValue=true ParameterKey=GithubSubjectPrefix,UsePreviousValue=true
+   aws cloudformation describe-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
+     --change-set-name grafana-13-2 --query 'Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]'
+   aws cloudformation execute-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
+     --change-set-name grafana-13-2
+   ```
+
+   `Replacement` must be `False`. A replacement would delete the workspace and its dashboards.
+
+2. Wait for the workspace to return to `ACTIVE` with the new version:
+   `aws grafana describe-workspace --workspace-id <id> --query 'workspace.[status,grafanaVersion]'`.
+3. Update `grafana-athena-datasource` and `netsage-sankey-panel` (Administration, Plugins).
+4. Re-apply the dashboards: `gh workflow run otel-grafana-apply.yml --ref main`. Every dashboard
+   must report `ok`.
+5. Open the dashboards:
+   - **Tools and flows**: the Sankey, or its table fallback underneath.
+   - **Edge cases and tuning**: the `last_interaction` colours.
+   - **Session drill-down**: the data links.
+   - The rest: every panel loads without a query error.
+
+   If the Sankey no longer loads, keep the table and remove the Sankey panel in a follow-up.
 
 ### Deploy on merge: one-time setup (#2841)
 
