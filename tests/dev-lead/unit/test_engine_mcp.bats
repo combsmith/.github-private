@@ -146,6 +146,54 @@ STUB
   [[ "$output" != *"Skipping gemini"* ]]
 }
 
+# Copilot reads repository hooks from its own settings files and from the cross-tool
+# .claude/ settings (#2810). The stub records every call, so an empty record proves
+# the hooks never got a chance to run.
+_install_copilot_stub() {
+  cat > "$STUB_BIN_DIR/copilot" <<'STUB'
+#!/usr/bin/env bash
+echo "copilot $*" >> "$STUB_ENGINE_RECORD_ARGS"
+echo ok
+STUB
+  chmod +x "$STUB_BIN_DIR/copilot"
+}
+
+@test "writer fallback: copilot does not run in a checkout carrying hook settings (#2810)" {
+  export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
+  _source_engine "copilot"
+  _install_copilot_stub
+  local wd path
+  for path in .claude/settings.json .claude/settings.local.json \
+              .github/copilot/settings.json .github/copilot/settings.local.json; do
+    wd="$(mktemp -d)"
+    mkdir -p "$wd/.claude" "$wd/.github/copilot"
+    touch "$wd/$path"
+    : > "$ARGS_RECORD"
+    pushd "$wd" >/dev/null
+    run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+    popd >/dev/null
+    rm -rf "$wd"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Skipping copilot: this checkout carries $path"* ]]
+    [ ! -s "$ARGS_RECORD" ]
+  done
+}
+
+@test "writer fallback: copilot runs in a checkout with no hook settings (control for #2810)" {
+  export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
+  _source_engine "copilot"
+  _install_copilot_stub
+  local wd
+  wd="$(mktemp -d)"
+  mkdir -p "$wd/.claude" "$wd/.github/copilot"
+  pushd "$wd" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  rm -rf "$wd"
+  [[ "$output" != *"Skipping copilot"* ]]
+  grep -q "^copilot " "$ARGS_RECORD"
+}
+
 @test "writer fallback: claude still runs in a checkout carrying gemini or copilot configuration" {
   _source_engine "claude"
   export AI_ENGINES=claude
