@@ -147,15 +147,21 @@ STUB
 }
 
 # Copilot reads repository hooks from its own settings files and from the cross-tool
-# .claude/ settings (#2810). The stub records every call, so an empty record proves
-# the hooks never got a chance to run.
+# .claude/ settings (#2810). The writer runs Copilot as `gh copilot`; the gh stub
+# records every call, so an empty record shows Copilot was never started.
 _install_copilot_stub() {
-  cat > "$STUB_BIN_DIR/copilot" <<'STUB'
+  cat > "$STUB_BIN_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
-echo "copilot $*" >> "$STUB_ENGINE_RECORD_ARGS"
+echo "gh $*" >> "$STUB_ENGINE_RECORD_ARGS"
 echo ok
 STUB
-  chmod +x "$STUB_BIN_DIR/copilot"
+  chmod +x "$STUB_BIN_DIR/gh"
+  # The headroom probe reads rate-limit headers through curl; report headroom.
+  cat > "$STUB_BIN_DIR/curl" <<'STUB'
+#!/usr/bin/env bash
+printf 'HTTP/2 200\r\nx-ratelimit-remaining-requests: 100\r\nx-ratelimit-limit-requests: 200\r\n\r\n'
+STUB
+  chmod +x "$STUB_BIN_DIR/curl"
 }
 
 @test "writer fallback: copilot does not run in a checkout carrying hook settings (#2810)" {
@@ -179,6 +185,23 @@ STUB
   done
 }
 
+@test "writer fallback: a dangling symlink at a hook settings path still stops copilot (#2810)" {
+  export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
+  _source_engine "copilot"
+  _install_copilot_stub
+  local wd
+  wd="$(mktemp -d)"
+  mkdir -p "$wd/.claude"
+  ln -s "$wd/missing-target" "$wd/.claude/settings.json"
+  pushd "$wd" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  rm -rf "$wd"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Skipping copilot: this checkout carries .claude/settings.json"* ]]
+  [ ! -s "$ARGS_RECORD" ]
+}
+
 @test "writer fallback: copilot runs in a checkout with no hook settings (control for #2810)" {
   export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
   _source_engine "copilot"
@@ -190,8 +213,9 @@ STUB
   run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
   popd >/dev/null
   rm -rf "$wd"
+  [ "$status" -eq 0 ]
   [[ "$output" != *"Skipping copilot"* ]]
-  grep -q "^copilot " "$ARGS_RECORD"
+  grep -q "^gh copilot " "$ARGS_RECORD"
 }
 
 @test "writer fallback: claude still runs in a checkout carrying gemini or copilot configuration" {

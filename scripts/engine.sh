@@ -2329,7 +2329,8 @@ _engine_project_config_present() {
                      .claude/settings.json .claude/settings.local.json) ;;
   esac
   for _path in "${_paths[@]}"; do
-    if [[ -e "$_path" ]]; then
+    # -L as well as -e: a symlink counts even when its target is missing.
+    if [[ -e "$_path" || -L "$_path" ]]; then
       printf '%s\n' "$_path"
       return 0
     fi
