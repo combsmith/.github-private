@@ -486,8 +486,8 @@ pr_automation_already_escalated() {
 
 # pr_automation_escalate <pr> <repo>
 #   Post one deduped escalation, add needs-human-review, disable auto-merge.
-#   Re-engagement is human-gated: only a maintainer's own event (an unmarked
-#   comment or review, or a push to a same-repo head branch) resets the budget
+#   Re-engagement is human-gated: only an unmarked comment/review/push from an
+#   owner, member, or collaborator, to a same-repo head branch, resets the budget
 #   (see compute_pr_automation_cycles). Removing the label alone does not: the
 #   resume gate reads the budget as well as the label.
 pr_automation_escalate() {
