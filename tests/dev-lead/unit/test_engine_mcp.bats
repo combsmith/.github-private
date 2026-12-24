@@ -225,6 +225,103 @@ STUB
   [[ "$output" == *"copilot stub response"* ]]
 }
 
+# ── Copilot triage, agentic and duck tiers (#2966) ───────────────────────────
+# The same check as the writer, on the three review-side Copilot calls. Each tier
+# is called with a stubbed gh: a skip leaves the call log empty, and the control
+# (a checkout without the files) must reach `gh copilot`.
+
+_copilot_tier_call() {
+  case "$1" in
+    triage)  run run_triage "$TEST_PROMPT" ;;
+    deep)    run run_agentic "$TEST_PROMPT" "gpt-stub" deep ;;
+    duck)    DUCK_ENGINE=copilot run run_duck "$TEST_PROMPT" "gpt-stub" ;;
+  esac
+}
+
+_copilot_tier_setup() {
+  export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
+  _source_engine "copilot"
+  _install_copilot_stub
+}
+
+@test "copilot triage, deep and duck: no call in a checkout carrying hook settings (#2966)" {
+  _copilot_tier_setup
+  local tier wd path
+  for tier in triage deep duck; do
+    for path in .claude/settings.json .claude/settings.local.json \
+                .github/copilot/settings.json .github/copilot/settings.local.json \
+                .github/hooks .mcp.json; do
+      wd="$(mktemp -d)"
+      mkdir -p "$wd/.claude" "$wd/.github/copilot"
+      touch "$wd/$path"
+      : > "$ARGS_RECORD"
+      pushd "$wd" >/dev/null
+      _copilot_tier_call "$tier"
+      popd >/dev/null
+      rm -rf "$wd"
+      [ "$status" -ne 0 ]
+      [[ "$output" == *"Skipping copilot $tier (unconfigured): this checkout carries $path"* ]]
+      [ ! -s "$ARGS_RECORD" ]
+    done
+  done
+}
+
+@test "copilot triage, deep and duck: a dangling settings symlink still stops the call (#2966)" {
+  _copilot_tier_setup
+  local tier wd
+  for tier in triage deep duck; do
+    wd="$(mktemp -d)"
+    mkdir -p "$wd/.github/copilot"
+    ln -s "$wd/missing-target" "$wd/.github/copilot/settings.json"
+    : > "$ARGS_RECORD"
+    pushd "$wd" >/dev/null
+    _copilot_tier_call "$tier"
+    popd >/dev/null
+    rm -rf "$wd"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Skipping copilot $tier (unconfigured): this checkout carries .github/copilot/settings.json"* ]]
+    [ ! -s "$ARGS_RECORD" ]
+  done
+}
+
+@test "copilot triage, deep and duck: settings at the git root stop a call from a subdirectory (#2966)" {
+  _copilot_tier_setup
+  local tier wd
+  for tier in triage deep duck; do
+    wd="$(mktemp -d)"
+    git -C "$wd" init -q
+    mkdir -p "$wd/.claude" "$wd/sub/dir"
+    touch "$wd/.claude/settings.json"
+    : > "$ARGS_RECORD"
+    pushd "$wd/sub/dir" >/dev/null
+    _copilot_tier_call "$tier"
+    popd >/dev/null
+    rm -rf "$wd"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"Skipping copilot $tier (unconfigured): this checkout carries "*"/.claude/settings.json"* ]]
+    [ ! -s "$ARGS_RECORD" ]
+  done
+}
+
+@test "copilot triage, deep and duck: each runs in a checkout with no hook settings (control for #2966)" {
+  _copilot_tier_setup
+  local tier wd
+  for tier in triage deep duck; do
+    wd="$(mktemp -d)"
+    git -C "$wd" init -q
+    mkdir -p "$wd/.claude" "$wd/.github/copilot" "$wd/sub"
+    : > "$ARGS_RECORD"
+    pushd "$wd/sub" >/dev/null
+    _copilot_tier_call "$tier"
+    popd >/dev/null
+    rm -rf "$wd"
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Skipping copilot"* ]]
+    grep -q "^gh copilot " "$ARGS_RECORD"
+    [[ "$output" == *"copilot stub response"* ]]
+  done
+}
+
 @test "writer fallback: claude still runs in a checkout carrying gemini or copilot configuration" {
   _source_engine "claude"
   export AI_ENGINES=claude
