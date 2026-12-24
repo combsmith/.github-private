@@ -100,7 +100,7 @@ ccs_is_claim() {
   # entries only, #2943).
   local entries deferred
   entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
-  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE 'deferred|skipped|outdated|invalid|not valid' || true)"
+  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE '^[[:space:]]*-[[:space:]]+(\**(deferred|skipped|outdated|invalid|not valid)\b|[^:(,—-]*[:(,—-][[:space:]]*\**(deferred|skipped|outdated|invalid|not valid)\b)' || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
   return 0
 }
@@ -143,7 +143,7 @@ ccs_diff_state() {
   local grc hb="${CLAIM_CORRECTION_HEARTBEAT:-}" inv="${ENGINE_INVOCATION_LOG_FILE:-}" sidecar_inv=""
   # The harness writes invocations.tsv next to the heartbeat when
   # ENGINE_INVOCATION_LOG_FILE is unset (dev-lead-fix-reviews.sh build_and_run).
-  [[ -n "$hb" ]] && sidecar_inv="$(dirname -- "$hb")/invocations.tsv"
+  [[ -z "$inv" && -n "$hb" ]] && sidecar_inv="$(dirname -- "$hb")/invocations.tsv"
   # shellcheck disable=SC2094
   while IFS= read -r -d '' f; do
     # The scan file itself can sit in the worktree (TMPDIR inside it): not evidence.
@@ -151,8 +151,8 @@ ccs_diff_state() {
     # harness's engine invocation log or its .gemini-called marker (#2943).
     if [[ "$f" -ef "$untracked_list" ]]; then continue; fi
     if [[ -n "$hb" ]] && [[ "$f" -ef "$hb" ]]; then continue; fi
-    if [[ -n "$sidecar_inv" ]] && [[ "$f" -ef "$sidecar_inv" ]]; then continue; fi
-    if [[ -n "$inv" ]] && { [[ "$f" -ef "$inv" ]] || [[ "$f" -ef "${inv}.gemini-called" ]]; }; then continue; fi
+    if [[ -n "$sidecar_inv" ]] && [[ ! -L "$f" ]] && [[ "$f" -ef "$sidecar_inv" ]]; then continue; fi
+    if [[ -n "$inv" ]] && [[ ! -L "$f" ]] && { [[ "$f" -ef "$inv" ]] || [[ "$f" -ef "${inv}.gemini-called" ]]; }; then continue; fi
     # A symlink first: -f follows it, so a link to a whitespace-only file would read
     # as empty. Git records the link text, so judge that (#2943).
     if [[ -L "$f" ]]; then
@@ -251,7 +251,7 @@ ccs_already_blocked() {
   # Each line is parsed on its own (-R + fromjson), so one bad line is seen as
   # such instead of failing the whole read.
   result="$(jq -Rrn --arg s "$sid" '
-    [inputs | select(test("[^[:space:]]")) | (try fromjson catch {"__ccs_unparsable": true})] as $r
+    [inputs | select(test("[^[:space:]]")) | (try (fromjson | if type == "object" then . else error("non-object") end) catch {"__ccs_unparsable": true})] as $r
     | if any($r[]; type == "object" and .session_id == $s and .decision == "block") then "true"
       elif any($r[]; type == "object" and .__ccs_unparsable == true) then "uncertain"
       else "false" end' "$hb" 2>/dev/null)" || result=""

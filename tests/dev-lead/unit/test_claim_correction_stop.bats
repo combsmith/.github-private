@@ -383,7 +383,23 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 @test "#2943 AC1: a corrupt heartbeat with no recorded block allows the stop" {
   printf 'garbage\n' > "$CLAIM_CORRECTION_HEARTBEAT"
   _run_hook "$(_stop_input "$CLAIM_MSG" false sess-new)"
+  [ "$status" -eq 0 ]
   [ "$(_decision)" = "allow" ]
+}
+
+@test "#2943: a fix claim whose bullet merely mentions 'invalid' stays a claim" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "I have fixed the JSON validation bug.
+- Fixed invalid input handling in scripts/run.sh."
+  [ "$status" -eq 0 ]
+}
+
+@test "#2943: a null heartbeat record is uncertain" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  printf 'null\n' > "$CLAIM_CORRECTION_HEARTBEAT"
+  [ "$(ccs_already_blocked "$CLAIM_CORRECTION_HEARTBEAT" s1)" = "uncertain" ]
 }
 
 @test "#2943 AC2: a phrase-matched summary whose entries are all deferred is not a claim" {
