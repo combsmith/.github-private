@@ -22,9 +22,10 @@ chosen.
 
 The chains are data. Each `(tier, provider)` chain is `tasks.<tier>.<provider>` in
 [`config/ai-engines.json`](../../../config/ai-engines.json), checked by
-`scripts/validate-ai-engines.py`. `scripts/lib/engine-models.sh` only reads that file, and
-`ai_model_for_family <family>` returns the first model of the tier whose primary is that family
-(`opus` → `deep`, `sonnet` → `action`, `haiku` → `triage`, `fable` → `fable`).
+`scripts/validate-ai-engines.py`. `scripts/lib/engine-models.sh` resolves a chain with env overrides
+first: the per-tier `CLAUDE_<TIER>_MODEL_CHAIN`, then `AI_MODELS_CLAUDE`, then that file.
+`ai_model_for_family <family>` returns the first model of the resolved chain for the tier whose
+primary is that family (`opus` → `deep`, `sonnet` → `action`, `haiku` → `triage`, `fable` → `fable`).
 
 This record **supersedes the human-only promotion guardrail** in
 [`docs/initiatives/sonnet-5-default-go-no-go.md`](../../initiatives/sonnet-5-default-go-no-go.md#guardrail-human-only-promotion),
