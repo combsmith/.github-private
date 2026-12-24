@@ -148,12 +148,18 @@ STUB
 
 # Copilot reads repository hooks from its own settings files and from the cross-tool
 # .claude/ settings (#2810). The writer runs Copilot as `gh copilot`; the gh stub
-# records every call, so an empty record shows Copilot was never started.
+# records every call and returns a valid response for copilot calls, so the test
+# can verify copilot was actually invoked with a real call path.
 _install_copilot_stub() {
   cat > "$STUB_BIN_DIR/gh" <<'STUB'
 #!/usr/bin/env bash
 echo "gh $*" >> "$STUB_ENGINE_RECORD_ARGS"
-echo ok
+if [[ "$*" == *"copilot"* ]]; then
+  # Return a valid copilot response (JSON for writer tier with --yolo).
+  printf '{"decision":"approve","summary":"copilot stub response"}\n'
+else
+  echo ok
+fi
 STUB
   chmod +x "$STUB_BIN_DIR/gh"
   # The headroom probe reads rate-limit headers through curl; report headroom.
@@ -216,6 +222,7 @@ STUB
   [ "$status" -eq 0 ]
   [[ "$output" != *"Skipping copilot"* ]]
   grep -q "^gh copilot " "$ARGS_RECORD"
+  [[ "$output" == *"copilot stub response"* ]]
 }
 
 @test "writer fallback: claude still runs in a checkout carrying gemini or copilot configuration" {
