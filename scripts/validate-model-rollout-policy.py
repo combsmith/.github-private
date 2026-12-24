@@ -139,9 +139,17 @@ class _UniqueKeyLoader(yaml.SafeLoader):
             return super().construct_mapping(node, deep)
         checked.add(id(node))
         seen = set()
+        merge_keys = 0
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
-                continue  # expanded by flatten_mapping; its mappings are checked below
+                # expanded by flatten_mapping; its mappings are checked below. One
+                # merge key is fine, but a second would silently override the first.
+                merge_keys += 1
+                if merge_keys > 1:
+                    raise yaml.constructor.ConstructorError(
+                        None, None, "duplicate key '<<'", key_node.start_mark
+                    )
+                continue
             key = self.construct_object(key_node, deep=True)
             if isinstance(key, (str, int, float, bool)) or key is None:
                 if key in seen:

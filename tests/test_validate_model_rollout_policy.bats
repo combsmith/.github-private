@@ -319,9 +319,28 @@ PY
   _fails_with "duplicate key"
 }
 
-@test "a reused merged anchor with an explicit key override is not a duplicate" {
-  printf 'base: &x {k: 1}\na:\n  <<: *x\n  k: 2\nb:\n  <<: *x\n  k: 3\n' > "$FIXTURE"
+@test "a repeated merge key fails" {
+  python3 - "$POLICY" "$FIXTURE" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src).read()
+text = text.replace("latency:\n", "latency:\n  <<: {p50_max_increase_pct: 10}\n  <<: {p50_max_increase_pct: 20}\n", 1)
+open(dst, "w").write(text)
+PY
   _validate
+  _fails_with "duplicate key '<<'"
+}
+
+@test "a reused merged anchor with an explicit key override is not a duplicate" {
+  python3 - "$POLICY" "$FIXTURE" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src).read()
+text = text.replace("shadow:\n", "shadow:\n  <<: [&x {window_cap_days: 3}, *x]\n", 1)
+open(dst, "w").write(text)
+PY
+  _validate
+  [ "$status" -eq 0 ]
   [[ "$output" != *"duplicate key"* ]]
 }
 
