@@ -22,6 +22,9 @@ redact_secrets() {
   # so the *entire* multiline block is replaced — header line alone leaves
   # the key body lines intact and still leakable.
   #
+  # The range closes only on a footer with no further '-' after it, so a footer
+  # line that also opens a second key keeps the range open (fail closed).
+  #
   # A header with no footer after it drops everything to the end of the input,
   # with no marker. That is deliberate: it never lets key material through,
   # whatever the line endings or layout. So a caller that appends a marker or
@@ -37,6 +40,6 @@ redact_secrets() {
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
     -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
 ***REDACTED-PRIVATE-KEY***'
 }
