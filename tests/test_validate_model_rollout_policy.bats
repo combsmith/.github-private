@@ -294,3 +294,34 @@ d['cost']['max_increase_pct'] = 'TBD'"
   _fails_with "could not read"
   [[ "$output" != *"Traceback"* ]]
 }
+
+@test "a kill-switch name with a trailing newline fails" {
+  _mutate "d['kill_switch']['repository_variable'] = 'MODEL_ROLLOUT_PAUSED\n'"
+  _validate
+  _fails_with "kill_switch.repository_variable: must match"
+}
+
+@test "a YAML merge key is accepted" {
+  python3 - "$POLICY" "$FIXTURE" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src).read()
+text = text.replace("latency:\n", "latency:\n  <<: {p50_max_increase_pct: 10}\n", 1)
+open(dst, "w").write(text)
+PY
+  _validate
+  [ "$status" -eq 0 ]
+}
+
+@test "a duplicate key inside a merged mapping fails" {
+  printf 'a: &x {k: 1, k: 2}\nb:\n  <<: *x\n' > "$FIXTURE"
+  _validate
+  _fails_with "duplicate key"
+}
+
+@test "a recursive YAML alias is reported, not a traceback" {
+  printf 'version: 1\nextra: &loop [*loop]\n' > "$FIXTURE"
+  _validate
+  _fails_with "recursive YAML alias"
+  [[ "$output" != *"Traceback"* ]]
+}

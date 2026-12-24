@@ -117,7 +117,7 @@ SCHEMA = {
         "max_required_days": integer(0),
     },
     "kill_switch": {
-        "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*$"),
+        "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*\Z"),
     },
     "concurrency": {
         "max_rollouts_in_flight_per_family_tier": integer(1),
@@ -134,6 +134,8 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     def construct_mapping(self, node, deep=False):
         seen = set()
         for key_node, _ in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                continue  # expanded by flatten_mapping; its mappings are checked below
             key = self.construct_object(key_node, deep=True)
             if isinstance(key, (str, int, float, bool)) or key is None:
                 if key in seen:
@@ -141,17 +143,28 @@ class _UniqueKeyLoader(yaml.SafeLoader):
                         None, None, f"duplicate key {key!r}", key_node.start_mark
                     )
                 seen.add(key)
+        for key_node, value_node in node.value:
+            if key_node.tag == "tag:yaml.org,2002:merge":
+                merged = value_node.value if isinstance(value_node, yaml.SequenceNode) else [value_node]
+                for sub in merged:
+                    if isinstance(sub, yaml.MappingNode):
+                        self.construct_mapping(sub, deep)  # raises on a duplicate inside it
         return super().construct_mapping(node, deep)
 
 
-def _find_tbd(node, path, problems):
+def _find_tbd(node, path, problems, ancestors=frozenset()):
     """Report every string containing TBD, at any depth."""
-    if isinstance(node, dict):
-        for key, value in node.items():
-            _find_tbd(value, _join(path, key), problems)
-    elif isinstance(node, list):
-        for i, value in enumerate(node):
-            _find_tbd(value, f"{path}[{i}]", problems)
+    if isinstance(node, (dict, list)):
+        if id(node) in ancestors:
+            problems.append(f"{path or 'the file'}: recursive YAML alias is not allowed")
+            return
+        inner = ancestors | {id(node)}
+        if isinstance(node, dict):
+            for key, value in node.items():
+                _find_tbd(value, _join(path, key), problems, inner)
+        else:
+            for i, value in enumerate(node):
+                _find_tbd(value, f"{path}[{i}]", problems, inner)
     elif isinstance(node, str) and TBD.search(node):
         problems.append(f"{path}: TBD is not a decided value")
 

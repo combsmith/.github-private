@@ -109,12 +109,13 @@ fails on a missing key, an unknown key, a wrong type or a `TBD` value
 | Prompts over 100K tokens | reported, not gated |
 | Eval-judge eligibility | 14 days as `stable` default, ≥ 95% calibration agreement, no systematic bias on borderline cases |
 | Data retention | a candidate that needs up to 30 days of retention is accepted; a longer requirement pauses |
-| Kill switch | repository variable `MODEL_ROLLOUT_PAUSED`; set to `true`, it stops detection and promotion, and a paused pipeline cuts and merges nothing |
+| Kill switch | repository variable `MODEL_ROLLOUT_PAUSED`; once the rollout pipeline (epic #2113, Phases B–E) reads it, `true` stops detection and promotion, and a paused pipeline cuts and merges nothing; nothing reads it yet |
 | Concurrency | one rollout in flight per (family, tier); a newer model queues behind it |
 
 We will **reference, not copy**, the ring dwell and sample rules. They stay in the `gate` knobs of
-`release/registry.yml` and in `standards/canary-rings.json`; the policy file names those sources under
-`rings.dwell_and_sample_from`. The spike cap appears in the policy file only because the maintainer
+`release/registry.yml` (`reusables.dev-lead.gate`, which holds `soak_window_days` and `signals`) and in
+`combsmith/.github:standards/canary-rings.json`, where the sample rule lives only; the policy file names those
+sources under `rings.dwell_and_sample_from`. The spike cap appears in the policy file only because the maintainer
 decided it for rollouts; it matches the `canary-rings.json` default.
 
 **Data retention.** Some models require the provider to retain request data (Opus 5.6 needs 30 days).

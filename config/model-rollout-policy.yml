@@ -63,7 +63,7 @@ rings:
   spike_cap_multiplier: 3
   # Where ring dwell and sample rules live. Read them there.
   dwell_and_sample_from:
-    - release/registry.yml#reusables.<agent>.gate
+    - release/registry.yml#reusables.dev-lead.gate
     - combsmith/.github:standards/canary-rings.json
 
 refusal:
