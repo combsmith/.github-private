@@ -43,6 +43,32 @@ The comparator itself also checksums the read-only artifacts (each set's
 the run and hard-fails on any mutation — the `git status` check is the outer,
 whole-tree confirmation.
 
+## Reasoning effort per arm
+
+Each arm can run at a chosen reasoning effort (`low`, `medium`, `high`, `xhigh`,
+`max`). With none set, an arm runs at the CLI default.
+
+```bash
+# Triage effort arm: only the candidate's effort changes.
+AB_CANDIDATE_EFFORT=low scripts/evals/model-ab.sh <candidate> <incumbent> triage
+
+# Deep, audit and single run at --effort high in production, so set both arms.
+AB_CANDIDATE_EFFORT=high AB_INCUMBENT_EFFORT=high \
+  scripts/evals/model-ab.sh <candidate> <incumbent> deep-review
+```
+
+`model-ab.yml` exposes the same settings as the `candidate_effort` and
+`incumbent_effort` inputs. The workflow bounds each call at 180 seconds, and a
+call that overruns is `infra`, so a slow high-effort run shows up as un-scored
+rather than as a regression.
+
+The triage set has 5 cases, so do **not** pick an effort by best score. Among the
+effort arms that pass non-regression, take the cheapest, then confirm it on shadow
+traffic.
+
+In production, triage opts in to an effort through `CLAUDE_TRIAGE_EFFORT`, which
+`run_triage` passes to the claude CLI. Unset, the call is unchanged.
+
 ## How the two arms stay clean
 
 - **Generator pinned per arm.** `CLAUDE_TRIAGE_MODEL_CHAIN=<arm_model>` (a
@@ -54,6 +80,8 @@ whole-tree confirmation.
   `EVAL_JUDGE_CMD` in a shim that re-pins the chain to `AB_JUDGE_MODEL` before
   delegating — so a generator swap never moves the judge and confounds the
   comparison. (triage is deterministic and never invokes the judge.)
+- **Effort reaches the generator only.** The judge shim drops the arm's effort, and
+  an arm with none set ignores any `CLAUDE_TRIAGE_EFFORT` in the environment.
 - **Don't compare across sets.** Scores are only comparable **within** a set,
   candidate-vs-incumbent. triage is deterministic (case passes on exact match);
   deep-review passes on judge score `>= 0.7`.
@@ -75,7 +103,24 @@ it. Only exits `0`/`1` are scored results.
 
 Each `sets[]` entry carries `candidate_score`, `incumbent_score`, both arms'
 `*_rc` / `*_scored`, the `non_regression` flag, and the per-set `outcome`
-(`pass` / `regression` / `infra`).
+(`pass` / `regression` / `infra`). The top level records `candidate_effort` and
+`incumbent_effort` (`null` means the CLI default).
+
+### Triage false-approves and false-escalates
+
+Two arms can tie on score while one of them misses escalations. For the `triage`
+set, `candidate_confusion` and `incumbent_confusion` therefore report:
+
+| Field | Meaning |
+|-------|---------|
+| `false_approves` | expected escalate, predicted approve: a missed escalation |
+| `false_escalates` | expected approve, predicted escalate: wasted review |
+| `no_decision` | no parseable decision (garbled output or a failed call); read a low `false_approves` with care when this is not 0 |
+
+Both are `null` for other sets and for an un-scored arm. The counts never change
+the verdict or the exit code. The routing-tier rule in
+[`config/model-rollout-policy.yml`](../../config/model-rollout-policy.yml) judges
+them: a candidate's false-approves may not exceed the incumbent's.
 
 ## Evidence for the go/no-go
 

@@ -31,6 +31,21 @@ set -euo pipefail
 # generator varies across the two arms. (triage is deterministic and never invokes
 # the judge, so the shim is inert there.)
 #
+# Effort per arm (#2118): AB_CANDIDATE_EFFORT / AB_INCUMBENT_EFFORT set the
+# generator's reasoning effort for one arm, through CLAUDE_TRIAGE_EFFORT. Set one
+# alone to compare triage effort arms, or both to the same level (deep, audit and
+# single run at `high`). An arm with none set runs at the CLI default, whatever the
+# caller's environment holds, and the judge always does, so the evidence JSON's
+# candidate_effort / incumbent_effort (null = CLI default) state what really ran.
+#
+# Triage confusion counts (#2118): for the triage set, each arm reports
+#   false_approves   expected escalate, predicted approve (a missed escalation)
+#   false_escalates  expected approve, predicted escalate
+#   no_decision      no parseable decision (garbled output or a failed call), so
+#                    a low false_approves is not read as clean when cases are missing
+# They are null for other sets and for an un-scored arm. They are evidence only:
+# config/model-rollout-policy.yml judges them, never this script's exit code.
+#
 # Infra vs. quality (AC #4, run-eval.sh #920 semantics): each arm's run-eval.sh
 # exit is classified — 0/1 = SCORED (the aggregate score is meaningful; 0 = all
 # pass, 1 = a quality miss within that arm), 2 = INFRA/un-scored (every model in
@@ -46,6 +61,8 @@ set -euo pipefail
 #
 # Env overrides (mirroring gate.sh, so offline tests stay network-free):
 #   AB_JUDGE_MODEL   fixed judge model held across both arms (default: a fixed sonnet id)
+#   AB_CANDIDATE_EFFORT / AB_INCUMBENT_EFFORT
+#                    low|medium|high|xhigh|max for that arm (default: the CLI default)
 #   EVAL_ENGINE_CMD  base generator command (default: run_triage)
 #   EVAL_JUDGE_CMD   base judge command      (default: run_triage)
 #   EVALS_DIR        held-out cases root      (default: <repo>/evals); read-only
@@ -66,6 +83,11 @@ EVALS_DIR="${EVALS_DIR:-$REPO_ROOT/evals}"
 AB_JUDGE_MODEL="${AB_JUDGE_MODEL:-claude-sonnet-4-6}" # model-pin-ok: eval judge held FIXED across arms for confound control (must not float with a family)
 EVAL_ENGINE_CMD="${EVAL_ENGINE_CMD:-run_triage}"
 EVAL_JUDGE_CMD="${EVAL_JUDGE_CMD:-run_triage}"
+CANDIDATE_EFFORT="${AB_CANDIDATE_EFFORT:-}"
+INCUMBENT_EFFORT="${AB_INCUMBENT_EFFORT:-}"
+
+# shellcheck source=../lib/effort-levels.sh
+source "$SCRIPT_DIR/../lib/effort-levels.sh"
 
 die() {
   # stdout (not stderr) so the reason is visible in workflow logs and capturable
@@ -84,6 +106,10 @@ if [[ -z "$CANDIDATE" ]] || [[ -z "$INCUMBENT" ]]; then
   die "usage: model-ab.sh <candidate_model> <incumbent_model> [skill ...]"
 fi
 shift 2 || true
+for effort in "$CANDIDATE_EFFORT" "$INCUMBENT_EFFORT"; do
+  [[ -z "$effort" ]] || effort_level_valid "$effort" \
+    || die "invalid effort '$effort' (expected one of: $EFFORT_LEVELS)"
+done
 
 # Default matrix: both held-out sets named in the story.
 if [[ "$#" -gt 0 ]]; then
@@ -107,14 +133,15 @@ _snapshot() {
 
 # Judge shim: re-pins the model chain to the FIXED judge model before delegating
 # to the base judge command, so the deep-review judge model never varies with the
-# generator arm. When the base command is an external stub/script it is exec'd
-# directly; when it is a sourced engine function (run_triage) the shim sources
-# engine.sh to define it.
+# generator arm. It also drops the arm's effort, for the same reason (#2118).
+# When the base command is an external stub/script it is exec'd directly; when it
+# is a sourced engine function (run_triage) the shim sources engine.sh to define it.
 JUDGE_SHIM="$(mktemp)"
 cat >"$JUDGE_SHIM" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
 export CLAUDE_TRIAGE_MODEL_CHAIN="$AB_JUDGE_MODEL"
+unset CLAUDE_TRIAGE_EFFORT
 base="$EVAL_JUDGE_CMD"
 if command -v "\$base" >/dev/null 2>&1; then
   exec "\$base" "\$@"
@@ -130,13 +157,15 @@ trap 'rm -f "$JUDGE_SHIM"' EXIT
 # pass, 1 = a quality miss). Exit 2 is infra/un-scored (throttle or hard error).
 _is_scored() { [ "$1" -eq 0 ] || [ "$1" -eq 1 ]; }
 
-# run_arm <skill> <model> — score one (skill, model) arm through run-eval.sh with
-# the GENERATOR pinned to <model> and the judge held on the fixed model. Sets the
+# run_arm <skill> <model> <effort> — score one (skill, model) arm through run-eval.sh
+# with the GENERATOR pinned to <model> at <effort> (empty = CLI default, overriding
+# any inherited value) and the judge held on the fixed model. Sets the
 # globals ARM_OUT (report JSON or ::error:: text) and ARM_RC (run-eval exit code).
 run_arm() {
-  local skill="$1" model="$2" out rc=0
+  local skill="$1" model="$2" effort="$3" out rc=0
   if out="$(
         CLAUDE_TRIAGE_MODEL_CHAIN="$model" \
+        CLAUDE_TRIAGE_EFFORT="$effort" \
         EVAL_ENGINE_CMD="$EVAL_ENGINE_CMD" \
         EVAL_JUDGE_CMD="$JUDGE_SHIM" \
         EVALS_DIR="$EVALS_DIR" \
@@ -150,6 +179,25 @@ run_arm() {
   ARM_RC="$rc"
 }
 
+# confusion_counts <skill> <scored> <report_json> — print the triage confusion
+# counts of one arm, or null for another set, an un-scored arm or an unreadable
+# report. Always returns 0: the counts must never affect the verdict (#2118).
+# `tostring` matches run-eval.sh, which also accepts a quoted "true"/"false".
+confusion_counts() {
+  local skill="$1" scored="$2" report="$3" counts=""
+  if [[ "$skill" = triage ]] && [[ "$scored" = true ]]; then
+    counts="$(jq -c '
+      def n(want; got): [.cases[]
+        | select((.expected.escalate|tostring) == want and (.actual.escalate|tostring) == got)] | length;
+      {false_approves:  n("true"; "false"),
+       false_escalates: n("false"; "true"),
+       no_decision: ([.cases[]
+         | select((.actual.escalate|tostring) as $a | $a != "true" and $a != "false")] | length)}
+    ' <<<"$report" 2>/dev/null)" || counts=""
+  fi
+  printf '%s\n' "${counts:-null}"
+}
+
 before="$(_snapshot)"
 
 set_objs=()
@@ -157,8 +205,8 @@ saw_regression=false
 saw_infra=false
 
 for skill in "${SKILLS[@]}"; do
-  run_arm "$skill" "$CANDIDATE"; c_out="$ARM_OUT"; c_rc="$ARM_RC"
-  run_arm "$skill" "$INCUMBENT"; i_out="$ARM_OUT"; i_rc="$ARM_RC"
+  run_arm "$skill" "$CANDIDATE" "$CANDIDATE_EFFORT"; c_out="$ARM_OUT"; c_rc="$ARM_RC"
+  run_arm "$skill" "$INCUMBENT" "$INCUMBENT_EFFORT"; i_out="$ARM_OUT"; i_rc="$ARM_RC"
 
   c_scored=false; if _is_scored "$c_rc"; then c_scored=true; fi
   i_scored=false; if _is_scored "$i_rc"; then i_scored=true; fi
@@ -188,15 +236,20 @@ for skill in "${SKILLS[@]}"; do
     saw_infra=true
   fi
 
+  c_conf="$(confusion_counts "$skill" "$c_scored" "$c_out")"
+  i_conf="$(confusion_counts "$skill" "$i_scored" "$i_out")"
+
   set_objs+=("$(jq -n \
     --arg skill "$skill" \
     --argjson cs "$c_score" --argjson crc "$c_rc" --argjson csc "$c_scored" \
     --argjson is "$i_score" --argjson irc "$i_rc" --argjson isc "$i_scored" \
+    --argjson cc "$c_conf" --argjson ic "$i_conf" \
     --argjson nr "$non_regression" \
     --arg outcome "$outcome" \
     '{skill:$skill,
       candidate_score:$cs, candidate_rc:$crc, candidate_scored:$csc,
       incumbent_score:$is, incumbent_rc:$irc, incumbent_scored:$isc,
+      candidate_confusion:$cc, incumbent_confusion:$ic,
       non_regression:$nr, outcome:$outcome}')")
 done
 
@@ -222,11 +275,15 @@ accepted=false; [[ "$verdict" = accept ]] && accepted=true
 jq -n \
   --arg candidate_model "$CANDIDATE" \
   --arg incumbent_model "$INCUMBENT" \
+  --arg candidate_effort "$CANDIDATE_EFFORT" \
+  --arg incumbent_effort "$INCUMBENT_EFFORT" \
   --arg judge_model "$AB_JUDGE_MODEL" \
   --arg verdict "$verdict" \
   --argjson accepted "$accepted" \
   --argjson sets "$(printf '%s\n' "${set_objs[@]}" | jq -s '.')" \
-  '{candidate_model:$candidate_model, incumbent_model:$incumbent_model,
+  'def effort: if . == "" then null else . end;
+   {candidate_model:$candidate_model, incumbent_model:$incumbent_model,
+    candidate_effort:($candidate_effort|effort), incumbent_effort:($incumbent_effort|effort),
     judge_model:$judge_model, verdict:$verdict, accepted:$accepted, sets:$sets}'
 
 case "$verdict" in

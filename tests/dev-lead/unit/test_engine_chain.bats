@@ -19,6 +19,7 @@ setup() {
   # defaults are evaluated fresh for every test.
   unset CLAUDE_TRIAGE_MODEL_CHAIN CLAUDE_DEEP_MODEL_CHAIN CLAUDE_AUDIT_MODEL_CHAIN
   unset CLAUDE_ACTION_MODEL_CHAIN CLAUDE_SINGLE_MODEL_CHAIN
+  unset CLAUDE_TRIAGE_EFFORT
 
   STUB_BIN_DIR="$(mktemp -d)"
   cp "$STUB_ENGINES_DIR/stub-claude" "$STUB_BIN_DIR/claude"
@@ -492,4 +493,79 @@ _source_engine() {
   [ "$status" -eq 0 ]
   ! grep -q -- "--effort" "$args_rec" || false
   rm -f "$args_rec"
+}
+
+# ── #2118: opt-in triage effort (CLAUDE_TRIAGE_EFFORT) ───────────────────────
+
+# _triage_argv <record_file> — run one triage call and leave its argv in the file.
+_triage_argv() {
+  : > "$1"
+  STUB_ENGINE_RECORD_ARGS="$1" STUB_ENGINE_EXIT=0 run_triage "$TEST_PROMPT" >/dev/null 2>"$1.err"
+}
+
+@test "effort (#2118): CLAUDE_TRIAGE_EFFORT unset or empty leaves the triage argv byte-for-byte unchanged" {
+  _source_engine "claude"
+  local rec="$BATS_TEST_TMPDIR/args" expected
+  expected="--print --setting-sources user --add-dir $PWD --model claude-haiku-test --disallowed-tools Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit"
+  export CLAUDE_TRIAGE_MODEL_CHAIN="claude-haiku-test"
+  unset TOKEN_LOG_FILE ENGINE_CLAUDE_HOOKS_FILE ENGINE_CLAUDE_HOOKS_SHA256
+
+  _triage_argv "$rec"
+  [ "$(cat "$rec")" = "$expected" ]
+
+  export CLAUDE_TRIAGE_EFFORT=""
+  _triage_argv "$rec"
+  [ "$(cat "$rec")" = "$expected" ]
+}
+
+@test "effort (#2118): each valid CLAUDE_TRIAGE_EFFORT adds exactly --effort <level> to the triage argv" {
+  _source_engine "claude"
+  local rec="$BATS_TEST_TMPDIR/args" base level
+  unset TOKEN_LOG_FILE
+  _triage_argv "$rec"
+  base="$(cat "$rec")"
+  [ -n "$base" ]
+
+  for level in low medium high xhigh max; do
+    export CLAUDE_TRIAGE_EFFORT="$level"
+    _triage_argv "$rec"
+    [ "$(cat "$rec")" = "$base --effort $level" ]
+  done
+}
+
+@test "effort (#2118): the token-logging path passes the triage effort too" {
+  _source_engine "claude"
+  local rec="$BATS_TEST_TMPDIR/args"
+  export TOKEN_LOG_FILE="$BATS_TEST_TMPDIR/tokens.jsonl"
+  export CLAUDE_TRIAGE_EFFORT="low"
+  _triage_argv "$rec"
+  grep -q -- "--effort low" "$rec"
+
+  unset CLAUDE_TRIAGE_EFFORT
+  _triage_argv "$rec"
+  [ -s "$rec" ]
+  ! grep -q -- "--effort" "$rec" || false
+}
+
+@test "effort (#2118): an invalid CLAUDE_TRIAGE_EFFORT is ignored with a warning" {
+  _source_engine "claude"
+  local rec="$BATS_TEST_TMPDIR/args"
+  export CLAUDE_TRIAGE_EFFORT="high --model other"
+  _triage_argv "$rec"
+  [ -s "$rec" ]
+  ! grep -q -- "--effort" "$rec" || false
+  grep -q "::warning::.*CLAUDE_TRIAGE_EFFORT" "$rec.err"
+}
+
+@test "effort (#2118): CLAUDE_TRIAGE_EFFORT does not reach the action tier or change the deep pin" {
+  _source_engine "claude"
+  local rec="$BATS_TEST_TMPDIR/args"
+  export CLAUDE_TRIAGE_EFFORT="low" STUB_ENGINE_RECORD_ARGS="$rec" STUB_ENGINE_EXIT=0
+  run run_writer "$TEST_PROMPT"
+  [ "$status" -eq 0 ]
+  ! grep -q -- "--effort" "$rec" || false
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
+  [ "$status" -eq 0 ]
+  grep -q -- "--effort high" "$rec"
+  ! grep -q -- "--effort low" "$rec" || false
 }

@@ -95,6 +95,8 @@ unset _ENGINE_CHAIN_LIB
 
 # shellcheck source=lib/model-sandbox.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib/model-sandbox.sh"
+# shellcheck source=lib/effort-levels.sh
+source "$(dirname "${BASH_SOURCE[0]}")/lib/effort-levels.sh"
 if declare -F ai_engine_primary >/dev/null 2>&1; then
   _requested_engine="${REVIEW_ENGINE:-}"
   REVIEW_ENGINE="$(ai_engine_primary "$_requested_engine")"
@@ -1753,6 +1755,10 @@ _mcp_review_flags() {
 # Wrapped in a transient-retry loop because the caller captures stdout via
 # $(...), so re-running on a timeout/kill is safe — the variable receives only
 # the last attempt's output. Per-tier timeout from TRIAGE_TIMEOUT_SEC.
+#
+# CLAUDE_TRIAGE_EFFORT (opt-in, claude engine only): low|medium|high|xhigh|max is
+# passed as `--effort <level>`. Unset or empty leaves the CLI invocation unchanged;
+# any other value is ignored with a warning (#2118).
 run_triage() {
   local prompt_file="$1"
   local attempt=1 rc=0
@@ -1778,6 +1784,12 @@ run_triage() {
     case "$REVIEW_ENGINE" in
       claude)
         local _triage_chain="${CLAUDE_TRIAGE_MODEL_CHAIN:-$ENGINE_TRIAGE_MODEL}"
+        local _triage_effort_args=()
+        if effort_level_valid "${CLAUDE_TRIAGE_EFFORT:-}"; then
+          _triage_effort_args=(--effort "$CLAUDE_TRIAGE_EFFORT")
+        elif [[ -n "${CLAUDE_TRIAGE_EFFORT:-}" ]]; then
+          echo "::warning::[triage] ignoring invalid CLAUDE_TRIAGE_EFFORT (expected one of: $EFFORT_LEVELS)" >&2
+        fi
         if [[ -n "$_tok_tmp" ]]; then
           # Redirect to the token sidecar and re-emit with `cat`, rather than piping
           # through `| tee`: a pipe runs _claude_chain_invoke in a SUBSHELL, so the
@@ -1788,6 +1800,7 @@ run_triage() {
           _CLAUDE_CHAIN_MODEL_USED=""
           _claude_chain_invoke "$_triage_chain" "$prompt_file" "$TRIAGE_TIMEOUT_SEC" \
             --disallowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit" \
+            ${_triage_effort_args[@]+"${_triage_effort_args[@]}"} \
             >"$_tok_tmp" || rc=$?
           # Defer the emit instead of `cat`-ing unconditionally: a failed attempt
           # that will be RETRIED must not leak its partial bytes ahead of the
@@ -1799,6 +1812,7 @@ run_triage() {
         else
           _claude_chain_invoke "$_triage_chain" "$prompt_file" "$TRIAGE_TIMEOUT_SEC" \
             --disallowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit" \
+            ${_triage_effort_args[@]+"${_triage_effort_args[@]}"} \
             || rc=$?
         fi
         ;;
@@ -1967,7 +1981,8 @@ _run_agentic_direct() {
       # tiers all run opus-5-6 (audit/single moved off Fable in #1901), so each
       # explicitly pins `--effort high` — otherwise dropping Fable would silently
       # lower audit/single reasoning effort. triage/action keep the CLI default
-      # (they run cheaper models where the extra thinking spend is not warranted).
+      # (they run cheaper models where the extra thinking spend is not warranted);
+      # triage alone can opt in to a level via CLAUDE_TRIAGE_EFFORT (run_triage).
       local _effort_args=()
       case "$tier" in deep|audit|single) _effort_args=(--effort high) ;; esac
       # _ENGINE_PERMISSION_MODE (dynamic scope) is set only by

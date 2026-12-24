@@ -6,7 +6,11 @@ set -euo pipefail
 # Usage:
 #   model-ab-dispatch.sh --candidate M --incumbent M \
 #     [--sets "triage deep-review"] [--runs N] [--evals-dir DIR] [--out FILE]
-#     [--validate-only]
+#     [--candidate-effort L] [--incumbent-effort L] [--validate-only]
+#
+# --candidate-effort / --incumbent-effort set one arm's reasoning effort (low,
+# medium, high, xhigh, max; empty = the CLI default). They are validated offline and
+# reach model-ab.sh as AB_CANDIDATE_EFFORT / AB_INCUMBENT_EFFORT (#2118).
 #
 # --validate-only runs the offline input checks (clamp + set validation) and exits
 # WITHOUT invoking any arm — the workflow calls it before the paid probe so an
@@ -197,9 +201,12 @@ main() {
   local script_dir repo_root
   script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
   repo_root="$(cd "$script_dir/../.." && pwd)"
+  # shellcheck source=../lib/effort-levels.sh
+  source "$script_dir/../lib/effort-levels.sh"
 
   command -v jq >/dev/null 2>&1 || die "jq is required but not installed"
 
+  local candidate_effort="${AB_CANDIDATE_EFFORT:-}" incumbent_effort="${AB_INCUMBENT_EFFORT:-}"
   local candidate="" incumbent="" sets_raw="triage deep-review" runs_raw="1"
   local evals_dir="${EVALS_DIR:-$repo_root/evals}" out_file="" validate_only=false
   # Prompt root mirrors run-eval.sh's EVAL_PROMPTS_DIR so the offline prereq check
@@ -211,6 +218,8 @@ main() {
       # with status 1, which would collide with model-ab.sh's "regression" exit.
       --candidate) [[ "$#" -ge 2 ]] || die "--candidate needs a value"; candidate="$2"; shift 2 ;;
       --incumbent) [[ "$#" -ge 2 ]] || die "--incumbent needs a value"; incumbent="$2"; shift 2 ;;
+      --candidate-effort) [[ "$#" -ge 2 ]] || die "--candidate-effort needs a value"; candidate_effort="$2"; shift 2 ;;
+      --incumbent-effort) [[ "$#" -ge 2 ]] || die "--incumbent-effort needs a value"; incumbent_effort="$2"; shift 2 ;;
       --sets)      [[ "$#" -ge 2 ]] || die "--sets needs a value";      sets_raw="$2";  shift 2 ;;
       --runs)      [[ "$#" -ge 2 ]] || die "--runs needs a value";      runs_raw="$2";  shift 2 ;;
       --evals-dir) [[ "$#" -ge 2 ]] || die "--evals-dir needs a directory"; evals_dir="$2"; shift 2 ;;
@@ -248,6 +257,13 @@ main() {
   case "$incumbent" in
     *,* | *[[:space:]]*) die "incumbent '$incumbent' must name exactly one model — no commas or whitespace (a comma/space is read as a fallback chain, not a single model)" ;;
   esac
+
+  local effort
+  for effort in "$candidate_effort" "$incumbent_effort"; do
+    [[ -z "$effort" ]] || effort_level_valid "$effort" \
+      || die "invalid effort '$effort' (expected one of: $EFFORT_LEVELS, or empty for the CLI default)"
+  done
+  export AB_CANDIDATE_EFFORT="$candidate_effort" AB_INCUMBENT_EFFORT="$incumbent_effort"
 
   # Candidate and incumbent must differ: comparing a model against itself spends
   # both arms' tokens on two nondeterministic runs of ONE model, and the score delta

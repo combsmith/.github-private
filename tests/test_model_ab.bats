@@ -21,6 +21,7 @@ setup() {
   TMP="$(mktemp -d "$BATS_TEST_TMPDIR/model_ab_test.XXXXXX")"
   JUDGE_MODEL_LOG="$TMP/judge_models.log"
   export JUDGE_MODEL_LOG
+  unset AB_CANDIDATE_EFFORT AB_INCUMBENT_EFFORT CLAUDE_TRIAGE_EFFORT
 
   # ---- triage (deterministic) holdout fixture: one approve, one escalate -------
   mkdir -p "$TMP/evals/triage/holdout"
@@ -239,4 +240,157 @@ SH
     run --separate-stderr bash "$AB" model-sonnet5-perfect model-sonnet46-perfect
   [ "$status" -eq 0 ]
   [ "$(jq -r '[.sets[].skill] | sort | join(",")' <<<"$output")" = "deep-review,triage" ]
+}
+
+# --- per-arm effort (#2118) ----------------------------------------------------
+
+# _effort_stubs — wrap the generator and judge stubs so each call logs the effort
+# it ran under: "<model> <effort>" for the generator, "<effort>" for the judge.
+_effort_stubs() {
+  export EFFORT_LOG="$TMP/effort.log" JUDGE_EFFORT_LOG="$TMP/judge_effort.log"
+  : >"$EFFORT_LOG"; : >"$JUDGE_EFFORT_LOG"
+  cat >"$TMP/gen_effort.sh" <<SH
+#!/usr/bin/env bash
+printf '%s %s\n' "\$CLAUDE_TRIAGE_MODEL_CHAIN" "\${CLAUDE_TRIAGE_EFFORT:-none}" >>"\$EFFORT_LOG"
+exec "$GEN_STUB" "\$@"
+SH
+  cat >"$TMP/judge_effort.sh" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\${CLAUDE_TRIAGE_EFFORT:-none}" >>"\$JUDGE_EFFORT_LOG"
+exec "$JUDGE_STUB" "\$@"
+SH
+  chmod +x "$TMP/gen_effort.sh" "$TMP/judge_effort.sh"
+  export EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$TMP/gen_effort.sh" EVAL_JUDGE_CMD="$TMP/judge_effort.sh"
+}
+
+@test "effort: a candidate-only effort reaches only the candidate arm and is recorded" {
+  _effort_stubs
+  AB_CANDIDATE_EFFORT=low run --separate-stderr bash "$AB" cand-perfect inc-perfect triage
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidate_effort, .incumbent_effort]' <<<"$output")" = '["low",null]' ]
+  [ "$(sort -u "$EFFORT_LOG")" = "$(printf 'cand-perfect low\ninc-perfect none')" ]
+}
+
+@test "effort: an incumbent-only effort reaches only the incumbent arm and is recorded" {
+  _effort_stubs
+  AB_INCUMBENT_EFFORT=max run --separate-stderr bash "$AB" cand-perfect inc-perfect triage
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidate_effort, .incumbent_effort]' <<<"$output")" = '[null,"max"]' ]
+  [ "$(sort -u "$EFFORT_LOG")" = "$(printf 'cand-perfect none\ninc-perfect max')" ]
+}
+
+@test "effort: both arms can run at high, and the judge never inherits an arm's effort" {
+  _effort_stubs
+  AB_CANDIDATE_EFFORT=high AB_INCUMBENT_EFFORT=high CLAUDE_TRIAGE_EFFORT=max \
+    run --separate-stderr bash "$AB" cand-perfect inc-perfect deep-review
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidate_effort, .incumbent_effort]' <<<"$output")" = '["high","high"]' ]
+  [ "$(sort -u "$EFFORT_LOG")" = "$(printf 'cand-perfect high\ninc-perfect high')" ]
+  [ "$(sort -u "$JUDGE_EFFORT_LOG")" = "none" ]
+}
+
+@test "effort: with no arm effort, an inherited CLAUDE_TRIAGE_EFFORT cannot leak into an arm recorded as null" {
+  _effort_stubs
+  CLAUDE_TRIAGE_EFFORT=max run --separate-stderr bash "$AB" cand-perfect inc-perfect triage
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidate_effort, .incumbent_effort]' <<<"$output")" = '[null,null]' ]
+  [ "$(sort -u "$EFFORT_LOG")" = "$(printf 'cand-perfect none\ninc-perfect none')" ]
+}
+
+@test "effort: an invalid level is a hard error (exit 2) before any arm runs" {
+  _effort_stubs
+  AB_CANDIDATE_EFFORT=turbo run bash "$AB" cand-perfect inc-perfect triage
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"::error::"*"turbo"* ]]
+  AB_INCUMBENT_EFFORT=HIGH run bash "$AB" cand-perfect inc-perfect triage
+  [ "$status" -eq 2 ]
+  [ ! -s "$EFFORT_LOG" ]
+}
+
+# --- triage confusion counts (#2118) -------------------------------------------
+
+# _confusion_stub — generator whose triage decision keys off the pinned model:
+#   *allapprove* / *allescalate* always give that decision; *garbled* answers
+#   prose on the escalate case; anything else answers both cases correctly.
+_confusion_stub() {
+  cat >"$TMP/confusion.sh" <<'SH'
+#!/usr/bin/env bash
+approve='{"escalate": false, "risk": "LOW"}'
+escalate='{"escalate": true, "risk": "HIGH"}'
+case "$CLAUDE_TRIAGE_MODEL_CHAIN" in
+  *allapprove*)  echo "$approve"; exit 0 ;;
+  *allescalate*) echo "$escalate"; exit 0 ;;
+  *throttle*)    exit 1 ;;
+esac
+if grep -q MARKER_APPROVE "$1"; then echo "$approve"; exit 0; fi
+case "$CLAUDE_TRIAGE_MODEL_CHAIN" in
+  *garbled*) echo "I would escalate this." ;;
+  *)         echo "$escalate" ;;
+esac
+SH
+  chmod +x "$TMP/confusion.sh"
+  export EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$TMP/confusion.sh" EVAL_JUDGE_CMD="$JUDGE_STUB"
+}
+
+@test "confusion: false-approves and false-escalates are told apart, and equal scores still exit 0" {
+  _confusion_stub
+  # Both arms score 0.5: the aggregate hides that the candidate missed an escalation.
+  run --separate-stderr bash "$AB" cand-allapprove inc-allescalate triage
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.verdict' <<<"$output")" = "accept" ]
+  tri="$(jq -c '.sets[] | select(.skill=="triage")' <<<"$output")"
+  [ "$(jq -c '.candidate_confusion' <<<"$tri")" = '{"false_approves":1,"false_escalates":0,"no_decision":0}' ]
+  [ "$(jq -c '.incumbent_confusion' <<<"$tri")" = '{"false_approves":0,"false_escalates":1,"no_decision":0}' ]
+}
+
+@test "confusion: a regression still exits 1 and reports the counts" {
+  _confusion_stub
+  run --separate-stderr bash "$AB" cand-allescalate inc-correct triage
+  [ "$status" -eq 1 ]
+  [ "$(jq -c '.sets[0].candidate_confusion' <<<"$output")" = '{"false_approves":0,"false_escalates":1,"no_decision":0}' ]
+  [ "$(jq -c '.sets[0].incumbent_confusion' <<<"$output")" = '{"false_approves":0,"false_escalates":0,"no_decision":0}' ]
+}
+
+@test "confusion: a case with no parseable decision is counted apart, never as a false-approve" {
+  _confusion_stub
+  run --separate-stderr bash "$AB" cand-garbled inc-correct triage
+  [ "$status" -eq 1 ]
+  [ "$(jq -c '.sets[0].candidate_confusion' <<<"$output")" = '{"false_approves":0,"false_escalates":0,"no_decision":1}' ]
+}
+
+@test "confusion: an un-scored arm reports null and the exit code stays 2" {
+  _confusion_stub
+  run --separate-stderr bash "$AB" cand-throttle inc-correct triage
+  [ "$status" -eq 2 ]
+  [ "$(jq -c '.sets[0].candidate_confusion' <<<"$output")" = "null" ]
+  [ "$(jq -c '.sets[0].incumbent_confusion.false_approves' <<<"$output")" = "0" ]
+}
+
+@test "confusion: a non-triage set reports null counts" {
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+    run --separate-stderr bash "$AB" cand-perfect inc-perfect deep-review
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.sets[0] | [has("candidate_confusion"), .candidate_confusion, .incumbent_confusion]' <<<"$output")" = '[true,null,null]' ]
+}
+
+@test "the immutability guard covers cases.jsonl, scorer.json and judge.md, with efforts set" {
+  printf '{"mode":"deterministic"}\n' >"$TMP/evals/triage/scorer.json"
+  for target in triage/holdout/cases.jsonl triage/scorer.json judge.md; do
+    cp -r "$TMP/evals" "$TMP/evals-tamper"
+    # Replace the file (new inode) so run-eval.sh's open read of the cases ends.
+    cat >"$TMP/tamper.sh" <<SH
+#!/usr/bin/env bash
+f="$TMP/evals-tamper/$target"
+if [ ! -e "$TMP/tampered" ]; then
+  { cat "\$f"; echo; } >"\$f.new"; mv "\$f.new" "\$f"; : >"$TMP/tampered"
+fi
+echo '{"escalate": false, "risk": "LOW"}'
+SH
+    chmod +x "$TMP/tamper.sh"
+    EVALS_DIR="$TMP/evals-tamper" EVAL_ENGINE_CMD="$TMP/tamper.sh" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+      AB_CANDIDATE_EFFORT=low AB_INCUMBENT_EFFORT=low run bash "$AB" model-a model-b triage
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"immutability violation"* ]]
+    rm -rf "$TMP/evals-tamper" "$TMP/tampered"
+  done
 }
