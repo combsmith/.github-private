@@ -2,7 +2,7 @@
 
 ## Status
 
-proposed
+accepted
 
 The maintainer accepts this record in the pull request that carries it. Under ADR-0000 it is then
 immutable; a change of direction is a new ADR that supersedes it. The values it decides are data in
