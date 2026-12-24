@@ -41,7 +41,8 @@ case "$1" in
       *graphql*)          [ -f "$T/graphql-fails" ] && exit 1
                           printf '{"data":{"repository":{"issue":{"lastEditedAt":%s}}}}\n' "$(cat "$T/edited")" ;;
       *"state=open"*)     echo 0 ;;
-      *"state=all"*)      while [ "$1" != --jq ]; do shift; done; jq -r "$2" "$T/prs.json" ;;
+      *"state=all"*)      [[ "$*" == *--paginate* ]] || { head -n 1 "$T/prs.json" > "$T/p1"; mv "$T/p1" "$T/prs.json"; }
+                          while [ "$1" != --jq ]; do shift; done; jq -r "$2" "$T/prs.json" ;;
       *"/labels"*)        printf '%s\n' "$*" >> "$T/labels"; echo '[]' ;;
       *comments*)         cat "$T/comments.json" ;;
       *"users/"*)         echo 12345 ;;
@@ -229,7 +230,8 @@ SECOND='[ -f feature.txt ] && touch "$T/saw-saved"; echo rest > rest.txt; exit 0
 
 @test "clean start: a pull request was already opened from the saved branch" {
   timed_out_pass
-  printf '[{"head":{"ref":"%s"}}]' "$SAVED" > "$T/prs.json"
+  # GitHub ignored the head filter, and the match is on the second page.
+  printf '[{"number":7,"head":{"ref":"main"}}]\n[{"number":8,"head":{"ref":"%s"}}]\n' "$SAVED" > "$T/prs.json"
   engine "$SECOND"
   pass
   assert_clean_start "a pull request was already opened from it"
@@ -291,6 +293,19 @@ GIT
   [ "$status" -eq 0 ]
   [[ "$(cat "$T/posted")" == *"could not list the branches"* ]]
   [[ "$(cat "$T/posted")" == *"could not check whether an earlier one left saved work"* ]]
+}
+
+@test "apply: a failed merge leaves nothing of the checkpoint behind" {
+  cd "$T/seed"
+  echo d > del.txt; git add -A; git commit -qm more
+  git checkout -qb cp; echo cp > base.txt; echo n > new.txt; git rm -q del.txt; git add -A; git commit -qm cp
+  git checkout -q main; echo ours > base.txt; git commit -qam ours
+  source "$ROOT/scripts/lib/checkpoint-resume.sh"
+  CHECKPOINT_SHA=$(git rev-parse cp)
+  run apply_checkpoint
+  [ "$status" -eq 1 ]
+  [ -z "$(git status --porcelain)" ]
+  [ "$(cat base.txt)" = ours ]
 }
 
 # ── the policy, as a pure function ────────────────────────────────────────────

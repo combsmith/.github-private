@@ -138,12 +138,12 @@ _checkpoint_sanity() {
   if ! git merge-base HEAD "$CHECKPOINT_SHA" >/dev/null 2>&1; then
     echo "it shares no history with the target branch"; return 0
   fi
-  # -f encodes the values, and the ref is compared again here: GitHub has been seen
-  # to ignore an unencoded `head` filter and return every PR.
-  prs=$(gh api -X GET "repos/${REPO}/pulls" -f state=all -f head="${REPO%%/*}:${CHECKPOINT_BRANCH}" \
-    --jq "[.[] | select(.head.ref == \"${CHECKPOINT_BRANCH}\")] | length" 2>/dev/null) || return 0
-  [[ "$prs" =~ ^[0-9]+$ ]] || return 0
-  if (( prs > 0 )); then
+  # -f encodes the values, and the ref is compared again here on every page: GitHub
+  # has been seen to ignore an unencoded `head` filter and return every PR.
+  prs=$(gh api --paginate -X GET "repos/${REPO}/pulls" -f state=all -f per_page=100 \
+    -f head="${REPO%%/*}:${CHECKPOINT_BRANCH}" \
+    --jq ".[] | select(.head.ref == \"${CHECKPOINT_BRANCH}\") | .number" 2>/dev/null) || return 0
+  if [[ -n "$prs" ]]; then
     echo "a pull request was already opened from it"; return 0
   fi
   # A later pass that finished replaced this work, even if its own branch is gone.
