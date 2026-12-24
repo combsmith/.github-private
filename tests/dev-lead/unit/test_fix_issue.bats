@@ -377,6 +377,59 @@ GHEOF
   rm -f "$comment_sentinel" "$commit_sentinel" 2>/dev/null || true
 }
 
+@test "fix-issue (#2830): a secret the lint output echoes from model-written code is redacted in the lint-failure comment" {
+  # shellcheck echoes the offending source line, and that line is model-written.
+  # The fake token is the shape redact_secrets matches; it is not a credential.
+  cat > "$STUB_BIN_DIR/dev-lead-lint.sh" <<'LINTEOF'
+#!/usr/bin/env bash
+echo "In scripts/bad.sh line 3:"
+echo 'TOKEN=ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 curl $URL'
+echo "                                                  ^-- SC2086: Double quote to prevent globbing"
+exit 1
+LINTEOF
+  chmod +x "$STUB_BIN_DIR/dev-lead-lint.sh"
+
+  cat > "$STUB_BIN_DIR/git" <<'GITEOF'
+#!/usr/bin/env bash
+case "$*" in
+  "rev-parse HEAD")     echo "abc123" ;;
+  "status --porcelain") echo "M scripts/bad.sh" ;;
+  *)                    exit 0 ;;
+esac
+GITEOF
+  chmod +x "$STUB_BIN_DIR/git"
+
+  export POSTED_COMMENT="$BATS_TEST_TMPDIR/lint-comment.txt"
+  : > "$POSTED_COMMENT"
+  cat > "$STUB_BIN_DIR/gh" <<'GHEOF'
+#!/usr/bin/env bash
+case "$*" in
+  *"pulls?state=open"*) echo "0" ;;
+  *"api"*"repos/"*"issues/"*) echo '{"title":"Test","body":"body"}' ;;
+  *"api"*"users/"*) echo '{"id":12345}' ;;
+  "issue comment"*)
+    prev=""
+    for a in "$@"; do
+      [ "$prev" = "--body" ] && printf '%s\n' "$a" >> "$POSTED_COMMENT"
+      prev="$a"
+    done ;;
+  *) echo "{}" ;;
+esac
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+
+  export DEV_LEAD_DRY_RUN="false"
+  export LINT_SCRIPT="$STUB_BIN_DIR/dev-lead-lint.sh"
+
+  run bash "$FIX_ISSUE_SCRIPT"
+  cat "$POSTED_COMMENT" >&2
+
+  [ "$status" -ne 0 ]
+  grep -q 'Dev-Lead: Lint Check Failed' "$POSTED_COMMENT"
+  grep -qF 'TOKEN=***REDACTED-GH-TOKEN*** curl $URL' "$POSTED_COMMENT"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$POSTED_COMMENT" || false
+}
+
 # ── engine-failure visibility + retry-marker tests (#781) ─────────────────────
 
 # Shared stub: claude exits with the given code + message; git is stubbed for

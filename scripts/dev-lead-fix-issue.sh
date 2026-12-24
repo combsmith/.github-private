@@ -22,6 +22,9 @@ source "$(dirname "$0")/lib/issue-comments.sh"
 # net_diff_is_empty / net_diff_summary (#1786): refuse to open/claim a PR whose
 # three-dot net diff against base is empty.
 source "$(dirname "$0")/lib/net-diff-guard.sh"
+# redact_secrets (#2830): the lint-failure comment quotes lint output, which can
+# echo lines of model-written code onto the public issue.
+source "$(dirname "$0")/lib/redact.sh"
 
 ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
@@ -773,14 +776,17 @@ main() {
   if [ "$lint_rc" -ne 0 ]; then
     echo "::error::Lint check failed — aborting commit to prevent CI failure. Re-apply the dev-lead label after fixing lint errors."
     echo "$lint_output"
-    local _lint_body
+    local _lint_body _lint_quoted
+    # Lint output quotes the offending lines of model-written code; scrub any
+    # credential-shaped value before it goes on the public issue (#2830).
+    _lint_quoted=$(printf '%s\n' "$lint_output" | redact_secrets)
     _lint_body="<!-- dev-lead-lint-failed -->
 ## Dev-Lead: Lint Check Failed
 
 The implementation for issue #${ISSUE_NUMBER} contained lint errors. The commit was **aborted** to prevent a CI failure.
 
 \`\`\`
-${lint_output}
+${_lint_quoted}
 \`\`\`
 
 **To retry:** fix the lint errors locally (or re-apply the \`dev-lead\` label — the agent will try again)."
