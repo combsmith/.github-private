@@ -159,6 +159,57 @@ setup() {
   [ "$output" = "10.00 1.00 12.50 50.00" ]
 }
 
+# Haiku 5.5 (#2115): its own row at the <=100K-prompt rates. The 17-char
+# `claude-haiku-5-5*` glob never matches a claude-haiku-4-5 id. Verified against
+# https://platform.claude.com/docs/en/about-claude/pricing (2026-12-23).
+@test "price_for: haiku 5.5 pinned at effective_from (2026-10-07) → \$0.10 / \$0.01 / \$0.125 / \$0.50 — #2115" {
+  run price_for "claude-haiku-5-5" "2026-10-07"
+  [ "$output" = "0.10 0.01 0.125 0.50" ]
+}
+
+@test "price_for: haiku 5.5 after effective_from keeps the 5.5 rate — #2115" {
+  run price_for "claude-haiku-5-5" "2026-12-23"
+  [ "$output" = "0.10 0.01 0.125 0.50" ]
+}
+
+@test "price_for: haiku 5.5 before effective_from (2026-10-06) → empty (no retroactive guess) — #2115" {
+  run price_for "claude-haiku-5-5" "2026-10-06"
+  [ -z "$output" ]
+}
+
+@test "price_for: claude-haiku-4-5-20251001 still resolves to the haiku 4.5 row — #2115" {
+  run price_for "claude-haiku-4-5-20251001" "2026-12-23"
+  [ "$output" = "1.00 0.10 1.25 5.00" ]
+}
+
+@test "cost_usd: haiku 5.5 1M/1M/1M/1M → \$0.735 at the 5.5 rates — #2115" {
+  # input 0.10 + cache_read 0.01 + output 0.50 + cache_write 0.125 = 0.735
+  run cost_usd "claude-haiku-5-5" 1000000 1000000 1000000 "2026-10-07" 1000000
+  [ "$output" = "0.735000" ]
+}
+
+@test "et_multiplier_for: haiku 5.5 → 0.1 against the unchanged haiku 4.5 baseline — #2115" {
+  run et_multiplier_for "claude-haiku-5-5" "2026-10-07"
+  [ "$output" = "0.1" ]
+}
+
+@test "ET_BASELINE_MODEL default is still claude-haiku-4-5 — #2115" {
+  [ "$ET_BASELINE_MODEL" = "claude-haiku-4-5" ] # model-pin-ok: asserts the fixed ET baseline anchor
+}
+
+# Sonnet 5.5 cache reads halved to \$0.10 (0.05x input). The pricing page first shows
+# it in the 2026-10-08 04:32 UTC Wayback snapshot; the 2026-10-07 21:15 UTC one still
+# shows \$0.20. Earlier calls keep the \$0.20 row.
+@test "price_for: sonnet 5.5 the day before the cache-read cut (2026-10-07) → cache read \$0.20 — #2115" {
+  run price_for "claude-sonnet-5-5" "2026-10-07"
+  [ "$output" = "2.00 0.20 2.50 10.00" ]
+}
+
+@test "price_for: sonnet 5.5 from 2026-10-08 → cache read \$0.10 — #2115" {
+  run price_for "claude-sonnet-5-5" "2026-10-08"
+  [ "$output" = "2.00 0.10 2.50 10.00" ]
+}
+
 @test "price_for: unknown model → empty" {
   run price_for "mystery-model-v9" "2026-06-07"
   [ -z "$output" ]

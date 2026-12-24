@@ -153,6 +153,34 @@ setup() {
   [[ "$output" == *"had no price"* ]]
 }
 
+# #2115: Haiku 5.5 bills prompts over 100K tokens (input + cache_read + cache_write)
+# at 5x, which the pricing table does not model. The report counts those calls.
+@test "render_token_report: counts haiku 5.5 calls with a prompt over 100K — #2115" {
+  tmp="$(mktemp -d)"
+  printf '%s\n' \
+    '{"ts":"2026-10-08T00:00:00Z","workflow":"x","tier":"y","model":"claude-haiku-5-5","input_tokens":60000,"cache_read_tokens":30000,"cache_creation_tokens":20000,"output_tokens":50,"repo":"r","context":""}' \
+    '{"ts":"2026-10-08T00:00:00Z","workflow":"x","tier":"y","model":"claude-haiku-5-5","input_tokens":50000,"cache_read_tokens":30000,"cache_creation_tokens":10000,"output_tokens":50,"repo":"r","context":""}' \
+    > "$tmp/h.jsonl"
+  run render_token_report "$tmp" 7 1 1 2026-10-09
+  rm -rf "$tmp"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"1 claude-haiku-5-5 call(s) recorded over 100,000 prompt tokens"* ]]
+}
+
+@test "render_token_report: no over-100K line when no haiku 5.5 prompt crosses it — #2115" {
+  tmp="$(mktemp -d)"
+  # Exactly 100000 is not over; a large non-Haiku-5.5 prompt is not counted.
+  printf '%s\n' \
+    '{"ts":"2026-10-08T00:00:00Z","workflow":"x","tier":"y","model":"claude-haiku-5-5","input_tokens":100000,"output_tokens":50,"repo":"r","context":""}' \
+    '{"ts":"2026-10-08T00:00:00Z","workflow":"x","tier":"y","model":"claude-haiku-4-5-20251001","input_tokens":500000,"output_tokens":50,"repo":"r","context":""}' \
+    > "$tmp/h.jsonl"
+  run render_token_report "$tmp" 7 1 1 2026-10-09
+  rm -rf "$tmp"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Total cost"* ]]
+  [[ "$output" != *"over 100,000 prompt tokens"* ]]
+}
+
 @test "render_token_report: empty dir yields a no-data message" {
   empty="$(mktemp -d)"
   run render_token_report "$empty" 7 0 0 2026-06-07
