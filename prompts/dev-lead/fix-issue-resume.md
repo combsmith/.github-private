@@ -17,4 +17,4 @@ Do this in place of starting from nothing:
 5. In Phase 2, write failing tests only for behaviour that is still missing. For behaviour that is already present, check that a test covers it.
 6. Phases 4 and 5 apply in full to **all** the changes, the earlier ones included.
 
-If every criterion is already met, verify that as in Phases 4 and 5 and finish. You do not need to change anything: the automation commits the staged work. Do not run `git reset`, `git stash` or `git checkout -- <path>` across the workspace: that discards the saved work.
+If every criterion is already met, verify that as in Phases 4 and 5 and finish. You do not need to change anything: the automation commits the staged work. Post the Phase 1 plan all the same, saying that you checked each criterion; without a note from you the PR will not close the issue. Do not run `git reset`, `git stash` or `git checkout -- <path>` across the workspace: that discards the saved work.

@@ -803,9 +803,10 @@ main() {
   pre_engine_sha=$(git rev-parse HEAD)
   # Continue a timed-out pass where that is safe (#1706). Its work arrives as
   # uncommitted changes, so every gate below treats it like this pass's own.
-  local resumed=false
+  local resumed=false resumed_tree=""
   if resume_from_checkpoint "$prompt_file"; then
     resumed=true
+    resumed_tree=$(git write-tree 2>/dev/null) || resumed_tree=""
   fi
   # Run start (#2777): the plan / progress notes the engine posts on the issue
   # from here on are this run's, and decide `Refs #N` vs `Closes #N` below.
@@ -942,6 +943,12 @@ Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/de
   refs_reason=$(dlpb_refs_reason "$ISSUE_TITLE" "$issue_labels" "$run_notes") || refs_reason=""
   if [[ -n "$unread" ]]; then
     refs_reason="${refs_reason:-$unread}"
+  fi
+  # A resumed pass that changed nothing and wrote nothing on the issue gives no
+  # evidence that anyone checked the saved work, so its PR must not close it.
+  if $resumed && [[ -z "$run_notes" ]] \
+    && { [[ -z "$resumed_tree" ]] || [[ "$(git rev-parse 'HEAD^{tree}' 2>/dev/null)" = "$resumed_tree" ]]; }; then
+    refs_reason="${refs_reason:-it holds only work saved by a timed-out pass, and the resumed pass did not confirm that it is complete}"
   fi
   if [[ -n "$refs_reason" ]]; then
     echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: ${refs_reason}"

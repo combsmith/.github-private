@@ -131,13 +131,35 @@ SECOND='[ -f feature.txt ] && touch "$T/saw-saved"; echo rest > rest.txt; exit 0
   [[ "$(cat "$T/pr-body")" == *"resumed work"*"$SAVED"* ]]
 }
 
-@test "resume: saved work that was already complete still reaches a PR when the pass changes nothing" {
+@test "resume: saved work the pass checked but did not need to change reaches a PR that closes the issue" {
   timed_out_pass
-  engine 'exit 0'
+  # The engine's own plan, posted during the pass.
+  engine 'date -u -d "+2 seconds" +"[{\"author_association\":\"OWNER\",\"created_at\":\"%Y-%m-%dT%H:%M:%SZ\",\"body\":\"## Dev-Lead Implementation Plan\nChecked every criterion.\"}]" > "$T/comments.json"; exit 0'
   pass
   [ "$status" -eq 0 ]
   run git -C "$T/remote.git" diff --name-only "main...$(cat "$T/pr-head")"
   [ "$output" = feature.txt ]
+  [[ "$(cat "$T/pr-body")" == *"Closes #100"* ]]
+}
+
+@test "resume: a pass that changes nothing and says nothing does not close the issue" {
+  timed_out_pass
+  engine 'exit 0'
+  pass
+  [ "$status" -eq 0 ]
+  [[ "$(cat "$T/pr-body")" == *"Refs #100"* ]]
+  [[ "$(cat "$T/pr-body")" != *"Closes #100"* ]]
+  [[ "$(cat "$T/pr-body")" == *"did not confirm that it is complete"* ]]
+}
+
+@test "clean start: CHECKPOINT_MAX_AGE_DAYS=0 turns resuming off" {
+  timed_out_pass
+  export CHECKPOINT_MAX_AGE_DAYS=0
+  sleep 1
+  engine "$SECOND"
+  pass
+  [ "$status" -eq 0 ]
+  assert_clean_start "limit 0 days"
 }
 
 @test "resume: a second timeout saves the old and new work together and claims nothing" {
@@ -322,6 +344,16 @@ D=86400
   run ev ok $((20*D)) $((11*D)) 7 $((11*D)) 0 clean
   [ "$output" = $'skipped\tcheckpoint is 9 days old (limit 7 days)' ]
   run ev ok $((20*D)) $((13*D)) 7 $((13*D)) 0 clean   # exactly 7 days is allowed
+  [[ "$output" == safe$'\t'* ]]
+}
+
+@test "evaluate: a body edit counts from 300 seconds before the saved pass started" {
+  local start=$((9*D))
+  run ev ok $((10*D)) "$start" 7 "$start" $((start - 299)) clean
+  [[ "$output" == unsafe$'\t'*"edited"* ]]
+  run ev ok $((10*D)) "$start" 7 "$start" $((start - 300)) clean
+  [[ "$output" == safe$'\t'* ]]
+  run ev ok $((10*D)) "$start" 7 "$start" $((start - 301)) clean
   [[ "$output" == safe$'\t'* ]]
 }
 
