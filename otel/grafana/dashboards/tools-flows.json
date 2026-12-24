@@ -129,6 +129,52 @@
       ]
     },
     {
+      "id": 8,
+      "type": "table",
+      "title": "Turn paths as a table (the Sankey's rows)",
+      "description": "The same rows as the Sankey above, one per distinct path of the first four steps, with the number of prompts that took it. This table renders without the netsage-sankey-panel plugin, so the paths stay readable if that plugin fails to load (Grafana 13 upgrade, #2951).",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 13
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "turns"
+            },
+            "properties": [
+              {
+                "id": "custom.width",
+                "value": 100
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "turns",
+            "desc": true
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/turn-paths.sql"
+        }
+      ]
+    },
+    {
       "id": 1,
       "type": "table",
       "title": "Tools: calls, failures, latency, result size",
