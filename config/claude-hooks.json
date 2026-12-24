@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ -z \"${CLAIM_CORRECTION_HOOK_SCRIPT:-}\" ] || [ ! -f \"$CLAIM_CORRECTION_HOOK_SCRIPT\" ] || exec \"$CLAIM_CORRECTION_HOOK_SCRIPT\"",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
