@@ -391,10 +391,10 @@ Shadow triage is off by default.
 | Goal | Set |
 |---|---|
 | Start a shadow | `TRIAGE_SHADOW_MODEL=<claude-* id>` **and** `TRIAGE_SHADOW_END_DATE=<YYYY-MM-DD>` |
-| Stop it now | delete `TRIAGE_SHADOW_MODEL` |
+| Stop it now | delete `TRIAGE_SHADOW_MODEL` at every scope where it is set (repository and/or organization) |
 
 ```bash
-gh variable set TRIAGE_SHADOW_END_DATE --body "$(date -u -d '+14 days' +%F)" --repo combsmith/.github-private
+gh variable set TRIAGE_SHADOW_END_DATE --body "$(date -u -d '+14 days' +%Y-%m-%d 2>/dev/null || date -u -v+14d +%Y-%m-%d)" --repo combsmith/.github-private
 gh variable set TRIAGE_SHADOW_MODEL --body <candidate-id> --repo combsmith/.github-private
 ```
 
@@ -409,8 +409,11 @@ calling repository, or at the organization level.
   must name the model that answered. The shadow is skipped while a fallback engine
   is reviewing.
 - **It cannot change a review.** The call runs after the incumbent's result is
-  validated, makes one attempt, and is stopped after 120 seconds
-  (`TRIAGE_SHADOW_TIMEOUT_SEC`). It does add its own running time to the job.
+  validated and makes one attempt per credential, each stopped after 120 seconds
+  (`TRIAGE_SHADOW_TIMEOUT_SEC`, plus a 30-second kill grace). When both Claude
+  credentials are set and the API key is refused, the same model is retried on the
+  OAuth token, so the total can reach about twice that. It does add its own running
+  time to the job.
 - **What is logged.** Each run adds a `kind: "triage_shadow"` record to
   `TOKEN_LOG_FILE`: `model`, `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
   `error` or `invalid-json`), `escalate` and `risk`, the same for the incumbent

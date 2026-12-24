@@ -113,6 +113,8 @@ triage_shadow_outcome() {
   local rc="$1" out="$2" err="$3" decision="$4"
   if [ "$rc" -eq 0 ] && [[ -n "$decision" ]]; then
     printf 'ok'
+  elif [ "$rc" -eq 2 ]; then
+    printf 'rate-limited'
   elif grep -qiE '"stop_reason"[[:space:]]*:[[:space:]]*"refusal"|violates? our usage policy|unable to respond to this request' \
       <<<"$out"$'\n'"$err"; then
     printf 'refusal'
@@ -178,6 +180,7 @@ triage_shadow_run() {
   duration="$(_elapsed_ms "$start" "$(_now_ms)")"
   err="$(cat "$tmp/stderr" 2>/dev/null || true)"
   rm -rf "$tmp"
+  trap - EXIT
 
   decision="$(triage_shadow_decision "$out" || true)"
   outcome="$(triage_shadow_outcome "$rc" "$out" "$err" "$decision")"
