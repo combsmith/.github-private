@@ -336,7 +336,7 @@ PY
 import sys
 src, dst = sys.argv[1:3]
 text = open(src).read()
-text = text.replace("shadow:\n", "shadow:\n  <<: [&x {window_cap_days: 3}, *x]\n", 1)
+text = text.replace("shadow:\n", "shadow:\n  <<: [&x {<<: {window_cap_days: 3}, window_cap_days: 4}, *x]\n", 1)
 open(dst, "w").write(text)
 PY
   _validate
