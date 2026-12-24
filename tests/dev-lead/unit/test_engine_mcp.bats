@@ -298,9 +298,75 @@ _copilot_tier_setup() {
     popd >/dev/null
     rm -rf "$wd"
     [ "$status" -ne 0 ]
-    [[ "$output" == *"Skipping copilot $tier (unconfigured): this checkout carries "*"/.claude/settings.json"* ]]
+    [[ "$output" == *"Skipping copilot $tier (unconfigured): this checkout carries ../../.claude/settings.json,"* ]]
     [ ! -s "$ARGS_RECORD" ]
   done
+}
+
+@test "copilot triage: a skip from a subdirectory never names the root path, so it is not read as a throttle (#2966)" {
+  _copilot_tier_setup
+  local wd
+  wd="$(mktemp -d)/api-rate-limiter-pr-429"
+  mkdir -p "$wd/.claude" "$wd/src"
+  git -C "$wd" init -q
+  touch "$wd/.claude/settings.json"
+  pushd "$wd/src" >/dev/null
+  run run_triage "$TEST_PROMPT"
+  popd >/dev/null
+  rm -rf "$(dirname "$wd")"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"this checkout carries ../.claude/settings.json,"* ]]
+  [[ "$output" != *"rate-limiter"* ]]
+  run is_rate_limited "$output"
+  [ "$status" -ne 0 ]
+  [ ! -s "$ARGS_RECORD" ]
+}
+
+@test "writer fallback: gemini and copilot do not run from a subdirectory below their configuration (#2966)" {
+  local wd
+  wd="$(mktemp -d)"
+  git -C "$wd" init -q
+  mkdir -p "$wd/a/b" "$wd/.claude"
+  # Gemini: .env in an intermediate directory, between the root and the cwd.
+  touch "$wd/a/.env"
+  _source_engine "gemini"
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  : > "$ARGS_RECORD"
+  pushd "$wd/a/b" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Skipping gemini: this checkout carries ../.env"* ]]
+  [ ! -s "$ARGS_RECORD" ]
+  # Copilot writer: .claude/settings.json at the git root.
+  touch "$wd/.claude/settings.json"
+  export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
+  _source_engine "copilot"
+  _install_copilot_stub
+  : > "$ARGS_RECORD"
+  pushd "$wd/a/b" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  rm -rf "$wd"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"Skipping copilot: this checkout carries ../../.claude/settings.json"* ]]
+  [ ! -s "$ARGS_RECORD" ]
+}
+
+@test "writer fallback: gemini runs from a subdirectory of a clean repository (control for #2966)" {
+  _source_engine "gemini"
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  local wd
+  wd="$(mktemp -d)"
+  git -C "$wd" init -q
+  mkdir -p "$wd/a/b" "$wd/.gemini"
+  touch "$wd/.gemini/config.yaml"
+  pushd "$wd/a/b" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  rm -rf "$wd"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Skipping gemini"* ]]
 }
 
 @test "copilot triage, deep and duck: each runs in a checkout with no hook settings (control for #2966)" {

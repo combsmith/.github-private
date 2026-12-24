@@ -2325,15 +2325,18 @@ _mark_engine_exhausted() {
 # Copilot also reads repository hooks from .github/copilot/settings*.json and the
 # cross-tool .claude/settings*.json (#2810), so Copilot never runs in a checkout
 # that has a .claude/settings.json, this repository included.
-# Both the working directory and, when it is inside a git work tree, the top of
-# that work tree are checked (#2966): the CLIs read repository configuration from
-# the repository root, so a caller that runs from a subdirectory is still covered.
-# A path under the working directory prints as is; one found only at the root
-# prints with the root prefixed. Outside a git work tree (or when git refuses the
-# directory) only the working directory is checked.
+# The working directory is checked first, then (#2966) each parent directory up to
+# the top of the git work tree it is in: the CLIs read repository configuration
+# from the repository root (and Gemini looks for .env in each parent), so a caller
+# that runs from a subdirectory is covered too. Outside a git work tree, or when git
+# refuses the directory, only the working directory is checked. A hit prints
+# relative to the working directory (`../.env`), or as `(git root)/<path>` when the
+# work tree does not contain the working directory (GIT_WORK_TREE). No absolute
+# path is printed: a directory name such as `api-rate-limiter` or `pr-429` would
+# otherwise make the skip warning read as a throttle (_rate_limit_pattern).
 _engine_project_config_present() {
-  local _path _dir _root=""
-  local -a _paths=() _dirs=(.)
+  local _path _root="" _cwd _dir _label=""
+  local -a _paths=()
   case "${1:-}" in
     gemini)  _paths=(.gemini/settings.json .gemini/extensions .gemini/.env .env) ;;
     copilot) _paths=(.github/hooks .github/mcp.json .mcp.json .vscode/mcp.json
@@ -2341,19 +2344,39 @@ _engine_project_config_present() {
                      .claude/settings.json .claude/settings.local.json) ;;
   esac
   [[ "${#_paths[@]}" -gt 0 ]] || return 1
-  _root="$(git rev-parse --show-toplevel 2>/dev/null)" || _root=""
-  if [[ -n "$_root" ]] && [[ "$_root" != "$(pwd -P)" ]] && [[ "$_root" != "$PWD" ]]; then
-    _dirs+=("$_root")
-  fi
-  for _dir in "${_dirs[@]}"; do
-    for _path in "${_paths[@]}"; do
-      [[ "$_dir" = . ]] || _path="$_dir/$_path"
-      # -L as well as -e: a symlink counts even when its target is missing.
-      if [[ -e "$_path" || -L "$_path" ]]; then
-        printf '%s\n' "$_path"
-        return 0
-      fi
+  # The working directory, exactly as before #2966.
+  for _path in "${_paths[@]}"; do
+    # -L as well as -e: a symlink counts even when its target is missing.
+    if [[ -e "$_path" || -L "$_path" ]]; then
+      printf '%s\n' "$_path"
+      return 0
+    fi
+  done
+  _root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [[ -n "$_root" ]] && _root="$(cd "$_root" 2>/dev/null && pwd -P)" || return 1
+  [[ -n "$_root" ]] || return 1
+  _cwd="$(pwd -P)"
+  [[ "$_cwd" = "$_root" ]] && return 1
+  if [[ "$_cwd" = "$_root"/* ]]; then
+    # Each parent of the working directory, up to and including the root.
+    _dir="$_cwd"
+    while [[ "$_dir" != "$_root" ]]; do
+      _dir="${_dir%/*}"
+      _label="../$_label"
+      for _path in "${_paths[@]}"; do
+        if [[ -e "$_dir/$_path" || -L "$_dir/$_path" ]]; then
+          printf '%s\n' "$_label$_path"
+          return 0
+        fi
+      done
     done
+    return 1
+  fi
+  for _path in "${_paths[@]}"; do
+    if [[ -e "$_root/$_path" || -L "$_root/$_path" ]]; then
+      printf '(git root)/%s\n' "$_path"
+      return 0
+    fi
   done
   return 1
 }
