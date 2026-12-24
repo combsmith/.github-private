@@ -239,11 +239,17 @@ window, when no `otel-grafana-apply.yml` run is going.
      --parameters ParameterKey=BucketName,UsePreviousValue=true ParameterKey=GithubSubjectPrefix,UsePreviousValue=true
    aws cloudformation describe-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
      --change-set-name grafana-13-2 --query 'Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]'
+   ```
+
+   Change-set creation is asynchronous. Wait for it to finish before you describe it:
+   `aws cloudformation wait change-set-create-complete --profile <admin-profile> --stack-name desk-otel-grafana --change-set-name grafana-13-2`.
+   The describe output must be exactly one change: `Modify` on `Workspace` with `Replacement` `False`.
+   A replacement would delete the workspace and its dashboards. Only then execute it, as a separate command:
+
+   ```sh
    aws cloudformation execute-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
      --change-set-name grafana-13-2
    ```
-
-   `Replacement` must be `False`. A replacement would delete the workspace and its dashboards.
 
 2. Wait for the workspace to return to `ACTIVE` with the new version:
    `aws grafana describe-workspace --workspace-id <id> --query 'workspace.[status,grafanaVersion]'`.
