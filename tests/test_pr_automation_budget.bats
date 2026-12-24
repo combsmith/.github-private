@@ -15,9 +15,15 @@ setup() {
   source "$(dirname "$BATS_TEST_FILENAME")/../scripts/lib/pr-automation-budget.sh"
 }
 
-# Build a {when, login} activity event.
-ev() {  # ev <when> <login>
-  jq -n --arg when "$1" --arg login "$2" '{when: $when, login: $login}'
+# Build a {when, login[, association]} activity event. Only an event whose
+# association is OWNER, MEMBER or COLLABORATOR can reset the count (#2591), so a
+# human event that is meant to reset passes one.
+ev() {  # ev <when> <login> [association]
+  if [ "$#" -ge 3 ]; then
+    jq -n --arg when "$1" --arg login "$2" --arg a "$3" '{when: $when, login: $login, association: $a}'
+  else
+    jq -n --arg when "$1" --arg login "$2" '{when: $when, login: $login}'
+  fi
 }
 events() {  # events <event-json>...
   printf '%s\n' "$@" | jq -s '.'
@@ -73,8 +79,8 @@ HUMAN="alice"
 @test "human events never count toward the budget" {
   local j
   j=$(events \
-    "$(ev 2026-06-24T01:00:00Z "$HUMAN")" \
-    "$(ev 2026-06-24T02:00:00Z "$HUMAN")")
+    "$(ev 2026-06-24T01:00:00Z "$HUMAN" MEMBER)" \
+    "$(ev 2026-06-24T02:00:00Z "$HUMAN" MEMBER)")
   run compute_pr_automation_cycles "$j"
   [ "$output" = "0" ]
 }
@@ -87,7 +93,7 @@ HUMAN="alice"
   local j
   j=$(events \
     "$(ev 2026-06-24T01:00:00Z "$BOT")" \
-    "$(ev 2026-06-24T02:00:00Z "$HUMAN")" \
+    "$(ev 2026-06-24T02:00:00Z "$HUMAN" MEMBER)" \
     "$(ev 2026-06-24T03:00:00Z "$BOT")" \
     "$(ev 2026-06-24T04:00:00Z "$BOT")")
   run compute_pr_automation_cycles "$j"
@@ -99,7 +105,7 @@ HUMAN="alice"
   j=$(events \
     "$(ev 2026-06-24T01:00:00Z "$BOT")" \
     "$(ev 2026-06-24T02:00:00Z "$BOT")" \
-    "$(ev 2026-06-24T03:00:00Z "$HUMAN")")
+    "$(ev 2026-06-24T03:00:00Z "$HUMAN" MEMBER)")
   run compute_pr_automation_cycles "$j"
   [ "$output" = "0" ]
 }
@@ -107,9 +113,9 @@ HUMAN="alice"
 @test "latest human interaction wins among several" {
   local j
   j=$(events \
-    "$(ev 2026-06-24T01:00:00Z "$HUMAN")" \
+    "$(ev 2026-06-24T01:00:00Z "$HUMAN" MEMBER)" \
     "$(ev 2026-06-24T02:00:00Z "$BOT")" \
-    "$(ev 2026-06-24T03:00:00Z "$HUMAN")" \
+    "$(ev 2026-06-24T03:00:00Z "$HUMAN" MEMBER)" \
     "$(ev 2026-06-24T04:00:00Z "$BOT")")
   run compute_pr_automation_cycles "$j"
   [ "$output" = "1" ]
@@ -130,7 +136,7 @@ HUMAN="alice"
   local j
   j=$(events \
     "$(ev 2026-06-24T01:00:00Z "repair-approvals")" \
-    "$(ev 2026-06-24T02:00:00Z "$HUMAN")")
+    "$(ev 2026-06-24T02:00:00Z "$HUMAN" MEMBER)")
   AUTOMATION_BOT_LOGINS="donpetry-bot repair-approvals" run compute_pr_automation_cycles "$j"
   # repair-approvals counts as bot (before human reset) -> after human reset = 0
   [ "$output" = "0" ]
@@ -174,7 +180,7 @@ mk_bot_events() {  # mk_bot_events <count>
   local many j
   many=$(mk_bot_events $((MAX_PR_AUTOMATION_CYCLES + 10)))
   # Append a trailing human event -> resets to 0 -> not exhausted.
-  j=$(echo "$many" | jq --arg l "$HUMAN" '. + [{when:"2026-06-25T00:00:00Z", login:$l}]')
+  j=$(echo "$many" | jq --arg l "$HUMAN" '. + [{when:"2026-06-25T00:00:00Z", login:$l, association:"MEMBER"}]')
   run pr_budget_exhausted "$j"
   [ "$status" -ne 0 ]
 }
@@ -464,7 +470,7 @@ bd176_events() {
   local j
   j=$(pr_budget_flag_mechanical "$(events \
     "$(ev 2026-10-08T01:00:00Z "$BOT")" \
-    "$(ev 2026-10-08T02:00:00Z "$HUMAN")" \
+    "$(ev 2026-10-08T02:00:00Z "$HUMAN" MEMBER)" \
     "$(ev 2026-10-08T03:00:00Z "$AUTOMRG")" \
     "$(ev 2026-10-08T04:00:00Z "$AUTOMRG")")" "$DEPENDABOT")
   run compute_pr_automation_cycles "$j"
@@ -550,7 +556,7 @@ mev() { jq -n --arg when "$1" --arg login "$2" '{when: $when, login: $login, age
 
 @test "#2224: an unmarked comment under the same login still resets the budget" {
   local j
-  j=$(jq --arg l "$OWNER" '. + [{when:"2026-10-09T05:00:00Z", login:$l}]' <<<"$(bd176_events)")
+  j=$(jq --arg l "$OWNER" '. + [{when:"2026-10-09T05:00:00Z", login:$l, association:"OWNER"}]' <<<"$(bd176_events)")
   run compute_pr_automation_cycles "$j"
   [ "$output" = "0" ]
 }
@@ -559,7 +565,7 @@ mev() { jq -n --arg when "$1" --arg login "$2" '{when: $when, login: $login, age
   local j
   j=$(events \
     "$(ev  2026-10-09T01:00:00Z "$BOT")" \
-    "$(ev  2026-10-09T02:00:00Z "$OWNER")" \
+    "$(ev  2026-10-09T02:00:00Z "$OWNER" OWNER)" \
     "$(ev  2026-10-09T03:00:00Z "$BOT")" \
     "$(mev 2026-10-09T04:00:00Z "$OWNER")" \
     "$(ev  2026-10-09T05:00:00Z "$BOT")")
@@ -758,8 +764,8 @@ JSON
 # `association`: the REST author_association for comments and reviews; for a
 # commit, COLLABORATOR only when the PR's head branch is in the base repository
 # (a push there needs write access), and none otherwise. A commit's login comes
-# from its e-mail address and proves nothing on a fork. Counting does not read
-# `association` yet, so the counts below are the ones the #2224 tests pin.
+# from its e-mail address and proves nothing on a fork. Counting reads it from
+# #2786 on (the section below).
 # ---------------------------------------------------------------------------
 
 # A human-login commit after the #176 history.
@@ -823,7 +829,7 @@ human_commit_fixture() {
   [ "$(jq '[.[] | select(.mechanical == true)] | length' <<<"$j")" = "8" ]
 }
 
-@test "#2785 gather: counting does not read association — a same-repo human commit resets as before" {
+@test "#2786 gather: a same-repo human commit resets; the same commit on a fork PR does not" {
   budget_gh_stub; bd176_fixture; human_commit_fixture
   local j
   printf 'don-petry|true' > "$FIXD/author"
@@ -831,5 +837,152 @@ human_commit_fixture() {
   [ "$(compute_pr_automation_cycles "$j")" = "0" ]
   printf 'don-petry|false' > "$FIXD/author"
   j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "10" ]
+  # Nor does it when the PR lookup fails: the head branch's repository is unknown.
+  rm "$FIXD/author"
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "10" ]
+}
+
+# ---------------------------------------------------------------------------
+# Who may reset (#2786, part 2 of #2591). On a public PR any account can comment
+# or review. Only a non-bot, unmarked event whose association is OWNER, MEMBER
+# or COLLABORATOR (case-insensitive, per event) resets the count. Any other
+# non-bot, unmarked event neither counts nor resets. Bots and agent-marked
+# events count as before, whatever their association.
+# ---------------------------------------------------------------------------
+
+OUTSIDER="drive-by-user"
+
+@test "#2786: an outside (NONE) approval does not reset the count, and does not count" {
+  local j
+  j=$(events \
+    "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+    "$(ev 2026-11-01T02:00:00Z "$BOT")" \
+    "$(jq -n '{when:"2026-11-01T03:00:00Z", login:"drive-by-user", association:"NONE", state:"APPROVED"}')" \
+    "$(ev 2026-11-01T04:00:00Z "$BOT")")
+  run compute_pr_automation_cycles "$j"
+  [ "$output" = "3" ]
+}
+
+@test "#2786: an outside comment does not reset the count" {
+  local j
+  j=$(events \
+    "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+    "$(ev 2026-11-01T02:00:00Z "$OUTSIDER" NONE)" \
+    "$(ev 2026-11-01T03:00:00Z "$OUTSIDER" CONTRIBUTOR)" \
+    "$(ev 2026-11-01T04:00:00Z "$OUTSIDER" FIRST_TIME_CONTRIBUTOR)")
+  run compute_pr_automation_cycles "$j"
+  [ "$output" = "1" ]
+}
+
+@test "#2786: an outsider cannot keep an exhausted PR below the cap" {
+  local j
+  j=$(mk_bot_events "$MAX_PR_AUTOMATION_CYCLES" \
+    | jq '. + [{when:"2026-06-25T00:00:00Z", login:"drive-by-user", association:"NONE"}]')
+  run pr_budget_exhausted "$j"
+  [ "$status" -eq 0 ]
+}
+
+@test "#2786: a missing, null or unrecognised association does not reset" {
+  local a j
+  for a in missing null '""' '"MANNEQUIN"' '"FIRST_TIMER"' '"owner "' '"OWNERS"' '7' '["OWNER"]' '{"x":"OWNER"}'; do
+    if [ "$a" = missing ]; then
+      j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" "$(ev 2026-11-01T02:00:00Z "$HUMAN")")
+    else
+      j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+        "$(jq -n --argjson a "$a" '{when:"2026-11-01T02:00:00Z", login:"alice", association:$a}')")
+    fi
+    run compute_pr_automation_cycles "$j"
+    [ "$output" = "1" ] || { echo "reset by association $a"; return 1; }
+  done
+}
+
+@test "#2786: OWNER, MEMBER and COLLABORATOR reset, in any letter case" {
+  local a j
+  for a in OWNER MEMBER COLLABORATOR owner member Collaborator; do
+    j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" "$(ev 2026-11-01T02:00:00Z "$HUMAN" "$a")")
+    run compute_pr_automation_cycles "$j"
+    [ "$output" = "0" ] || { echo "no reset for $a"; return 1; }
+  done
+}
+
+@test "#2786: a maintainer (OWNER) comment after outside activity resets the count" {
+  local j
+  j=$(events \
+    "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+    "$(ev 2026-11-01T02:00:00Z "$OUTSIDER" NONE)" \
+    "$(ev 2026-11-01T03:00:00Z "$BOT")" \
+    "$(ev 2026-11-01T04:00:00Z "$OWNER" OWNER)" \
+    "$(ev 2026-11-01T05:00:00Z "$BOT")" \
+    "$(ev 2026-11-01T06:00:00Z "$OUTSIDER" NONE)")
+  run compute_pr_automation_cycles "$j"
+  [ "$output" = "1" ]   # only the 05:00 bot event; the later outsider event does not move the reset point
+}
+
+@test "#2786: a bot or agent-marked event never resets, whatever its association" {
+  local j
+  j=$(events \
+    "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+    "$(ev 2026-11-01T02:00:00Z "$BOT" MEMBER)" \
+    "$(ev 2026-11-01T03:00:00Z "$APP" OWNER)" \
+    "$(jq -n '{when:"2026-11-01T04:00:00Z", login:"don-petry", association:"OWNER", agent_marked:true}')")
+  run compute_pr_automation_cycles "$j"
+  [ "$output" = "4" ]
+  # …and a bot with an outside association still counts.
+  j=$(events "$(ev 2026-11-01T01:00:00Z "coderabbitai[bot]" NONE)")
+  run compute_pr_automation_cycles "$j"
+  [ "$output" = "1" ]
+}
+
+# The combsmith/.github#1116 shape (#2591): an agent storm, three APPROVED
+# reviews and one comment from an account with author_association NONE, then a
+# maintainer's comment. Through the real gather step.
+gh1116_fixture() {
+  local tmp; tmp=$(mktemp)
+  jq '. + [{submitted_at:"2026-10-09T05:00:00Z", state:"APPROVED", user:{login:"drive-by-user"}, author_association:"NONE", body:""},
+           {submitted_at:"2026-10-09T06:00:00Z", state:"APPROVED", user:{login:"drive-by-user"}, author_association:"NONE", body:"lgtm"},
+           {submitted_at:"2026-10-09T07:00:00Z", state:"APPROVED", user:{login:"drive-by-user"}, author_association:"NONE", body:""}]' \
+    "$FIXD/reviews.json" > "$tmp" && mv "$tmp" "$FIXD/reviews.json"
+  jq '. + [{created_at:"2026-10-09T07:00:00Z", user:{login:"drive-by-user"}, author_association:"NONE", body:"any update?"}]' \
+    "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
+}
+
+@test "#2786 gather: the #1116 shape — outside approvals and comment do not reset, a maintainer comment does" {
+  budget_gh_stub; bd176_fixture; gh1116_fixture
+  printf 'don-petry|true' > "$FIXD/author"
+  local j; j=$(gather_pr_automation_events 1116 combsmith/demo 2>"$BATS_TEST_TMPDIR/err")
+  [ "$(compute_pr_automation_cycles "$j")" = "10" ]   # the outside events neither reset nor count
+  grep -qF "PR #1116 in combsmith/demo: 4 event(s) by an account that is not an owner, member or collaborator" "$BATS_TEST_TMPDIR/err"
+  MAX_PR_AUTOMATION_CYCLES=10 run enforce_pr_budget 1116 combsmith/demo
+  [ "$status" -eq 0 ]   # exhausted: the outside approvals did not rescue it
+  local tmp; tmp=$(mktemp)
+  jq '. + [{created_at:"2026-10-09T08:00:00Z", user:{login:"don-petry"}, author_association:"MEMBER", body:"Looked at this, carry on."}]' \
+    "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
+  j=$(gather_pr_automation_events 1116 combsmith/demo 2>/dev/null)
   [ "$(compute_pr_automation_cycles "$j")" = "0" ]
+}
+
+@test "#2786 gather: a maintainer's unmarked review resets; the same review by an outsider does not" {
+  budget_gh_stub; bd176_fixture
+  printf 'don-petry|true' > "$FIXD/author"
+  local tmp j; tmp=$(mktemp)
+  jq '. + [{submitted_at:"2026-10-09T05:00:00Z", state:"APPROVED", user:{login:"drive-by-user"}, author_association:"NONE", body:""}]' \
+    "$FIXD/reviews.json" > "$tmp" && mv "$tmp" "$FIXD/reviews.json"
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "10" ]
+  jq '. + [{submitted_at:"2026-10-09T06:00:00Z", state:"APPROVED", user:{login:"alice"}, author_association:"COLLABORATOR", body:""}]' \
+    "$FIXD/reviews.json" > "$tmp" && mv "$tmp" "$FIXD/reviews.json"
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(compute_pr_automation_cycles "$j")" = "0" ]
+}
+
+@test "#2786 gather: the outside-activity line is silent when every human event may reset" {
+  budget_gh_stub; bd176_fixture
+  printf 'don-petry|true' > "$FIXD/author"
+  local tmp; tmp=$(mktemp)
+  jq '. + [{created_at:"2026-10-09T05:00:00Z", user:{login:"don-petry"}, author_association:"OWNER", body:"ok"}]' \
+    "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
+  gather_pr_automation_events 176 combsmith/demo >/dev/null 2>"$BATS_TEST_TMPDIR/err"
+  run ! grep -q "not an owner, member or collaborator" "$BATS_TEST_TMPDIR/err"
 }
