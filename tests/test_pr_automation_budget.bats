@@ -11,6 +11,8 @@
 #
 # Run with: bats tests/test_pr_automation_budget.bats
 
+bats_require_minimum_version 1.5.0   # `run !` below
+
 setup() {
   source "$(dirname "$BATS_TEST_FILENAME")/../scripts/lib/pr-automation-budget.sh"
 }
@@ -983,6 +985,8 @@ gh1116_fixture() {
   local tmp; tmp=$(mktemp)
   jq '. + [{created_at:"2026-10-09T05:00:00Z", user:{login:"don-petry"}, author_association:"OWNER", body:"ok"}]' \
     "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
-  gather_pr_automation_events 176 combsmith/demo >/dev/null 2>"$BATS_TEST_TMPDIR/err"
+  local j; j=$(gather_pr_automation_events 176 combsmith/demo 2>"$BATS_TEST_TMPDIR/err")
+  [ "$(jq 'length' <<<"$j")" = "11" ]                   # the gather really ran
+  [ "$(compute_pr_automation_cycles "$j")" = "0" ]      # and the OWNER comment reset
   run ! grep -q "not an owner, member or collaborator" "$BATS_TEST_TMPDIR/err"
 }
