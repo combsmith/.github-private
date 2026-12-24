@@ -153,7 +153,11 @@ Resources:
       RoleArn: !GetAtt GrafanaRole.Arn
       DataSources:
         - ATHENA
-      GrafanaVersion: '12.4'
+      # 13.2 since #2951 (AWS asked for 13.2+ before 2027-05-24). The version
+      # can only go up, and the change is in place (Update requires: No
+      # interruption) with the workspace read-only for up to ~10 minutes.
+      # Follow otel/aws/README.md "Upgrade the Grafana version" when changing it.
+      GrafanaVersion: '13.2'
       PluginAdminEnabled: true
 
   # The deploy-on-merge role (#2841): .github/workflows/otel-grafana-apply.yml
