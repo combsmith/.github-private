@@ -211,6 +211,12 @@ deadline is reached without conclusive canary evidence.
 
 ## Guardrail: human-only promotion
 
+> **Superseded for later rollouts (#2116).**
+> [ADR-0022](../architecture/adr/0022-model-rollout-default-promotion-and-pause.md) lets the
+> automated onboarding pipeline promote a model to `stable` and make it the default with no
+> human, under the rules in [`config/model-rollout-policy.yml`](../../config/model-rollout-policy.yml).
+> The guardrail below is kept as the record of the Sonnet 5 decision.
+
 - **No `initiative:auto`.** This story must not carry the auto-release label; nothing here
   promotes automatically.
 - **No unattended promotion to `stable` / default.** Moving the `dev-lead/stable` channel

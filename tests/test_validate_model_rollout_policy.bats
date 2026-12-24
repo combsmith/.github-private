@@ -1,0 +1,352 @@
+#!/usr/bin/env bats
+# Tests for scripts/validate-model-rollout-policy.py, the check on
+# config/model-rollout-policy.yml (#2116, epic #2113; decision record ADR-0022).
+# The validator fails when the file:
+#   - cannot be read, is not YAML, or is not a mapping;
+#   - lacks a required key, or has a key it does not know;
+#   - holds a value of the wrong type or out of range;
+#   - holds a `TBD` value anywhere, in any case.
+#
+# Each failing case starts from the committed file and changes one thing, and
+# asserts the message for that rule, so a case cannot pass on an unrelated error.
+#
+# Run with: bats tests/test_validate_model_rollout_policy.bats
+
+setup() {
+  ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
+  VALIDATOR="$ROOT/scripts/validate-model-rollout-policy.py"
+  POLICY="$ROOT/config/model-rollout-policy.yml"
+  FIXTURE="$BATS_TEST_TMPDIR/model-rollout-policy.yml"
+}
+
+# _mutate <python statements on `d`> — write the committed file, changed by the
+# statements, to $FIXTURE. `d` is the parsed policy.
+_mutate() {
+  python3 - "$POLICY" "$FIXTURE" "$1" <<'PY'
+import sys, yaml
+src, dst, code = sys.argv[1], sys.argv[2], sys.argv[3]
+with open(src) as f:
+    d = yaml.safe_load(f)
+exec(code)
+with open(dst, "w") as f:
+    yaml.safe_dump(d, f, sort_keys=False)
+PY
+}
+
+# _validate — run the validator on $FIXTURE.
+_validate() {
+  run python3 "$VALIDATOR" --policy "$FIXTURE"
+}
+
+# _fails_with <text> — the last run failed, printed an ::error:: and <text>.
+_fails_with() {
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::"* ]]
+  [[ "$output" == *"$1"* ]]
+}
+
+@test "the committed file passes" {
+  run python3 "$VALIDATOR"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"model-rollout-policy OK"* ]]
+}
+
+@test "an unchanged round-trip copy passes" {
+  _mutate "pass"
+  _validate
+  [ "$status" -eq 0 ]
+}
+
+# ── Reading ───────────────────────────────────────────────────────────────────
+
+@test "a missing file fails" {
+  run python3 "$VALIDATOR" --policy "$BATS_TEST_TMPDIR/nope.yml"
+  _fails_with "could not read"
+}
+
+@test "malformed YAML fails" {
+  printf 'version: [1\n' > "$FIXTURE"
+  _validate
+  _fails_with "not valid YAML"
+}
+
+@test "a file that is not a mapping fails" {
+  printf -- '- 1\n- 2\n' > "$FIXTURE"
+  _validate
+  _fails_with "must be a mapping"
+}
+
+# ── Missing and unknown keys ──────────────────────────────────────────────────
+
+@test "a missing top-level section fails" {
+  _mutate "del d['kill_switch']"
+  _validate
+  _fails_with "kill_switch: missing"
+}
+
+@test "a missing nested key fails" {
+  _mutate "del d['latency']['p95_max_increase_pct']"
+  _validate
+  _fails_with "latency.p95_max_increase_pct: missing"
+}
+
+@test "a missing spend-cap tier fails" {
+  _mutate "del d['spend_cap_usd']['audit']"
+  _validate
+  _fails_with "spend_cap_usd.audit: missing"
+}
+
+@test "each missing key in the committed file is reported" {
+  # Delete every leaf key in turn; each copy must fail and name that key.
+  run python3 - "$POLICY" <<'PY'
+import sys, yaml
+with open(sys.argv[1]) as f:
+    d = yaml.safe_load(f)
+def leaves(node, prefix=()):
+    if isinstance(node, dict):
+        for k, v in node.items():
+            yield from leaves(v, prefix + (k,))
+    else:
+        yield prefix
+for p in leaves(d):
+    print(".".join(p))
+PY
+  [ "$status" -eq 0 ]
+  local keys="$output" key n=0
+  while IFS= read -r key; do
+    n=$((n + 1))
+    _mutate "
+p = '$key'.split('.')
+node = d
+for k in p[:-1]:
+    node = node[k]
+del node[p[-1]]"
+    _validate
+    [ "$status" -eq 1 ] || { echo "deleting $key did not fail"; return 1; }
+    [[ "$output" == *"$key: missing"* ]] || { echo "deleting $key: $output"; return 1; }
+  done <<< "$keys"
+  [ "$n" -ge 20 ]
+}
+
+@test "an unknown top-level key fails" {
+  _mutate "d['shaddow'] = {'window_cap_days': 7}"
+  _validate
+  _fails_with "shaddow: unknown key"
+}
+
+@test "an unknown nested key fails" {
+  _mutate "d['cost']['max_increase_percent'] = 10"
+  _validate
+  _fails_with "cost.max_increase_percent: unknown key"
+}
+
+# ── TBD ───────────────────────────────────────────────────────────────────────
+
+@test "a TBD number fails" {
+  _mutate "d['cost']['max_increase_pct'] = 'TBD'"
+  _validate
+  _fails_with "cost.max_increase_pct: TBD"
+}
+
+@test "a TBD string fails even where any string is allowed" {
+  _mutate "d['kill_switch']['repository_variable'] = 'tbd'"
+  _validate
+  _fails_with "kill_switch.repository_variable: TBD"
+}
+
+@test "a TBD list item fails" {
+  _mutate "d['pause_triggers'].append('TBD')"
+  _validate
+  _fails_with "pause_triggers[11]: TBD"
+}
+
+@test "a TBD inside a longer string fails" {
+  _mutate "d['default']['chain_source'] = 'TBD: pick a file'"
+  _validate
+  _fails_with "default.chain_source: TBD"
+}
+
+# ── Types and ranges ──────────────────────────────────────────────────────────
+
+@test "a string where a number belongs fails" {
+  _mutate "d['spend_cap_usd']['triage'] = '25'"
+  _validate
+  _fails_with "spend_cap_usd.triage: must be a number"
+}
+
+@test "a boolean where a number belongs fails" {
+  _mutate "d['rings']['spike_cap_multiplier'] = True"
+  _validate
+  _fails_with "rings.spike_cap_multiplier: must be a number"
+}
+
+@test "a fractional value where an integer belongs fails" {
+  _mutate "d['shadow']['window_cap_days'] = 7.5"
+  _validate
+  _fails_with "shadow.window_cap_days: must be an integer"
+}
+
+@test "a number where a boolean belongs fails" {
+  _mutate "d['large_prompts']['gate'] = 0"
+  _validate
+  _fails_with "large_prompts.gate: must be a boolean"
+}
+
+@test "a scalar where a list belongs fails" {
+  _mutate "d['quality_gate']['routing_tiers'] = 'triage'"
+  _validate
+  _fails_with "quality_gate.routing_tiers: must be a list"
+}
+
+@test "an empty list fails" {
+  _mutate "d['pause_triggers'] = []"
+  _validate
+  _fails_with "pause_triggers: must not be empty"
+}
+
+@test "a section that is not a mapping fails" {
+  _mutate "d['latency'] = 10"
+  _validate
+  _fails_with "latency: must be a mapping"
+}
+
+@test "a negative tolerance fails" {
+  _mutate "d['latency']['p50_max_increase_pct'] = -5"
+  _validate
+  _fails_with "latency.p50_max_increase_pct: must be >= 0"
+}
+
+@test "an agreement above 100 percent fails" {
+  _mutate "d['eval_judge']['min_calibration_agreement_pct'] = 101"
+  _validate
+  _fails_with "eval_judge.min_calibration_agreement_pct: must be <= 100"
+}
+
+@test "a value outside its allowed set fails" {
+  _mutate "d['refusal']['at_triage'] = 'fall_back'"
+  _validate
+  _fails_with "refusal.at_triage: must be one of"
+}
+
+@test "INSUFFICIENT data may only wait" {
+  _mutate "d['insufficient_data'] = 'pass'"
+  _validate
+  _fails_with "insufficient_data: must be one of"
+}
+
+@test "a routing tier that is not a chain tier fails" {
+  _mutate "d['quality_gate']['routing_tiers'] = ['triage', 'duck']"
+  _validate
+  _fails_with "quality_gate.routing_tiers[1]: must be one of"
+}
+
+@test "a kill-switch name that is not a variable name fails" {
+  _mutate "d['kill_switch']['repository_variable'] = 'model-rollout-paused'"
+  _validate
+  _fails_with "kill_switch.repository_variable: must match"
+}
+
+@test "an unknown pause trigger fails" {
+  _mutate "d['pause_triggers'].append('feeling_unsure')"
+  _validate
+  _fails_with "pause_triggers[11]: must be one of"
+}
+
+@test "a duplicated pause trigger fails" {
+  _mutate "d['pause_triggers'].append('holdout_regression')"
+  _validate
+  _fails_with "pause_triggers: duplicate"
+}
+
+@test "an unsupported schema version fails" {
+  _mutate "d['version'] = 2"
+  _validate
+  _fails_with "version: must be one of"
+}
+
+@test "every failure is reported, not only the first" {
+  _mutate "
+del d['kill_switch']
+d['cost']['max_increase_pct'] = 'TBD'"
+  _validate
+  _fails_with "kill_switch: missing"
+  [[ "$output" == *"cost.max_increase_pct: TBD"* ]]
+}
+
+@test "a non-finite number fails" {
+  _mutate "d['eval_judge']['min_calibration_agreement_pct'] = float('nan')"
+  _validate
+  _fails_with "eval_judge.min_calibration_agreement_pct: must be a finite number"
+  _mutate "d['cost']['max_increase_pct'] = float('inf')"
+  _validate
+  _fails_with "cost.max_increase_pct: must be a finite number"
+}
+
+@test "a duplicate mapping key fails as invalid YAML" {
+  printf 'version: 1\nversion: 1\n' > "$FIXTURE"
+  _validate
+  _fails_with "duplicate key"
+}
+
+@test "invalid UTF-8 is reported, not a traceback" {
+  printf '\377\376bad' > "$FIXTURE"
+  _validate
+  _fails_with "could not read"
+  [[ "$output" != *"Traceback"* ]]
+}
+
+@test "a kill-switch name with a trailing newline fails" {
+  _mutate "d['kill_switch']['repository_variable'] = 'MODEL_ROLLOUT_PAUSED\n'"
+  _validate
+  _fails_with "kill_switch.repository_variable: must match"
+}
+
+@test "a YAML merge key is accepted" {
+  python3 - "$POLICY" "$FIXTURE" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src).read()
+text = text.replace("latency:\n", "latency:\n  <<: {p50_max_increase_pct: 10}\n", 1)
+open(dst, "w").write(text)
+PY
+  _validate
+  [ "$status" -eq 0 ]
+}
+
+@test "a duplicate key inside a merged mapping fails" {
+  printf 'a: &x {k: 1, k: 2}\nb:\n  <<: *x\n' > "$FIXTURE"
+  _validate
+  _fails_with "duplicate key"
+}
+
+@test "a repeated merge key fails" {
+  python3 - "$POLICY" "$FIXTURE" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src).read()
+text = text.replace("latency:\n", "latency:\n  <<: {p50_max_increase_pct: 10}\n  <<: {p50_max_increase_pct: 20}\n", 1)
+open(dst, "w").write(text)
+PY
+  _validate
+  _fails_with "duplicate key '<<'"
+}
+
+@test "a reused merged anchor with an explicit key override is not a duplicate" {
+  python3 - "$POLICY" "$FIXTURE" <<'PY'
+import sys
+src, dst = sys.argv[1:3]
+text = open(src).read()
+text = text.replace("shadow:\n", "shadow:\n  <<: [&x {<<: {window_cap_days: 3}, window_cap_days: 4}, *x]\n", 1)
+open(dst, "w").write(text)
+PY
+  _validate
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"duplicate key"* ]]
+}
+
+@test "a recursive YAML alias is reported, not a traceback" {
+  printf 'version: 1\nextra: &loop [*loop]\n' > "$FIXTURE"
+  _validate
+  _fails_with "recursive YAML alias"
+  [[ "$output" != *"Traceback"* ]]
+}
