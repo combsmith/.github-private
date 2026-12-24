@@ -17,8 +17,8 @@
 #
 # FAIL-SAFE
 #   ENGINE_STOPFAILURE_LOG unset or empty, malformed input, or an unwritable file:
-#   exit 0 and write nothing. The hook never blocks the session and runs async
-#   (config/claude-hooks.json), so it never slows it either.
+#   exit 0 and write nothing. The hook never blocks the session and runs synchronously
+#   (config/claude-hooks.json), and is one jq call and an append.
 #
 # WHAT IT IS NOT
 #   A helper, never the enforcement boundary (software-factory decision 0041). It
