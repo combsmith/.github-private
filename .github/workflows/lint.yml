@@ -194,6 +194,7 @@ jobs:
             tests/test_validate_engines.bats \
             tests/test_ai_engines_parity.bats \
             tests/test_validate_ai_engines.bats \
+            tests/test_validate_model_rollout_policy.bats \
             tests/test_review_cycle.bats \
             tests/test_pr_automation_budget.bats \
             tests/test_pr_runaway_regression.bats \
