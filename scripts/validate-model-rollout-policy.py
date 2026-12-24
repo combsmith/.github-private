@@ -132,6 +132,12 @@ class _UniqueKeyLoader(yaml.SafeLoader):
     """SafeLoader that rejects duplicate mapping keys instead of last-wins."""
 
     def construct_mapping(self, node, deep=False):
+        # PyYAML flattens merges in place (merged keys are prepended to node.value),
+        # so a re-visited anchored mapping would look like it has duplicates.
+        checked = self.__dict__.setdefault("_checked_nodes", set())
+        if id(node) in checked:
+            return super().construct_mapping(node, deep)
+        checked.add(id(node))
         seen = set()
         for key_node, _ in node.value:
             if key_node.tag == "tag:yaml.org,2002:merge":
