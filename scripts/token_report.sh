@@ -467,12 +467,20 @@ render_token_report() {
     return 0
   fi
 
-  # Totals (cost over priced calls; ET over all): et, cost, input, cache_read, cache_write, output, unknown
-  local totals total_et total_cost total_in total_cr total_cw total_out unpriced
-  totals="$(awk -F'\t' '{ et += $9; inp += $5; cr += $6; cw += $12; out += $7;
-      if ($10 == 1) cost += $8; else unk++ }
-    END { printf "%.4f\t%.6f\t%d\t%d\t%d\t%d\t%d", et, cost, inp, cr, cw, out, unk }' "$enriched")"
-  IFS=$'\t' read -r total_et total_cost total_in total_cr total_cw total_out unpriced <<< "$totals"
+  # Totals (cost over priced calls; ET over all): et, cost, input, cache_read, cache_write,
+  # output, unknown, and over100k — priced calls to the tiered model ($tiered_model, prefix
+  # match) whose recorded prompt total (input + cache_read + cache_write) is over the threshold
+  # tokens. A record is a whole CLI run, so a multi-request run can cross the line on
+  # accumulated usage without any single request doing so: this counts runs that may
+  # have billed at 5x the table's rate, which the table does not model (#2115).
+  local tiered_model="claude-haiku-5-5" # model-pin-ok: Haiku 5.5 alone has the 100K price tier the counter reports
+  local tiered_model_prompt_threshold="100000" # Haiku 5.5 bills at 5x above this token threshold (#2115)
+  local totals total_et total_cost total_in total_cr total_cw total_out unpriced over100k
+  totals="$(awk -F'\t' -v tiered="$tiered_model" -v threshold="$tiered_model_prompt_threshold" '{ et += $9; inp += $5; cr += $6; cw += $12; out += $7;
+      if ($10 == 1) cost += $8; else unk++
+      if ($10 == 1 && index($4, tiered) == 1 && $5 + $6 + $12 > threshold) big++ }
+    END { printf "%.4f\t%.6f\t%d\t%d\t%d\t%d\t%d\t%d", et, cost, inp, cr, cw, out, unk, big }' "$enriched")"
+  IFS=$'\t' read -r total_et total_cost total_in total_cr total_cw total_out unpriced over100k <<< "$totals"
 
   printf 'Estimated USD cost, priced per `scripts/lib/model-pricing.tsv` at each call'"'"'s date '
   printf '(input + cache-read + cache-write + output). '
@@ -489,6 +497,10 @@ render_token_report() {
   if [ "${unpriced:-0}" -gt 0 ]; then
     printf -- '- ⚠️ **%s call(s) had no price** in the table and are excluded from cost (marked `*`).\n' \
       "$(_fmt_int "$unpriced")"
+  fi
+  if [[ "${over100k:-0}" -gt 0 ]]; then
+    printf -- '- ⚠️ **%s %s call(s) recorded over 100,000 prompt tokens** (input + cache, summed per run); requests over 100,000 bill at 5×, so their cost may be under-reported.\n' \
+      "$(_fmt_int "$over100k")" "$tiered_model"
   fi
   printf '\n'
 
