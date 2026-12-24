@@ -131,7 +131,7 @@ _checkpoint_sanity() {
   fi
   # Anyone with push access can choose a branch name and a message. Resume only
   # what dev-lead's own records vouch for (#2313).
-  _push_guard_ledger_fetch origin
+  _push_guard_ledger_fetch origin || true
   if ! _commit_is_dev_lead "$CHECKPOINT_SHA"; then
     echo "the checkpoint commit is not recorded as dev-lead's own"; return 0
   fi
