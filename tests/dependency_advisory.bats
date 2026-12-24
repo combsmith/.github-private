@@ -203,6 +203,8 @@ claude_calls() { local n; n="$(cat "$CLAUDE_COUNT_FILE")"; echo "${n:-0}"; }
     ADVISORY_EXTRA="key sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000"
   [ "$status" -eq 0 ]
   grep -q "issues/comments/4242" "$GH_LOG"
+  # --raw-field, not --field: gh -F would read a body starting with "@" as a file path.
+  grep -qF -- "--raw-field body=" "$GH_LOG"
   grep -qF '***REDACTED-API-KEY***' "$GH_LOG"
   ! grep -qF 'sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000' "$GH_LOG" || false
 }

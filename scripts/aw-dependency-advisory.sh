@@ -211,7 +211,7 @@ if [[ -n "$existing_comment_id" ]]; then
   echo "Updating existing advisory comment #${existing_comment_id}..."
   gh api "repos/${REPO}/issues/comments/${existing_comment_id}" \
     --method PATCH \
-    --field "body=${advisory_body}" \
+    --raw-field "body=${advisory_body}" \
     --silent
 else
   echo "Posting new advisory comment on PR #${PR_NUMBER}..."

@@ -12,6 +12,13 @@
 #
 # A new posting script fails this suite until it is added to one list. Put it
 # in REDACTS, with redaction and a test, if the body can contain model text.
+#
+# Limits: it matches only those four commands, so a post through `gh api`
+# (REST comments, PATCH), `gh pr create/edit` or `gh issue create` is not seen
+# unless the file also uses one of the four. It classifies whole files, so a
+# REDACTS file passes once it sources redact.sh and calls redact_secrets
+# anywhere; a new unredacted post inside an already-listed file is not caught.
+# The per-path tests named on #2830 cover the posts that exist today.
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
 

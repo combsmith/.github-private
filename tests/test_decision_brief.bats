@@ -469,6 +469,23 @@ $9B figure inside a code fence is not a claim\
   grep -q '"op":"discussion_comment"' "$TMP/dry.jsonl"
 }
 
+@test "open-pr (#2830): a secret in the model-written status summary is redacted in the PR body" {
+  # The fake token is the shape redact_secrets matches; it is not a credential.
+  pkg="$(copy_good)"
+  jq -n '{recommendation:"go (key sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000)", score:7, status:"ready",
+          assumptions:["the log showed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"], open_questions:[], sources:[]}' >"$TMP/status.json"
+  mock_gh 'echo "gh must not be called in dry-run" >&2; exit 99'
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" \
+    DISCUSSION_NUMBER=413 IDEA_TITLE="WidgetLint" GIT_USER_NAME=tester STATUS_PATH="$TMP/status.json" \
+    run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -eq 0 ]
+  body="$(jq -r 'select(.op=="open_pr") | .body' "$TMP/dry.jsonl")"
+  [[ "$body" == *"**Recommendation:** go (key ***REDACTED-API-KEY***)"* ]]
+  [[ "$body" == *"- the log showed ***REDACTED-GH-TOKEN***"* ]]
+  run grep -cE 'sk-ant-FAKE|ghp_FAKE' "$TMP/dry.jsonl"
+  [ "$output" = "0" ]
+}
+
 @test "open-pr: rejects a bad slug and a package without brief.md before any call" {
   mock_gh 'exit 0'
   pkg="$(copy_good)"
