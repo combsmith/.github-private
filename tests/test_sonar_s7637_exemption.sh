@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# test_sonar_s7637_exemption.sh — regression guard for issues #943 and #2690.
+# test_sonar_s7637_exemption.sh — regression guard for issues #943, #2690 and #2828.
 #
 # SonarCloud's githubactions:S7637 ("pin actions to a full-length commit SHA")
 # fires on the first-party combsmith/.github(-private) reusable refs in our
@@ -61,10 +61,13 @@ fi
 #    must carry the inline S7637 marker, with a reason, on the same line.
 #    A full 40-hex SHA pin already satisfies S7637 and needs no marker.
 marker_re="#[[:space:]]*${MARKER_KEYWORD}[(]${RULE}[)][[:space:]]+[^[:space:]]"
+first_party_re="^[[:space:]]*(-[[:space:]]+)?[\"']?uses[\"']?:[[:space:]]*[\"']?combsmith/\\.github(-private)?/[^@[:space:]\"']+@"
 checked=0
-for stub in "${CANONICAL_STUBS[@]}"; do
-  path="${WORKFLOWS_DIR}/${stub}"
-  [[ -f "$path" ]] || continue
+
+# check_refs <path> <label> — check every first-party reusable ref in one file.
+# Sets found_ref=1 when the file carries at least one such ref.
+check_refs() {
+  local path="$1" label="$2" entry lineno line ref quotes="\"'"
   found_ref=0
   while IFS= read -r entry; do
     lineno="${entry%%:*}"
@@ -72,23 +75,48 @@ for stub in "${CANONICAL_STUBS[@]}"; do
     found_ref=1
     ref="${line#*@}"
     ref="${ref%%[[:space:]]*}"
+    ref="${ref#["$quotes"]}"
+    ref="${ref%["$quotes"]}"
     if [[ "$ref" =~ ^[0-9a-f]{40}$ ]]; then
       continue
     fi
     checked=$((checked + 1))
     if ! [[ "$line" =~ $marker_re ]]; then
-      echo "FAIL: ${stub}:${lineno} channel-pinned first-party ref '@${ref}' lacks the inline"
+      echo "FAIL: ${label}:${lineno} channel-pinned first-party ref '@${ref}' lacks the inline"
       echo "  '# ${MARKER_KEYWORD}(${RULE}) <reason>' marker"
       fail=1
     fi
-  done < <(grep -nE '^[[:space:]]*uses:[[:space:]]*combsmith/\.github(-private)?/[^@[:space:]]+@' "$path" || true)
+  done < <(grep -nE "$first_party_re" "$path" || true)
+}
+
+for stub in "${CANONICAL_STUBS[@]}"; do
+  path="${WORKFLOWS_DIR}/${stub}"
+  [[ -f "$path" ]] || continue
+  check_refs "$path" "$stub"
   if [[ "$found_ref" -eq 0 ]]; then
     echo "FAIL: canonical caller stub '${stub}' has no first-party combsmith reusable 'uses:' ref"
     fail=1
   fi
 done
 
+# 3) Every other workflow file too (#2828). The compliance audit
+#    (sonar-s7637-exemption-missing) scans all of .github/workflows, not just the
+#    canonical stubs, so a self-host stub such as pr-review-trigger.yml or
+#    ci-failure-analyst.lock.yml without the marker raises the finding.
+shopt -s nullglob
+for path in "${WORKFLOWS_DIR}"/*.yml "${WORKFLOWS_DIR}"/*.yaml; do
+  [[ -f "$path" ]] || continue
+  wf="$(basename "$path")"
+  is_canonical=0
+  for stub in "${CANONICAL_STUBS[@]}"; do
+    [[ "$wf" == "$stub" ]] && is_canonical=1 && break
+  done
+  [[ "$is_canonical" -eq 1 ]] && continue
+  check_refs "$path" "$wf"
+done
+shopt -u nullglob
+
 if [[ "$fail" -eq 0 ]]; then
-  echo "PASS: no sonar.issue.ignore.* keys; ${RULE} inline marker present on all ${checked} channel-pinned caller-stub ref(s)"
+  echo "PASS: no sonar.issue.ignore.* keys; ${RULE} inline marker present on all ${checked} channel-pinned first-party workflow ref(s)"
 fi
 exit "$fail"
