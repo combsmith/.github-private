@@ -16,11 +16,11 @@ setup() {
   STEP_SCRIPT="${BATS_TEST_TMPDIR}/validate.sh"
   python3 - "$WF" "$STEP_SCRIPT" <<'PY'
 import sys, yaml
-w = yaml.safe_load(open(sys.argv[1]))
+w = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 steps = w["jobs"]["review"]["steps"]
 found = [s for s in steps if s.get("id") == "agent-ref"]
 assert len(found) == 1, [s.get("name") for s in steps]
-open(sys.argv[2], "w").write(found[0]["run"])
+open(sys.argv[2], "w", encoding="utf-8").write(found[0]["run"])
 PY
 }
 
@@ -29,14 +29,14 @@ PY
 validate() {
   local out="${BATS_TEST_TMPDIR}/github_output"
   : >"$out"
-  AGENT_REF="$1" GITHUB_OUTPUT="$out" bash -e "$STEP_SCRIPT" || return $?
+  AGENT_REF="$1" GITHUB_OUTPUT="$out" bash -e -o pipefail "$STEP_SCRIPT" || return $?
   cat "$out"
 }
 
 @test "structure: the validate step runs before the agent checkout, which uses its output" {
   run python3 - "$WF" <<'PY'
 import sys, yaml
-w = yaml.safe_load(open(sys.argv[1]))
+w = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 steps = w["jobs"]["review"]["steps"]
 names = [s.get("name") for s in steps]
 v = names.index("Validate pr-review ref input")
@@ -57,7 +57,7 @@ PY
 @test "structure: no step reads inputs.agent_ref directly except the validate step" {
   run python3 - "$WF" <<'PY'
 import sys, yaml, json
-w = yaml.safe_load(open(sys.argv[1]))
+w = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
 bad = []
 for jname, job in w["jobs"].items():
     for s in job.get("steps", []):
