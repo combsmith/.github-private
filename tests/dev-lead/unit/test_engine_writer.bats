@@ -22,6 +22,9 @@ setup() {
   export TEST_PROMPT
   export STUB_BIN_DIR
   export GEMINI_API_KEY="dummy-test-key"
+  # Run from a clean directory: this repository carries .claude/settings.json, which
+  # makes run_writer_with_fallback skip copilot (#2810) when the cwd is the checkout.
+  cd "$BATS_TEST_TMPDIR"
 }
 
 teardown() {
@@ -258,6 +261,7 @@ GHEOF
   run run_writer_with_fallback "$TEST_PROMPT"
 
   [ "$status" -eq 2 ]
+  [[ "$output" == *"classic PAT in COPILOT_GITHUB_TOKEN is unsupported"* ]]
 }
 
 @test "writer: run_writer_with_fallback succeeds on second engine if first rate-limited" {
