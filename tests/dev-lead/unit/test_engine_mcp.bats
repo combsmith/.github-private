@@ -361,12 +361,14 @@ _copilot_tier_setup() {
   git -C "$wd" init -q
   mkdir -p "$wd/a/b" "$wd/.gemini"
   touch "$wd/.gemini/config.yaml"
+  : > "$ARGS_RECORD"
   pushd "$wd/a/b" >/dev/null
   run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
   popd >/dev/null
   rm -rf "$wd"
   [ "$status" -eq 0 ]
   [[ "$output" != *"Skipping gemini"* ]]
+  [ -s "$ARGS_RECORD" ]
 }
 
 @test "copilot triage, deep and duck: each runs in a checkout with no hook settings (control for #2966)" {

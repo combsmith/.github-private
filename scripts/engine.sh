@@ -2357,11 +2357,13 @@ _engine_project_config_present() {
   [[ -n "$_root" ]] || return 1
   _cwd="$(pwd -P)"
   [[ "$_cwd" = "$_root" ]] && return 1
-  if [[ "$_cwd" = "$_root"/* ]]; then
+  # ${_root%/}: a work tree rooted at / still matches its subdirectories.
+  if [[ "$_cwd" = "${_root%/}"/* ]]; then
     # Each parent of the working directory, up to and including the root.
     _dir="$_cwd"
     while [[ "$_dir" != "$_root" ]]; do
       _dir="${_dir%/*}"
+      [[ -n "$_dir" ]] || _dir=/
       _label="../$_label"
       for _path in "${_paths[@]}"; do
         if [[ -e "$_dir/$_path" || -L "$_dir/$_path" ]]; then
