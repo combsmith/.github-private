@@ -130,7 +130,6 @@ STUB
     [[ "$output" == *"Skipping gemini"*"$path"* ]]
     [ ! -s "$ARGS_RECORD" ]
   done
-  unset STUB_ENGINE_RECORD_MODELS
 }
 
 @test "writer fallback: gemini runs in a checkout with no project configuration (control for #2973)" {
@@ -144,7 +143,6 @@ STUB
   run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
   popd >/dev/null
   rm -rf "$wd"
-  unset STUB_ENGINE_RECORD_MODELS
   [ "$status" -eq 0 ]
   [[ "$output" != *"Skipping gemini"* ]]
   [ -s "$ARGS_RECORD" ]
@@ -152,17 +150,19 @@ STUB
 
 @test "writer fallback: review-bot files under .gemini/ do not stop gemini" {
   _source_engine "gemini"
-  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_MODELS="$ARGS_RECORD"
   local wd
   wd="$(mktemp -d)"
   mkdir -p "$wd/.gemini"
   touch "$wd/.gemini/config.yaml" "$wd/.gemini/styleguide.md"
+  : > "$ARGS_RECORD"
   pushd "$wd" >/dev/null
   run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
   popd >/dev/null
   rm -rf "$wd"
   [ "$status" -eq 0 ]
   [[ "$output" != *"Skipping gemini"* ]]
+  [ -s "$ARGS_RECORD" ]
 }
 
 # Copilot reads repository hooks from its own settings files and from the cross-tool
