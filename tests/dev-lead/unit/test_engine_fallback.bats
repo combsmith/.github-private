@@ -12,6 +12,9 @@ setup() {
   : > "$GITHUB_OUTPUT"
   # Sidecars go to this test's directory, not the /tmp every session shares (#2271).
   export DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR"
+  # Run from a clean directory: this repository carries .claude/settings.json, which
+  # makes run_writer_with_fallback skip copilot (#2810) when the cwd is the checkout.
+  cd "$BATS_TEST_TMPDIR"
 
   STUB_BIN_DIR="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$STUB_BIN_DIR"
