@@ -26,21 +26,30 @@ top_level_permissions() {
       if (s ~ /:$/) { carry = s; return }
       print s
     }
-    /^"?permissions"?:/ {
+    # Track open flow-map braces so an unindented continuation line inside
+    # `permissions: {` ... `}` is still read, not taken for the next top-level key.
+    function track(s,   t) {
+      t = s; depth += gsub(/\{/, "", t)
+      t = s; depth -= gsub(/\}/, "", t)
+    }
+    /^["'"'"']?permissions["'"'"']?[[:space:]]*:/ {
       found = 1
       v = $0
-      sub(/^"?permissions"?:[[:space:]]*/, "", v)
+      sub(/^["'"'"']?permissions["'"'"']?[[:space:]]*:[[:space:]]*/, "", v)
       sub(/[[:space:]]*#.*$/, "", v)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
       inblock = 1
+      depth = 0
+      track(v)
       if (v != "") emit(v)
       next
     }
     inblock && /^[[:space:]]*(#.*)?$/ { next }
-    inblock && /^[^[:space:]]/        { inblock = 0; exit }
+    inblock && depth <= 0 && /^[^[:space:]]/ { inblock = 0; exit }
     inblock {
       sub(/[[:space:]]+#.*$/, "")
       gsub(/^[[:space:]]+|[[:space:]]+$/, "")
+      track($0)
       emit($0)
     }
     END { if (carry != "") print carry; if (!found) print "MISSING" }
@@ -115,4 +124,26 @@ grants_write() {
   p="$(top_level_permissions "$f")"
   [ "$p" = "contents: write" ]
   grants_write "$p"
+}
+
+@test "the top-level permissions parser reads an unindented continuation inside a flow map" {
+  local f="$BATS_TEST_TMPDIR/wf.yml" p
+  printf 'on: push\npermissions: {\ncontents: write}\njobs: {}\n' >"$f"
+  p="$(top_level_permissions "$f")"
+  grants_write "$p"
+  # A job-level permissions block after the flow map stays excluded.
+  printf 'on: push\npermissions: {\ncontents: read}\njobs:\n  a:\n    permissions:\n      contents: write\n' >"$f"
+  p="$(top_level_permissions "$f")"
+  run grants_write "$p"
+  [ "$status" -ne 0 ]
+}
+
+@test "the top-level permissions parser accepts single-quoted keys and a space before the colon" {
+  local f="$BATS_TEST_TMPDIR/wf.yml" p
+  printf "on: push\n'permissions':\n  contents: write\njobs: {}\n" >"$f"
+  grants_write "$(top_level_permissions "$f")"
+  printf 'on: push\npermissions : write-all\njobs: {}\n' >"$f"
+  [ "$(top_level_permissions "$f")" = "write-all" ]
+  printf 'on: push\n"permissions" : {contents: write}\njobs: {}\n' >"$f"
+  grants_write "$(top_level_permissions "$f")"
 }
