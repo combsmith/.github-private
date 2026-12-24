@@ -26,10 +26,10 @@ top_level_permissions() {
       if (s ~ /:$/) { carry = s; return }
       print s
     }
-    /^permissions:/ {
+    /^"?permissions"?:/ {
       found = 1
       v = $0
-      sub(/^permissions:[[:space:]]*/, "", v)
+      sub(/^"?permissions"?:[[:space:]]*/, "", v)
       sub(/[[:space:]]*#.*$/, "", v)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
       inblock = 1
@@ -64,6 +64,8 @@ grants_write() {
   [ "$(top_level_permissions "$f")" = "write-all" ]
   printf 'on: push\njobs:\n  a:\n    permissions:\n      contents: write\n' >"$f"
   [ "$(top_level_permissions "$f")" = "MISSING" ]
+  printf 'on: push\n"permissions": {}\njobs: {}\n' >"$f"
+  [ "$(top_level_permissions "$f")" = "{}" ]
 }
 
 @test "the top-level permissions parser trims trailing whitespace from an inline value" {
