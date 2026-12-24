@@ -408,7 +408,7 @@ gather_pr_automation_events() {
   fi
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" 2>/dev/null); then
     commits=$(jq -s '[.[][] | {when: (.commit?.author?.date // .commit?.committer?.date), login: (.author?.login // .commit?.author?.name // "")}
-        + (if ((.commit?.message // "") | test("(^|\n)Dev-Lead-Stamp: ")) then {agent_marked: true} else {} end)]' \
+        + (if ((.commit?.message // "") | test("(^|\\n)Dev-Lead-Stamp: ")) then {agent_marked: true} else {} end)]' \
       <<< "$_raw" 2>/dev/null) || commits='[]'
   else
     api_error=1; commits='[]'
