@@ -1559,7 +1559,11 @@ TRIAGE_PROMPT_FILE="/tmp/cascade/triage-prompt.md"
 
 TRIAGE_LOG="/tmp/cascade/triage.log"
 TRIAGE_RC=0
+# run_triage runs in a subshell, so it reports the stop reason through this file.
+TRIAGE_STOP_REASON_FILE="/tmp/cascade/triage-stop-reason"
+rm -f "$TRIAGE_STOP_REASON_FILE"
 TRIAGE_RESULT=$(
+  ENGINE_STOP_REASON_FILE="$TRIAGE_STOP_REASON_FILE"
   run_triage "$TRIAGE_PROMPT_FILE" 2>"$TRIAGE_LOG"
 ) || TRIAGE_RC=$?
 
@@ -1586,6 +1590,18 @@ unset PR_DIFF PR_METADATA ADVISORY_BOT_FEEDBACK
 # Claude Code writes its usage-cap error to stdout (captured in TRIAGE_RESULT);
 # some other providers (like gh copilot) write to stderr (TRIAGE_LOG) — check both.
 TRIAGE_STDERR=$(cat "$TRIAGE_LOG" 2>/dev/null || true)
+
+# A refusal (the triage model's safety classifier declined the diff, typical of
+# security fixtures) is an answer, not a failure: it gets deeper review (#2117).
+# Checked before every error path, because the CLI exits 1 on a refusal and its
+# raw envelope could match a rate-limit pattern. Whatever the model said is
+# replaced by an escalate verdict, which the deep prompts read as TRIAGE_RESULT.
+if [[ "$(cat "$TRIAGE_STOP_REASON_FILE" 2>/dev/null || true)" = "refusal" ]]; then
+  echo "    [tier1] triage refusal — escalating to deep review"
+  TRIAGE_RC=0
+  TRIAGE_STDERR=""
+  TRIAGE_RESULT='{"escalate":true,"risk":"MEDIUM","signals":["triage model refused this diff (safety classifier); no triage was done"],"summary":"Triage gave no verdict: the model refused. The risk value is a placeholder, not an assessment."}'
+fi
 
 # Always check stderr for rate limits (common channel for CLI/gateway errors).
 if is_rate_limited "$TRIAGE_STDERR"; then

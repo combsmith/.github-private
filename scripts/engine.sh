@@ -1205,6 +1205,8 @@ _gemini_chain_invoke() {
 #   model_unavailable HTTP 404 — the model id is unknown or not provisioned
 #   invalid_request   HTTP 400 — this model rejected the request shape
 #   server_error      other HTTP 5xx — transient API failure
+#   refusal           stop_reason "refusal" — the model's safety classifier declined
+#                     the prompt (#2117); an answer, so no other model is tried
 #   error             anything else — not worth retrying on another model
 # With --output-format json a failed call prints a result envelope carrying
 # is_error / api_error_status next to the model name and a "usage" object. The
@@ -1213,6 +1215,9 @@ _gemini_chain_invoke() {
 # Claude error look like throttling (#1957). Plain-text output is scanned as-is.
 _claude_hop_failure_class() {
   local out="$1" err="$2" status="" result_tmp="" is_json=0 cls="error"
+  if [[ "$(_claude_stop_reason "$out")" = "refusal" ]]; then
+    printf 'refusal'; return 0
+  fi
   if [[ -n "$out" ]] && [[ -s "$out" ]] && command -v jq >/dev/null 2>&1 \
      && jq -es 'any(.[]; type == "object" and has("type"))' "$out" >/dev/null 2>&1; then
     is_json=1
@@ -1240,6 +1245,17 @@ _claude_hop_failure_class() {
     is_rate_limited_files "$out" "$err" && cls="rate_limit"
   fi
   printf '%s' "$cls"
+}
+
+# _claude_stop_reason <stdout_file>
+# Prints the stop_reason of a `--output-format json` result envelope, or nothing
+# for text output, no envelope or no stop reason. Reads the envelope field only,
+# never the model's words, so text about a refusal is not one (#2117).
+_claude_stop_reason() {
+  [[ -n "${1:-}" ]] && [[ -s "$1" ]] || return 0
+  command -v jq >/dev/null 2>&1 || return 0
+  jq -rs '[.[] | select(type == "object" and .type == "result")] | last
+          | .stop_reason // empty | strings' "$1" 2>/dev/null || true
 }
 
 # ── Claude credentials: the API key first, the OAuth token when it is spent ──
@@ -1410,8 +1426,9 @@ _claude_hooks_settings_file() {
 #
 # Sets _CLAUDE_CHAIN_MODEL_USED to the model that produced the final output
 # (success or last attempt) so callers can log which model actually ran, and
-# _CLAUDE_CHAIN_CREDENTIAL_USED to the credential it ran on (api_key, oauth or
-# inherit). Each hop holds one credential; a hop the API key could not pay for is
+# _CLAUDE_CHAIN_STOP_REASON to that attempt's envelope stop_reason (empty in text
+# mode, #2117), and _CLAUDE_CHAIN_CREDENTIAL_USED to the credential it ran on
+# (api_key, oauth or inherit). Each hop holds one credential; a hop the API key could not pay for is
 # retried on the OAuth token before the chain moves on (_claude_credentials).
 # Every hop runs with --setting-sources user: the working directory is often a PR
 # checkout, and settings stored in a repository (.claude/settings*.json, .mcp.json)
@@ -1425,6 +1442,7 @@ _claude_chain_invoke() {
   local chain_csv="$1" prompt_file="$2" timeout_sec="$3"
   shift 3
   local extra_args=("$@")
+  _CLAUDE_CHAIN_STOP_REASON=""
 
   if [[ -z "$chain_csv" ]]; then
     echo "::error::_claude_chain_invoke called with empty chain" >&2
@@ -1578,6 +1596,7 @@ _claude_chain_invoke() {
   # receive plain text); fall back to the raw payload if extraction is empty or
   # the call failed (preserves error/rate-limit text for downstream detection).
   if [[ -n "$final_stdout" ]]; then
+    [[ "$_usage_json" -eq 1 ]] && _CLAUDE_CHAIN_STOP_REASON="$(_claude_stop_reason "$final_stdout")"
     if [[ "$_usage_json" -eq 1 ]] && [[ "$final_rc" -eq 0 ]]; then
       parse_engine_usage claude "$final_stdout" || true
       local _txt
@@ -1639,17 +1658,18 @@ _elapsed_ms() {
   printf '%s' "$(( $2 - $1 ))"
 }
 
-# _record_engine_tokens <tier> <engine> <model> <prompt_file> [output_file] [duration_ms]
+# _record_engine_tokens <tier> <engine> <model> <prompt_file> [output_file] [duration_ms] [outcome]
 # Writes one token record to TOKEN_LOG_FILE using estimate_tokens_from_file.
 # No-op when TOKEN_LOG_FILE is unset or the token-metrics library is not loaded.
 # Always succeeds (non-fatal): token logging must never abort a real workflow.
 # duration_ms (#1949) is the caller-measured wall-clock latency of the engine
 # call; when empty it is forwarded as such so emit_token_record writes null.
+# outcome (#2117) marks a call that did not end in an answer ("refusal").
 _record_engine_tokens() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
   declare -f emit_token_record >/dev/null 2>&1 || return 0
 
-  local tier="$1" engine="$2" model="$3" prompt_file="$4" output_file="${5:-}" duration_ms="${6:-}"
+  local tier="$1" engine="$2" model="$3" prompt_file="$4" output_file="${5:-}" duration_ms="${6:-}" outcome="${7:-}"
   local workflow="${TOKEN_WORKFLOW:-unknown}" context="${PR_URL:-}"
   local input_tokens cache_read_tokens cache_write_tokens output_tokens
   local _have_usage=0
@@ -1693,7 +1713,7 @@ _record_engine_tokens() {
 
   emit_token_record "$workflow" "$tier" "$engine" "$model" \
     "$input_tokens" "$cache_read_tokens" "$output_tokens" "$context" "$cache_write_tokens" "$duration_ms" \
-    "$key_index" || true
+    "$key_index" "$outcome" || true
 }
 
 # _record_model_used <model>
@@ -1707,6 +1727,15 @@ _record_engine_tokens() {
 _record_model_used() {
   [[ -n "${ENGINE_MODEL_USED_FILE:-}" ]] || return 0
   printf '%s\n' "$1" >"$ENGINE_MODEL_USED_FILE" 2>/dev/null || true
+}
+
+# _record_stop_reason <stop_reason>
+# Writes the call's stop reason to ENGINE_STOP_REASON_FILE when that path is set
+# (no-op otherwise). A file for the same reason as _record_model_used: the caller
+# runs the engine inside `$(...)` and cannot read a variable back (#2117).
+_record_stop_reason() {
+  [[ -n "${ENGINE_STOP_REASON_FILE:-}" ]] || return 0
+  printf '%s\n' "$1" >"$ENGINE_STOP_REASON_FILE" 2>/dev/null || true
 }
 
 # _mcp_review_flags <base_allowed_tools>
@@ -1753,6 +1782,11 @@ _mcp_review_flags() {
 # Wrapped in a transient-retry loop because the caller captures stdout via
 # $(...), so re-running on a timeout/kill is safe — the variable receives only
 # the last attempt's output. Per-tier timeout from TRIAGE_TIMEOUT_SEC.
+#
+# A Claude refusal (envelope stop_reason "refusal") keeps the CLI's own exit code
+# and output — current CLIs exit 1 — and is reported out of band: through
+# ENGINE_STOP_REASON_FILE and as outcome "refusal" on the token record. It is only
+# visible in JSON mode, i.e. with TOKEN_LOG_FILE set and ENGINE_USAGE_JSON != 0.
 run_triage() {
   local prompt_file="$1"
   local attempt=1 rc=0
@@ -1772,7 +1806,8 @@ run_triage() {
     # Whether the claude redirect path still owes its buffered stdout to the caller
     # (reset per attempt). The gemini/copilot branches tee during the call, so they
     # leave this at 0 — only the claude redirect defers its emit (see below).
-    local _tok_emit_pending=0
+    local _tok_emit_pending=0 _outcome=""
+    _CLAUDE_CHAIN_STOP_REASON=""
     [[ -n "$_tok_tmp" ]] && : > "$_tok_tmp"
     _t_start="$(_now_ms)"
     case "$REVIEW_ENGINE" in
@@ -1833,6 +1868,8 @@ run_triage() {
     esac
     _t_end="$(_now_ms)"
     _dur="$(_elapsed_ms "$_t_start" "$_t_end")"
+    _record_stop_reason "$_CLAUDE_CHAIN_STOP_REASON"
+    [[ "$_CLAUDE_CHAIN_STOP_REASON" = "refusal" ]] && _outcome="refusal"
     if [[ "$rc" -eq 0 ]]; then
       # Success: hand the buffered output to the caller now (claude redirect path).
       [ "$_tok_emit_pending" -eq 1 ] && cat "$_tok_tmp"
@@ -1849,7 +1886,7 @@ run_triage() {
         # branches above rather than mis-recorded as the chain head here (#1952).
         _triage_used="$ENGINE_TRIAGE_MODEL"
       fi
-      _record_engine_tokens "triage" "$REVIEW_ENGINE" "$_triage_used" "$prompt_file" "$_tok_tmp" "$_dur"
+      _record_engine_tokens "triage" "$REVIEW_ENGINE" "$_triage_used" "$prompt_file" "$_tok_tmp" "$_dur" "$_outcome"
       _record_model_used "$_triage_used"
       [[ -n "$_tok_tmp" ]] && rm -f "$_tok_tmp"
       return 0
@@ -1876,6 +1913,14 @@ run_triage() {
       sleep "$delay"
       attempt=$((attempt + 1))
       continue
+    fi
+    # A failed call is not recorded, except a refusal: it is a completed, billed
+    # call, and the refusal rate per model needs it (#2117). The chain parses usage
+    # only on success, so read it from the raw envelope this path buffered.
+    if [[ -n "$_outcome" ]] && [[ -n "$_tok_tmp" ]]; then
+      parse_engine_usage claude "$_tok_tmp" || true
+      _record_engine_tokens "triage" "$REVIEW_ENGINE" "${_CLAUDE_CHAIN_MODEL_USED:-$ENGINE_TRIAGE_MODEL}" \
+        "$prompt_file" "" "$_dur" "$_outcome"
     fi
     # Final (un-retried) failure: emit the last attempt's bytes so the caller's
     # rate-limit detection still sees them (#1952, cubic P2).

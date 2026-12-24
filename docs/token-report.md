@@ -81,6 +81,21 @@ reported zero cache.
 - **Cache-write** (cache-creation, billed at 1.25× input by Anthropic) is now both captured
   and priced. One-shot agent calls typically show more cache-write than cache-read.
 
+### Triage refusals
+
+When the triage model's safety classifier declines a diff (`stop_reason: "refusal"`), the PR
+goes to deep review and the triage call's record carries `"outcome": "refusal"` (#2117). Other
+records have no `outcome` field. The refusal rate per model, from the raw JSONL:
+
+```bash
+jq -rs 'map(select((.kind // "token_usage") == "token_usage" and .workflow == "pr-review" and .tier == "triage"))
+  | group_by(.model)[]
+  | "\(.[0].model)\t\(map(select(.outcome == "refusal")) | length)/\(length)"' token-usage-*.jsonl
+```
+
+Refusals are only detected with JSON usage capture on (`TOKEN_LOG_FILE` set, `ENGINE_USAGE_JSON`
+not `0`): text output carries no stop reason, so there a refusal still fails the review.
+
 ### Reliability guarantees
 
 - **Unknown model → never silent $0.** Calls with no matching price row are excluded

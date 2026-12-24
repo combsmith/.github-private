@@ -295,6 +295,7 @@ jobs:
             tests/test_post_pr_review_escalation.bats \
             tests/test_adjudicate.bats \
             tests/test_review_one_pr_adjudicate.bats \
+            tests/test_review_one_pr_triage_refusal.bats \
             tests/test_merge_queue_dequeue.bats \
             tests/test_post_pr_review_gate4.bats \
             tests/test_release_registry.bats \

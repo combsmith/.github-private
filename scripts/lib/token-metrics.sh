@@ -68,7 +68,7 @@ estimate_tokens_from_file() {
 
 # emit_token_record <workflow> <tier> <engine> <model>
 #                   <input_tokens> <cache_read_tokens> <output_tokens> <context>
-#                   [cache_write_tokens] [duration_ms]
+#                   [cache_write_tokens] [duration_ms] [key_index] [outcome]
 # Appends one JSONL record to TOKEN_LOG_FILE. No-op when TOKEN_LOG_FILE is unset.
 # Silently swallows I/O errors so token logging never aborts a workflow run.
 # cache_write_tokens (cache-creation) is optional and defaults to 0 for callers
@@ -82,12 +82,15 @@ estimate_tokens_from_file() {
 # gains a `key_index` field the Gemini quota gate meters per key (numeric, or a
 # string like "1b" for a second primary credential); when omitted the field is
 # absent, so other records are byte-for-byte unchanged.
+# outcome (#2117) is optional: "refusal" for a call the model's safety classifier
+# declined. Absent when omitted, like key_index.
 emit_token_record() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
 
   local workflow="$1" tier="$2" engine="$3" model="$4"
   local input="${5:-0}" cache="${6:-0}" output="${7:-0}" context="${8:-}"
   local cache_write="${9:-0}" duration_ms="${10:-}" key_index="${11:-}"
+  local outcome="${12:-}"
 
   # Drop empty, model-less records: no model (empty or "-") AND zero usage across
   # every token count. These carry no signal — a dev-lead error/fallback branch can
@@ -124,6 +127,7 @@ emit_token_record() {
     --arg context "$context" \
     --arg duration_ms "$duration_ms" \
     --arg key_index "$key_index" \
+    --arg outcome "$outcome" \
     '{
       ts: $ts,
       workflow: $workflow,
@@ -141,6 +145,7 @@ emit_token_record() {
     } + (if ($key_index | test("^[0-9]+$")) then { key_index: ($key_index | tonumber) }
         elif ($key_index | test("^[0-9]+[a-z]+$")) then { key_index: $key_index }
         else {} end)
+      + (if $outcome == "" then {} else { outcome: $outcome } end)
     ' 2>/dev/null) || return 0
 
   printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
