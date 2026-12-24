@@ -12,6 +12,9 @@ source "$(dirname "$0")/lib/pr-automation-budget.sh"
 source "$(dirname "$0")/lib/maintainer-review-thread-gate.sh"
 source "$(dirname "$0")/lib/conflict-integrity.sh"
 source "$(dirname "$0")/lib/review-change-evidence.sh"
+# Claim-correction Stop hook, harness side: heartbeat check and per-run record
+# (#2819). A helper only; finalize_review_application stays the verdict.
+source "$(dirname "$0")/lib/claim-correction.sh"
 # Paginated, fail-closed open-review-thread fetch shared by fix-reviews and
 # review-changes (#2056).
 source "$(dirname "$0")/lib/open-review-threads.sh"
@@ -584,7 +587,33 @@ build_and_run() {
       PASS_REPLIES_UNKNOWN=1
     fi
   fi
-  PATH="$engine_path" run_writer_with_fallback "$prompt_file" "${INTENT_TYPE:-}" || rc=$?
+  # Claim-correction Stop hook (#2819): fix-reviews only, and only when this run's
+  # hooks file (ENGINE_CLAUDE_HOOKS_FILE, the canary hooks file) carries it. The
+  # hook is gated on CLAIM_CORRECTION_HOOK_SCRIPT, so with these empty it does
+  # nothing. The engine invocation log tells whether a Claude hop served, the only
+  # case in which a Stop hook can fire and a missing heartbeat means something.
+  local cc_dir="" cc_script="" cc_hb="" cc_inv="${ENGINE_INVOCATION_LOG_FILE:-}" cc_inv_before=0
+  if [[ "$template_name" = "fix-reviews" ]] \
+     && cc_hook_configured "$(_claude_hooks_settings_file 2>/dev/null)" \
+     && cc_dir="$(mktemp -d "${DEV_LEAD_SIDECAR_DIR:-/tmp}/dev-lead-claim-correction.XXXXXX" 2>/dev/null)"; then
+    cc_script="$CC_HOOK_SCRIPT"
+    cc_hb="$cc_dir/heartbeat.jsonl"
+    [[ -n "$cc_inv" ]] || cc_inv="$cc_dir/invocations.tsv"
+    if [[ -f "$cc_inv" ]]; then
+      cc_inv_before="$(wc -l < "$cc_inv" | tr -d ' ')"
+    fi
+  else
+    cc_dir=""
+  fi
+  CLAIM_CORRECTION_HOOK_SCRIPT="$cc_script" CLAIM_CORRECTION_HEARTBEAT="$cc_hb" \
+    CLAIM_CORRECTION_BASE_SHA="${cc_dir:+${RESOLUTION_BASE_SHA:-}}" ENGINE_INVOCATION_LOG_FILE="$cc_inv" \
+    PATH="$engine_path" run_writer_with_fallback "$prompt_file" "${INTENT_TYPE:-}" || rc=$?
+  if [[ -n "$cc_dir" ]]; then
+    local cc_served=false
+    cc_claude_served "$cc_inv" "$cc_inv_before" && cc_served=true
+    cc_after_hop "$cc_hb" "$cc_served"
+    rm -rf "$cc_dir"
+  fi
   [[ -n "$shim_dir" ]] && rm -rf "$shim_dir"
   rm -f "${prompt_file:-}"
   return "$rc"
@@ -637,6 +666,9 @@ ${msg}"
     read_part=" read_at=${PASS_STARTED_AT}"
   fi
   local marker="${REVIEWS_MARKER_PREFIX}${PR_NUMBER}${sha_part} intent=${intent} status=${status}${comment_part}${read_part} -->"
+  # The claim-correction hook's per-run record, joined to the final status (#2819).
+  # Logging only: the status above is not read back or changed.
+  cc_record_verdict "$intent" "$status"
 
   local body="${marker}"
   if [[ -n "$summary" ]]; then
@@ -4282,12 +4314,13 @@ dlh_hand_off() {
     --arg psi "${PASS_START_ISO:-}" --arg psa "${PASS_STARTED_AT:-}" \
     --arg actor "${ACTOR:-}" --arg trig "${TRIGGERING_REVIEWER:-}" \
     --arg cbody "${COMMENT_BODY:-}" --arg cnid "${COMMENT_NODE_ID:-}" --arg cver "${COMMENT_VERSION:-}" \
-    --arg base_ref "${BASE_REF:-}" \
+    --arg base_ref "${BASE_REF:-}" --arg cc "${CLAIM_CORRECTION_RECORD:-}" \
     --arg am_restore "${_AM_NEEDS_RESTORE:-0}" --arg am_method "${_AM_MERGE_METHOD:-squash}" \
     --arg am_title "${_AM_COMMIT_TITLE:-}" --arg am_msg "${_AM_COMMIT_MESSAGE:-}" --arg am_head "${_AM_HEAD_SHA:-}" \
     '{v:1, intent:$intent, pr_number:$pr, head_sha:$head, base_sha:$base, result_sha:$result,
       pass_start_iso:$psi, pass_started_at:$psa, actor:$actor, triggering_reviewer:$trig,
       comment_body:$cbody, comment_node_id:$cnid, comment_version:$cver, base_ref:$base_ref,
+      claim_correction:$cc,
       am:{needs_restore:$am_restore, merge_method:$am_method, commit_title:$am_title,
           commit_message:$am_msg, head_sha:$am_head}}') || return 1
   sha=$(tjh_write "$dir" "$RESOLUTION_BASE_SHA" "$state") || return 1
@@ -4321,6 +4354,9 @@ dlh_enter_push_phase() {
     _AM_COMMIT_TITLE="$(jq -r '.am.commit_title // ""' "$DLH_DIR/state.json")"
     _AM_COMMIT_MESSAGE="$(jq -r '.am.commit_message // ""' "$DLH_DIR/state.json")"
     _AM_HEAD_SHA="$(jq -r '.am.head_sha // ""' "$DLH_DIR/state.json")"
+    # The work job's claim-correction record (#2819), so the terminal status this
+    # job posts is logged with it.
+    CLAIM_CORRECTION_RECORD="$(jq -r '.claim_correction // ""' "$DLH_DIR/state.json")"
     [[ "$_AM_NEEDS_RESTORE" = "1" ]] || _AM_NEEDS_RESTORE=0
   fi
   if [[ -z "$DLH_DIR" ]] || [[ -z "$RESOLUTION_BASE_SHA" ]] \
