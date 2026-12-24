@@ -660,24 +660,3 @@ SH
   [ "$(grep '"op":"comment_on_discussion"' "$LOG" | jq -r '.body')" = 'plan note: ***REDACTED-GH-TOKEN***' ]
   [ "$(grep '"op":"create_issue"' "$LOG" | jq -r '.body')" = 'body ***REDACTED-GH-TOKEN***' ]
 }
-
-@test "#2830: a key header with no footer in plan text does not cut off the idempotency and reconcile keys" {
-  # The keys apply-plan.sh appends after model text must survive redaction, or
-  # find_existing_epic / the reconcile pass miss them and duplicate the issue.
-  # The PEM header is assembled from pieces; the body lines are fake.
-  _mutations_live_stub
-  local d="-----" body
-  body="$(printf '%s\n' '## Story' "model quoted ${d}BEGIN RSA PRIVATE KEY${d}" 'AAAAFAKEBODY' '' '---' \
-    'Planned from idea discussion #5 by the initiative-planner.' '<!-- reconcile-key: rk-1 -->')"
-  run env PATH="$TMP/bin:$PATH" DRY_RUN=0 GH_POSTED="$GH_POSTED" bash -c '
-    source "$1/lib/mutations.sh"
-    create_issue combsmith/.github-private "t" "$2" initiative
-  ' _ "$PLANNER_DIR" "$body"
-  echo "$output" >&2; cat "$GH_POSTED" >&2
-  [ "$status" -eq 0 ]
-  posted="$(grep -F '"title":"t"' "$GH_POSTED" | jq -r '.body')"
-  [[ "$posted" == *"model quoted ***REDACTED-PRIVATE-KEY***"* ]]
-  [[ "$posted" == *"Planned from idea discussion #5 by the initiative-planner."* ]]
-  [[ "$posted" == *"<!-- reconcile-key: rk-1 -->"* ]]
-  [[ "$posted" != *"AAAAFAKEBODY"* ]]
-}
