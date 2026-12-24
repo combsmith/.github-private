@@ -85,6 +85,11 @@ reported zero cache.
 
 - **Unknown model → never silent $0.** Calls with no matching price row are excluded
   from cost totals and flagged (`*` + a ⚠️ note), so missing prices are visible.
+- **Haiku 5.5 long prompts are counted.** The table prices `claude-haiku-5-5*` at its
+  rate for prompts up to 100,000 tokens. A priced record whose input + cache-read + cache-write
+  total is over 100,000 (a record is a whole run, so this may be accumulated across requests)
+  may have billed at 5×, which the table does not model, so the Totals section shows
+  how many such records there were (⚠️ note, next to the unpriced count) (#2115).
 - **Scope:** cost covers metered per-token engines (Claude, Gemini, o4-mini). It does
   **not** cover Copilot code review, which bills GitHub Actions minutes / AI credits
   from 2026-06-01 — a different unit. Cache-write, batch (−50%), fast-mode and
