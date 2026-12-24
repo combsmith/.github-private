@@ -521,6 +521,25 @@ Exit codes are unchanged (`2` rate-limit, `1` otherwise). The retryable marker i
 `dev-lead-retry` cron scans for to re-dispatch a `dev-lead-issue-retry`; an issue carrying the
 `dev-lead:needs-human` label is skipped by the cron.
 
+**Resuming after a timeout (`resume_from_checkpoint`, #1706).** A timed-out pass saves its work on
+`dev-lead/issue-<N>-<UTC time>` under a `checkpoint(dev-lead): INCOMPLETE —` commit and adds
+`dev-lead:needs-human` (#1660). When the issue is dispatched again, the next pass looks at the newest
+such branch and either resumes from it or starts over. Both outcomes are posted on the issue with the
+branch, the commit and the reason; with no saved work there is no comment. The policy is the pure function
+`evaluate_checkpoint` in `scripts/lib/checkpoint-resume.sh`. It resumes only when all of these hold:
+
+- the tip is the checkpoint commit, dev-lead's own records vouch for it (#2313), no PR was opened from
+  the branch, and no later pass completed the issue;
+- it is at most `CHECKPOINT_MAX_AGE_DAYS` old (Actions variable, default 7);
+- the issue description was not edited after the saved pass read it (add a comment to steer instead);
+- it merges into the current target branch without a conflict. Being behind the target is not
+  divergence: with several merges a day, almost every checkpoint is behind.
+
+A fact that cannot be read is a clean start. The work is applied to a **new** branch as uncommitted
+changes, so the INCOMPLETE commit never reaches a PR and every lint, net-diff and completion gate
+applies as for a first pass. `prompts/dev-lead/fix-issue-resume.md` tells the engine the work is
+partial and unreviewed. A second timeout saves everything again on the new branch.
+
 **Pre-engine read failures (`stop_preflight_retryable`, #2793).** The open-PR dedup check and
 the issue read fail closed. On a failed call `gh` still prints the error body on stdout, so the
 script goes by the exit status, not the output. The issue is read once, and the run stops if

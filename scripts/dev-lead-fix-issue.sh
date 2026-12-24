@@ -22,6 +22,9 @@ source "$(dirname "$0")/lib/issue-comments.sh"
 # net_diff_is_empty / net_diff_summary (#1786): refuse to open/claim a PR whose
 # three-dot net diff against base is empty.
 source "$(dirname "$0")/lib/net-diff-guard.sh"
+# find_checkpoint / judge_checkpoint / apply_checkpoint (#1706): resume from the
+# branch a timed-out pass saved, or say why not.
+source "$(dirname "$0")/lib/checkpoint-resume.sh"
 
 ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
@@ -325,6 +328,11 @@ checkpoint_push_partial_work() {
     git add -A >/dev/null 2>&1 || return 1
     git commit -m "${CHECKPOINT_COMMIT_PREFIX} partial work for issue #${ISSUE_NUMBER} (stage timeout — unreviewed, do not merge)" \
       -m "$(dev_lead_stamp_trailer)" >/dev/null 2>&1 || return 1
+  else
+    # The engine committed everything itself. An empty marker commit keeps the
+    # branch unmistakably incomplete, and lets a later pass find it (#1706).
+    git commit --allow-empty -m "${CHECKPOINT_COMMIT_PREFIX} partial work for issue #${ISSUE_NUMBER} (stage timeout — unreviewed, do not merge)" \
+      -m "$(dev_lead_stamp_trailer)" >/dev/null 2>&1 || return 1
   fi
 
   # Push the branch so the work lands on the remote before the run exits, and
@@ -335,6 +343,63 @@ checkpoint_push_partial_work() {
   _push_guard_record_pushed "$published" origin
 
   printf '%s\n' "$br"
+  return 0
+}
+
+# post_checkpoint_notice <heading> <text>
+# Say on the issue what this pass does with the saved work (#1706). The leading
+# marker keeps the notice out of later prompts (issue-comments.sh) and is not a
+# `dev-lead-issue` status marker, so it never counts as an attempt.
+post_checkpoint_notice() {
+  local heading="$1" text="$2"
+  echo "::notice::Issue #${ISSUE_NUMBER}: ${heading} — checkpoint ${CHECKPOINT_BRANCH:-unknown} ${CHECKPOINT_SHA:-}: ${CHECKPOINT_VERDICT}: ${CHECKPOINT_REASON}"
+  gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "<!-- dev-lead-checkpoint ${ISSUE_NUMBER} verdict=${CHECKPOINT_VERDICT} run=${GITHUB_RUN_ID:-} -->
+## Dev-Lead: ${heading}
+
+${text}
+
+- **Saved branch:** \`${CHECKPOINT_BRANCH:-unknown}\`
+- **Saved commit:** \`${CHECKPOINT_SHA:-unknown}\`
+- **Verdict:** \`${CHECKPOINT_VERDICT} — ${CHECKPOINT_REASON}\`
+- **Run:** ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$REPO}/actions/runs/${GITHUB_RUN_ID:-}" 2>/dev/null || true
+}
+
+# resume_from_checkpoint <prompt_file>
+# Run on the fresh working branch, before the engine (#1706). When a timed-out
+# pass left a checkpoint that is safe to use, put its changes in the workspace
+# and add the resume instructions to the prompt (rc 0). Otherwise leave both as
+# they are (rc 1), with a stated reason unless there was no checkpoint at all.
+resume_from_checkpoint() {
+  local prompt="$1" find_rc=0 resume_prompt="${PROMPTS_DIR}/fix-issue-resume.md" rendered=""
+  CHECKPOINT_VERDICT=""
+  find_checkpoint || find_rc=$?
+  case "$find_rc" in
+    0) judge_checkpoint ;;
+    1) return 1 ;;
+    *) CHECKPOINT_VERDICT="error" ;;
+  esac
+
+  if [[ "$CHECKPOINT_VERDICT" = safe ]]; then
+    # Without the instructions the engine would take partial work for finished work.
+    export CHECKPOINT_BRANCH CHECKPOINT_SHA
+    # shellcheck disable=SC2016  # envsubst takes the names literally
+    rendered=$(envsubst '${ISSUE_NUMBER} ${CHECKPOINT_BRANCH} ${CHECKPOINT_SHA}' < "$resume_prompt" 2>/dev/null) || rendered=""
+    if [[ -z "$rendered" ]]; then
+      CHECKPOINT_VERDICT="error" CHECKPOINT_REASON="the resume instructions could not be read"
+    elif ! apply_checkpoint; then
+      CHECKPOINT_VERDICT="error" CHECKPOINT_REASON="the saved changes could not be applied"
+    fi
+  fi
+
+  if [[ "$CHECKPOINT_VERDICT" != safe ]]; then
+    local why="An earlier pass timed out and left a saved branch, but this pass is **not** using it. The branch is left as it is."
+    [[ -n "$CHECKPOINT_BRANCH" ]] || why="This pass could not check whether an earlier one left saved work, so it starts from nothing."
+    post_checkpoint_notice "starting over on issue #${ISSUE_NUMBER}" "$why"
+    return 1
+  fi
+  printf '%s\n' "$rendered" >> "$prompt"
+  post_checkpoint_notice "resuming issue #${ISSUE_NUMBER} from saved work" \
+    "An earlier pass timed out. This pass **continues from the work it saved**, merged with the current target branch. That work is still unreviewed: every check applies to it in full."
   return 0
 }
 
@@ -423,7 +488,7 @@ Set the missing engine credential (and confirm it is a supported token type), th
     if [[ -n "$checkpoint_branch" ]]; then
       work_note="
 
-> **Partial work was checkpoint-pushed to \`${checkpoint_branch}\`.** The engine produced changes before the timeout; rather than lose them, they were committed with the \`${CHECKPOINT_COMMIT_PREFIX}\` marker and pushed to that branch. **This work is partial and unreviewed** — no pull request was opened and no review threads were resolved, so it must **not** be merged as-is. Use it as a salvage point: continue the branch by hand, or re-apply \`dev-lead\` after splitting the issue or raising the budget."
+> **Partial work was checkpoint-pushed to \`${checkpoint_branch}\`.** The engine produced changes before the timeout; rather than lose them, they were committed with the \`${CHECKPOINT_COMMIT_PREFIX}\` marker and pushed to that branch. **This work is partial and unreviewed** — no pull request was opened and no review threads were resolved, so it must **not** be merged as-is. To continue, remove the \`${NEEDS_HUMAN_LABEL}\` label and re-apply \`dev-lead\`: the next pass picks this work up if that is still safe, and says why if it starts over. Editing the issue description makes it start over; add a comment instead."
     elif [[ -n "$(git status --porcelain 2>/dev/null)" ]] || \
        { [[ -n "${pre_engine_sha:-}" ]] && [[ "$(git rev-parse HEAD 2>/dev/null)" != "$pre_engine_sha" ]]; }; then
       work_note="
@@ -732,10 +797,16 @@ main() {
 
   # Create feature branch
   local branch
-  branch="dev-lead/issue-${ISSUE_NUMBER}-$(date +%Y%m%d-%H%M)"
+  branch="dev-lead/issue-${ISSUE_NUMBER}-$(date -u +%Y%m%d-%H%M)"
   git checkout -b "$branch"
   local pre_engine_sha
   pre_engine_sha=$(git rev-parse HEAD)
+  # Continue a timed-out pass where that is safe (#1706). Its work arrives as
+  # uncommitted changes, so every gate below treats it like this pass's own.
+  local resumed=false
+  if resume_from_checkpoint "$prompt_file"; then
+    resumed=true
+  fi
   # Run start (#2777): the plan / progress notes the engine posts on the issue
   # from here on are this run's, and decide `Refs #N` vs `Closes #N` below.
   local run_started_at
@@ -876,6 +947,9 @@ Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/de
     echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: ${refs_reason}"
   fi
   pr_body=$(dlpb_build_body "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" "$changed_files" "$refs_reason")
+  if $resumed; then
+    pr_body+=$'\n\n'"This pass resumed work that an earlier, timed-out pass saved on \`${CHECKPOINT_BRANCH}\` (commit \`${CHECKPOINT_SHA}\`)."
+  fi
   pr_body_file=$(mktemp "/tmp/dev-lead-pr-body-XXXXXX.md") || { echo "Failed to create temp file" >&2; exit 1; }
   printf '%s\n' "$pr_body" > "$pr_body_file"
 
