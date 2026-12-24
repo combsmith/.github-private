@@ -5,8 +5,9 @@
 # Scorecard scores the top-level block: a top-level `contents: write`,
 # `actions: write` or `packages: write` scores the check 0/10, and `write-all`, or
 # no top-level block at all, does too. Write scopes set on a job are allowed.
-# Moving a write scope from the top level onto the one job that uses it leaves the
-# token that job gets the same, so it changes no behaviour.
+# A job-level `permissions:` block replaces the top-level one (omitted scopes become
+# `none`), so a migrated job must list every scope it needs, read scopes included,
+# and any job without its own block loses a write scope moved off the top level.
 #
 # Read with awk, not a YAML library: the unit job installs only Bats (#2162).
 
