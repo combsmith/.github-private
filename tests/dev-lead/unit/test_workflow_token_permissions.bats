@@ -40,6 +40,15 @@ top_level_permissions() {
   ' "$1"
 }
 
+# grants_write <perms> — succeed when the parser output grants a write scope. Quotes,
+# flow-map braces and commas are normalised first, so `{contents: write}` and
+# `contents: "write"` count the same as `contents: write`.
+grants_write() {
+  printf '%s\n' "$1" | tr -d "\"'{}" | tr ',' '\n' |
+    sed -E 's/^[[:space:]]+|[[:space:]]+$//g' |
+    grep -qE '(^write-all$|:[[:space:]]*write$)'
+}
+
 @test "the top-level permissions parser reads the block, inline and missing forms" {
   local f="$BATS_TEST_TMPDIR/wf.yml"
   printf 'on: push\npermissions:\n  contents: read  # why\n\n  issues: write\njobs: {}\n' >"$f"
@@ -56,6 +65,21 @@ top_level_permissions() {
   [ "$(top_level_permissions "$f")" = "write-all" ]
 }
 
+@test "grants_write rejects write grants in flow maps and quoted values" {
+  grants_write 'contents: write'
+  grants_write '{contents: write}'
+  grants_write '{issues: read, contents: write}'
+  grants_write 'contents: "write"'
+  grants_write "contents: 'write'"
+  grants_write 'write-all'
+  run grants_write 'contents: read'
+  [ "$status" -ne 0 ]
+  run grants_write '{contents: read, issues: read}'
+  [ "$status" -ne 0 ]
+  run grants_write '{}'
+  [ "$status" -ne 0 ]
+}
+
 @test "Scorecard Token-Permissions (#216): no workflow grants a write scope at the top level" {
   local f perms bad=""
   for f in "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml; do
@@ -63,7 +87,7 @@ top_level_permissions() {
     perms="$(top_level_permissions "$f")"
     if [ "$perms" = "MISSING" ]; then
       bad+="${f#"$SCRIPT_DIR"/}: no top-level permissions block"$'\n'
-    elif printf '%s\n' "$perms" | grep -qE '(^write-all$|:[[:space:]]*write$)'; then
+    elif grants_write "$perms"; then
       bad+="${f#"$SCRIPT_DIR"/}: $(printf '%s' "$perms" | tr '\n' ',')"$'\n'
     fi
   done
