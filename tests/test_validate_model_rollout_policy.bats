@@ -319,6 +319,12 @@ PY
   _fails_with "duplicate key"
 }
 
+@test "a reused merged anchor with an explicit key override is not a duplicate" {
+  printf 'base: &x {k: 1}\na:\n  <<: *x\n  k: 2\nb:\n  <<: *x\n  k: 3\n' > "$FIXTURE"
+  _validate
+  [[ "$output" != *"duplicate key"* ]]
+}
+
 @test "a recursive YAML alias is reported, not a traceback" {
   printf 'version: 1\nextra: &loop [*loop]\n' > "$FIXTURE"
   _validate
