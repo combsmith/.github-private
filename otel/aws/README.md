@@ -237,12 +237,13 @@ window, when no `otel-grafana-apply.yml` run is going.
      --change-set-name grafana-13-2 --template-body file://otel/aws/grafana.yaml \
      --capabilities CAPABILITY_NAMED_IAM \
      --parameters ParameterKey=BucketName,UsePreviousValue=true ParameterKey=GithubSubjectPrefix,UsePreviousValue=true
+   # Creation is asynchronous: wait for it before you describe the change set.
+   aws cloudformation wait change-set-create-complete --profile <admin-profile> --stack-name desk-otel-grafana \
+     --change-set-name grafana-13-2
    aws cloudformation describe-change-set --profile <admin-profile> --stack-name desk-otel-grafana \
      --change-set-name grafana-13-2 --query 'Changes[].ResourceChange.[Action,LogicalResourceId,Replacement]'
    ```
 
-   Change-set creation is asynchronous. Wait for it to finish before you describe it:
-   `aws cloudformation wait change-set-create-complete --profile <admin-profile> --stack-name desk-otel-grafana --change-set-name grafana-13-2`.
    The describe output must be exactly one change: `Modify` on `Workspace` with `Replacement` `False`.
    A replacement would delete the workspace and its dashboards. Only then execute it, as a separate command:
 
