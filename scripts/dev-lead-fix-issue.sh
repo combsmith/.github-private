@@ -775,11 +775,12 @@ main() {
 
   if [ "$lint_rc" -ne 0 ]; then
     echo "::error::Lint check failed — aborting commit to prevent CI failure. Re-apply the dev-lead label after fixing lint errors."
-    echo "$lint_output"
     local _lint_body _lint_quoted
     # Lint output quotes the offending lines of model-written code; scrub any
-    # credential-shaped value before it goes on the public issue (#2830).
+    # credential-shaped value before it reaches the public Actions log or the
+    # public issue (#2830).
     _lint_quoted=$(printf '%s\n' "$lint_output" | redact_secrets)
+    echo "$_lint_quoted"
     _lint_body="<!-- dev-lead-lint-failed -->
 ## Dev-Lead: Lint Check Failed
 

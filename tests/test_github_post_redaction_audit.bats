@@ -95,12 +95,13 @@ posting_scripts() {
   for f in "${REDACTS[@]}"; do
     # A `source` of redact.sh, and a non-comment line that calls redact_secrets.
     if ! grep -qE '^[[:space:]]*(source|\.) .*/redact\.sh"' "$ROOT/$f" \
-       || ! grep -E 'redact_secrets' "$ROOT/$f" | grep -qvE '^[[:space:]]*#'; then
+       || ! grep -vE '^[[:space:]]*#' "$ROOT/$f" \
+            | grep -qE '(\|[[:space:]]*redact_secrets\b|\$\([[:space:]]*redact_secrets\b|redact_secrets[[:space:]]*<)'; then
       bad+=("$f")
     fi
   done
   if (( ${#bad[@]} )); then
-    printf 'REDACTS script does not source redact.sh or call redact_secrets: %s\n' "${bad[@]}" >&2
+    printf 'REDACTS script does not source redact.sh or pipe through redact_secrets: %s\n' "${bad[@]}" >&2
     return 1
   fi
 }

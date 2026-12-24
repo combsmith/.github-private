@@ -75,3 +75,9 @@ after" ]
 - plain prose, `code`, and a path/to/file.sh:12'
   [ "$(printf '%s\n' "$text" | redact_secrets)" = "$text" ]
 }
+
+@test "a complete block on one line is redacted and the text after it is kept" {
+  out="$(printf 'a %s FAKEKEYBODY %s tail\nnext line\n' "$B" "$E" | redact_secrets)"
+  [ "$out" = "a $M tail
+next line" ]
+}
