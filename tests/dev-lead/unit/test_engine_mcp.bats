@@ -330,7 +330,8 @@ _copilot_tier_setup() {
   # Gemini: .env in an intermediate directory, between the root and the cwd.
   touch "$wd/a/.env"
   _source_engine "gemini"
-  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  # The gemini stub records each --model it is called with.
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_MODELS="$ARGS_RECORD"
   : > "$ARGS_RECORD"
   pushd "$wd/a/b" >/dev/null
   run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
@@ -338,6 +339,7 @@ _copilot_tier_setup() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"Skipping gemini: this checkout carries ../.env"* ]]
   [ ! -s "$ARGS_RECORD" ]
+  unset STUB_ENGINE_RECORD_MODELS
   # Copilot writer: .claude/settings.json at the git root.
   touch "$wd/.claude/settings.json"
   export COPILOT_GITHUB_TOKEN=github_pat_fake AI_ENGINES=copilot
@@ -355,7 +357,7 @@ _copilot_tier_setup() {
 
 @test "writer fallback: gemini runs from a subdirectory of a clean repository (control for #2966)" {
   _source_engine "gemini"
-  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_MODELS="$ARGS_RECORD"
   local wd
   wd="$(mktemp -d)"
   git -C "$wd" init -q
