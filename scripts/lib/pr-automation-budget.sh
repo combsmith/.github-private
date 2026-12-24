@@ -486,8 +486,10 @@ pr_automation_already_escalated() {
 
 # pr_automation_escalate <pr> <repo>
 #   Post one deduped escalation, add needs-human-review, disable auto-merge.
-#   Re-engagement is human-gated: only a maintainer removing the label / acting
-#   on the PR resets the budget (see compute_pr_automation_cycles).
+#   Re-engagement is human-gated: only a maintainer's own event (an unmarked
+#   comment or review, or a push to a same-repo head branch) resets the budget
+#   (see compute_pr_automation_cycles). Removing the label alone does not: the
+#   resume gate reads the budget as well as the label.
 pr_automation_escalate() {
   local pr="$1" repo="$2"
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || [[ "${DRY_RUN:-false}" = "true" ]]; then
@@ -514,7 +516,7 @@ pr_automation_escalate() {
 
 This PR has reached **${MAX_PR_AUTOMATION_CYCLES}** automated actions (agent commits + review cycles + acks) since the last human interaction, without converging. To prevent a runaway loop (see #926 / the #860 post-mortem), all automated commits, reviews, and acknowledgements on this PR are now **paused**, auto-merge is disabled, and \`needs-human-review\` is applied.
 
-**Re-engaging is human-gated.** A maintainer (owner, member or collaborator) reviewing, commenting, or pushing to this PR resets the budget; a machine action, or activity from any other account, will not. Removing \`needs-human-review\` after a human has looked is the clean way to resume.${HOLD_LABEL_NOTE}"
+**Re-engaging is human-gated.** A maintainer (owner, member or collaborator) reviewing or commenting on this PR, or pushing to its branch when that branch is in this repository, resets the budget. A comment or review carrying an agent marker, a push to a fork's branch, a machine action, or activity from any other account does not. Removing \`needs-human-review\` alone does not reset the budget; once a maintainer has acted, removing it resumes automation.${HOLD_LABEL_NOTE}"
   if gh pr comment "$pr" --repo "$repo" --body "$body"; then
     PR_AUTOMATION_NEWLY_ESCALATED=true
   else
