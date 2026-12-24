@@ -114,7 +114,8 @@ STUB
 
 @test "writer fallback: gemini does not run in a checkout carrying its project configuration" {
   _source_engine "gemini"
-  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  # The gemini stub records each --model it is called with (#2973).
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_MODELS="$ARGS_RECORD"
   local wd path
   for path in .gemini/settings.json .gemini/.env .env; do
     wd="$(mktemp -d)"
@@ -129,6 +130,24 @@ STUB
     [[ "$output" == *"Skipping gemini"*"$path"* ]]
     [ ! -s "$ARGS_RECORD" ]
   done
+  unset STUB_ENGINE_RECORD_MODELS
+}
+
+@test "writer fallback: gemini runs in a checkout with no project configuration (control for #2973)" {
+  _source_engine "gemini"
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_MODELS="$ARGS_RECORD"
+  local wd
+  wd="$(mktemp -d)"
+  mkdir -p "$wd/.gemini"
+  : > "$ARGS_RECORD"
+  pushd "$wd" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  rm -rf "$wd"
+  unset STUB_ENGINE_RECORD_MODELS
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Skipping gemini"* ]]
+  [ -s "$ARGS_RECORD" ]
 }
 
 @test "writer fallback: review-bot files under .gemini/ do not stop gemini" {
