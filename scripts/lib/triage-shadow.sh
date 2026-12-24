@@ -46,7 +46,12 @@ triage_shadow_window_cap_days() {
 # not a real calendar date in exactly that form.
 _ts_epoch_day() {
   [[ "${1:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || return 1
-  date -u -d "$1" +%s 2>/dev/null
+  local s
+  # GNU date first, then BSD date (macOS). BSD date rolls 2026-02-30 over to
+  # March, so the result is round-tripped to reject a non-calendar date.
+  s="$(date -u -d "$1" +%s 2>/dev/null || date -u -j -f "%Y-%m-%d" "$1" +%s 2>/dev/null)" || return 1
+  [[ "$(date -u -d "@$s" +%Y-%m-%d 2>/dev/null || date -u -r "$s" +%Y-%m-%d 2>/dev/null)" == "$1" ]] || return 1
+  printf '%s\n' "$s"
 }
 
 # triage_shadow_gate [today]
@@ -145,6 +150,8 @@ triage_shadow_run() {
   local tmp out err decision outcome conclusion=failure comparison incumbent_model
   local rc=0 start duration
   tmp="$(mktemp -d)" || return 0
+  # The caller runs this in a subshell, so the trap stays out of the review.
+  trap 'rm -rf "$tmp"' EXIT
   incumbent="$(triage_shadow_decision "${2:-}" || true)"
   incumbent_model="$(_ts_incumbent_model)"
 

@@ -155,7 +155,7 @@ CEOF
 
 shadow_on() { # [mode]
   export TRIAGE_SHADOW_MODEL="$CANDIDATE" SHADOW_MODE="${1:-agree}"
-  TRIAGE_SHADOW_END_DATE="$(date -u -d '+7 days' +%Y-%m-%d)"
+  TRIAGE_SHADOW_END_DATE="$(date -u -d '+7 days' +%Y-%m-%d 2>/dev/null || date -u -v+7d +%Y-%m-%d)"
   export TRIAGE_SHADOW_END_DATE
 }
 
@@ -293,7 +293,7 @@ load_lib() {
 
 @test "expired: the shadow stops by itself while the variable is still set" {
   shadow_on
-  TRIAGE_SHADOW_END_DATE="$(date -u -d '-2 days' +%Y-%m-%d)"
+  TRIAGE_SHADOW_END_DATE="$(date -u -d '-2 days' +%Y-%m-%d 2>/dev/null || date -u -v-2d +%Y-%m-%d)"
   run bash "$REVIEW_SCRIPT" "$PR_URL"
   assert_review_unaffected
   ! grep -q "$CANDIDATE" "$CLAUDE_CALLS" || false
