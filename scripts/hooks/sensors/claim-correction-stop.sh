@@ -100,7 +100,7 @@ ccs_is_claim() {
   # entries only, #2943).
   local entries deferred
   entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
-  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE '^[[:space:]]*-[[:space:]]+(\**(deferred|skipped|outdated|invalid|not valid)\b|[^:(,—-]*[:(,—-][[:space:]]*\**(deferred|skipped|outdated|invalid|not valid)\b)' || true)"
+  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE '^[[:space:]]*-[[:space:]]+(\**(deferred|skipped|outdated|invalid|not valid)\b|[^:(,—]*([:(,—]|[[:space:]]-+)[[:space:]]*\**(deferred|skipped|outdated|invalid|not valid)\b)' || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
   return 0
 }

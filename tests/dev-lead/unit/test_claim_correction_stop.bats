@@ -413,6 +413,17 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 - Thread Y: deferred"
 }
 
+@test "#2943: a hyphenated thread id before the disposition is still deferred-only" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "Addressed 1 thread
+- Thread PRRT_kwDO-abc: deferred — out of scope"
+  [ "$status" -eq 1 ]
+  run ccs_is_claim "Addressed 1 thread
+- Thread PRRT_kwDO-abc: fixed in scripts/run.sh"
+  [ "$status" -eq 0 ]
+}
+
 @test "#2943 AC3: the harness invocation log in a worktree-local sidecar dir is not change evidence" {
   local sidecar="$REPO_DIR/sidecar"
   mkdir -p "$sidecar"
