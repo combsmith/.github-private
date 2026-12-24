@@ -83,8 +83,7 @@ next line" ]
 }
 
 @test "a footer line that opens a second key does not leak the second body" {
-  run bash -c 'source scripts/lib/redact.sh; printf "%s\n" "-----BEGIN PRIVATE KEY-----" AAA "-----END PRIVATE KEY----- -----BEGIN PRIVATE KEY-----" SECRET2 "-----END PRIVATE KEY-----" after | redact_secrets'
-  [ "$status" -eq 0 ]
-  ! grep -q SECRET2 <<<"$output" || false
-  ! grep -q AAA <<<"$output" || false
+  out="$(printf '%s\n' "$B" AAA "$E $B" SECRET2 "$E" after | redact_secrets)"
+  ! grep -q SECRET2 <<<"$out" || false
+  ! grep -q AAA <<<"$out" || false
 }
