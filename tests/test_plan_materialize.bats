@@ -193,8 +193,7 @@ apply_dry() { # apply_dry <plan.json>
   [ "$status" -eq 0 ]
   epic="$(grep '"op":"create_issue"' "$LOG" | head -1 | jq -r '.body')"
   [[ "$epic" == *"Planned from idea discussion "*"#572 by the BMAD Scrum Master"* ]]
-  run grep -c 'reconcile-key:' "$LOG"
-  [ "$output" -ge 1 ]
+  [ "$(jq -r 'select(.op=="create_issue") | .body' "$LOG" | grep -c '^<!-- reconcile-key: .* -->$')" -ge 1 ]
   run grep -cE 'FAKEKEYBODYLINE|BEGIN RSA PRIVATE' "$LOG"
   [ "$output" = "0" ]
 }
