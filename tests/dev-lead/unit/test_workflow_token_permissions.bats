@@ -19,14 +19,21 @@ WORKFLOW_DIR="$SCRIPT_DIR/.github/workflows"
 # top-level `permissions:` key.
 top_level_permissions() {
   awk '
+    # A `scope:` with its level on the next line is joined to it; a multi-line
+    # flow map is read to its last line, so no write grant hides after line one.
+    function emit(s) {
+      if (carry != "") { s = carry " " s; carry = "" }
+      if (s ~ /:$/) { carry = s; return }
+      print s
+    }
     /^permissions:/ {
       found = 1
       v = $0
       sub(/^permissions:[[:space:]]*/, "", v)
       sub(/[[:space:]]*#.*$/, "", v)
       gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
-      if (v != "") { print v; exit }
       inblock = 1
+      if (v != "") emit(v)
       next
     }
     inblock && /^[[:space:]]*(#.*)?$/ { next }
@@ -34,9 +41,9 @@ top_level_permissions() {
     inblock {
       sub(/[[:space:]]+#.*$/, "")
       gsub(/^[[:space:]]+|[[:space:]]+$/, "")
-      print
+      emit($0)
     }
-    END { if (!found) print "MISSING" }
+    END { if (carry != "") print carry; if (!found) print "MISSING" }
   ' "$1"
 }
 
@@ -95,4 +102,15 @@ grants_write() {
     printf 'Top-level permissions must be read-only; move each write scope to its job:\n%s' "$bad" >&2
     return 1
   fi
+}
+
+@test "the top-level permissions parser sees a write grant in a multi-line flow map or split block" {
+  local f="$BATS_TEST_TMPDIR/wf.yml" p
+  printf 'on: push\npermissions: {contents: read,\n  issues: write}\njobs: {}\n' >"$f"
+  p="$(top_level_permissions "$f")"
+  grants_write "$p"
+  printf 'on: push\npermissions:\n  contents:\n    write\njobs: {}\n' >"$f"
+  p="$(top_level_permissions "$f")"
+  [ "$p" = "contents: write" ]
+  grants_write "$p"
 }
