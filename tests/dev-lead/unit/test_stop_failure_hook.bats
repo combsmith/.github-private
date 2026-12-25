@@ -94,7 +94,8 @@ _lines() { [[ -f "$ENGINE_STOPFAILURE_LOG" ]] && wc -l < "$ENGINE_STOPFAILURE_LO
 }
 
 @test "malformed JSON exits 0 with nothing written" {
-  for bad in '{"error":"rate_limit"' 'not json at all' '' '["rate_limit"]' '"rate_limit"'; do
+  for bad in '{"error":"rate_limit"' 'not json at all' '' '["rate_limit"]' '"rate_limit"' \
+    '{"error":"rate_limit"} {}' '{"error":"rate_limit"}{"error":"rate_limit"}'; do
     _run_hook "$bad"
     [ "$status" -eq 0 ]
     [ -z "$output" ]

@@ -18,7 +18,7 @@
 # FAIL-SAFE
 #   ENGINE_STOPFAILURE_LOG unset or empty, malformed input, or an unwritable file:
 #   exit 0 and write nothing. The hook never blocks the session and runs synchronously
-#   (config/claude-hooks.json), and calls jq twice (extract error type, then record) before append.
+#   (config/claude-hooks.json), and calls jq three times (validate, extract error type, then record) before append.
 #
 # WHAT IT IS NOT
 #   A helper, never the enforcement boundary (software-factory decision 0041). It
@@ -41,6 +41,12 @@ sf_should_record() {
     rate_limit | server_error) return 0 ;;
     *) return 1 ;;
   esac
+}
+
+# sf_single_object <input> — the input compacted to one line when it holds exactly
+# one JSON object, else nothing (adjacent values such as `{...} {}` are rejected).
+sf_single_object() {
+  printf '%s' "${1:-}" | jq -ce -s 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' 2>/dev/null || true
 }
 
 # sf_error_type <input_json> — the error type, or nothing when the input is not a
@@ -67,6 +73,8 @@ main() {
   local log="${ENGINE_STOPFAILURE_LOG:-}" input err line
   [[ -n "$log" ]] || return 0
   input="$(cat 2>/dev/null)" || return 0
+  input="$(sf_single_object "$input")"
+  [[ -n "$input" ]] || return 0
   err="$(sf_error_type "$input")"
   sf_should_record "$err" || return 0
   line="$(sf_record "$err" "$input")" || return 0
