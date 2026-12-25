@@ -81,13 +81,18 @@ _MD_JQ='
 # and must not be reported as "nothing new" or taken for a line with no task.
 md_detect() {
   jq -n --arg p "$1" --slurpfile cfg "$2" --slurpfile api "$3" "$_MD_JQ"'
+    def task_line:
+      . as $task | [$known[] | select(.task == $task) | .api.line] | first // null;
+    def might_affect_line($line):
+      . as $head | [$heads[] | select(.head == $head.head) | .task] as $tasks
+      | if ($tasks[] | select((task_line // null) as $tl | $tl == $line or $tl == null) | length) > 0 then true else false end;
     [$models[] | select(.lifecycle == "active") | select(.id as $id | $c.models | has($id) | not)] as $new
     | {
         candidates: [
           $new | map(select(.line != null and .released != null)) | group_by(.line)[]
           | .[0].line as $line | current($line) as $cur
           | select(([$unresolved[].api.line | select(. == $line)] | length) == 0)
-          | select($cur != null or ([$unresolved[] | select(.api.line == null)] | length) == 0)
+          | select($cur != null or ([$unresolved[] | select(.api.line == null) | select(might_affect_line($line))] | length) == 0)
           | (if $cur != null then $cur.released
              else ([$models[] | select(.line == $line and .released != null)
                     | select(.id as $id | $c.models | has($id)) | .released] | max // 0) end) as $since
