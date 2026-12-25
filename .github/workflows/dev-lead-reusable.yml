@@ -203,6 +203,8 @@ jobs:
       DEV_LEAD_DRY_RUN: ${{ vars.DEV_LEAD_DRY_RUN || 'false' }}
       DEEP_TIMEOUT_SEC: ${{ vars.DEEP_TIMEOUT_SEC || '' }}
       ACTION_TIMEOUT_SEC: ${{ vars.ACTION_TIMEOUT_SEC || '' }}
+      # Oldest saved work a re-dispatched issue resumes from, in days (#1706).
+      CHECKPOINT_MAX_AGE_DAYS: ${{ vars.CHECKPOINT_MAX_AGE_DAYS || '' }}
       GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY_WRITER || secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS || github.token }}
       GEMINI_CLI_TRUST_WORKSPACE: "true"
       DEV_LEAD_SCRIPTS: .dev-lead/scripts
