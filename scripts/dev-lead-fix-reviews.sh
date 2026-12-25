@@ -3906,6 +3906,8 @@ commit_and_push() {
       # Build on exactly the head checked above: a commit that lands between the check
       # and the push was not covered by it.
       if [[ "$pnc_rc" -eq 0 ]]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
+      # An accepted move must end up under the pass, whoever's records list it.
+      if [[ "${boa_ok:-}" = "true" ]]; then _PUSH_GUARD_MUST_INCORPORATE=true; fi
     fi
     push_no_clobber || {
       echo "::error::git push failed — check remote access and branch permissions" >&2
@@ -3914,6 +3916,7 @@ commit_and_push() {
     }
     # The check covered this push only; a later one in this run starts afresh.
     _PUSH_GUARD_EXPECT_REMOTE=""
+    _PUSH_GUARD_MUST_INCORPORATE=""
     verify_push_landed || {
       retract_unlanded_claims "$intent" failed || true
       exit 1

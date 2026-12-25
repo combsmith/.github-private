@@ -489,3 +489,23 @@ _later_run_clone() {
   [ "$status" -eq 0 ]
   [ "$(sort <<<"$output")" = "$(printf 'o1\tn1\no2\tn2')" ]
 }
+
+@test "#2799: a move the caller accepted is built on even when the ledger lists it as dev-lead's own" {
+  cd "$WORK"
+  source "$GUARD_LIB"
+  _PUSH_GUARD_PUSHED=""
+  echo devfix > devfix; git add devfix; git commit -q -m "dev-lead fix"
+  _earlier_run_push other.txt "from the base"
+  local accepted; accepted=$(_remote_head)
+  # Own by the records, so without the caller's word it is history to overwrite.
+  git fetch -q origin main
+  _commit_is_dev_lead "$accepted"
+
+  _PUSH_GUARD_EXPECT_REMOTE="$accepted"
+  _PUSH_GUARD_MUST_INCORPORATE=true
+  run push_no_clobber origin main
+  [ "$status" -eq 0 ]
+  git --git-dir="$REMOTE" merge-base --is-ancestor "$accepted" main
+  git --git-dir="$REMOTE" show main:other.txt
+  git --git-dir="$REMOTE" show main:devfix
+}

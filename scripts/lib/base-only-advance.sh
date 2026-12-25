@@ -16,7 +16,13 @@
 #     1. every commit the remote gained on its first-parent line is a clean two-parent
 #        merge of a commit that is already on origin/<base>, and its tree is exactly
 #        what git computes for that merge, so nobody edited anything inside it;
-#     2. the files those merges changed and the files the pass changed are disjoint.
+#     2. the files those merges brought in and the files the pass changed are disjoint,
+#        counting every file any commit touched. The pass is rebased commit by commit,
+#        so a file that was changed and changed back still matters: a pass that added
+#        and deleted a file would delete the base's copy, and git drops a pass commit
+#        whose patch the base applied and then reverted.
+#   The pass must also sit directly on the pre-pass head, with no merge of its own: a
+#   rebase flattens merges.
 #   Anything else, including anything that cannot be computed, keeps the refusal.
 #
 # WHAT IT DOES NOT PROVE
@@ -65,26 +71,40 @@ boa_check() {
     return 1
   fi
 
-  local sha="$remote" merges=0
+  # A failed rev-list must not read as "no merges".
+  local pass_merges
+  if ! git merge-base --is-ancestor "$pre" "$result" 2>/dev/null \
+     || ! pass_merges=$(git rev-list --merges "${pre}..${result}" 2>/dev/null) || [[ -n "$pass_merges" ]]; then
+    echo "the pass is not a plain series of commits on the pre-pass head"
+    return 1
+  fi
+
+  local sha="$remote" merges=0 base_commits=()
   while [[ "$sha" != "$pre" ]]; do
     if ! boa_is_base_merge "$sha" "origin/${base}"; then
       echo "commit ${sha} on the branch is not a clean merge of ${base}"
       return 1
     fi
     merges=$((merges + 1))
+    base_commits+=("${sha}^2")
     sha=$(git rev-parse --verify --quiet "${sha}^1") || {
       echo "the branch's history could not be followed back to the pre-pass head"
       return 1
     }
   done
 
-  local ours theirs overlap
-  # --no-renames lists both sides of a rename; quotepath keeps one name per line.
-  if ! ours=$(git -c core.quotePath=true diff --no-renames --name-only "$pre" "$result" 2>/dev/null) \
-     || ! theirs=$(git -c core.quotePath=true diff --no-renames --name-only "$pre" "$remote" 2>/dev/null); then
+  local ours theirs net overlap
+  # Every file each commit touched, plus the net change of the merges, which can also
+  # move a file neither side touched (a directory renamed on the base). -m lists a
+  # merge on the base itself; --no-renames lists both sides of a rename; quotePath
+  # keeps one name per line.
+  if ! ours=$(git -c core.quotePath=true log --no-renames --name-only --format= "${pre}..${result}" 2>/dev/null) \
+     || ! net=$(git -c core.quotePath=true diff --no-renames --name-only "$pre" "$remote" 2>/dev/null) \
+     || ! theirs=$(git -c core.quotePath=true log -m --no-renames --name-only --format= "${base_commits[@]}" --not "$pre" 2>/dev/null); then
     echo "the changed files could not be listed"
     return 1
   fi
+  theirs+=$'\n'"$net"
   # comm needs the order its inputs were sorted in, or it can miss an overlap.
   # A comparison that fails refuses, like everything else here.
   # Sort first: a sort that fails inside <( ) would read as an empty list.

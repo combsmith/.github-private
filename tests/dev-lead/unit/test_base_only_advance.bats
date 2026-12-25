@@ -99,3 +99,40 @@ _main_gains() { git checkout -q main; eval "$1"; git push -q origin main; git ch
   [ "$status" -eq 1 ]
   [[ "$output" == *"could not be compared"* ]]
 }
+
+@test "boa_check: a file the pass added and then deleted, which the base also added — refused" {
+  git checkout -q pass
+  _commit both.txt same
+  git rm -q both.txt; git commit -q -m "drop both.txt"
+  RESULT=$(git rev-parse HEAD)
+  _main_gains "_commit both.txt same"
+  git merge -q --no-ff -m m main
+  run boa_check "$PRE" "$(git rev-parse HEAD)" "$RESULT" main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"files this pass also changed: both.txt"* ]]
+}
+
+@test "boa_check: the base applied and reverted a change to a file of the pass — refused" {
+  _main_gains "_commit fix.txt fixed; git revert --no-edit HEAD >/dev/null"
+  # The merge itself changes nothing, so only the commits show the overlap.
+  git merge -q --no-ff -m m main
+  [ -z "$(git diff --name-only "$PRE" HEAD)" ]
+  run boa_check "$PRE" "$(git rev-parse HEAD)" "$RESULT" main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"files this pass also changed: fix.txt"* ]]
+}
+
+@test "boa_check: a pass with a merge of its own, or not built on the pre-pass head, is refused" {
+  _main_gains "_commit other.txt x"
+  git merge -q --no-ff -m m main
+  local remote; remote=$(git rev-parse HEAD)
+  git checkout -q -b side "$PRE"; _commit side.txt x
+  git checkout -q pass; git merge -q --no-ff -m own side
+  run boa_check "$PRE" "$remote" "$(git rev-parse HEAD)" main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not a plain series of commits"* ]]
+  git checkout -q -b rebuilt "$PRE^"; _commit fix.txt fixed
+  run boa_check "$PRE" "$remote" "$(git rev-parse HEAD)" main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"not a plain series of commits"* ]]
+}

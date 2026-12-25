@@ -215,6 +215,10 @@ _PUSH_GUARD_BRANCH=""
 # remote that is anywhere else, or cannot be read, stops the push: the caller's check
 # did not cover the commits that arrived after it. Empty = no such check was made.
 _PUSH_GUARD_EXPECT_REMOTE=""
+# "true" when the caller accepted a move of the branch and builds on it (#2799): the
+# commits HEAD lacks are then always rebased under it, even ones the ledger lists as
+# dev-lead's own, which would otherwise read as our old history to overwrite.
+_PUSH_GUARD_MUST_INCORPORATE=""
 # Newline-separated `<old>\t<new>` rows: each dev-lead commit the steering rebase
 # rewrote, and the commit that now carries the same change (#2032). The model's
 # "Fixed in <sha>" replies cite the pre-rebase SHAs, which never reach the remote;
@@ -286,16 +290,21 @@ incorporate_remote_head() {
   unincorporated=$(git rev-list --reverse "HEAD..${remote_sha}" 2>/dev/null || true)
   [[ -z "$unincorporated" ]] && return 0
 
-  # The cross-run ledger vouches for commits earlier runs pushed (#2313).
-  _push_guard_ledger_fetch "$remote"
-
   local sha
-  while IFS= read -r sha; do
-    [[ -z "$sha" ]] && continue
-    if ! _commit_is_dev_lead "$sha"; then
-      foreign+="${sha}"$'\n'
-    fi
-  done <<< "$unincorporated"
+  if [[ "$_PUSH_GUARD_MUST_INCORPORATE" = "true" ]]; then
+    # The caller accepted a move of the branch and is building on it (#2799). Who
+    # pushed those commits does not matter: overwriting them is never the intent.
+    foreign="${unincorporated}"$'\n'
+  else
+    # The cross-run ledger vouches for commits earlier runs pushed (#2313).
+    _push_guard_ledger_fetch "$remote"
+    while IFS= read -r sha; do
+      [[ -z "$sha" ]] && continue
+      if ! _commit_is_dev_lead "$sha"; then
+        foreign+="${sha}"$'\n'
+      fi
+    done <<< "$unincorporated"
+  fi
 
   if [[ -z "$foreign" ]]; then
     # Every remote commit HEAD lacks is dev-lead's own by its records — a

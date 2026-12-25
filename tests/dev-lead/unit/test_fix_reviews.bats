@@ -7308,6 +7308,22 @@ _auto_rebase_2799() {
   ! grep -q "dev-lead:retracted" "$T2013_PATCH" || false
 }
 
+@test "#2799: the ledger lists the merge as dev-lead's own push — it is still kept under the pass" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "git fetch -q origin; for c in HEAD HEAD^2; do git notes --ref=refs/notes/dev-lead-pushed add -m own \$c; done; git push -q origin refs/notes/dev-lead-pushed"
+  export T2799_PUSH_TO=pr
+
+  _run_2143 push fix-reviews
+  [ "$status" -eq 0 ]
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git --git-dir="$origin" merge-base --is-ancestor "$T2799_REMOTE" refs/heads/pr
+  [ "$(git --git-dir="$origin" show refs/heads/pr:other.txt)" = "from main" ]
+  [ "$(git --git-dir="$origin" show refs/heads/pr:fix.txt)" = "fixed" ]
+}
+
 @test "#2799: main was merged in twice during the pass — still pushed" {
   T2013_PR_SETUP="echo pr > pr.txt" \
     _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
