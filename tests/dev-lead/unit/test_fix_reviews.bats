@@ -7238,6 +7238,89 @@ _test_job() {
   [ ! -s "$T2013_MUT" ]
 }
 
+# #2799: auto-rebase merges the base branch into the PR while the suite runs, on every
+# merge to `main`. #2767 and #2975 lost tested fixes to it again and again.
+# _auto_rebase_2799 <base_file> [branch_cmd] — the PR branch lives on origin as
+# `pr`; `main` gains a commit to <base_file> and is merged into `pr`, as GitHub's
+# update-branch does. <branch_cmd> then runs on `pr` before the push.
+_auto_rebase_2799() {
+  local m="$BATS_TEST_TMPDIR/mover"
+  rm -rf "$m"
+  export T2143_UPSTREAM=origin/pr
+  /usr/bin/git -C "$T2013_DIR" push -q origin "$T2013_BASE:refs/heads/pr"
+  git clone -q -b main "file://$BATS_TEST_TMPDIR/origin.git" "$m"
+  git -C "$m" config user.email t@t; git -C "$m" config user.name T
+  printf 'from main\n' > "$m/$1"
+  git -C "$m" add -A; git -C "$m" commit -q -m "another PR merged"
+  git -C "$m" push -q origin main
+  git -C "$m" checkout -q pr
+  git -C "$m" merge -q --no-ff -m "Merge branch 'main' into pr" origin/main
+  if [ -n "${2:-}" ]; then (cd "$m" && eval "$2"); fi
+  git -C "$m" push -q origin pr
+  T2799_REMOTE=$(git -C "$m" rev-parse HEAD)
+}
+
+@test "#2799: only the base branch was merged in, in other files — the push job pushes the pass on top of it" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  [ "$status" -eq 0 ]
+  _test_job
+  [[ "$(jq -r .verdict <<<"$T2143_VERDICT")" == "green" ]]
+  _auto_rebase_2799 other.txt
+
+  _run_2143 push fix-reviews
+  [ -s "$T2013_PUSH" ]
+  [[ "$output" == *"rebasing the tested pass onto it and pushing (#2799)"* ]]
+  [[ "$output" != *"the tested tree would be rebased"* ]]
+  # The pushed commit sits on the remote head and carries both changes.
+  local pushed
+  pushed=$(sed -n 's/^push //p' "$T2013_PUSH" | head -1)
+  git -C "$T2013_DIR" merge-base --is-ancestor "$T2799_REMOTE" "$pushed"
+  [ "$(git -C "$T2013_DIR" show "$pushed:other.txt")" = "from main" ]
+  [ "$(git -C "$T2013_DIR" show "$pushed:fix.txt")" = "fixed" ]
+}
+
+@test "#2799: the merged base changes a file the pass changed — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 fix.txt
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"files this pass also changed: fix.txt"* ]]
+  grep -q "pulls/comments/777" "$T2013_PATCH"
+}
+
+@test "#2799: someone else's commit came with the base merge — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is not a clean merge of main"* ]]
+}
+
+@test "#2799: a base merge with an edit inside it is not a base-only move — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "echo sneaky > sneaky.txt; git add -A; git commit -q --amend --no-edit"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is not a clean merge of main"* ]]
+}
+
 # #2502: on #2488 the push job retracted the dispatch job's `fixed` reply as
 # not-on-ref, then pushed the commit it cited. Its start-of-pass sweep took its own
 # later start as the pass boundary, so the dispatch job's replies looked like an

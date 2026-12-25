@@ -92,6 +92,32 @@ _retry_marker() { # <threads_csv> <attempt> <at>
   [ "$(_reason_for "$out" PRRT_cubic)" = "replied" ]
 }
 
+# #2799: on #2975 the only replies on four threads were claims the harness withdrew
+# because the fix never reached the branch. They counted as "replied", so nothing
+# ever retried the threads and the PR stopped.
+@test "btr: a reply the harness withdrew does not count — the thread is retried (#2799)" {
+  local withdrawn='**⚠️ Retracted by the dev-lead harness (`not-on-ref`).** Original reply.
+<!-- dev-lead:retracted reason=not-on-ref -->'
+  out="$(_decide "$(_threads "$(_thread PRRT_cubic cubic-dev-ai '' '' '' '' \
+    "$(_reply don-petry "$withdrawn")")")")"
+  [ "$(_dispatch_ids "$out")" = "PRRT_cubic" ]
+  [ "$(_reason_for "$out" PRRT_cubic)" = "unreplied" ]
+}
+
+@test "btr: a standing reply beside a withdrawn one still counts as processed (#2799)" {
+  out="$(_decide "$(_threads "$(_thread PRRT_cubic cubic-dev-ai '' '' '' '' \
+    "$(_reply don-petry 'x <!-- dev-lead:retracted reason=not-on-ref -->')" \
+    "$(_reply don-petry 'Fixed in abc1234.')")")")"
+  [ "$(_dispatch_ids "$out")" = "" ]
+  [ "$(_reason_for "$out" PRRT_cubic)" = "replied" ]
+}
+
+@test "btr: the thread query asks for the comment body the withdrawn check reads (#2799)" {
+  gh() { printf '%s\n' "$*" >> "$BATS_TEST_TMPDIR/query"; echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}'; }
+  btr_fetch_pr_threads o/r 1
+  grep -q 'author{login __typename} body createdAt' "$BATS_TEST_TMPDIR/query"
+}
+
 @test "btr: a pr-review-identity reply ([bot] suffix tolerated) also counts as ours" {
   out="$(_decide "$(_threads "$(_thread PRRT_cubic cubic-dev-ai '' '' '' '' \
     "$(_reply 'donpetry-bot[bot]' 'noted')")")")"

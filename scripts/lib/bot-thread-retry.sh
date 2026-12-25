@@ -18,7 +18,9 @@
 #   maintainer (User-originated) threads are never candidates. For each candidate:
 #     replied                  some later comment in the thread is by our own
 #                              automation (dev-lead/pr-review) — a fix, a deferral
-#                              or a skip note all count; the thread was processed
+#                              or a skip note all count; the thread was processed.
+#                              A reply the harness withdrew (its fix never landed)
+#                              does not count, so that thread is retried (#2799)
 #     thread-unreadable        the thread has more comments than were fetched, so
 #                              a reply could be hidden; fail closed
 #     retry-pending            a thread retry marker on this PR is younger than the
@@ -139,7 +141,9 @@ btr_retry_decisions() {
         | select(($cs[0].author?.__typename // "") == "Bot")
         | .id as $id
         | ($cs[0].createdAt | epoch) as $ct
-        | ([ $cs[1:][] | select((.author?.login // "" | tostring | bare) as $r | ($auto | index($r)) != null) ]
+        | ([ $cs[1:][] | select((.author?.login // "" | tostring | bare) as $r | ($auto | index($r)) != null)
+             # A withdrawn claim processed nothing: its fix never landed (#2799).
+             | select((.body // "" | tostring | contains("<!-- dev-lead:retracted reason=")) | not) ]
            | length > 0) as $replied
         | (.comments?.totalCount) as $tc
         | (if ($tc | type) == "number" then $tc > ($cs | length) else true end) as $truncated
@@ -181,7 +185,7 @@ btr_fetch_pr_threads() {
         reviewThreads(first:100,after:$cursor){
           pageInfo{hasNextPage endCursor}
           nodes{ id isResolved isOutdated path line
-            comments(first:100){ totalCount nodes{ author{login __typename} createdAt } } }
+            comments(first:100){ totalCount nodes{ author{login __typename} body createdAt } } }
         }
       }
     }
