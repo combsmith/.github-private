@@ -13,9 +13,10 @@ on:
         default: "1"
         type: string
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: daily-pr-review-health
@@ -24,6 +25,9 @@ concurrency:
 jobs:
   health-check:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 20
     env:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

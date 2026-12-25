@@ -6,9 +6,10 @@ on:
     - cron: '11 9 * * 1'
   workflow_dispatch: {}
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: standards-sync
@@ -17,6 +18,9 @@ concurrency:
 jobs:
   sync:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 30
     env:
       ORG: ${{ vars.ORG || 'combsmith' }}

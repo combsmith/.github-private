@@ -9,13 +9,10 @@ on:
       CLAUDE_CODE_OAUTH_TOKEN:
         required: true
 
-# Mirrors the validated permission set declared by the caller
-# (ci-failure-analyst.lock.yml): post a PR comment (pull-requests/issues: write),
-# read failed-run logs via gh run view (actions: read) and the PR diff (contents: read).
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
-  pull-requests: write
   actions: read
   checks: read
 
@@ -29,6 +26,15 @@ jobs:
     # skipped the run ends skipped, which the gate does not count.
     if: vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-latest
+    # Mirrors the validated permission set declared by the caller
+    # (ci-failure-analyst.lock.yml): post a PR comment (pull-requests/issues: write),
+    # read failed-run logs via gh run view (actions: read) and the PR diff (contents: read).
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+      actions: read
+      checks: read
     timeout-minutes: 15
     # Secrets are scoped per step: GH_TOKEN only on steps that call gh, and
     # CLAUDE_CODE_OAUTH_TOKEN only on the model step. The model step has no tools

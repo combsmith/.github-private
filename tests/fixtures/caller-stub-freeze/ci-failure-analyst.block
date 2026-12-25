@@ -2,4 +2,12 @@ on:
   check_run:
     types: [completed]
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
+    permissions:
+      pull-requests: write
+      issues: write        # post/read PR comments via the Issues comments API
+      actions: read
+      contents: read
+      checks: read
     uses: combsmith/.github-private/.github/workflows/ci-failure-analyst-reusable.yml@ci-failure-analyst/v1-stable
