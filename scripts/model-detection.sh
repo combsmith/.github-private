@@ -59,7 +59,7 @@ kill_switch_name() {
 # fetch_anthropic <dir> — writes every page of GET /v1/models to <dir>/pages.json.
 # Retired models are asked for too, so a chain that still names one is compared.
 fetch_anthropic() {
-  local dir="$1" after="" url code page next reason
+  local dir="$1" after="" url code page next reason more
   [[ -n "${ANTHROPIC_API_KEY:-}" ]] \
     || die "the ANTHROPIC_API_KEY secret is not set, so the Anthropic model list cannot be read. Nothing was compared."
   : > "$dir/pages.json"
@@ -75,7 +75,13 @@ fetch_anthropic() {
       die "Anthropic refused the model list request (HTTP $code${reason:+, $reason}). Check that the ANTHROPIC_API_KEY secret is valid and may list models. Nothing was compared."
     fi
     cat "$dir/page.json" >> "$dir/pages.json"
-    [[ "$(jq -r '.has_more // false' "$dir/page.json")" = true ]] || return 0
+    more="$(jq -r 'if (.has_more | type) == "boolean" then (.has_more | tostring) else "invalid" end' "$dir/page.json")" \
+      || die "could not read has_more from the Anthropic model list page. Nothing was compared."
+    case "$more" in
+      true) ;;
+      false) return 0 ;;
+      *) die "the Anthropic model list page has no boolean has_more. Nothing was compared." ;;
+    esac
     next="$(jq -r '.last_id // empty' "$dir/page.json")"
     md_is_model_id "$next" && [[ "$next" != "$after" ]] \
       || die "the Anthropic model list has more pages but no usable cursor. Nothing was compared."
@@ -103,7 +109,7 @@ open_record() {
   while IFS= read -r label; do
     labels+=(--label "$label")
   done < <(md_labels "$(jq -r .action <<<"$c")")
-  md_issue_body "$c" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" AI_MODELS_CLAUDE "${AI_MODELS_CLAUDE:-}" > "$dir/body.md"
+  md_issue_body "$c" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" AI_MODELS_CLAUDE "${AI_MODELS_CLAUDE:-}" > "$dir/body.md" || return 1
   url="$(gh issue create -R "$REPO" --title "$(md_issue_title "$c")" "${labels[@]}" --body-file "$dir/body.md")" || return 1
   [[ "${url##*/}" =~ ^[0-9]+$ ]] || return 1
   printf '%s' "${url##*/}"

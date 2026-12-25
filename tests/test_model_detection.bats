@@ -166,6 +166,22 @@ _decide() {
   [ "$(jq '.notes | length' <<<"$output")" -eq 2 ]
 }
 
+@test "diff: a line is skipped when any of its heads is unresolved, even if another head is known" {
+  jq '.tasks.audit.claude = ["claude-opus-undated"]' "$T/config.json" > "$T/c" && mv "$T/c" "$T/config.json"
+  _model claude-opus-undated opus 1970-01-01T00:00:00Z
+  _model claude-opus-5-6 opus 2026-12-21T00:00:00Z
+  run _detect
+  [ "$(jq -c .candidates <<<"$output")" = '[]' ]
+  [[ "$(jq -r '.errors[]' <<<"$output")" == *"claude-opus-undated"* ]]
+}
+
+@test "normalise: a nonzero RFC3339 offset is the same instant as Z" {
+  run md_normalize_anthropic <<<'{"data":[{"id":"a","line":"opus","created_at":"2026-12-21T01:00:00+01:00"},{"id":"b","line":"opus","created_at":"2026-12-20T19:00:00-05:00"},{"id":"c","line":"opus","created_at":"2026-12-21T00:00:00Z"}]}'
+  [ "$status" -eq 0 ]
+  [ "$(jq -c 'map(.released) | unique | length' <<<"$output")" -eq 1 ]
+  [ "$(jq '.[0].released' <<<"$output")" -eq 1797811200 ]
+}
+
 @test "normalise: fractional seconds are read, and a malformed list fails" {
   run md_normalize_anthropic <<<'{"data":[{"id":"m","line":"opus","created_at":"2026-12-21T01:02:03.456Z"}]}'
   [ "$status" -eq 0 ]
@@ -411,6 +427,15 @@ SH
   run timeout 20 bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"::error::"* ]]
+}
+
+@test "script: a has_more that is not a boolean fails instead of ending the list" {
+  _stubs
+  jq 'del(.has_more)' "$T/page1.json" > "$T/p" && mv "$T/p" "$T/page1.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"has_more"* ]]
+  ! grep -q '^issue create' "$GH_LOG" || false
 }
 
 @test "script: an unresolved head fails the run after the other lines are recorded" {

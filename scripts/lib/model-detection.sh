@@ -35,8 +35,15 @@ md_normalize_anthropic() {
   jq -s --arg id_re "$MD_ID_RE" '
     def released:
       if type != "string" then null else
-        (sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | try fromdateiso8601 catch null)
-        | if . != null and . > 0 then . else null end
+        sub("\\.[0-9]+"; "") | sub("(?<z>[+-]00:?00)$"; "Z")
+        | (capture("(?<sign>[+-])(?<h>[0-9]{2}):(?<m>[0-9]{2})$") // null) as $off
+        | (if $off then sub("[+-][0-9]{2}:[0-9]{2}$"; "Z") else . end
+           | try fromdateiso8601 catch null) as $t
+        | if $t == null then null
+          else ($t - (if $off then (if $off.sign == "-" then -1 else 1 end)
+                                    * (($off.h | tonumber) * 3600 + ($off.m | tonumber) * 60) else 0 end))
+               | if . > 0 then . else null end
+          end
       end;
     if length == 0 or any(.[]; type != "object" or (.data | type) != "array") then
       error("not a model list") else . end
@@ -80,6 +87,7 @@ md_detect() {
           $new | map(select(.line != null and .released != null)) | group_by(.line)[]
           | .[0].line as $line | current($line) as $cur
           | select($cur != null or ($unresolved | length) == 0)
+          | select(([$unresolved[].api.line | select(. == $line)] | length) == 0)
           | (if $cur != null then $cur.released
              else ([$models[] | select(.line == $line and .released != null)
                     | select(.id as $id | $c.models | has($id)) | .released] | max // 0) end) as $since
@@ -220,7 +228,7 @@ md_issue_body() {
      else empty end),
     "",
     "This issue is the audit trail of the rollout: later stages add their results here. The rules are in ADR-0022. Keep the hidden line below; it is how the daily job knows this model already has a record."
-  ' <<<"$1"
+  ' <<<"$1" || return 1
   printf '\n%s\n' "$(md_record_marker "$1")"
 }
 
