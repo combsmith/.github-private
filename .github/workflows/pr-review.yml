@@ -8,8 +8,9 @@ on:
         # (engine.sh, review-one-pr.sh, …). A trigger-stub caller passes its
         # pinned channel (e.g. pr-review/stable) so the SCRIPTS run at the
         # pinned version, not the caller's branch — closing the reusable
-        # self-ref gap (#506). Empty (the default) preserves the historical
-        # behaviour exactly: actions/checkout treats an empty ref as "default".
+        # self-ref gap (#506). Empty (the default) means main. Any other value
+        # must be a pr-review channel/release tag; the "Validate pr-review ref
+        # input" step rejects anything else before the checkout (#2968).
         description: "Ref of combsmith/.github-private to check out for agent scripts"
         type: string
         required: false
@@ -385,6 +386,35 @@ jobs:
           fi
           echo "engine token present (or non-claude engine) — proceeding"
 
+      - name: Validate pr-review ref input
+        # Mirrors dev-lead-reusable.yml's validate-agent-ref-step (#2968, code-scanning
+        # alert 42). The checkout below runs the agent's own scripts at this ref, so only
+        # main or a pr-review channel/release tag may reach it.
+        id: agent-ref
+        shell: bash
+        env:
+          AGENT_REF: ${{ inputs.agent_ref }}
+        run: |
+          ref="$AGENT_REF"
+          if [ -z "$ref" ]; then
+            ref="main"
+          fi
+
+          # Explicit allowlist: main, or a pr-review release/channel tag. Rejects
+          # PR refs (refs/pull/*, pull/<n>/head), commit SHAs (full or short) and
+          # arbitrary unmerged branch names.
+          if [[ ! "$ref" =~ ^(main|pr-review/(v[0-9]+(\.[0-9]+\.[0-9]+|-(stable|next|ring[0-9]+))|stable|next|ring[0-9]+))$ ]]; then
+            echo "::error::inputs.agent_ref must be 'main' or a pr-review channel/release tag: $ref"
+            exit 1
+          fi
+
+          # Fully qualify the ref so a same-named branch cannot shadow a release tag.
+          case "$ref" in
+            main) out="refs/heads/main" ;;
+            *) out="refs/tags/$ref" ;;
+          esac
+          echo "ref=$out" >> "$GITHUB_OUTPUT"
+
       - name: Checkout agent repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -394,8 +424,9 @@ jobs:
           # has no such ref → failure. .github-private is public, so the default
           # token can read it. `agent_ref` (e.g. pr-review/stable) pins the
           # scripts to the known-good channel; empty defaults to main (#506/#536).
+          # The ref comes validated and fully qualified from the step above (#2968).
           repository: combsmith/.github-private
-          ref: ${{ inputs.agent_ref || 'main' }}
+          ref: ${{ steps.agent-ref.outputs.ref }}
           persist-credentials: false
 
       - name: Resolve persona identity

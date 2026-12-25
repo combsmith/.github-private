@@ -285,6 +285,7 @@ jobs:
             tests/test_review_one_pr_decline_verdict.bats \
             tests/test_review_one_pr_force_ci_failing.bats \
             tests/test_pr_review_force_review_wiring.bats \
+            tests/test_pr_review_agent_ref.bats \
             tests/test_review_one_pr_nonrequired_gate.bats \
             tests/test_review_one_pr_force_re_review.bats \
             tests/test_review_one_pr_escalation_hold.bats \
