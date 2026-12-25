@@ -299,6 +299,20 @@ GHEOF
   [ -z "$output" ]
 }
 
+@test "btr_fetch_pr_threads: a page larger than one command argument may be is still read" {
+  MOCK_BIN="$(mktemp -d)"
+  export PATH="$MOCK_BIN:$PATH" PAGE_FILE="$MOCK_BIN/page.json"
+  # 100 threads with a 2 kB comment each: over Linux's 128 KiB limit per argument.
+  jq -cn '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:""},
+    nodes:[range(100) | {id:"T\(.)",comments:{nodes:[{body:("x" * 2000)}]}}]}}}}}' > "$PAGE_FILE"
+  [ "$(wc -c < "$PAGE_FILE")" -gt 131072 ]
+  printf '#!/usr/bin/env bash\ncat "$PAGE_FILE"\n' > "$MOCK_BIN/gh"
+  chmod +x "$MOCK_BIN/gh"
+  run btr_fetch_pr_threads "combsmith/.github-private" 1953
+  [ "$status" -eq 0 ]
+  [ "$(jq 'length' <<< "$output")" -eq 100 ]
+}
+
 # ── sweep wiring (dev-lead-retry.sh) ─────────────────────────────────────────
 
 _setup_sweep() {

@@ -7137,7 +7137,15 @@ _setup_2143() {
 if [ "\$1" = "push" ]; then
   echo "push \$(/usr/bin/git rev-parse HEAD)" >> "$T2013_PUSH"
   # T2799_PUSH_TO: really push there, so the read-back after the push sees it.
-  if [ -n "\${T2799_PUSH_TO:-}" ]; then exec /usr/bin/git push -q origin "HEAD:refs/heads/\$T2799_PUSH_TO"; fi
+  # The caller's own arguments are kept (and logged), so its lease really applies; the
+  # stub adds only the target the real upstream configuration would supply.
+  # A push that names its own refs (the refs/notes ledger) goes out unchanged.
+  if [ -n "\${T2799_PUSH_TO:-}" ] && [[ "\$*" == *refs/notes/* ]]; then exec /usr/bin/git "\$@"; fi
+  if [ -n "\${T2799_PUSH_TO:-}" ]; then
+    shift; echo "\$*" >> "$T2013_PUSH.args"
+    if [ -f "\${T2799_REWIND:-/nonexistent}" ]; then bash "\$T2799_REWIND" >&2; rm -f "\$T2799_REWIND"; fi
+    exec /usr/bin/git push -q "\$@" origin "HEAD:refs/heads/\$T2799_PUSH_TO"
+  fi
   exit "\${T2013_PUSH_RC:-0}"
 fi
 # T2799_RACE: a script run once, while the push phase is checking the moved head.
@@ -7286,6 +7294,8 @@ _auto_rebase_2799() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"rebasing the tested pass onto it and pushing (#2799)"* ]]
   [[ "$output" == *"push verified: "* ]]
+  # One push, conditional on exactly the head that was checked.
+  [ "$(cat "$T2013_PUSH.args")" = "--force-with-lease=pr:${T2799_REMOTE}" ]
   # What is on origin sits on the auto-rebase merge and carries both changes.
   pushed=$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)
   [ "$pushed" != "$T2799_REMOTE" ]
@@ -7342,6 +7352,21 @@ RACE
   [ ! -s "$T2013_PUSH" ]
   [[ "$output" == *"after ${T2799_REMOTE} was checked"* ]]
   grep -q "dev-lead:retracted" "$T2013_PATCH"
+}
+
+@test "#2799: the branch is rewound just before the push — the removed commits are not restored" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  export T2799_PUSH_TO=pr T2799_REWIND="$BATS_TEST_TMPDIR/rewind.sh"
+  echo "/usr/bin/git --git-dir='$BATS_TEST_TMPDIR/origin.git' update-ref refs/heads/pr '$T2013_BASE'" > "$T2799_REWIND"
+
+  _run_2143 push fix-reviews
+  [ ! -e "$T2799_REWIND" ]
+  [ "$status" -ne 0 ]
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)" = "$T2013_BASE" ]
 }
 
 @test "#2799: the merged base changes a file the pass changed — nothing is pushed" {

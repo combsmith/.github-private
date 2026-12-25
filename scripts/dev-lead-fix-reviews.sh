@@ -3905,7 +3905,7 @@ commit_and_push() {
       fi
       # Build on exactly the head checked above: a commit that lands between the check
       # and the push was not covered by it.
-      if [ "$pnc_rc" -eq 0 ]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
+      if [[ "$pnc_rc" -eq 0 ]]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
     fi
     push_no_clobber || {
       echo "::error::git push failed — check remote access and branch permissions" >&2

@@ -369,7 +369,17 @@ push_no_clobber() {
   errf="$(mktemp)"
   publishing=$(_push_guard_publishing "${1:-}")
 
-  if git push "$@" 2>"$errf"; then
+  # When the caller checked one exact remote head (#2799), make the push itself
+  # conditional on it: a plain push also succeeds when the branch was rewound to an
+  # ancestor after the fetch above, and would restore the commits just removed. Only
+  # for a HEAD that contains that head, where the lease can never discard a commit.
+  local lease=()
+  if [[ -n "$_PUSH_GUARD_EXPECT_REMOTE" ]] && [[ -n "$_PUSH_GUARD_BRANCH" ]] \
+     && git merge-base --is-ancestor "$_PUSH_GUARD_EXPECT_REMOTE" HEAD 2>/dev/null; then
+    lease=("--force-with-lease=${_PUSH_GUARD_BRANCH}:${_PUSH_GUARD_EXPECT_REMOTE}")
+  fi
+
+  if git push "${lease[@]}" "$@" 2>"$errf"; then
     rm -f "$errf"
     _push_guard_record_pushed "$publishing" "${1:-origin}"
     return 0

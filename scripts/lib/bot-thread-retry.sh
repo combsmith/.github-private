@@ -198,7 +198,9 @@ btr_fetch_pr_threads() {
     printf '%s' "$page" | jq -e '(.errors // []) | length == 0' >/dev/null 2>&1 || return 1
     nodes=$(printf '%s' "$page" | jq -ce '.data.repository.pullRequest.reviewThreads.nodes | arrays' 2>/dev/null) \
       || return 1
-    all=$(jq -cn --argjson a "$all" --argjson b "$nodes" '$a + $b') || return 1
+    # Through stdin, not --argjson: with comment bodies a page can exceed the kernel's
+    # limit for one argument, and the sweep would then skip the whole PR.
+    all=$(printf '%s\n' "$all" "$nodes" | jq -cs 'add') || return 1
     has_next=$(printf '%s' "$page" | jq -r '.data.repository.pullRequest.reviewThreads.pageInfo.hasNextPage
       | if type == "boolean" then tostring else "invalid" end' 2>/dev/null) || return 1
     case "$has_next" in true|false) ;; *) return 1 ;; esac

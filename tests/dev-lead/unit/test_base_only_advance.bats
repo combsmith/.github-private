@@ -88,3 +88,14 @@ _main_gains() { git checkout -q main; eval "$1"; git push -q origin main; git ch
   [ "$status" -eq 1 ]
   [[ "$output" == *"could not be compared"* ]]
 }
+
+@test "boa_check: a sort that fails is refused, not read as an empty list" {
+  git checkout -q pr
+  _main_gains "_commit fix.txt 'from main'"
+  git merge -q --no-ff -m m main
+  sort() { return 2; }
+  export -f sort
+  run boa_check "$PRE" "$(git rev-parse HEAD)" "$RESULT" main
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not be compared"* ]]
+}

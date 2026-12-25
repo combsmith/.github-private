@@ -87,9 +87,10 @@ boa_check() {
   fi
   # comm needs the order its inputs were sorted in, or it can miss an overlap.
   # A comparison that fails refuses, like everything else here.
-  if ! overlap=$(set -o pipefail
-      LC_ALL=C comm -12 <(printf '%s\n' "$ours" | LC_ALL=C sort -u) \
-                        <(printf '%s\n' "$theirs" | LC_ALL=C sort -u) \
+  # Sort first: a sort that fails inside <( ) would read as an empty list.
+  if ! ours=$(LC_ALL=C sort -u <<<"$ours") || ! theirs=$(LC_ALL=C sort -u <<<"$theirs") \
+     || ! overlap=$(set -o pipefail
+      LC_ALL=C comm -12 <(printf '%s\n' "$ours") <(printf '%s\n' "$theirs") \
         | sed '/^$/d' | paste -sd ',' - | sed 's/,/, /g'); then
     echo "the changed files could not be compared"
     return 1
