@@ -190,5 +190,5 @@ triage_shadow_run() {
   emit_triage_shadow_record "${TOKEN_WORKFLOW:-pr-review}" "$REVIEW_ENGINE" \
     "$TRIAGE_SHADOW_MODEL" "$outcome" "$decision" "$incumbent_model" "$incumbent" \
     "$comparison" "$duration" "${PR_URL:-}"
-  echo "    [shadow] triage candidate=$TRIAGE_SHADOW_MODEL outcome=$outcome decision=${decision:-none} comparison=$comparison (logged only)"
+  echo "    [shadow] triage candidate=$TRIAGE_SHADOW_MODEL outcome=$outcome decision=${decision:-none} comparison=$comparison (advisory only; the audit row is written only when TOKEN_LOG_FILE is set)"
 }
