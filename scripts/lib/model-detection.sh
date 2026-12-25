@@ -138,7 +138,8 @@ md_forced() {
            else tasks_on($incumbent) | if length == 0 then tasks_on($m) else . end end) as $tasks
         | if $incumbent == $m then
             refuse("\($m) is already the current model of its line; name the incumbent to compare it with")
-          elif $incumbent == null and ($unresolved | length) > 0 then
+          elif $incumbent == null
+             and ([$unresolved[] | select(.api.line == null or .api.line == $model.line)] | length) > 0 then
             refuse("the current model of the line of \($m) could not be determined; name the incumbent")
           elif $incumbent != null and ($tasks | length) == 0 then
             refuse("the incumbent \($incumbent) is not the current model of any task")
