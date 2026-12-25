@@ -35,9 +35,15 @@ redact_secrets() {
   local lo='abcdefghijklmnopqrstuvwxyz'
   local word="(([abcdefghijklmnopqrtuvwxyz][$lo]*|s|s[abcdefghijlmnopqrstuvwxyz][$lo]*|sk[$lo]+)(-[$lo]+)+)"
   local before="[^-A-Za-z0-9_\\\`]" after="([^-A-Za-z0-9_]|\$)"
-  # The PEM range (-----BEGIN ... -----END ...) uses sed's c\ range-change
-  # so the *entire* multiline block is replaced — header line alone leaves
-  # the key body lines intact and still leakable.
+  # The PEM range (-----BEGIN ... -----END ...) deletes the *entire* multiline
+  # block — header line alone leaves the key body lines intact and still
+  # leakable. The range is sed's own, so the lines it deletes are always those
+  # between a header and the next footer line after it, or to the end of the
+  # input when no footer follows. The hold space says whether the previous
+  # line was in a still-open range: if so this line is not the header, and a
+  # footer on it ends the block, which becomes one marker line. A block still
+  # open at the last line also prints the marker (#2963): without it a header
+  # with no footer after it dropped the rest of the input with no trace.
   sed -E \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
@@ -55,6 +61,23 @@ redact_secrets() {
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\
-***REDACTED-PRIVATE-KEY***'
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/{' \
+    -e 'x' \
+    -e '/^in$/{' \
+    -e 'x' \
+    -e '/-----END [A-Z ]*PRIVATE KEY-----/{' \
+    -e 'x' -e 's/.*//' -e 'x' \
+    -e 'c\
+***REDACTED-PRIVATE-KEY***' \
+    -e '}' \
+    -e '$c\
+***REDACTED-PRIVATE-KEY***' \
+    -e 'd' \
+    -e '}' \
+    -e 's/.*/in/' \
+    -e 'x' \
+    -e '$c\
+***REDACTED-PRIVATE-KEY***' \
+    -e 'd' \
+    -e '}'
 }

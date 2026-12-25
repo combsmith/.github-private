@@ -182,3 +182,177 @@ old_under() { PATH="$1:$PATH" _old_redact_secrets; }
     done
   done
 }
+
+# --- #2963: a private-key header with no footer
+
+# key_doc FOOTER: prose, header, key lines, footer (if FOOTER=yes), prose.
+key_doc() {
+  printf '%s\n%s\n' "$PROSE_BEFORE" "$HDR"
+  printf '%s\n' "${KEY_LINES[@]}"
+  if [ "$1" = yes ]; then printf '%s\n' "$FTR"; fi
+  printf '%s\n' "$PROSE_AFTER"
+}
+
+# The layouts the #2953 security read found leaking under an earlier rewrite.
+t_lf() { cat; }
+t_crlf() { sed 's/$/\r/'; }
+t_trailing_space() { sed -e "s/\(PRIV.*KEY${D}\)\$/\1 /"; }
+t_trailing_tab() { sed -e "s/\(PRIV.*KEY${D}\)\$/\1	/"; }
+t_collapsed() { tr '\r\n' '  '; }
+t_crlf_collapsed() { t_crlf | tr '\r\n' '  '; }
+t_quoted() { sed 's/^/> /'; }
+t_json_array() { awk 'BEGIN { print "[" } { printf "  \"%s\",\n", $0 } END { print "]" }'; }
+t_json_escaped() { awk 'BEGIN { printf "{\"text\":\"" } { printf "%s\\n", $0 } END { print "\"}" }'; }
+t_json_tab_escaped() { awk 'BEGIN { printf "{\"text\":\"" } { printf "\\t%s\\n", $0 } END { print "\"}" }'; }
+t_double_escaped() { awk 'BEGIN { printf "\"{\\\"text\\\":\\\"" } { printf "%s\\\\n", $0 } END { print "\\\"}\"" }'; }
+t_jsonl() { awk '{ printf "{\"type\":\"text\",\"text\":\"%s\"}\n", $0 }'; }
+t_rewrapped_hard() { t_collapsed | fold -w 70; }
+t_rewrapped_soft() { t_collapsed | fold -s -w 40; }
+t_narrow() { fold -w 12; }
+t_nul_before() { sed "s/^${D}BEGIN/pre@&/" | tr '@' '\000'; }
+t_no_final_newline() { awk 'NR > 1 { printf "\n" } { printf "%s", $0 }'; }
+LAYOUTS="t_lf t_crlf t_trailing_space t_trailing_tab t_collapsed t_crlf_collapsed t_quoted t_json_array t_json_escaped t_json_tab_escaped t_double_escaped t_jsonl t_rewrapped_hard t_rewrapped_soft t_narrow t_nul_before t_no_final_newline"
+
+# key_pieces: every 8-byte piece of every key line (step 3), and the short last line.
+key_pieces() {
+  local line i
+  for line in "${KEY_LINES[@]}"; do
+    for ((i = 0; i + 8 <= ${#line}; i += 3)); do printf '%s\n' "${line:i:8}"; done
+  done
+  printf '%s\n' "${KEY_LINES[${#KEY_LINES[@]} - 1]}"
+}
+
+# leaks PIECES OLD NEW...: print each piece absent from OLD but present in
+# one of the NEW files. One awk run, so it stays fast. Empty files are fine.
+leaks() {
+  LC_ALL=C awk 'FILENAME == ARGV[1] { w[$0]; next }
+       { t[FILENAME] = t[FILENAME] $0 "\n" }
+       END { for (p in w) { if (index(t[ARGV[2]], p)) continue
+               for (g = 3; g < ARGC; g++) if (index(t[ARGV[g]], p)) print p } }' "$@"
+}
+
+# assert_old_or_marker FILE: under every sed, the new output is the old
+# rule's byte for byte, or the old rule's plus one marker line (a header with
+# no footer after it), and no piece of a key line the old rule removed is kept.
+assert_old_or_marker() {
+  local f="$1" dir old="$BATS_TEST_TMPDIR/out.old" new="$BATS_TEST_TMPDIR/out.new" found
+  key_pieces > "$BATS_TEST_TMPDIR/pieces"
+  for dir in "${SED_DIRS[@]}"; do
+    old_under "$dir" < "$f" > "$old"
+    new_under "$dir" < "$f" > "$new"
+    found="$(leaks "$BATS_TEST_TMPDIR/pieces" "$old" "$new")"
+    [ -z "$found" ] || { echo "LEAK from $f under $dir: $found"; return 1; }
+    cmp -s "$old" "$new" && continue
+    printf '%s\n' "$MARK" >> "$old"
+    cmp -s "$old" "$new" || { echo "differs from the old rule under $dir:"; od -c "$new" | head -20; return 1; }
+  done
+}
+
+@test "#2963: no footer: the marker is printed and the rest of the input still goes" {
+  local dir out
+  for dir in "${SED_DIRS[@]}"; do
+    out="$(key_doc no | new_under "$dir")"
+    [ "$out" = "$(printf '%s\n%s' "$PROSE_BEFORE" "$MARK")" ] || { echo "under $dir: $out"; return 1; }
+    out="$(printf '%s\n' "$PROSE_BEFORE" "$HDR" | new_under "$dir")"
+    [ "$out" = "$(printf '%s\n%s' "$PROSE_BEFORE" "$MARK")" ]
+    out="$(printf '%s' "$HDR" | new_under "$dir")"
+    [ "$out" = "$MARK" ]
+    # A second header later, with no footer after either: one marker.
+    out="$({ key_doc no; key_doc no; } | new_under "$dir")"
+    [ "$out" = "$(printf '%s\n%s' "$PROSE_BEFORE" "$MARK")" ]
+  done
+}
+
+@test "#2963: with a footer the output is the old rule's, byte for byte" {
+  local dir layout f="$BATS_TEST_TMPDIR/in"
+  # Layouts that keep the footer on a line after the header's. (Collapsed onto
+  # one line, no footer line follows the header, so the marker is printed.)
+  for layout in t_lf t_crlf t_trailing_space t_trailing_tab t_quoted t_json_array t_jsonl t_nul_before t_no_final_newline; do
+    key_doc yes | "$layout" > "$f"
+    for dir in "${SED_DIRS[@]}"; do
+      cmp -s <(new_under "$dir" < "$f") <(old_under "$dir" < "$f") || { echo "$layout under $dir"; return 1; }
+    done
+  done
+}
+
+@test "#2963: blocks that end and start again, and a header on a footer line, as the old rule" {
+  local dir f="$BATS_TEST_TMPDIR/in" doc
+  for doc in \
+    "$HDR|K1|$FTR|between|$HDR|K2|$FTR|after" \
+    "$HDR$FTR|K1|$FTR|after" \
+    "$HDR|K1|$FTR$HDR|K2|$FTR|after" \
+    "$HDR|K1|$FTR|$HDR$FTR|K2|$FTR|after" \
+    "$HDR|K1|$FTR -- $HDR|K2|$FTR|after" \
+    "$FTR|$HDR|$FTR|$FTR|after" \
+    "x|$HDR|$HDR|K1|$FTR|after" \
+    "$HDR|K1|$FTR|$HDR|K2|after" \
+    "$HDR$FTR|K1|after" \
+    "$HDR|$FTR|$HDR"; do
+    printf '%s\n' "$doc" | tr '|' '\n' > "$f"
+    assert_old_or_marker "$f"
+  done
+}
+
+@test "#2963: every layout, with and without a footer, and under head -c truncation" {
+  local layout footer c full="$BATS_TEST_TMPDIR/full" f="$BATS_TEST_TMPDIR/in"
+  for layout in $LAYOUTS; do
+    for footer in yes no; do
+      key_doc "$footer" | "$layout" > "$full"
+      assert_old_or_marker "$full"
+      for c in 1000 150 700; do
+        head -c "$c" "$full" > "$f"
+        assert_old_or_marker "$f"
+        # A caller appending its own marker after the truncated text (planner idem key).
+        printf '\n<!-- idem: plan-key -->\n' >> "$f"
+        assert_old_or_marker "$f"
+      done
+    done
+  done
+}
+
+@test "#2963: a NUL byte before the header or in the key does not let the key through" {
+  local dir footer f="$BATS_TEST_TMPDIR/in" empty="$BATS_TEST_TMPDIR/empty"
+  : > "$empty"
+  key_pieces > "$BATS_TEST_TMPDIR/pieces"
+  for footer in yes no; do
+    key_doc "$footer" | t_nul_before > "$f"
+    for dir in "${SED_DIRS[@]}"; do
+      new_under "$dir" < "$f" > "$BATS_TEST_TMPDIR/out.new"
+      [ -z "$(leaks "$BATS_TEST_TMPDIR/pieces" "$empty" "$BATS_TEST_TMPDIR/out.new")" ] ||
+        { echo "key kept under $dir, footer=$footer"; return 1; }
+    done
+  done
+}
+
+@test "#2963: text without a header is unchanged, final newline or not" {
+  local dir f="$BATS_TEST_TMPDIR/plain"
+  for dir in "${SED_DIRS[@]}"; do
+    printf 'one\r\ntwo\n\nthree\n' > "$f"
+    [ "$(new_under "$dir" < "$f" | od -c)" = "$(od -c < "$f")" ]
+    printf 'one\n' > "$f"
+    [ "$(new_under "$dir" < "$f" | od -c)" = "$(od -c < "$f")" ]
+    [ -z "$(printf '' | new_under "$dir")" ]
+  done
+}
+
+@test "#2963: the exit status is sed's, as before" {
+  local dir s_old s_new f="$BATS_TEST_TMPDIR/in"
+  { key_doc yes; printf '\377\376 bytes\n'; } > "$f"
+  for dir in "${SED_DIRS[@]}"; do
+    s_old=0; old_under "$dir" < "$f" > /dev/null 2>&1 || s_old=$?
+    s_new=0; new_under "$dir" < "$f" > /dev/null 2>&1 || s_new=$?
+    [ "$s_old" -eq "$s_new" ] || { echo "under $dir: old $s_old new $s_new"; return 1; }
+  done
+}
+
+@test "#2963: linear in the input: 20000 blocks, then a header with no footer" {
+  local f="$BATS_TEST_TMPDIR/many" dir start
+  for _ in $(seq 20000); do printf '%s\n%s\n%s\n%s\n' "$HDR" "${KEY_LINES[0]}" "$FTR" 'some plain words here'; done > "$f"
+  printf '%s\n%s\n' "$HDR" 'tail' >> "$f"
+  for dir in "${SED_DIRS[@]}"; do
+    start=$SECONDS
+    [ "$(new_under "$dir" < "$f" | grep -c 'some plain words here')" -eq 20000 ]
+    [ "$(new_under "$dir" < "$f" | tail -n 1)" = "$MARK" ]
+    [ $((SECONDS - start)) -lt 20 ]
+  done
+}
