@@ -169,7 +169,7 @@ main() {
     rc=1
   done < <(jq -r '.errors[]' "$dir/decided.json")
 
-  if [[ "$rc" -eq 0 ]] && jq -e '.candidates == []' "$dir/decided.json" >/dev/null; then
+  if [[ "$rc" -eq 0 ]] && jq -e '.candidates == [] and .notes == []' "$dir/decided.json" >/dev/null; then
     say "No new models: no active model is newer than the current one of its line."
   fi
   return "$rc"
