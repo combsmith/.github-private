@@ -7,6 +7,10 @@ SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 LIB="$SCRIPT_DIR/scripts/lib/engine-models.sh"
 
 setup() {
+  # Run from a clean directory: this repository carries .claude/settings.json, which
+  # makes the Copilot triage, agentic and duck tiers skip copilot (#2966) when the
+  # cwd is the checkout.
+  cd "$BATS_TEST_TMPDIR"
   unset AI_MODELS_CLAUDE AI_MODELS_GEMINI AI_MODELS_COPILOT AI_MODELS_PROBLEM_REPORTED
   unset CLAUDE_TRIAGE_MODEL_CHAIN CLAUDE_DEEP_MODEL_CHAIN CLAUDE_AUDIT_MODEL_CHAIN
   unset CLAUDE_ACTION_MODEL_CHAIN CLAUDE_SINGLE_MODEL_CHAIN CLAUDE_FABLE_MODEL_CHAIN

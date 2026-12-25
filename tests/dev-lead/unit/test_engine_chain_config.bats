@@ -8,6 +8,10 @@ SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 LIB="$SCRIPT_DIR/scripts/lib/engine-chain.sh"
 
 setup() {
+  # Run from a clean directory: this repository carries .claude/settings.json, which
+  # makes the Copilot triage, agentic and duck tiers skip copilot (#2966) when the
+  # cwd is the checkout.
+  cd "$BATS_TEST_TMPDIR"
   unset AI_ENGINES DEV_LEAD_ENGINES AI_DUCK_ENGINE AI_DUCK_MODEL
   unset CLAUDE_AVAILABLE GEMINI_AVAILABLE COPILOT_AVAILABLE REVIEW_ENGINE
   # shellcheck source=../../../scripts/lib/engine-chain.sh

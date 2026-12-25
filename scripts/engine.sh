@@ -1756,6 +1756,10 @@ _mcp_review_flags() {
 run_triage() {
   local prompt_file="$1"
   local attempt=1 rc=0
+  # Copilot has no way to ignore repository configuration (#2966): no call at all.
+  if [[ "$REVIEW_ENGINE" = "copilot" ]] && _copilot_project_config_skip triage; then
+    return 1
+  fi
   local _t_start _t_end _dur=""
   # Capture output for token estimation when logging is enabled (tee is a no-op otherwise).
   local _tok_tmp=""
@@ -2030,7 +2034,9 @@ _run_agentic_direct() {
         *)                 _copilot_tier_model="$(ai_models_copilot_model action)" ;;
       esac
       local -x COPILOT_API_MODEL="$_copilot_tier_model"
-      if [[ -n "$_tok_tmp" ]]; then
+      if _copilot_project_config_skip "$tier"; then
+        rc=1
+      elif [[ -n "$_tok_tmp" ]]; then
         copilot_chat "$prompt_file" "$DEEP_TIMEOUT_SEC" --yolo | tee "$_tok_tmp" || rc=${PIPESTATUS[0]}
       else
         copilot_chat "$prompt_file" "$DEEP_TIMEOUT_SEC" --yolo || rc=$?
@@ -2314,15 +2320,24 @@ _mark_engine_exhausted() {
 }
 
 # _engine_project_config_present <engine>
-# Prints the first path in the working directory that <engine> would load as project
-# configuration and returns 0; returns 1 when there is none. Claude is never listed:
+# Prints the first path that <engine> would load as project configuration and
+# returns 0; returns 1 when there is none. Claude is never listed:
 # _claude_chain_invoke tells it to ignore such files. The review bots' .gemini/
 # config.yaml and styleguide.md are not CLI configuration, so they do not count.
 # Copilot also reads repository hooks from .github/copilot/settings*.json and the
-# cross-tool .claude/settings*.json (#2810), so Copilot never writes in a checkout
+# cross-tool .claude/settings*.json (#2810), so Copilot never runs in a checkout
 # that has a .claude/settings.json, this repository included.
+# The working directory is checked first, then (#2966) each parent directory up to
+# the top of the git work tree it is in: the CLIs read repository configuration
+# from the repository root (and Gemini looks for .env in each parent), so a caller
+# that runs from a subdirectory is covered too. Outside a git work tree, or when git
+# refuses the directory, only the working directory is checked. A hit prints
+# relative to the working directory (`../.env`), or as `(git root)/<path>` when the
+# work tree does not contain the working directory (GIT_WORK_TREE). No absolute
+# path is printed: a directory name such as `api-rate-limiter` or `pr-429` would
+# otherwise make the skip warning read as a throttle (_rate_limit_pattern).
 _engine_project_config_present() {
-  local _path
+  local _path _root="" _cwd _dir _label=""
   local -a _paths=()
   case "${1:-}" in
     gemini)  _paths=(.gemini/settings.json .gemini/extensions .gemini/.env .env) ;;
@@ -2330,6 +2345,8 @@ _engine_project_config_present() {
                      .github/copilot/settings.json .github/copilot/settings.local.json
                      .claude/settings.json .claude/settings.local.json) ;;
   esac
+  [[ "${#_paths[@]}" -gt 0 ]] || return 1
+  # The working directory, exactly as before #2966.
   for _path in "${_paths[@]}"; do
     # -L as well as -e: a symlink counts even when its target is missing.
     if [[ -e "$_path" || -L "$_path" ]]; then
@@ -2337,7 +2354,49 @@ _engine_project_config_present() {
       return 0
     fi
   done
+  _root="$(git rev-parse --show-toplevel 2>/dev/null)" || return 1
+  [[ -n "$_root" ]] && _root="$(cd "$_root" 2>/dev/null && pwd -P)" || return 1
+  [[ -n "$_root" ]] || return 1
+  _cwd="$(pwd -P)"
+  [[ "$_cwd" = "$_root" ]] && return 1
+  # ${_root%/}: a work tree rooted at / still matches its subdirectories.
+  if [[ "$_cwd" = "${_root%/}"/* ]]; then
+    # Each parent of the working directory, up to and including the root.
+    _dir="$_cwd"
+    while [[ "$_dir" != "$_root" ]]; do
+      _dir="${_dir%/*}"
+      [[ -n "$_dir" ]] || _dir=/
+      _label="../$_label"
+      for _path in "${_paths[@]}"; do
+        if [[ -e "$_dir/$_path" || -L "$_dir/$_path" ]]; then
+          printf '%s\n' "$_label$_path"
+          return 0
+        fi
+      done
+    done
+    return 1
+  fi
+  for _path in "${_paths[@]}"; do
+    if [[ -e "$_root/$_path" || -L "$_root/$_path" ]]; then
+      printf '(git root)/%s\n' "$_path"
+      return 0
+    fi
+  done
   return 1
+}
+
+# _copilot_project_config_skip <tier>
+# Returns 0, after one warning, when the checkout carries configuration Copilot
+# would load (_engine_project_config_present), so the caller skips the Copilot call
+# as `unconfigured` and returns non-zero; returns 1 when Copilot may run. Used by
+# the triage, agentic and duck tiers (#2966); the writer chain runs the same check
+# in run_writer_with_fallback. The message avoids _rate_limit_pattern tokens, so a
+# skip is never read as a throttle.
+_copilot_project_config_skip() {
+  local _found
+  _found="$(_engine_project_config_present copilot)" || return 1
+  echo "::warning::Skipping copilot ${1:-call} (unconfigured): this checkout carries $_found, which the engine would load" >&2
+  return 0
 }
 
 # _note_engine_fallback <engine> <reason>
@@ -2848,7 +2907,9 @@ _run_duck_direct() {
       local -x COPILOT_API_MODEL="$_copilot_duck_model"
       # Do NOT tee stdout to OUTPUT_FILE — same rationale as run_agentic copilot
       # branch: the prompt writes verdict JSON directly via the Bash tool.
-      if [[ -n "$_tok_tmp" ]]; then
+      if _copilot_project_config_skip duck; then
+        rc=1
+      elif [[ -n "$_tok_tmp" ]]; then
         copilot_chat "$prompt_file" "$DUCK_TIMEOUT_SEC" --yolo | tee "$_tok_tmp" || rc=${PIPESTATUS[0]}
       else
         copilot_chat "$prompt_file" "$DUCK_TIMEOUT_SEC" --yolo || rc=$?
