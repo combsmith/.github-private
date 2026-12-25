@@ -94,6 +94,12 @@ body: sequence the commits, say which one matters most, and give explicit permis
 file a follow-up. #1734 timed out attempting two ACs and lost the work; #1647, #1651 and #1795
 succeeded with a guard.
 
+**After a timeout, re-dispatch before you split.** The timed-out pass saved its work on a
+`dev-lead/issue-<N>-…` branch, and the next pass resumes from it when that is safe (#1706). Remove
+`dev-lead:needs-human`, then re-apply `dev-lead`. Steer with a **comment**, not a body amendment:
+editing the body makes the next pass start over. The issue comment it posts first says which it did
+and why. The rules are in `docs/dev-lead/spec.md`.
+
 ### Satisfying the maintainer-comment gate without dev-lead (#1910)
 
 `maintainer-comment-gate.sh` withholds pr-review's approval while any non-agent PR issue comment
