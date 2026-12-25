@@ -46,9 +46,10 @@ on:
         default: ""
         type: string
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: initiative-driver-canary
@@ -57,6 +58,9 @@ concurrency:
 jobs:
   canary:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 20
     env:
       CANARY_TARGET: ${{ inputs.target_repo || vars.INITIATIVE_DRIVER_CANARY_TARGET }}
