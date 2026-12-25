@@ -414,7 +414,7 @@ gather_pr_automation_events() {
       [.[][] |
         (.author?.login // .commit?.author?.name // "") as $login |
         {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}
-        + (if ((.commit?.message // "") | test("(^|\\n)Dev-Lead-Stamp: ")) and ($login | is_bot($bots)) then {agent_marked: true} else {} end)]' \
+        + (if ((.commit?.message // "") | test("^Dev-Lead-Stamp: "; "m")) and ($login | is_bot($bots)) then {agent_marked: true} else {} end)]' \
       <<< "$_raw" 2>/dev/null) || commits='[]'
   else
     api_error=1; commits='[]'
