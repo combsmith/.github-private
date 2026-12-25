@@ -7134,7 +7134,24 @@ _setup_2143() {
   T2143_HANDOFF="$BATS_TEST_TMPDIR/handoff"
   cat > "$STUB_BIN_DIR/git" << GITEOF
 #!/usr/bin/env bash
-if [ "\$1" = "push" ]; then echo "push \$(/usr/bin/git rev-parse HEAD)" >> "$T2013_PUSH"; exit "\${T2013_PUSH_RC:-0}"; fi
+if [ "\$1" = "push" ]; then
+  echo "push \$(/usr/bin/git rev-parse HEAD)" >> "$T2013_PUSH"
+  # T2799_PUSH_TO: really push there, so the read-back after the push sees it.
+  # The caller's own arguments are kept (and logged), so its lease really applies; the
+  # stub adds only the target the real upstream configuration would supply.
+  # A push that names its own refs (the refs/notes ledger) goes out unchanged.
+  if [ -n "\${T2799_PUSH_TO:-}" ] && [[ "\$*" == *refs/notes/* ]]; then exec /usr/bin/git "\$@"; fi
+  if [ -n "\${T2799_PUSH_TO:-}" ]; then
+    shift; echo "\$*" >> "$T2013_PUSH.args"
+    if [ -f "\${T2799_REWIND:-/nonexistent}" ]; then bash "\$T2799_REWIND" >&2; rm -f "\$T2799_REWIND"; fi
+    exec /usr/bin/git push -q "\$@" origin "HEAD:refs/heads/\$T2799_PUSH_TO"
+  fi
+  exit "\${T2013_PUSH_RC:-0}"
+fi
+# T2799_RACE: a script run once, while the push phase is checking the moved head.
+if [ "\$1" = "merge-tree" ] && [ -f "\${T2799_RACE:-/nonexistent}" ]; then
+  mv "\$T2799_RACE" "\$T2799_RACE.ran"; bash "\$T2799_RACE.ran" >&2
+fi
 # The pass's detached worktree has no upstream; T2143_UPSTREAM gives it one.
 if [ -n "\${T2143_UPSTREAM:-}" ] && [ "\$*" = "rev-parse --abbrev-ref --symbolic-full-name @{u}" ]; then echo "\$T2143_UPSTREAM"; exit 0; fi
 exec /usr/bin/git "\$@"
@@ -7236,6 +7253,176 @@ _test_job() {
   [[ "$output" == *"the tested tree would be rebased"* ]]
   grep -q "pulls/comments/777" "$T2013_PATCH"
   [ ! -s "$T2013_MUT" ]
+}
+
+# #2799: auto-rebase merges the base branch into the PR while the suite runs, on every
+# merge to `main`. #2767 and #2975 lost tested fixes to it again and again.
+# _auto_rebase_2799 <base_file> [branch_cmd] — the PR branch lives on origin as
+# `pr`; `main` gains a commit to <base_file> and is merged into `pr`, as GitHub's
+# update-branch does. <branch_cmd> then runs on `pr` before the push.
+_auto_rebase_2799() {
+  local m="$BATS_TEST_TMPDIR/mover"
+  rm -rf "$m"
+  export T2143_UPSTREAM=origin/pr
+  /usr/bin/git -C "$T2013_DIR" push -q origin "$T2013_BASE:refs/heads/pr"
+  git clone -q -b main "file://$BATS_TEST_TMPDIR/origin.git" "$m"
+  git -C "$m" config user.email t@t; git -C "$m" config user.name T
+  printf 'from main\n' > "$m/$1"
+  git -C "$m" add -A; git -C "$m" commit -q -m "another PR merged"
+  git -C "$m" push -q origin main
+  git -C "$m" checkout -q pr
+  git -C "$m" merge -q --no-ff -m "Merge branch 'main' into pr" origin/main
+  if [ -n "${2:-}" ]; then (cd "$m" && eval "$2"); fi
+  git -C "$m" push -q origin pr
+  T2799_REMOTE=$(git -C "$m" rev-parse HEAD)
+}
+
+@test "#2799: only the base branch was merged in, in other files — the push job pushes the pass on top of it" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  [ "$status" -eq 0 ]
+  local result pushed
+  result=$(tar -xOf "$T2143_HANDOFF/handoff.tar" ./state.json | jq -r .result_sha)
+  _test_job
+  [[ "$(jq -r .verdict <<<"$T2143_VERDICT")" == "green" ]]
+  _auto_rebase_2799 other.txt
+  # The pass's replies cite the commit the work job made, which the rebase rewrites.
+  export T2799_PUSH_TO=pr T2013_CLAIM_SHA="$result" T2143_UNPUSHED="$result"
+
+  _run_2143 push fix-reviews
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"rebasing the tested pass onto it and pushing (#2799)"* ]]
+  [[ "$output" == *"push verified: "* ]]
+  # One push, conditional on exactly the head that was checked.
+  [ "$(cat "$T2013_PUSH.args")" = "--force-with-lease=pr:${T2799_REMOTE}" ]
+  # What is on origin sits on the auto-rebase merge and carries both changes.
+  pushed=$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)
+  [ "$pushed" != "$T2799_REMOTE" ]
+  git -C "$T2013_DIR" merge-base --is-ancestor "$T2799_REMOTE" "$pushed"
+  [ "$(git -C "$T2013_DIR" show "$pushed:other.txt")" = "from main" ]
+  [ "$(git -C "$T2013_DIR" show "$pushed:fix.txt")" = "fixed" ]
+  # The reply follows its commit to the new SHA; it is not withdrawn.
+  grep -q "pulls/comments/777" "$T2013_PATCH"
+  grep -q "$pushed" "$T2013_PATCH"
+  ! grep -q "dev-lead:retracted" "$T2013_PATCH" || false
+}
+
+@test "#2799: the ledger lists the merge as dev-lead's own push — it is still kept under the pass" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "git fetch -q origin; for c in HEAD HEAD^2; do git notes --ref=refs/notes/dev-lead-pushed add -m own \$c; done; git push -q origin refs/notes/dev-lead-pushed"
+  export T2799_PUSH_TO=pr
+
+  _run_2143 push fix-reviews
+  [ "$status" -eq 0 ]
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  git --git-dir="$origin" merge-base --is-ancestor "$T2799_REMOTE" refs/heads/pr
+  [ "$(git --git-dir="$origin" show refs/heads/pr:other.txt)" = "from main" ]
+  [ "$(git --git-dir="$origin" show refs/heads/pr:fix.txt)" = "fixed" ]
+}
+
+@test "#2799: main was merged in twice during the pass — still pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "git checkout -q main; echo two > two.txt; git add -A; git commit -q -m 'a second PR merged'; git push -q origin main; git checkout -q pr; git merge -q --no-ff -m 'Merge main again' main"
+  export T2799_PUSH_TO=pr
+
+  _run_2143 push fix-reviews
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"2 merge(s) of main landed during the pass"* ]]
+  git --git-dir="$BATS_TEST_TMPDIR/origin.git" merge-base --is-ancestor "$T2799_REMOTE" refs/heads/pr
+}
+
+@test "#2799: someone else's commit sits between two base merges — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer; git checkout -q main; echo two > two.txt; git add -A; git commit -q -m 'a second PR merged'; git push -q origin main; git checkout -q pr; git merge -q --no-ff -m 'Merge main again' main"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is not a clean merge of main"* ]]
+}
+
+@test "#2799: a commit lands between the check and the push — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  export T2799_PUSH_TO=pr T2799_RACE="$BATS_TEST_TMPDIR/race.sh"
+  cat > "$T2799_RACE" <<RACE
+cd '$BATS_TEST_TMPDIR/mover' && echo steer > steer.txt && /usr/bin/git add -A && /usr/bin/git commit -q -m steer && /usr/bin/git push -q origin pr
+RACE
+
+  _run_2143 push fix-reviews
+  [ -f "$T2799_RACE.ran" ]
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"after ${T2799_REMOTE} was checked"* ]]
+  grep -q "dev-lead:retracted" "$T2013_PATCH"
+}
+
+@test "#2799: the branch is rewound just before the push — the removed commits are not restored" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  export T2799_PUSH_TO=pr T2799_REWIND="$BATS_TEST_TMPDIR/rewind.sh"
+  echo "/usr/bin/git --git-dir='$BATS_TEST_TMPDIR/origin.git' update-ref refs/heads/pr '$T2013_BASE'" > "$T2799_REWIND"
+
+  _run_2143 push fix-reviews
+  [ ! -e "$T2799_REWIND" ]
+  [ "$status" -ne 0 ]
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)" = "$T2013_BASE" ]
+}
+
+@test "#2799: the merged base changes a file the pass changed — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 fix.txt
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"files this pass also changed: fix.txt"* ]]
+  grep -q "pulls/comments/777" "$T2013_PATCH"
+}
+
+@test "#2799: someone else's commit came with the base merge — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is not a clean merge of main"* ]]
+}
+
+@test "#2799: a base merge with an edit inside it is not a base-only move — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt "echo sneaky > sneaky.txt; git add -A; git commit -q --amend --no-edit"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is not a clean merge of main"* ]]
 }
 
 # #2502: on #2488 the push job retracted the dispatch job's `fixed` reply as
