@@ -16,6 +16,10 @@ ENGINE_SCRIPT="$SCRIPT_DIR/scripts/engine.sh"
 STUB_ENGINES_DIR="$SCRIPT_DIR/tests/dev-lead/fixtures/engines"
 
 setup() {
+  # Run from a clean directory: this repository carries .claude/settings.json, which
+  # makes the Copilot triage, agentic and duck tiers skip copilot (#2966) when the
+  # cwd is the checkout.
+  cd "$BATS_TEST_TMPDIR"
   command -v jq >/dev/null 2>&1 || skip "jq required"
   export GITHUB_ENV="$BATS_TEST_TMPDIR/github_env"
   export GITHUB_OUTPUT="$BATS_TEST_TMPDIR/github_output"
