@@ -199,6 +199,7 @@ _resolve_remote_branch() {
 #      (steering) commits were cleanly rebased in (HEAD now contains them).
 #   2  STOP/escalate — the remote has a steering commit that could not be
 #      incorporated cleanly (rebase conflict). The caller must NOT force over it.
+#      Also when _PUSH_GUARD_EXPECT_REMOTE is set and the remote is not there.
 #
 # Side effects: may rebase the current branch onto the fetched remote head;
 # flags steering incorporation/escalation to the run summary.
@@ -210,6 +211,14 @@ _resolve_remote_branch() {
 # case _pinned_force_push falls back to --force-with-lease --force-if-includes.
 _PUSH_GUARD_REMOTE_SHA=""
 _PUSH_GUARD_BRANCH=""
+# The one remote head the caller checked and agreed to build on (#2799). When set, a
+# remote that is anywhere else, or cannot be read, stops the push: the caller's check
+# did not cover the commits that arrived after it. Empty = no such check was made.
+_PUSH_GUARD_EXPECT_REMOTE=""
+# "true" when the caller accepted a move of the branch and builds on it (#2799): the
+# commits HEAD lacks are then always rebased under it, even ones the ledger lists as
+# dev-lead's own, which would otherwise read as our old history to overwrite.
+_PUSH_GUARD_MUST_INCORPORATE=""
 # Newline-separated `<old>\t<new>` rows: each dev-lead commit the steering rebase
 # rewrote, and the commit that now carries the same change (#2032). The model's
 # "Fixed in <sha>" replies cite the pre-rebase SHAs, which never reach the remote;
@@ -254,11 +263,19 @@ incorporate_remote_head() {
 
   # Learn the true remote head. A failed fetch (offline/new branch) leaves the
   # --force-with-lease --force-if-includes fallback as the backstop.
-  git fetch --quiet "$remote" "$branch" 2>/dev/null || return 0
+  if ! git fetch --quiet "$remote" "$branch" 2>/dev/null; then
+    [[ -z "$_PUSH_GUARD_EXPECT_REMOTE" ]] && return 0
+    echo "::error::the remote head of ${remote}/${branch} could not be read back before the push, so it cannot be compared with the checked head ${_PUSH_GUARD_EXPECT_REMOTE} — not pushing (#2799)" >&2
+    return 2
+  fi
 
   local remote_sha
   remote_sha=$(git rev-parse --verify --quiet "refs/remotes/${remote}/${branch}" 2>/dev/null \
     || git rev-parse --verify --quiet FETCH_HEAD 2>/dev/null || true)
+  if [[ -n "$_PUSH_GUARD_EXPECT_REMOTE" ]] && [[ "$remote_sha" != "$_PUSH_GUARD_EXPECT_REMOTE" ]]; then
+    echo "::error::${remote}/${branch} moved to ${remote_sha:-<unknown>} after ${_PUSH_GUARD_EXPECT_REMOTE} was checked — not pushing (#2799)" >&2
+    return 2
+  fi
   [[ -z "$remote_sha" ]] && return 0   # branch does not exist remotely yet
   _PUSH_GUARD_REMOTE_SHA="$remote_sha"
   _PUSH_GUARD_BRANCH="$branch"
@@ -273,16 +290,21 @@ incorporate_remote_head() {
   unincorporated=$(git rev-list --reverse "HEAD..${remote_sha}" 2>/dev/null || true)
   [[ -z "$unincorporated" ]] && return 0
 
-  # The cross-run ledger vouches for commits earlier runs pushed (#2313).
-  _push_guard_ledger_fetch "$remote"
-
   local sha
-  while IFS= read -r sha; do
-    [[ -z "$sha" ]] && continue
-    if ! _commit_is_dev_lead "$sha"; then
-      foreign+="${sha}"$'\n'
-    fi
-  done <<< "$unincorporated"
+  if [[ "$_PUSH_GUARD_MUST_INCORPORATE" = "true" ]]; then
+    # The caller accepted a move of the branch and is building on it (#2799). Who
+    # pushed those commits does not matter: overwriting them is never the intent.
+    foreign="${unincorporated}"$'\n'
+  else
+    # The cross-run ledger vouches for commits earlier runs pushed (#2313).
+    _push_guard_ledger_fetch "$remote"
+    while IFS= read -r sha; do
+      [[ -z "$sha" ]] && continue
+      if ! _commit_is_dev_lead "$sha"; then
+        foreign+="${sha}"$'\n'
+      fi
+    done <<< "$unincorporated"
+  fi
 
   if [[ -z "$foreign" ]]; then
     # Every remote commit HEAD lacks is dev-lead's own by its records — a
@@ -356,7 +378,17 @@ push_no_clobber() {
   errf="$(mktemp)"
   publishing=$(_push_guard_publishing "${1:-}")
 
-  if git push "$@" 2>"$errf"; then
+  # When the caller checked one exact remote head (#2799), make the push itself
+  # conditional on it: a plain push also succeeds when the branch was rewound to an
+  # ancestor after the fetch above, and would restore the commits just removed. Only
+  # for a HEAD that contains that head, where the lease can never discard a commit.
+  local lease=()
+  if [[ -n "$_PUSH_GUARD_EXPECT_REMOTE" ]] && [[ -n "$_PUSH_GUARD_BRANCH" ]] \
+     && git merge-base --is-ancestor "$_PUSH_GUARD_EXPECT_REMOTE" HEAD 2>/dev/null; then
+    lease=("--force-with-lease=${_PUSH_GUARD_BRANCH}:${_PUSH_GUARD_EXPECT_REMOTE}")
+  fi
+
+  if git push "${lease[@]}" "$@" 2>"$errf"; then
     rm -f "$errf"
     _push_guard_record_pushed "$publishing" "${1:-origin}"
     return 0
