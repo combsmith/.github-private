@@ -9,10 +9,9 @@ on:
   repository_dispatch:
     types: [gh-aw-issue-triage, gh-aw-ci-failure]
 
-permissions:
-  contents: write
-  pull-requests: write
-  issues: write
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
+permissions: {}
 
 concurrency:
   # Serialise per issue or per PR within each source repo to avoid double-fixes.
@@ -46,6 +45,10 @@ jobs:
     # (neutral, not red) and `fleet-paused` below reports why.
     if: vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
     timeout-minutes: 30
     env:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
