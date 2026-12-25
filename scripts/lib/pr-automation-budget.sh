@@ -399,9 +399,6 @@ gather_pr_automation_events() {
   local comments commits reviews api_error=0 _raw
   local mark_defs="$_PR_BUDGET_JQ_DEFS"'
     def flagged($re): if (.body | agent_marked($re)) then {agent_marked: true} else {} end;'
-  local bots_json
-  bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS}" \
-    | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
   if _raw=$(gh api --paginate "repos/${repo}/issues/${pr}/comments?per_page=100" 2>/dev/null); then
     comments=$(jq -s --arg re "$PR_BUDGET_AGENT_MARKER_RE" "$mark_defs"'
       [.[][] | {when: .created_at, login: (.user?.login // ""), association: .author_association} + flagged($re)]' \
@@ -410,11 +407,11 @@ gather_pr_automation_events() {
     api_error=1; comments='[]'
   fi
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" 2>/dev/null); then
-    commits=$(jq -s --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
+    commits=$(jq -s "$_PR_BUDGET_JQ_DEFS"'
       [.[][] |
         (.author?.login // .commit?.author?.name // "") as $login |
         {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}
-        + (if ((.commit?.message // "") | test("^Dev-Lead-Stamp: "; "m")) and ($login | is_bot($bots)) then {agent_marked: true} else {} end)]' \
+        + (if ((.commit?.message // "") | test("(^|\n)Dev-Lead-Stamp: ")) then {agent_marked: true} else {} end)]' \
       <<< "$_raw" 2>/dev/null) || commits='[]'
   else
     api_error=1; commits='[]'
