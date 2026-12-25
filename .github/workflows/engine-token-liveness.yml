@@ -31,9 +31,10 @@ on:
         required: false
         type: string
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: engine-token-liveness
@@ -42,6 +43,9 @@ concurrency:
 jobs:
   liveness:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 20
     env:
       # A deliberate maintainer pause must stay silent — the monitor honors the
