@@ -765,7 +765,7 @@ report and the open PRs, then:
 | An open issue has the key | Its body is rewritten: the evidence section is replaced and a dated line is added to its flag history. No comment from the job: the evidence lives in the body (dev-lead may read eligible human comments, but nothing depends on them). |
 | A closed issue has the key, closed less than `closed_cooldown_days` ago | Nothing. |
 | A closed issue has the key, closed longer ago | A new issue, linking the old one. |
-| An open key not flagged for `auto_close_after_quiet_weeks` weeks, and no open PR references it | Closed with `otel-anomaly:not-seen-again` and a one-line reason. A key whose analysis did not run this week is not counted as quiet. |
+| An open key not flagged for `auto_close_after_quiet_weeks` weeks, and no open PR references it | Closed with `otel-anomaly:not-seen-again` and a one-line reason. A key whose analysis did not run this week is not counted as quiet. Nor is a key that could not be evaluated: a change point series with insufficient data, a MAD persona with under 20 settled runs in the report window, or a cost-per-outcome key with no cost per success or under `min_attempts` attempts. Quiet weeks are carried in last week's report marker. Without that marker, only the weeks since the last flag that have a weekly report count, plus this one. If the close fails, the outcome label is taken off again. A re-flagged open issue that still carries the label loses it (#2937). |
 
 At most `max_new_issues_per_week` new issues are opened per reporting week
 (issues already opened since the week's Monday, closed or not, use up slots),
