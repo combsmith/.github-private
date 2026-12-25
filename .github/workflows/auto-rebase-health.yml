@@ -30,9 +30,10 @@ on:
         default: "7"
         type: string
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
   pull-requests: read
   actions: read
 
@@ -43,6 +44,11 @@ concurrency:
 jobs:
   report:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: read
+      actions: read
     timeout-minutes: 15
     env:
       LOOKBACK_DAYS: ${{ inputs.lookback_days || '7' }}
