@@ -13,6 +13,10 @@ SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 ENGINE_SCRIPT="$SCRIPT_DIR/scripts/engine.sh"
 
 setup() {
+  # Run from a clean directory: this repository carries .claude/settings.json, which
+  # makes the Copilot triage, agentic and duck tiers skip copilot (#2966) when the
+  # cwd is the checkout.
+  cd "$BATS_TEST_TMPDIR"
   export GITHUB_ENV="$(mktemp)"
   export GITHUB_OUTPUT="$(mktemp)"
 
