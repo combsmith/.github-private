@@ -38,9 +38,10 @@ on:
       - '.github/workflows/pr-review.yml'
   workflow_dispatch:
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  issues: write
 
 concurrency:
   group: pr-review-canary
@@ -49,6 +50,9 @@ concurrency:
 jobs:
   canary:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 20
     steps:
       - name: Checkout agent repo
