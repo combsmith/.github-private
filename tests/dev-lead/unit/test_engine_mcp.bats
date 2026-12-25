@@ -114,7 +114,8 @@ STUB
 
 @test "writer fallback: gemini does not run in a checkout carrying its project configuration" {
   _source_engine "gemini"
-  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  # Only the gemini stub writes STUB_ENGINE_RECORD_KEYS (the claude stub never does), so a record here proves gemini itself ran (#2973).
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_KEYS="$ARGS_RECORD"
   local wd path
   for path in .gemini/settings.json .gemini/.env .env; do
     wd="$(mktemp -d)"
@@ -131,19 +132,37 @@ STUB
   done
 }
 
-@test "writer fallback: review-bot files under .gemini/ do not stop gemini" {
+@test "writer fallback: gemini runs in a checkout with no project configuration (control for #2973)" {
   _source_engine "gemini"
-  export GEMINI_API_KEY=fake AI_ENGINES=gemini
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_KEYS="$ARGS_RECORD"
   local wd
   wd="$(mktemp -d)"
   mkdir -p "$wd/.gemini"
-  touch "$wd/.gemini/config.yaml" "$wd/.gemini/styleguide.md"
+  : > "$ARGS_RECORD"
   pushd "$wd" >/dev/null
   run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
   popd >/dev/null
   rm -rf "$wd"
   [ "$status" -eq 0 ]
   [[ "$output" != *"Skipping gemini"* ]]
+  grep -qx fake "$ARGS_RECORD"
+}
+
+@test "writer fallback: review-bot files under .gemini/ do not stop gemini" {
+  _source_engine "gemini"
+  export GEMINI_API_KEY=fake AI_ENGINES=gemini STUB_ENGINE_RECORD_KEYS="$ARGS_RECORD"
+  local wd
+  wd="$(mktemp -d)"
+  mkdir -p "$wd/.gemini"
+  touch "$wd/.gemini/config.yaml" "$wd/.gemini/styleguide.md"
+  : > "$ARGS_RECORD"
+  pushd "$wd" >/dev/null
+  run run_writer_with_fallback "$TEST_PROMPT" fix-reviews
+  popd >/dev/null
+  rm -rf "$wd"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"Skipping gemini"* ]]
+  grep -qx fake "$ARGS_RECORD"
 }
 
 # Copilot reads repository hooks from its own settings files and from the cross-tool
