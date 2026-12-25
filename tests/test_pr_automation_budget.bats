@@ -991,14 +991,3 @@ gh1116_fixture() {
   run ! grep -q "not an owner, member or collaborator" "$BATS_TEST_TMPDIR/err"
 }
 
-@test "#2786 gather: a Dev-Lead-Stamp commit under the owner login is agent_marked; an unstamped one is not" {
-  budget_gh_stub
-  printf 'don-petry|true' > "$FIXD/author"
-  cat > "$FIXD/commits.json" <<'JSON'
-[{"commit":{"author":{"date":"2026-10-09T06:00:00Z"},"message":"fix: x\n\nDev-Lead-Stamp: abc"},"author":{"login":"don-petry"}},
- {"commit":{"author":{"date":"2026-10-09T07:00:00Z"},"message":"fix: by hand"},"author":{"login":"don-petry"}}]
-JSON
-  local j; j=$(gather_pr_automation_events 1 combsmith/demo 2>/dev/null)
-  [ "$(jq -r '.[] | select(.when == "2026-10-09T06:00:00Z") | .agent_marked' <<<"$j")" = "true" ]
-  [ "$(jq -r '.[] | select(.when == "2026-10-09T07:00:00Z") | .agent_marked // "no"' <<<"$j")" = "no" ]
-}

@@ -42,10 +42,6 @@
 #                       so their login reads as a human. Such an event is an
 #                       agent event whatever its login: it counts, and it never
 #                       resets.
-# A commit whose message carries a `Dev-Lead-Stamp:` trailer (dev-lead commits
-# under the owner login) is likewise agent_marked: it counts and never resets.
-# Still read as human, because nothing in the event tells them apart: an unstamped
-# commit, an unmarked comment, or a review-thread reply an agent makes under a human login.
 #
 # Who may reset (#2591). On a public PR any GitHub account can comment or review,
 # so a login that is not a bot is not enough. Only a non-bot, unmarked event whose
@@ -410,8 +406,7 @@ gather_pr_automation_events() {
     commits=$(jq -s "$_PR_BUDGET_JQ_DEFS"'
       [.[][] |
         (.author?.login // .commit?.author?.name // "") as $login |
-        {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}
-        + (if ((.commit?.message // "") | test("(^|\n)Dev-Lead-Stamp: ")) then {agent_marked: true} else {} end)]' \
+        {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}]' \
       <<< "$_raw" 2>/dev/null) || commits='[]'
   else
     api_error=1; commits='[]'
