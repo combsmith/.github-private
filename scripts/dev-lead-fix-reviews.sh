@@ -3903,12 +3903,17 @@ commit_and_push() {
           exit 1
         fi
       fi
+      # Build on exactly the head checked above: a commit that lands between the check
+      # and the push was not covered by it.
+      if [ "$pnc_rc" -eq 0 ]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
     fi
     push_no_clobber || {
       echo "::error::git push failed — check remote access and branch permissions" >&2
       retract_unlanded_claims "$intent" failed || true
       exit 1
     }
+    # The check covered this push only; a later one in this run starts afresh.
+    _PUSH_GUARD_EXPECT_REMOTE=""
     verify_push_landed || {
       retract_unlanded_claims "$intent" failed || true
       exit 1

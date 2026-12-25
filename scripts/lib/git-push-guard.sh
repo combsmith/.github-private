@@ -199,6 +199,7 @@ _resolve_remote_branch() {
 #      (steering) commits were cleanly rebased in (HEAD now contains them).
 #   2  STOP/escalate — the remote has a steering commit that could not be
 #      incorporated cleanly (rebase conflict). The caller must NOT force over it.
+#      Also when _PUSH_GUARD_EXPECT_REMOTE is set and the remote is not there.
 #
 # Side effects: may rebase the current branch onto the fetched remote head;
 # flags steering incorporation/escalation to the run summary.
@@ -210,6 +211,10 @@ _resolve_remote_branch() {
 # case _pinned_force_push falls back to --force-with-lease --force-if-includes.
 _PUSH_GUARD_REMOTE_SHA=""
 _PUSH_GUARD_BRANCH=""
+# The one remote head the caller checked and agreed to build on (#2799). When set, a
+# remote that is anywhere else, or cannot be read, stops the push: the caller's check
+# did not cover the commits that arrived after it. Empty = no such check was made.
+_PUSH_GUARD_EXPECT_REMOTE=""
 # Newline-separated `<old>\t<new>` rows: each dev-lead commit the steering rebase
 # rewrote, and the commit that now carries the same change (#2032). The model's
 # "Fixed in <sha>" replies cite the pre-rebase SHAs, which never reach the remote;
@@ -254,11 +259,19 @@ incorporate_remote_head() {
 
   # Learn the true remote head. A failed fetch (offline/new branch) leaves the
   # --force-with-lease --force-if-includes fallback as the backstop.
-  git fetch --quiet "$remote" "$branch" 2>/dev/null || return 0
+  if ! git fetch --quiet "$remote" "$branch" 2>/dev/null; then
+    [[ -z "$_PUSH_GUARD_EXPECT_REMOTE" ]] && return 0
+    echo "::error::the remote head of ${remote}/${branch} could not be read back before the push, so it cannot be compared with the checked head ${_PUSH_GUARD_EXPECT_REMOTE} — not pushing (#2799)" >&2
+    return 2
+  fi
 
   local remote_sha
   remote_sha=$(git rev-parse --verify --quiet "refs/remotes/${remote}/${branch}" 2>/dev/null \
     || git rev-parse --verify --quiet FETCH_HEAD 2>/dev/null || true)
+  if [[ -n "$_PUSH_GUARD_EXPECT_REMOTE" ]] && [[ "$remote_sha" != "$_PUSH_GUARD_EXPECT_REMOTE" ]]; then
+    echo "::error::${remote}/${branch} moved to ${remote_sha:-<unknown>} after ${_PUSH_GUARD_EXPECT_REMOTE} was checked — not pushing (#2799)" >&2
+    return 2
+  fi
   [[ -z "$remote_sha" ]] && return 0   # branch does not exist remotely yet
   _PUSH_GUARD_REMOTE_SHA="$remote_sha"
   _PUSH_GUARD_BRANCH="$branch"
