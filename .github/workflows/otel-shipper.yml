@@ -95,7 +95,7 @@ jobs:
       - name: Assume the shipper role (live only)
         id: aws
         if: ${{ !inputs.dry_run && steps.cfg.outputs.live == 'true' }}
-        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
         with:
           role-to-assume: ${{ secrets.OTEL_SHIPPER_ROLE_ARN }}
           aws-region: ${{ vars.OTEL_AWS_REGION }}
@@ -124,7 +124,7 @@ jobs:
         id: sf_token
         if: ${{ steps.sfapp.outputs.configured == 'true' }}
         continue-on-error: true
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc  # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e  # v3.5.0
         with:
           client-id: ${{ vars.OTEL_SF_APP_CLIENT_ID }}
           private-key: ${{ secrets.OTEL_SF_APP_PRIVATE_KEY }}
