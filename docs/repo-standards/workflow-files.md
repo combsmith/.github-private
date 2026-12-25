@@ -275,7 +275,7 @@ Heading anchors are unchanged; headings sit one level higher than they did there
 - **Exception:** `model-detection.yml` (#2125, epic #2113) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is a daily (`11 8 * * *`) + `workflow_dispatch`
   job that compares Anthropic's `GET /v1/models` with the chains in `config/ai-engines.json` and opens
-  one `model-onboarding` issue for each model newer than the current one of its line. It makes no model
+  one `model-onboarding` issue per line, for the newest model newer than the current one of that line. It makes no model
   call. A refused or incomplete comparison fails the run; it never reports "no new models". The kill
   switch and the one-in-flight limit come from `config/model-rollout-policy.yml` (ADR-0022). Pure logic is
   in `scripts/lib/model-detection.sh`, I/O in `scripts/model-detection.sh`, tests in

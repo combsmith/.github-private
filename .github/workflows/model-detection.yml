@@ -12,7 +12,7 @@
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — opens one onboarding issue for each model newer than the one its line runs here (#2125)
+# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125)
 
 on:
   schedule:
