@@ -92,9 +92,10 @@ on:
 # (inherited from the caller's triggering event) and `inputs.*` (forwarded by
 # the stub), so its behaviour is unchanged.
 
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
   contents: read
-  pull-requests: write
   checks: read
 
 concurrency:
@@ -160,6 +161,10 @@ concurrency:
 jobs:
   review:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      checks: read
     timeout-minutes: 60
     # Early exit conditions (avoids spinning up the runner for guaranteed no-ops):
     #   check_suite  — only proceed when CI succeeded and there's an associated PR.
