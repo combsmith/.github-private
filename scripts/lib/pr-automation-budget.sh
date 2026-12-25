@@ -403,10 +403,11 @@ gather_pr_automation_events() {
     api_error=1; comments='[]'
   fi
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" 2>/dev/null); then
-    commits=$(jq -s "$_PR_BUDGET_JQ_DEFS"'
+    commits=$(jq -s --arg re "$PR_BUDGET_AGENT_MARKER_RE" "$mark_defs"'
       [.[][] |
         (.author?.login // .commit?.author?.name // "") as $login |
-        {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}]' \
+        {when: (.commit?.author?.date // .commit?.committer?.date), login: $login} +
+        (if (.commit?.message | agent_marked($re)) then {agent_marked: true} else {} end)]' \
       <<< "$_raw" 2>/dev/null) || commits='[]'
   else
     api_error=1; commits='[]'
