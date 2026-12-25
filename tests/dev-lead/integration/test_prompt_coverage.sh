@@ -3,14 +3,14 @@ set -euo pipefail
 # Integration test: verify all dev-lead prompts have correct variable declarations.
 #
 # Checks:
-#   1. All 7 expected prompt files exist
+#   1. All 8 expected prompt files exist
 #   2. Each prompt has a <!-- VARIABLES: --> comment
 #   3. All ${VAR} references in each prompt are declared in that comment
 
 PROMPTS_DIR="$(dirname "$0")/../../../prompts/dev-lead"
 FAILED=0
 
-# ── 1. check all 7 prompts exist ─────────────────────────────────────────────
+# ── 1. check all 8 prompts exist ─────────────────────────────────────────────
 
 EXPECTED_PROMPTS=(
   "fix-ci.md"
@@ -19,6 +19,7 @@ EXPECTED_PROMPTS=(
   "on-mention.md"
   "review-changes.md"
   "fix-issue.md"
+  "fix-issue-resume.md"
   "rebase.md"
 )
 
