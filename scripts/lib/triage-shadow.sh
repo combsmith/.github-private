@@ -122,7 +122,7 @@ triage_shadow_outcome() {
     case "$rc" in
       0)       printf 'invalid-json' ;;
       2)       printf 'rate-limited' ;;
-      124|137) printf 'timeout' ;;
+      124)     printf 'timeout' ;;
       *)       printf 'error' ;;
     esac
   fi

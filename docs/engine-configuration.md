@@ -413,7 +413,9 @@ calling repository, or at the organization level.
   (`TRIAGE_SHADOW_TIMEOUT_SEC`, plus a 30-second kill grace). When both Claude
   credentials are set and the API key is refused, the same model is retried on the
   OAuth token, so the total can reach about twice that. It does add its own running
-  time to the job.
+  time to the job, and no deadline bounds it against the job's remaining time: a job
+  already near the 60-minute `review` limit when the shadow starts can end before the
+  review posts.
 - **What is logged.** Each run adds a `kind: "triage_shadow"` record to
   `TOKEN_LOG_FILE`: `model`, `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
   `error` or `invalid-json`), `escalate` and `risk`, the same for the incumbent
