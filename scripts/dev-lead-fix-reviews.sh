@@ -46,6 +46,10 @@ source "$(dirname "$0")/lib/test-job-handoff.sh"
 # Base-residue guard (#2216): uncommitted residue that restores PR files to base
 # content is dropped before the harness stages the pass.
 source "$(dirname "$0")/lib/base-residue-guard.sh"
+# base-only-advance.sh — the push phase keeps a tested pass when the branch moved only
+# by a merge of the base branch in files the pass did not touch (#2799).
+# shellcheck source=scripts/lib/base-only-advance.sh
+source "$(dirname "$0")/lib/base-only-advance.sh"
 # Review-thread deferral verifier (#2045): the thread-side sibling of the
 # `out-of-scope` disposition. A bot thread deferred to an open tracking issue that
 # links it is resolved by resolve_deferred_bot_threads.
@@ -3876,21 +3880,43 @@ commit_and_push() {
     # channel-pin, test-tamper and test-regression guards.)
     # The test-suite verdict covers the handoff's tree. If the remote moved since the
     # pass started, push_no_clobber would rebase onto it and push a tree the suite
-    # never saw, so refuse and let the next pass start from the new head (#2143).
+    # never saw, so refuse and let the next pass start from the new head (#2143). The
+    # one exception is auto-rebase merging the base branch in while the suite ran: when
+    # nothing else moved and no file overlaps, the pass is rebased and pushed, and the
+    # PR's required checks test the combined tree (#2799).
     if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
       local pnc_remote="" pnc_rc=0
       pnc_remote=$(cl_remote_head) || pnc_rc=$?
       if [ "$pnc_rc" -ne 1 ] && { [ "$pnc_rc" -ne 0 ] || [[ "$pnc_remote" != "${RESOLUTION_BASE_SHA:-}" ]]; }; then
-        echo "::error::push phase: the remote head (${pnc_remote:-unreadable}) is not the pre-pass head ${RESOLUTION_BASE_SHA:-<unknown>} — the tested tree would be rebased, so nothing is pushed (#2143)" >&2
-        retract_unlanded_claims "$intent" failed || true
-        exit 1
+        local boa_why="the remote head could not be read" boa_ok=false boa_base=""
+        if [[ "$pnc_rc" -eq 0 ]]; then
+          boa_base=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.base.ref // empty' 2>/dev/null) || boa_base=""
+          if boa_why=$(boa_check "${RESOLUTION_BASE_SHA:-}" "$pnc_remote" "$(git rev-parse HEAD)" "$boa_base" "${HEAD_REF:-}"); then
+            boa_ok=true
+          fi
+        fi
+        if [[ "$boa_ok" = "true" ]]; then
+          echo "::notice::push phase: the remote head moved to ${pnc_remote}, but only because ${boa_why} — rebasing the tested pass onto it and pushing (#2799)"
+        else
+          echo "::error::push phase: the remote head (${pnc_remote:-unreadable}) is not the pre-pass head ${RESOLUTION_BASE_SHA:-<unknown>} — the tested tree would be rebased, so nothing is pushed: ${boa_why} (#2143/#2799)" >&2
+          retract_unlanded_claims "$intent" failed || true
+          exit 1
+        fi
       fi
+      # Build on exactly the head checked above: a commit that lands between the check
+      # and the push was not covered by it.
+      if [[ "$pnc_rc" -eq 0 ]]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
+      # An accepted move must end up under the pass, whoever's records list it.
+      if [[ "${boa_ok:-}" = "true" ]]; then _PUSH_GUARD_MUST_INCORPORATE=true; fi
     fi
     push_no_clobber || {
       echo "::error::git push failed — check remote access and branch permissions" >&2
       retract_unlanded_claims "$intent" failed || true
       exit 1
     }
+    # The check covered this push only; a later one in this run starts afresh.
+    _PUSH_GUARD_EXPECT_REMOTE=""
+    _PUSH_GUARD_MUST_INCORPORATE=""
     verify_push_landed || {
       retract_unlanded_claims "$intent" failed || true
       exit 1
