@@ -366,6 +366,7 @@ jobs:
             tests/test_post_pr_review_skip_verdict.bats \
             tests/otel_probe.bats \
             tests/hooks_probe.bats \
+            tests/dev-lead/unit/test_workflow_token_permissions.bats \
             tests/test_run_bats.bats
 
       # A job GitHub cancels (timeout-minutes, or by hand) gets no summary from
