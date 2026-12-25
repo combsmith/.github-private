@@ -175,6 +175,15 @@ _decide() {
   [[ "$(jq -r '.errors[]' <<<"$output")" == *"claude-opus-undated"* ]]
 }
 
+@test "diff: an unresolved head of another line does not hide a new model of a line with no task" {
+  jq '.tasks.audit.claude = ["claude-haiku-undated"]' "$T/config.json" > "$T/c" && mv "$T/c" "$T/config.json"
+  _model claude-haiku-undated haiku 1970-01-01T00:00:00Z
+  _model claude-mythos-1 mythos 2026-12-21T00:00:00Z
+  run _detect
+  [ "$(jq -r '.candidates[].model' <<<"$output")" = claude-mythos-1 ]
+  [[ "$(jq -r '.errors[]' <<<"$output")" == *"claude-haiku-undated"* ]]
+}
+
 @test "normalise: a nonzero RFC3339 offset is the same instant as Z" {
   run md_normalize_anthropic <<<'{"data":[{"id":"a","line":"opus","created_at":"2026-12-21T01:00:00+01:00"},{"id":"b","line":"opus","created_at":"2026-12-20T19:00:00-05:00"},{"id":"c","line":"opus","created_at":"2026-12-21T00:00:00Z"}]}'
   [ "$status" -eq 0 ]

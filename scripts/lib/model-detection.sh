@@ -86,8 +86,8 @@ md_detect() {
         candidates: [
           $new | map(select(.line != null and .released != null)) | group_by(.line)[]
           | .[0].line as $line | current($line) as $cur
-          | select($cur != null or ($unresolved | length) == 0)
           | select(([$unresolved[].api.line | select(. == $line)] | length) == 0)
+          | select($cur != null or ([$unresolved[] | select(.api.line == null)] | length) == 0)
           | (if $cur != null then $cur.released
              else ([$models[] | select(.line == $line and .released != null)
                     | select(.id as $id | $c.models | has($id)) | .released] | max // 0) end) as $since
