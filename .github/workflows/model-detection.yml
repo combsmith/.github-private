@@ -1,0 +1,66 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github-private/.github/workflows/model-detection.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • Repo-specific workflow (#2125, epic #2113 Stage 1 "Detect"); there is no org
+#     template. Do not let template syncs remove it.
+#   • The decisions are in scripts/lib/model-detection.sh and the I/O in
+#     scripts/model-detection.sh (tests: tests/test_model_detection.bats).
+#   • No model call: it lists models and opens issues. Keep it that way; it is
+#     exempt from the fleet pause for that reason.
+#   • The kill switch's name comes from config/model-rollout-policy.yml. Do not
+#     write it here.
+# ─────────────────────────────────────────────────────────────────────────────
+name: Model Detection
+# readme-report: Daily model detection — opens one onboarding issue for each model newer than the one its line runs here (#2125)
+
+on:
+  schedule:
+    # Daily at 08:11 UTC — off-peak, non-zero staggered minute (schedule standard).
+    - cron: '11 8 * * *'
+  workflow_dispatch:
+    inputs:
+      model_id:
+        description: "Onboard this model even if it is not new"
+        required: false
+        type: string
+      incumbent:
+        description: "With model_id: the model to compare it with (default: the current model of its line)"
+        required: false
+        type: string
+
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216).
+permissions:
+  contents: read
+
+# One run at a time, never cancelled: two at once could open the same record twice.
+concurrency:
+  group: model-detection
+  cancel-in-progress: false
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-detection.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Detect new models
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          AI_MODELS_CLAUDE: ${{ vars.AI_MODELS_CLAUDE }}
+          MODEL_ID: ${{ inputs.model_id }}
+          INCUMBENT: ${{ inputs.incumbent }}
+        run: bash scripts/model-detection.sh
