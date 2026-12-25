@@ -52,11 +52,11 @@ on:
         default: "30"
         type: string
 
-# contents: write is required to create repository_dispatch events.
 # actions: read downloads the budget poller's `budget-poller-log` artifact (#2139).
 # No Claude credential here: the poller holds it; this workflow reads its output.
+# Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216); each
+# job that writes declares its own scopes below.
 permissions:
-  contents: write
   actions: read
 
 concurrency:
@@ -75,6 +75,10 @@ jobs:
     # (neutral, not red) and `fleet-paused` below reports why.
     if: vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-latest
+    # contents: write is required to create repository_dispatch events.
+    permissions:
+      contents: write
+      actions: read
     timeout-minutes: 30
     steps:
       # Run the sweep at the SAME release as the harness it dispatches to (#2050).
@@ -128,6 +132,7 @@ jobs:
   fleet-paused:
     if: vars.AGENTS_PAUSED == 'true'
     runs-on: ubuntu-latest
+    permissions: {}
     timeout-minutes: 2
     env:
       # This workflow sets GH_TOKEN (a personal access token) for every job in its

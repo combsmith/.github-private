@@ -105,9 +105,10 @@ setup() {
   [[ "$output" == *"uses: combsmith/.github-private/.github/workflows/pr-review.yml@pr-review/v1-next"* ]]
   [[ "$output" == *"force_review: \${{ inputs.force_review || '' }}"* ]]
   # Column-0 comments before the top-level permissions: key stay in the on: block
-  # (anti-hidden-trigger). The permissions VALUES are top-level here (not job-level)
-  # so they are not part of this job's frozen region.
-  [[ "$output" == *"Granted to the called reusable"* ]]
+  # (anti-hidden-trigger).
+  [[ "$output" == *"Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216)"* ]]
+  # The write grant is on the job since #216, so it is part of the frozen region.
+  [[ "$output" == *"pull-requests: write"* ]]
   [[ "$output" != *"secrets: inherit"* ]]
 }
 
