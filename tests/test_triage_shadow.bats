@@ -117,6 +117,10 @@ case "$*" in
   *--disallowed-tools*)
     printf 'triage %s\n' "$model" >> "$CLAUDE_CALLS"
     cat > "$PROMPTS/$model"
+    if [ "$model" != "$CANDIDATE" ] && [ -n "${INCUMBENT_ESCALATES:-}" ]; then
+      envelope '{"escalate":true,"risk":"HIGH","type":"logic","signals":["x"],"summary":"ok"}'
+      exit 0
+    fi
     if [ "$model" != "$CANDIDATE" ]; then
       envelope '{"escalate":false,"risk":"LOW","type":"logic","signals":[],"summary":"ok"}'
       exit 0
@@ -132,6 +136,11 @@ case "$*" in
       badkey)   echo "Credit balance is too low"; exit 1 ;;
     esac ;;
   *)
+    # On the escalated path, answer the deep tier and stop at the action tier.
+    if [ -n "${INCUMBENT_ESCALATES:-}" ]; then
+      printf '%s' "${DEEP_JSON:-}" > "$OUTPUT_FILE"
+      exit 0
+    fi
     printf 'single %s\n' "$model" >> "$CLAUDE_CALLS"
     envelope "$(jq -cn --arg b "Fine. <!-- pr-review-agent v1 sha=$FIXED_SHA decision=approved risk=LOW -->" \
       '{decision:"approve",risk:"LOW",summary:"fine",findings:[],body:$b}')" ;;
@@ -147,7 +156,7 @@ CEOF
   export DEV_LEAD_SIDECAR_DIR="$TEST_DIR/sidecar"
   export CLAUDE_API_KEY_EXHAUSTED_FILE="$TEST_DIR/api-key-exhausted"
   export CLAUDE_TRIAGE_MODEL_CHAIN="$INCUMBENT" CANDIDATE
-  unset FORCE_REVIEW PR_REVIEW_ADJUDICATE PR_REVIEW_DIAGNOSE PR_REVIEW_MODEL_USER SHADOW_MODE \
+  unset FORCE_REVIEW PR_REVIEW_ADJUDICATE PR_REVIEW_DIAGNOSE PR_REVIEW_MODEL_USER SHADOW_MODE INCUMBENT_ESCALATES DEEP_JSON \
         TRIAGE_SHADOW_MODEL TRIAGE_SHADOW_END_DATE TRIAGE_SHADOW_TIMEOUT_SEC RUNNER_TEMP \
         ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN _CLAUDE_API_KEY_EXHAUSTED \
         ENGINE_CLAUDE_HOOKS_FILE ENGINE_CLAUDE_HOOKS_SHA256 ENGINE_USAGE_JSON
@@ -243,6 +252,37 @@ load_lib() {
   priced="$(bash -c 'source "$1/scripts/token_report.sh"; annotate_records "$2"' _ "$REPO_ROOT" "$TEST_DIR/report" \
     | awk -F'\t' '$3 == "triage-shadow" { print $4, $10 }')"
   [ "$priced" = "$CANDIDATE 1" ]
+}
+
+# ── the deep-review result, for the shadow report (#2122) ────────────────────
+
+deep_record() { jq -c 'select(.kind == "triage_shadow_deep")' "$TOKEN_LOG_FILE"; }
+
+@test "deep: an escalated PR with a shadow logs the deep decision next to it" {
+  shadow_on
+  export INCUMBENT_ESCALATES=1 GITHUB_RUN_ID=42 DEEP_JSON='{"tier":"deep","escalate_to_opus":false,"decision":"escalate","risk":"HIGH","findings":[],"summary":"s"}'
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2; cat "$TOKEN_LOG_FILE" >&2
+  [[ "$output" == *"[tier2] deep: decision=escalate risk=HIGH"* ]]
+  [ "$(deep_record | jq -c '[.workflow, .tier, .decision, .risk, .run_id, .context]')" = \
+    "[\"pr-review\",\"deep\",\"escalate\",\"HIGH\",\"42\",\"$PR_URL\"]" ]
+}
+
+@test "deep: with the shadow off no deep record is written" {
+  export INCUMBENT_ESCALATES=1 DEEP_JSON='{"tier":"deep","escalate_to_opus":false,"decision":"escalate","risk":"HIGH","findings":[],"summary":"s"}'
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  [[ "$output" == *"[tier2] deep: decision=escalate risk=HIGH"* ]]
+  [ -z "$(deep_record)" ]
+}
+
+@test "deep: only this run's shadow counts, and only a known decision is logged" {
+  load_lib
+  emit_triage_shadow_record pr-review claude "$CANDIDATE" ok "" "$INCUMBENT" "" MATCH 1 "$PR_URL"
+  GITHUB_RUN_ID=other triage_shadow_deep_result approve LOW
+  triage_shadow_deep_result "::error::x" LOW
+  [ -z "$(deep_record)" ]
+  triage_shadow_deep_result approve "made-up"
+  [ "$(deep_record | jq -c '[.decision, .risk]')" = '["approve",null]' ]
 }
 
 # ── shadow failures never reach the review ───────────────────────────────────

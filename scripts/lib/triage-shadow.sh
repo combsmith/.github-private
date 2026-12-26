@@ -15,7 +15,10 @@
 #   - a priced token record under tier "triage-shadow" with the candidate's model
 #     id (written by run_triage, successful calls only, like every other tier);
 #   - one kind:"triage_shadow" record: the candidate's outcome and decision next to
-#     the incumbent's, with a `comparison` from shadow-compare.sh (sc_classify).
+#     the incumbent's, with a `comparison` from shadow-compare.sh (sc_classify);
+#   - when the PR went on to deep review, one kind:"triage_shadow_deep" record with
+#     that tier's decision (triage_shadow_deep_result, #2122).
+# scripts/triage_shadow_report.sh turns these records into a report.
 #
 # Isolation: the caller runs triage_shadow_run in a subshell with `|| true`, after
 # the incumbent's result is validated. The call gets its own API-key marker and
@@ -191,4 +194,18 @@ triage_shadow_run() {
     "$TRIAGE_SHADOW_MODEL" "$outcome" "$decision" "$incumbent_model" "$incumbent" \
     "$comparison" "$duration" "${PR_URL:-}"
   echo "    [shadow] triage candidate=$TRIAGE_SHADOW_MODEL outcome=$outcome decision=${decision:-none} comparison=$comparison (advisory only; the audit row is written only when TOKEN_LOG_FILE is set)"
+}
+
+# triage_shadow_deep_result <decision> <risk>
+#   Log the deep tier's decision when this run shadowed this PR's triage; otherwise do
+#   nothing. Only known values are logged. Call it as `( … ) || true`.
+triage_shadow_deep_result() {
+  local decision="${1:-}" risk="${2:-}"
+  [[ -n "${TOKEN_LOG_FILE:-}" ]] && [[ -r "$TOKEN_LOG_FILE" ]] || return 0
+  [[ "$decision" = "approve" ]] || [[ "$decision" = "escalate" ]] || return 0
+  [[ "$risk" =~ ^(LOW|MEDIUM|HIGH)$ ]] || risk=""
+  jq -e -s --arg pr "${PR_URL:-}" --arg run "${GITHUB_RUN_ID:-}" \
+    'any(.[]; .kind == "triage_shadow" and .context == $pr and .run_id == $run)' \
+    "$TOKEN_LOG_FILE" >/dev/null 2>&1 || return 0
+  emit_triage_shadow_deep_record "${TOKEN_WORKFLOW:-pr-review}" "$decision" "$risk" "${PR_URL:-}"
 }

@@ -422,6 +422,11 @@ calling repository, or at the organization level.
   (`incumbent_*`), and `comparison` (`MATCH`, `DIVERGED` or `REGRESSION`, as in
   [shadow mode](release/shadow-mode.md)). A would-be false approve is
   `escalate: false` next to `incumbent_escalate: true`.
+- **The deep-review result.** When a shadowed PR goes on to deep review, that tier's
+  `decision` and `risk` are logged as a `kind: "triage_shadow_deep"` record (#2122).
+- **The report.** `scripts/triage_shadow_report.sh` compares the two models from these
+  records. See
+  [Shadow report](evals/model-ab-regression.md#shadow-report-the-same-question-on-real-prs).
 - **Cost.** A successful call also writes a token record under tier `triage-shadow`
   with the candidate's id, so the token report prices it on its own row. Failed calls
   write no token record, as on every tier.
