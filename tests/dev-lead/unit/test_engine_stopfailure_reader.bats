@@ -90,12 +90,35 @@ _assert_records_removed() {
   [ "$status" -eq 2 ]
 }
 
-@test "a server_error record (529 overload) also counts, over an HTTP 5xx class" {
-  export STUB_CLAUDE_ERROR_STATUS_BY_MODEL="claude-a=500"
+@test "a server_error record (529 overload) counts when no HTTP status shows" {
   export ON_HOP='printf "%s\n" "${RECORD/rate_limit/server_error}" >> "$sf"'
   run _chain "claude-a"
   [ "$status" -eq 2 ]
-  grep -q "class=rate_limit source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
+  grep -q "model=claude-a rc=1 class=rate_limit source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "a server_error record does not turn an explicit HTTP 500 into a rate limit" {
+  export STUB_CLAUDE_ERROR_STATUS_BY_MODEL="claude-a=500"
+  export ON_HOP='printf "%s\n" "${RECORD/rate_limit/server_error}" >> "$sf"'
+  run _chain "claude-a"
+  grep -q "model=claude-a rc=1 class=server_error$" "$CLAUDE_CHAIN_HOP_LOG"
+  run ! grep -q "model=claude-a .*source=" "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "a rate_limit record still counts over an explicit HTTP 500" {
+  export STUB_CLAUDE_ERROR_STATUS_BY_MODEL="claude-a=500"
+  export ON_HOP='printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  [ "$status" -eq 2 ]
+  grep -q "model=claude-a rc=1 class=rate_limit source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "a timeout keeps precedence over a record" {
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-a=124"
+  export ON_HOP='printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  [ "$status" -ne 2 ]
+  run ! grep -q "source=" "$CLAUDE_CHAIN_HOP_LOG"
 }
 
 @test "no record, regex hit → source=regex" {
@@ -210,6 +233,30 @@ _assert_records_removed() {
   [ "$ENGINE_STOPFAILURE_LOG" = "$BATS_TEST_TMPDIR/outer" ]
   [ -s "$ENGINE_STOPFAILURE_LOG" ]
   run ! grep -q "outer" "$SF_SEEN"
+}
+
+@test "passthrough: a record still gives exit 2 and is logged as structured" {
+  # The two capture files fail; the record file (third mktemp) is made.
+  export MK_COUNT="$BATS_TEST_TMPDIR/mk"
+  : > "$MK_COUNT"
+  mktemp() {
+    echo x >> "$MK_COUNT"
+    [ "$(wc -l < "$MK_COUNT")" -ge 3 ] || return 1
+    command mktemp "$@"
+  }
+  export ON_HOP='printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  [ "$status" -eq 2 ]
+  grep -q "model=claude-a rc=1 class=rate_limit source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "the API-key retry line logs the record's source" {
+  export ANTHROPIC_API_KEY=dummy-key CLAUDE_CODE_OAUTH_TOKEN=dummy-token
+  export CLAUDE_API_KEY_EXHAUSTED_FILE="$BATS_TEST_TMPDIR/spent"
+  export STUB_CLAUDE_API_KEY_EXIT=1 STUB_CLAUDE_API_KEY_RESPONSE="Credit balance is too low"
+  export ON_HOP='[ "$hop" -ne 1 ] || printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  grep -q "class=api_key_unusable source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
 }
 
 @test "no temp file can be made → the variable is empty and the hop still runs" {

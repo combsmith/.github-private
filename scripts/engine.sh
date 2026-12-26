@@ -700,11 +700,35 @@ is_rate_limited_files() {
 # record are skipped. A missing, empty, unreadable or non-regular file is no
 # signal, never an error: the regex then decides alone.
 is_rate_limited_record() {
+  [[ -n "$(_stopfailure_record_error "${1:-}")" ]]
+}
+
+# _stopfailure_record_error <file>
+# Prints the error type of the file's valid StopFailure records: rate_limit when
+# any record says so, else server_error when any record says so, else nothing.
+# Same no-signal rules as is_rate_limited_record.
+_stopfailure_record_error() {
   local file="${1:-}"
-  [[ -n "$file" ]] && [[ -f "$file" ]] && [[ -r "$file" ]] && [[ -s "$file" ]] || return 1
-  jq -Rne 'any(inputs | fromjson?;
-      type == "object" and .event == "StopFailure"
-      and (.error == "rate_limit" or .error == "server_error"))' "$file" >/dev/null 2>&1
+  [[ -n "$file" ]] && [[ -f "$file" ]] && [[ -r "$file" ]] && [[ -s "$file" ]] || return 0
+  jq -Rnr '[inputs | fromjson? | select(type == "object" and .event == "StopFailure")
+      | .error | select(. == "rate_limit" or . == "server_error")] | unique
+      | if index("rate_limit") then "rate_limit" elif length > 0 then "server_error" else empty end' \
+    "$file" 2>/dev/null || true
+}
+
+# _stopfailure_counts <record_error> <rc> <regex_class>
+# 0 when a hop's StopFailure record makes it rate-limited (#2934):
+# - never for a timeout (rc 124 or 137): the timeout path keeps precedence;
+# - a rate_limit record always counts;
+# - a server_error record counts unless the hop already shows an explicit
+#   non-529 HTTP 5xx (regex class server_error). A 529 overload is what the
+#   record stands for; a plain 500 stays a server error, as before.
+_stopfailure_counts() {
+  local err="${1:-}" rc="${2:-0}" cls="${3:-}"
+  [[ -n "$err" ]] || return 1
+  [[ "$rc" -ne 124 && "$rc" -ne 137 ]] || return 1
+  [[ "$err" = "rate_limit" ]] && return 0
+  [[ "$cls" != "server_error" ]]
 }
 
 # is_cli_error <text>
@@ -1482,7 +1506,7 @@ _claude_chain_invoke() {
   local model
   # Exported for this function's children only; the caller's value is untouched.
   local -x ENGINE_STOPFAILURE_LOG=""
-  local sf_hit=0 rl_source=""
+  local sf_err="" rl_source="" key_cls=""
 
   for model in "${models[@]}"; do
     # Trim whitespace
@@ -1503,7 +1527,7 @@ _claude_chain_invoke() {
       stderr_tmp="$(mktemp 2>/dev/null)" || stderr_tmp=""
       # Empty when mktemp fails: the hook then writes nothing.
       ENGINE_STOPFAILURE_LOG="$(mktemp 2>/dev/null)" || ENGINE_STOPFAILURE_LOG=""
-      sf_hit=0
+      sf_err=""
       rc=0
 
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
@@ -1526,7 +1550,11 @@ _claude_chain_invoke() {
         _ENGINE_CLAUDE_CREDENTIAL=""
         # A structured record can exist even though the capture files could not
         # be made: read it before deleting so the cross-provider signal (2) holds.
-        if [[ "$rc" -ne 0 ]] && is_rate_limited_record "$ENGINE_STOPFAILURE_LOG"; then
+        # No capture, so no regex class: the record decides alone, and the hop is
+        # logged without its error text.
+        if [[ "$rc" -ne 0 ]] \
+           && _stopfailure_counts "$(_stopfailure_record_error "$ENGINE_STOPFAILURE_LOG")" "$rc" ""; then
+          _claude_log_hop "$model" "$rc" "rate_limit" "" "" "structured"
           rc=2
         fi
         rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
@@ -1537,14 +1565,19 @@ _claude_chain_invoke() {
       fi
 
       # Read this hop's record, then drop it so it cannot reach the next hop.
-      if [[ "$rc" -ne 0 ]] && is_rate_limited_record "$ENGINE_STOPFAILURE_LOG"; then
-        sf_hit=1
-      fi
+      [[ "$rc" -eq 0 ]] || sf_err="$(_stopfailure_record_error "$ENGINE_STOPFAILURE_LOG")"
       rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
 
       if [[ "$rc" -ne 0 ]] && [[ "$cred" = "api_key" ]] && [[ "$creds" = "api_key oauth" ]] \
          && _claude_hop_credential_unusable "$stdout_tmp" "$stderr_tmp"; then
-        _claude_log_hop "$model" "$rc" "api_key_unusable" "$stdout_tmp" "$stderr_tmp" "$([[ "$sf_hit" -eq 1 ]] && echo structured)"
+        key_cls="$(_claude_hop_failure_class "$stdout_tmp" "$stderr_tmp")"
+        rl_source=""
+        [[ "$key_cls" = "rate_limit" ]] && rl_source="regex"
+        if _stopfailure_counts "$sf_err" "$rc" "$key_cls"; then
+          rl_source="${rl_source:+both}"
+          rl_source="${rl_source:-structured}"
+        fi
+        _claude_log_hop "$model" "$rc" "api_key_unusable" "$stdout_tmp" "$stderr_tmp" "$rl_source"
         _claude_mark_api_key_exhausted
         # Warning phrasing intentionally avoids "usage limit"/"quota"/"429" etc. —
         # review-one-pr.sh scans stderr with is_rate_limited() even after rc=0
@@ -1576,7 +1609,7 @@ _claude_chain_invoke() {
     last_cls="$(_claude_hop_failure_class "$stdout_tmp" "$stderr_tmp")"
     rl_source=""
     [[ "$last_cls" = "rate_limit" ]] && rl_source="regex"
-    if [[ "$sf_hit" -eq 1 ]]; then
+    if _stopfailure_counts "$sf_err" "$rc" "$last_cls"; then
       rl_source="${rl_source:+both}"
       rl_source="${rl_source:-structured}"
       last_cls="rate_limit"
