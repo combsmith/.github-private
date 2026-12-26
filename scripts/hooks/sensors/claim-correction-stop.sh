@@ -94,11 +94,22 @@ ccs_is_claim() {
   #   - Thread <id>: deferred — <reason> [replied + deferred ref=#<n>]
   #   - Thread <id>: skipped|outdated — ...      - Finding <n>: not valid|invalid — ...
   # with optional bold ("- **Thread 1:** deferred") and an optional "(nit)" after the
-  # id. Any other entry, bullet ("- ", "* ") or numbered ("1. "), is read as a fix.
-  # This fails closed on purpose: a misread deferral blocks the stop once, while a
-  # misread fix would let an unbacked claim through unchecked (#2943, PR #2950).
-  local deferred_re='^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+\**(thread|finding)[[:space:]]+[^[:space:]:*()]+([[:space:]]*\([^)]*\))?[[:space:]]*\**[[:space:]]*:[[:space:]]*\**[[:space:]]*(deferred|skipped|outdated|invalid|not valid)\b'
-  local entry_re='^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+'
+  # id. The disposition must be a status, not the start of prose: it ends the line
+  # or is followed by a separator ("—", "-", ":", "(", ",", ...) or a linking word
+  # ("to", "by", "as", "per", "until", "pending", "for", "because"), so
+  # "- Thread X: invalid JSON is now rejected" is a fix. "not valid" and "invalid"
+  # are Finding dispositions only.
+  # Every other non-blank line that is not a summary header ("Addressed N ...",
+  # "Review comments addressed", "pr-review fix request:", "Test verification:",
+  # "Files changed:") counts as a fix entry, bulleted or not, a wrapped reason line
+  # included. This fails closed on purpose: a misread deferral blocks the stop once,
+  # while a misread fix would let an unbacked claim through unchecked (#2943,
+  # PR #2950).
+  local lead='^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+\**'
+  local label='[[:space:]]+[^[:space:]:*()]+([[:space:]]*\([^)]*\))?[[:space:]]*\**[[:space:]]*:[[:space:]]*\**[[:space:]]*'
+  local follow='\**([[:space:]]*([—:(.,;[-]|$)|[[:space:]]+(to|by|as|per|until|pending|for|because)([[:space:]]|$))'
+  local deferred_re="${lead}(thread${label}(deferred|skipped|outdated)|finding${label}(deferred|skipped|not valid|invalid))${follow}"
+  local header_re='^[[:space:]]*(addressed +[0-9]+|review comments addressed|pr-review fix request:|test verification:|files changed:|dev-lead:addressed|<!--)'
   # Text outside the deferred entries: a deferral's reason may mention an upstream
   # fix ("deferred — has been fixed in #123 upstream") without claiming one here.
   local rest
@@ -119,7 +130,7 @@ ccs_is_claim() {
   # A summary whose entries are all deferred makes no fix claim: deferral needs no
   # fix and is valid on no-commit passes.
   local entries deferred
-  entries="$(grep -cE "$entry_re" <<< "$text" || true)"
+  entries="$(grep -vE '^[[:space:]]*$' <<< "$text" | grep -cvE "$header_re" || true)"
   deferred="$(grep -cE "$deferred_re" <<< "$text" || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
   return 0
@@ -168,7 +179,9 @@ ccs_diff_state() {
   while IFS= read -r -d '' f; do
     # The scan file itself can sit in the worktree (TMPDIR inside it): not evidence.
     # The heartbeat file, if in the worktree, is also not evidence; nor is the
-    # harness's engine invocation log or its .gemini-called marker (#2943).
+    # harness's engine invocation log (#2943). Its .gemini-called marker is skipped
+    # only when ENGINE_INVOCATION_LOG_FILE names the log; the unset (sidecar) case
+    # is tracked in #2820.
     if [[ "$f" -ef "$untracked_list" ]]; then continue; fi
     if [[ -n "$hb" ]] && [[ "$f" -ef "$hb" ]]; then continue; fi
     if [[ -n "$sidecar_inv" ]] && [[ ! -L "$f" ]] && [[ "$f" -ef "$sidecar_inv" ]]; then continue; fi

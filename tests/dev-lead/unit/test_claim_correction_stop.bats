@@ -408,9 +408,10 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   run ccs_is_claim "Review comments addressed:
 - Thread X: deferred — out of scope [replied + deferred ref=#5]"
   [ "$status" -eq 1 ]
-  ccs_is_claim "Review comments addressed:
+  run ccs_is_claim "Review comments addressed:
 - Thread X: fixed in scripts/run.sh
 - Thread Y: deferred"
+  [ "$status" -eq 0 ]
 }
 
 @test "#2943: a hyphenated thread id before the disposition is still deferred-only" {
@@ -491,6 +492,37 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
     run ccs_is_claim "$m"
     [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
   done
+}
+
+@test "#2943: a Thread entry that opens with a disposition word as prose is a fix" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Addressed 1 thread
+- Thread X: invalid JSON is now rejected" "Addressed 1 thread
+- Thread X: skipped tests now run" "Addressed 1 thread
+- Thread X: outdated link replaced" "Addressed 1 thread
+- Thread X: invalid — false positive" "Addressed 1 thread
+- Thread X: invalid JSON handling fixed in scripts/run.sh"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: unbulleted fix prose beside deferred entries is a fix" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "Addressed 1 thread
+Changed run.sh to handle null
+- Thread X: deferred"
+  [ "$status" -eq 0 ]
+  run ccs_is_claim "Addressed 1 thread:
+
+- Thread X: deferred to #2820
+pr-review fix request: none selected
+Test verification: pass
+Files changed: none"
+  [ "$status" -eq 1 ]
 }
 
 @test "#2943 AC3: the harness invocation log in a worktree-local sidecar dir is not change evidence" {
