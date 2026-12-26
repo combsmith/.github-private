@@ -593,6 +593,15 @@ cascade_setup() {
   [ "$(jq -r .adjudication.guard "$V")" = "audit-high" ]
 }
 
+@test "cascade: a tier-4 confirmed escalate clears the CI-only flag, a failed run keeps it" {
+  cascade_setup
+  write_json "$V" '{"decision":"escalate","risk":"LOW","ci_pending_only":true,"summary":"s","findings":[],"body":"b"}'
+  export STUB_JSON='{"decision":"escalate","risk":"HIGH","summary":"real concern","findings":[]}'
+  adjudicate_cascade_verdict "$V" "" '[]' "$DIFF" > /dev/null 2>&1
+  [ "$(jq -r .adjudication.outcome "$V")" = "ok" ]
+  [ "$(jq -r .ci_pending_only "$V")" = "false" ]
+}
+
 @test "note: a verdict that could not be posted says so and falls back" {
   local rec note
   rec=$(adjudicate_record_json cascade-escalate claude-fable-5-2 post-failed "" false "")

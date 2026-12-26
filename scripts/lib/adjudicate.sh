@@ -550,6 +550,19 @@ adjudicate_cascade_verdict() {
     else
       rec=$(adjudicate_record_json cascade-escalate "$ADJ_MODEL" ok escalate false "$guard")
       adjudicate_attach "$verdict" "$rec" || true
+      # Tier 4 judged the PR and still escalated: its verdict supersedes the
+      # cascade's CI-only classification unless Tier 4 itself sets the flag. Its risk
+      # and findings are not kept on the record, so the flag cannot be trusted
+      # otherwise (a substantive concern must reach a human, not a CI-only retry).
+      if [[ "$(jq -r '.ci_pending_only == true' "$out" 2>/dev/null)" != "true" ]]; then
+        local tmpv
+        tmpv="$(mktemp)"
+        if jq '.ci_pending_only = false' "$verdict" > "$tmpv" 2>/dev/null; then
+          mv "$tmpv" "$verdict"
+        else
+          rm -f "$tmpv"
+        fi
+      fi
     fi
   else
     rec=$(adjudicate_record_json cascade-escalate "$ADJ_MODEL" "$ADJ_OUTCOME" "" false "")
