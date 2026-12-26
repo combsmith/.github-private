@@ -395,3 +395,12 @@ deep_record() { jq -c 'select(.kind == "triage_shadow_deep")' "$TOKEN_LOG_FILE";
   grep -qF "TRIAGE_SHADOW_MODEL: \${{ vars.TRIAGE_SHADOW_MODEL || '' }}" .github/workflows/pr-review.yml
   grep -qF "TRIAGE_SHADOW_END_DATE: \${{ vars.TRIAGE_SHADOW_END_DATE || '' }}" .github/workflows/pr-review.yml
 }
+
+@test "emit_token_record: outcome field written only when given (#2117)" {
+  source "${BATS_TEST_DIRNAME}/../scripts/lib/token-metrics.sh"
+  export TOKEN_LOG_FILE="$BATS_TEST_TMPDIR/tok.jsonl"
+  emit_token_record wf triage claude claude-haiku-5-5 10 0 5 ctx 0 "" "" refusal
+  emit_token_record wf triage claude claude-haiku-5-5 10 0 5 ctx
+  [ "$(sed -n 1p "$TOKEN_LOG_FILE" | jq -r '.outcome')" = "refusal" ]
+  [ "$(sed -n 2p "$TOKEN_LOG_FILE" | jq 'has("outcome")')" = "false" ]
+}

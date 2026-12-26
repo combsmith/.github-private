@@ -1691,9 +1691,17 @@ _record_engine_tokens() {
     rm -f "${_uf}.key" 2>/dev/null || true
   fi
 
+  # Refusal marker (#2117): a triage call whose output is a refusal is recorded with
+  # outcome "refusal" so the shadow report can count the incumbent's refusals.
+  local call_outcome=""
+  if [[ "$tier" = "triage" ]] && [[ -n "$output_file" ]] && [[ -s "$output_file" ]] \
+      && grep -qiE '"stop_reason"[[:space:]]*:[[:space:]]*"refusal"|violates? our usage policy|unable to respond to this request' "$output_file" 2>/dev/null; then
+    call_outcome="refusal"
+  fi
+
   emit_token_record "$workflow" "$tier" "$engine" "$model" \
     "$input_tokens" "$cache_read_tokens" "$output_tokens" "$context" "$cache_write_tokens" "$duration_ms" \
-    "$key_index" || true
+    "$key_index" "$call_outcome" || true
 }
 
 # _record_model_used <model>
