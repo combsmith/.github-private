@@ -1,7 +1,7 @@
 #!/usr/bin/env bats
 # Unit tests for scripts/hooks/sensors/stop-failure.sh (#2818, epic #2812).
 #
-# The StopFailure sensor is a synchronous `command` hook (no LLM call). When a Claude
+# The StopFailure sensor is an asynchronous `command` hook (no LLM call). When a Claude
 # session dies of a rate limit (429 -> error=rate_limit) or an overload
 # (529 -> error=server_error), it appends one JSONL record to the file named by
 # ENGINE_STOPFAILURE_LOG. Anything else, or any failure, writes nothing and exits 0.
@@ -140,7 +140,7 @@ _lines() { [[ -f "$ENGINE_STOPFAILURE_LOG" ]] && wc -l < "$ENGINE_STOPFAILURE_LO
   [ "$(jq -r '.hooks.StopFailure | length' "$HOOKS_FILE")" -eq 1 ]
   [ "$(jq -r '.hooks.StopFailure[0].matcher' "$HOOKS_FILE")" = "rate_limit|server_error" ]
   [ "$(jq -r '.hooks.StopFailure[0].hooks[0].type' "$HOOKS_FILE")" = "command" ]
-  [ "$(jq -r '.hooks.StopFailure[0].hooks[0].async // false' "$HOOKS_FILE")" = "false" ]
+  [ "$(jq -r '.hooks.StopFailure[0].hooks[0].async // false' "$HOOKS_FILE")" = "true" ]
   [ "$(jq -r '.hooks.StopFailure[0].hooks[0].timeout' "$HOOKS_FILE")" = "10" ]
 }
 
