@@ -48,6 +48,9 @@ ESCALATE_TO_AI=$(jq -r 'if .decision == "escalate" and .risk != "HIGH" then "tru
 # a metadata digest so the demanded metadata fix (which mints no commit) re-arms the
 # re-review; a false value keeps commit-only re-arm. Default false.
 METADATA_ONLY=$(jq -r 'if .decision == "escalate" and (.metadata_only == true) then "true" else "false" end' "$FINAL_RESULT")
+# ci_pending_only (#2945): copied from the verdict, never decided here. True when the
+# only reason for the escalate is a CI check that is still running.
+CI_PENDING_ONLY=$(jq -r 'if .decision == "escalate" and (.ci_pending_only == true) then "true" else "false" end' "$FINAL_RESULT")
 # Marker vocabulary: "approved"/"escalated" — the posting guard and review-cycle
 # consumers expect these exact strings, never the raw verdict word (#2169)
 DECISION_MARKER=$([ "$DECISION" = "approve" ] && echo "approved" || echo "escalated")
@@ -137,7 +140,8 @@ jq -n \
   --arg body "$BODY" \
   --argjson escalate_to_ai "$ESCALATE_TO_AI" \
   --argjson metadata_only "$METADATA_ONLY" \
-  '{decision: $decision, risk: $risk, summary: $summary, findings: $findings, body: $body, escalate_to_ai: $escalate_to_ai, metadata_only: $metadata_only}' \
+  --argjson ci_pending_only "$CI_PENDING_ONLY" \
+  '{decision: $decision, risk: $risk, summary: $summary, findings: $findings, body: $body, escalate_to_ai: $escalate_to_ai, metadata_only: $metadata_only, ci_pending_only: $ci_pending_only}' \
   > "$OUTPUT_FILE"
 ```
 
