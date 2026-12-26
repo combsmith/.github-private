@@ -154,11 +154,14 @@ annotate_records() {
         gsub(/[.[\]()^$+{}|\\]/, "\\\\&", re); gsub(/\*/, ".*", re); gsub(/\?/, ".", re)
         return "^" re "$"
       }
-      function best_idx(model, d,   i, bs, be, bi) {
-        bs = -1; be = ""; bi = 0
+      # The selection rule of price_for (lib/model-pricing.sh); prompt 0 = the base price.
+      function best_idx(model, d, prompt,   i, bs, be, bo, bi) {
+        bs = -1; be = ""; bo = 0; bi = 0
         for (i = 1; i <= nr; i++)
-          if (model ~ gre[i] && eff[i] <= d)
-            if (spec[i] > bs || (spec[i] == bs && eff[i] > be)) { bs = spec[i]; be = eff[i]; bi = i }
+          if (model ~ gre[i] && eff[i] <= d && (over[i] == 0 || prompt > over[i]))
+            if (spec[i] > bs || (spec[i] == bs && (eff[i] > be || (eff[i] == be && over[i] > bo)))) {
+              bs = spec[i]; be = eff[i]; bo = over[i]; bi = i
+            }
         return bi
       }
       BEGIN {
@@ -167,8 +170,11 @@ annotate_records() {
           while ((getline line < table) > 0) {
             if (line ~ /^[[:space:]]*#/) continue
             n = split(line, f, "\t"); if (n < 6) continue
+            if (n < 7) f[7] = ""
+            if (f[7] != "" && f[7] !~ /^[1-9][0-9]*$/) continue   # unreadable tier
             nr++; gre[nr] = glob2re(f[1]); eff[nr] = f[2]
             tin[nr] = f[3]; tcr[nr] = f[4]; tcw[nr] = f[5]; tout[nr] = f[6]
+            over[nr] = f[7] + 0   # over_prompt_tokens; 0 = the base price
             lit = f[1]; gsub(/[*?]/, "", lit); spec[nr] = length(lit)
           }
       }
@@ -176,13 +182,14 @@ annotate_records() {
         repo = $1; wf = $2; tier = $3; model = $4
         inp = $5 + 0; ca = $6 + 0; out = $7 + 0; d = substr($8, 1, 10); ctx = $9
         cw = $10 + 0; dur = $11
-        mi = best_idx(model, d)
-        bi = best_idx(baseline, d)
+        mi = best_idx(model, d, inp + ca + cw)
+        ei = best_idx(model, d, 0)
+        bi = best_idx(baseline, d, 0)
         bpin = (bi > 0) ? tin[bi] : 0
         if (mi > 0) {
           known = 1
           cost = (inp * tin[mi] + ca * tcr[mi] + cw * tcw[mi] + out * tout[mi]) / 1000000
-          m = (bpin > 0) ? tin[mi] / bpin : 1.0
+          m = (bpin > 0 && ei > 0) ? tin[ei] / bpin : 1.0
         } else { known = 0; cost = -1; m = 1.0 }
         et = m * (1.0 * inp + 0.1 * ca + 4.0 * out)
         # Enriched cols 1-11 unchanged for downstream; cache_write=12, date=13,
@@ -471,8 +478,8 @@ render_token_report() {
   # output, unknown, and over100k — priced calls to the tiered model ($tiered_model, prefix
   # match) whose recorded prompt total (input + cache_read + cache_write) is over the threshold
   # tokens. A record is a whole CLI run, so a multi-request run can cross the line on
-  # accumulated usage without any single request doing so: this counts runs that may
-  # have billed at 5x the table's rate, which the table does not model (#2115).
+  # accumulated usage without any single request doing so. The table prices every such
+  # run at the over-threshold rate (#2126), so this counts runs that may be over-priced.
   local tiered_model="claude-haiku-5-5" # model-pin-ok: Haiku 5.5 alone has the 100K price tier the counter reports
   local tiered_model_prompt_threshold="100000" # Haiku 5.5 bills at 5x above this token threshold (#2115)
   local totals total_et total_cost total_in total_cr total_cw total_out unpriced over100k
@@ -499,7 +506,7 @@ render_token_report() {
       "$(_fmt_int "$unpriced")"
   fi
   if [[ "${over100k:-0}" -gt 0 ]]; then
-    printf -- '- ⚠️ **%s %s call(s) recorded over 100,000 prompt tokens** (input + cache, summed per run); requests over 100,000 bill at 5×, so their cost may be under-reported.\n' \
+    printf -- '- ⚠️ **%s %s call(s) recorded over 100,000 prompt tokens** (input + cache, summed per run); requests over 100,000 bill at 5×, and these are priced that way, so a run made of smaller requests is over-reported.\n' \
       "$(_fmt_int "$over100k")" "$tiered_model"
   fi
   printf '\n'
