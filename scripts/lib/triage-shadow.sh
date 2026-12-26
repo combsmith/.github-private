@@ -204,7 +204,7 @@ triage_shadow_deep_result() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] && [[ -r "$TOKEN_LOG_FILE" ]] || return 0
   [[ "$decision" = "approve" ]] || [[ "$decision" = "escalate" ]] || return 0
   [[ "$risk" =~ ^(LOW|MEDIUM|HIGH)$ ]] || risk=""
-  jq -es --arg pr "${PR_URL:-}" --arg run "${GITHUB_RUN_ID:-}" \
+  jq -e -s --arg pr "${PR_URL:-}" --arg run "${GITHUB_RUN_ID:-}" \
     'any(.[]; .kind == "triage_shadow" and .context == $pr and .run_id == $run)' \
     "$TOKEN_LOG_FILE" >/dev/null 2>&1 || return 0
   emit_triage_shadow_deep_record "${TOKEN_WORKFLOW:-pr-review}" "$decision" "$risk" "${PR_URL:-}"

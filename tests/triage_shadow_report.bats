@@ -250,3 +250,25 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
   [ "$status" -eq 3 ]
   [ ! -e "$JSON" ]
 }
+
+@test "dir: nested artifact directories are read, not reported as empty" {
+  seed
+  mkdir -p "$DIR/artifacts/token-usage-42"; mv "$FILE" "$DIR/artifacts/token-usage-42/records.jsonl"
+  report
+  [ "$status" -eq 0 ]
+  [ "$(cand .shadow_runs)" -eq 5 ]
+}
+
+@test "dir: an identical copy of a file is not counted twice, distinct calls are kept" {
+  triage_call 1 refusal; triage_call 2
+  cp "$FILE" "$DIR/copy.jsonl"
+  shadow 1 ok false LOW false LOW
+  report
+  [ "$(cand '.incumbents[0].refusals | [.refused, .answered]')" = '[1,2]' ]
+}
+
+@test "coverage: an org collection says the repository set is unverified" {
+  shadow 1 ok false LOW false LOW
+  report
+  [ "$(jq .input.repository_coverage_verified "$JSON")" = false ]
+}

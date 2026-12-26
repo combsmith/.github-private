@@ -111,15 +111,21 @@ What to know when reading it, or when consuming the JSON:
   associated with those shadow-run workflows — this may differ from the shadow run count.
   A PR reviewed again after a push is another run. For a minimum number of PRs, use
   `compared_prs`.
-- **False approves.** `candidate_approve_incumbent_escalate` counts the PRs the candidate
-  would have let through. `deep_agreement.candidate_approve_deep_escalate` is the part
-  the deep review also escalated. The deep tier only sees PRs the incumbent escalated, so
+- **False approves.** `candidate_approve_incumbent_escalate` counts the shadow runs in which the candidate
+  would have let a PR through; one PR reviewed twice counts twice. `deep_agreement.candidate_approve_deep_escalate` is the part
+  (also in runs) the deep review also escalated. The deep tier only sees PRs the incumbent escalated, so
   the incumbent's own false approves are not measured here.
 - **A null rate means "not measured".** An incumbent refusal rate stays null until a
   refusal is on record. Before #2117, a refused triage left no record at all.
 - **`input.complete: false`** means some reads from GitHub failed and runs may be missing.
-  A repository the token cannot read always counts as one. The warnings on stderr name
-  each failed read, so check whether a shadowed repository is among them.
+  The warnings on stderr name each failed read, so check whether a shadowed repository is
+  among them. `complete: true` is not organization-wide coverage: only repositories the
+  token can list are read, and one it cannot see gives no failed read and no warning.
+  `input.repository_coverage_verified` is always `false`; compare the repositories you
+  expect to run shadow triage with the ones the token sees.
+- **`--dir`** reads `*.jsonl` recursively and skips a file that is byte-identical to an
+  earlier one, so a downloaded-artifacts tree works and a copy of the same file is not
+  counted twice.
 - **Records from fork or Dependabot runs are ignored** and counted, because anyone could
   upload them.
 

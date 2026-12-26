@@ -58,8 +58,18 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/token_report.sh"
 # Prints the JSON summary. Pure: no network. Non-zero when a file is not valid JSONL.
 shadow_summary() {
   local dir="$1" strict="$2"
-  local files=("$dir"/*.jsonl)
-  [[ -e "${files[0]}" ]] || files=(/dev/null)
+  # Files are read recursively, so a downloaded-artifacts tree
+  # (artifacts/<name>/records.jsonl) is not mistaken for an empty one. A file whose
+  # bytes equal an earlier file's is an overlapping copy and is skipped, so a record
+  # set given twice is not counted twice; distinct calls inside one file are kept.
+  local files=() f sum seen=$'\n'
+  while IFS= read -r -d '' f; do
+    sum="$(cksum < "$f")"
+    [[ "$seen" != *$'\n'"$sum"$'\n'* ]] || continue
+    seen+="$sum"$'\n'
+    files+=("$f")
+  done < <(find "$dir" -type f -name '*.jsonl' -print0 | sort -z)
+  [[ "${#files[@]}" -gt 0 ]] || files=(/dev/null)
   jq -n --argjson strict "$strict" '
     def rate($n; $d): if $d > 0 then $n / $d else null end;
     def is_shadow: .kind == "triage_shadow" or .kind == "triage_shadow_deep";
@@ -185,6 +195,8 @@ render_shadow_report() {
       "Numbers only: this report makes no promotion decision. The matrix and the rates count shadow runs; a PR reviewed again after a push is another run.", "",
       (if $in.complete == false then
         "> **The collection is incomplete:** \($in.failed_reads) read(s) from GitHub failed, so shadow runs may be missing below.", "" else empty end),
+      (if $in.source == "org-artifacts" then
+        "> Coverage is unverified: only repositories the token can list were read. A repository outside that list is missing without a warning, and `complete` does not cover it. Compare the repositories you expect to run shadow triage with the ones the token sees.", "" else empty end),
       (if $in.untrusted_records_ignored > 0 then
         "> Ignored \($in.untrusted_records_ignored) shadow record(s) that could not be traced to a trusted run.", "" else empty end),
       (if $in.malformed_records_ignored > 0 then
@@ -224,7 +236,7 @@ _shadow_usage() { sed -n '/^# Usage:/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0
 
 main() {
   local dir="" days=14 json_out=""
-  while [ "$#" -gt 0 ]; do
+  while [[ "$#" -gt 0 ]]; do
     case "$1" in
       --dir|--days|--json)
         [[ -n "${2:-}" ]] || { echo "ERROR: $1 requires a value." >&2; return 64; } ;;
@@ -271,7 +283,7 @@ main() {
     return 3
   fi
   summary="$(jq --arg source "$source" --argjson failed "$failed_reads" \
-    '.input = {source: $source, complete: ($failed == 0), failed_reads: $failed} + .input' <<<"$summary")"
+    '.input = {source: $source, complete: ($failed == 0), failed_reads: $failed, repository_coverage_verified: false} + .input' <<<"$summary")"
 
   if [[ -n "$json_out" ]] && ! printf '%s\n' "$summary" > "$json_out"; then
     echo "ERROR: could not write the JSON summary to $json_out" >&2
