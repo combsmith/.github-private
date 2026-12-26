@@ -720,9 +720,10 @@ while IFS= read -r pr_url; do
     | last // ""' <<< "$snapshot" 2>/dev/null || echo "")
   # A ci-withheld marker only stands in for the rate-limit branch when it is newer
   # than the rate-limit marker; an older one must not hide the recorded reset.
-  rl_at=$(jq -r --arg sha "$head_sha" '
-    [ ((.reviews // []) | map({w: .submittedAt, b: (.body // "")})) + ((.comments // []) | map({w: .createdAt, b: (.body // "")}))
-      | .[] | select(.b | test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " ")) | .w ] | max // ""' <<< "$snapshot" 2>/dev/null || echo "")
+  # Only the bot's own markers count, matching ci_withheld_latest_when's author filter.
+  rl_at=$(jq -r --arg sha "$head_sha" --arg bot "${BOT_USER:-donpetry-bot}" '
+    [ ((.reviews // []) | map({w: .submittedAt, b: (.body // ""), l: .author?.login})) + ((.comments // []) | map({w: .createdAt, b: (.body // ""), l: .author?.login}))
+      | .[] | select(.l == $bot and (.b | test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " "))) | .w ] | max // ""' <<< "$snapshot" 2>/dev/null || echo "")
   withheld_newer_than_rl="$ci_withheld_red_json"
   if [[ -n "$ci_withheld_red_json" && -n "$rl_at" ]]; then
     wh_at=$(ci_withheld_latest_when "$snapshot" "${BOT_USER:-donpetry-bot}")
