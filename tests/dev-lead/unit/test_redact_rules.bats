@@ -123,6 +123,30 @@ old_under() { PATH="$1:$PATH" _old_redact_secrets; }
   done
 }
 
+@test "#2964: the exemption is decided before any other rule changes the token" {
+  local sk gh other t dir out
+  # A GitHub token or PAT substitution used to run first and leave a lowercase
+  # kebab-looking prefix, so `tokensk-<letters>ghp_...` kept `sk-<letters>`.
+  sk="tokens""k-abcdefghijklmnopqrstuv"
+  gh="ABCDEFGHIJKLMNOPQRST"
+  for other in "gh""p_$gh" "gh""o_$gh" "gh""s_$gh" "gh""u_$gh" "gh""r_$gh" "github""_pat_$gh" \
+    "AK""IA$gh" "AI""za${gh}abcdefghijklmno" "ya""29.Abc_def" "xo""xb-1234-abcd" "Bearer" \
+    "${D}BEGIN" "PRIVATE"; do
+    # Joined by nothing, `-` or `_`, so the whole token is not a kebab word.
+    for t in "$sk$other" "$other$sk" "$sk-$other" "$other-$sk" "${sk}_$other" "${other}_$sk"; do
+      for dir in "${SED_DIRS[@]}"; do
+        out="$(printf 'x %s y\n' "$t" | new_under "$dir")"
+        [ "$out" = "$(printf 'x %s y\n' "$t" | old_under "$dir")" ] ||
+          { echo "differs from the old rule under $dir: $t -> $out"; return 1; }
+      done
+    done
+  done
+  for dir in "${SED_DIRS[@]}"; do
+    out="$(printf '%s\n' "${sk}gh""p_$gh" | new_under "$dir")"
+    [ "$out" = 'token***REDACTED-API-KEY******REDACTED-GH-TOKEN***' ] || { echo "under $dir: $out"; return 1; }
+  done
+}
+
 @test "#2964: a key run on from letters is redacted unless the whole token is a kebab-case word" {
   local k out
   for k in "s""k-AbCdEfGhIjKlMnOpQrStUvWxYz012345" "s""k-0123456789abcdef0123456789abcdef" \

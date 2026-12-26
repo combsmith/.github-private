@@ -22,8 +22,13 @@ redact_secrets() {
   #   - is all lowercase ASCII letters in two or more hyphen-separated parts
   #     (no digit, no capital, no `_`, no doubled or end hyphen);
   #   - does not itself start with `sk-`.
-  # Any other token gets the sk- rule unchanged. It takes one pass per line
-  # (linear, no loop): the three lines before the sk- rule put a newline (a
+  # Any other token gets the sk- rule unchanged. The word is judged on the
+  # input as it came, before any rule runs: the GitHub token and PAT rules
+  # below run before the sk- rule (as they always have) and can leave a
+  # lowercase kebab-looking prefix, as `tokensk-<letters>ghp_...` would. Such
+  # a word has no `_`, capital or digit, so those two rules never change it or
+  # the bytes either side of it. It takes one pass per line (linear, no loop):
+  # the first three lines put a newline (a
   # byte sed never has in a line) before each such word: after a separator,
   # at the start of the line (on its own: `(^|...)` in one pattern is
   # quadratic under GNU sed in a UTF-8 locale), and right after a word already
@@ -45,14 +50,14 @@ redact_secrets() {
   # open at the last line also prints the marker (#2963): without it a header
   # with no footer after it dropped the rest of the input with no trace.
   sed -E \
-    -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
-    -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
     -e "s/($before)$word$after/\\1\\
 \\2\\5/g" \
     -e "s/^$word$after/\\
 \\1\\4/" \
     -e "s/(\\n[$lo-]+$before)$word$after/\\1\\
 \\2\\5/g" \
+    -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
+    -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
     -e "s/(\\n[$lo-]+)|sk-(ant-)?[A-Za-z0-9_-]{20,}/\\1\\
 /g" \
     -e "s/\\n([$lo-]+)\\n/\\1/g" \
