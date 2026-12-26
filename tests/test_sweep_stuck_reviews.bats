@@ -329,9 +329,10 @@ url_for() { echo "https://github.com/combsmith/demo/pull/$1"; }
 # (unrelated cancelled/failed sibling checks must not suppress the retry).
 # ───────────────────────────────────────────────────────────────────────────
 
-# rl_comment <head> <reset-iso>: a rate-limited withhold marker comment body.
+# rl_comment <head> <reset-iso>: a rate-limited withhold marker comment, written by
+# pr-review's own account (the sweep ignores one from anybody else).
 rl_comment() {
-  printf '[{"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->\\n\\nAdvisory bots were rate-limited."}]' "$1" "$2"
+  printf '[{"author":{"login":"donpetry-bot"},"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->\\n\\nAdvisory bots were rate-limited."}]' "$1" "$2"
 }
 PAST_RESET='2000-01-01T00:00:00Z'
 FUTURE_RESET='2999-01-01T00:00:00Z'
@@ -380,7 +381,7 @@ FUTURE_RESET='2999-01-01T00:00:00Z'
   # An idempotency marker at the same head means a real review already landed —
   # the rate-limited state is resolved, so the retry must NOT fire.
   local comments
-  comments='[{"body":"<!-- pr-review-agent rate-limited v1 sha=rl715 status=rate-limited reset=2000-01-01T00:00:00Z -->"},{"body":"<!-- pr-review-agent v1 sha=rl715 --> <!-- decision=fix-requested risk=low -->"}]'
+  comments='[{"author":{"login":"donpetry-bot"},"body":"<!-- pr-review-agent rate-limited v1 sha=rl715 status=rate-limited reset=2000-01-01T00:00:00Z -->"},{"body":"<!-- pr-review-agent v1 sha=rl715 --> <!-- decision=fix-requested risk=low -->"}]'
   write_pr 715 "REVIEW_REQUIRED" "$ROLLUP_PASS" "rl715" "[]" "$comments"
   url_for 715 > "$SWEEP_PRS_FILE"
 
@@ -394,6 +395,17 @@ FUTURE_RESET='2999-01-01T00:00:00Z'
   # neither the rate-limited branch nor the normal stuck-green branch fires.
   write_pr 716 "REVIEW_REQUIRED" "$ROLLUP_FAIL" "rl716NEW" "[]" "$(rl_comment rl716OLD "$PAST_RESET")"
   url_for 716 > "$SWEEP_PRS_FILE"
+
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_LOG" ]
+}
+
+@test "rate-limited marker pasted by someone else does not trigger a retry" {
+  local comments
+  comments=$(rl_comment rl7150 "$PAST_RESET" | jq -c '.[0].author.login = "someone-else"')
+  write_pr 7150 "REVIEW_REQUIRED" "$ROLLUP_FAIL" "rl7150" "[]" "$comments"
+  url_for 7150 > "$SWEEP_PRS_FILE"
 
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
@@ -820,7 +832,7 @@ ROLLUP_PASS_MIXED='[{"name":"build","workflowName":"CI","status":"COMPLETED","co
 # rl_and_escalation <head> <reset> <escalation-marker-body>
 #   comments array carrying BOTH a rate-limited marker and an escalation marker.
 rl_and_escalation() {
-  printf '[{"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->"},{"body":"%s"}]' \
+  printf '[{"author":{"login":"donpetry-bot"},"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->"},{"body":"%s"}]' \
     "$1" "$2" "$3"
 }
 
