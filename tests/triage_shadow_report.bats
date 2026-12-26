@@ -267,6 +267,15 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
   [ "$(cand '.incumbents[0].refusals | [.refused, .answered]')" = '[1,2]' ]
 }
 
+@test "dir: partial overlap between files is not double counted, distinct calls kept" {
+  shadow 1 ok false LOW false LOW
+  triage_call 1 refusal; triage_call 2
+  # a second file repeating only the success record
+  grep '"tier":"triage"' "$FILE" | grep -v refusal > "$DIR/partial.jsonl" || true
+  report
+  [ "$(cand '.incumbents[0].refusals | [.refused, .answered]')" = '[1,2]' ]
+}
+
 @test "coverage: an org collection says the repository set is unverified" {
   shadow 1 ok false LOW false LOW
   report

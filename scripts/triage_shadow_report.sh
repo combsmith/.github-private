@@ -59,14 +59,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/token_report.sh"
 shadow_summary() {
   local dir="$1" strict="$2"
   # Files are read recursively, so a downloaded-artifacts tree
-  # (artifacts/<name>/records.jsonl) is not mistaken for an empty one. A file whose
-  # bytes equal an earlier file's is an overlapping copy and is skipped, so a record
-  # set given twice is not counted twice; distinct calls inside one file are kept.
-  local files=() f sum seen=$'\n'
+  # (artifacts/<name>/records.jsonl) is not mistaken for an empty one.
+  local files=() f
   while IFS= read -r -d '' f; do
-    sum="$(cksum < "$f")"
-    [[ "$seen" != *$'\n'"$sum"$'\n'* ]] || continue
-    seen+="$sum"$'\n'
     files+=("$f")
   done < <(find "$dir" -type f -name '*.jsonl' -print0 | sort -z)
   [[ "${#files[@]}" -gt 0 ]] || files=(/dev/null)
@@ -95,11 +90,20 @@ shadow_summary() {
             and (.outcome != "ok" or .escalate != null)
           end;
 
-    [inputs | select(type == "object") | select(is_shadow or is_triage_call)] as $all
+    [inputs | select(type == "object") | {f: input_filename, r: .}
+             | select(.r | is_shadow or is_triage_call)] as $wrapped
+    | [$wrapped[].r] as $all
     | [$all[] | select(trusted)] as $kept
     | ([$kept[] | select(is_shadow)] | unique) as $audit
     | [$audit[] | select(well_formed)] as $good
-    | [$kept[] | select(is_triage_call)] as $triage_calls
+    # Incumbent token records carry no call id, so overlapping input files are
+    # collapsed by multiplicity: a record counts as many times as its largest
+    # per-file count. A copy in another file adds nothing; two identical calls
+    # inside one file are both kept.
+    | ([$wrapped[] | select((.r | is_triage_call) and (.r | trusted))]
+       | group_by(.r)
+       | map(. as $g | ($g | group_by(.f) | map(length) | max) as $n
+             | range($n) | $g[0].r)) as $triage_calls
 
     # A deep result belongs to the last shadow run before it in the same workflow run
     # and PR (an engine fallback can review one PR twice in one workflow run).
