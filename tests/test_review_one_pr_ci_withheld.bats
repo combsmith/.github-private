@@ -173,6 +173,8 @@ run_review() {
 @test "withheld for CI, a check hung past the bound: reviewed again, not held forever" {
   write_snapshot "[$GREEN,$(bats_running 7200)]" "$(withheld_marker '[]')"
   run_review
+  [ "$status" -ne 100 ]
+  [[ "$output" == *"withheld only for unfinished CI"* ]]
   [[ "$output" != *'"reason":"ci-withheld-pending"'* ]]
 }
 

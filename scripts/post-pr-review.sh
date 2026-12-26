@@ -858,7 +858,7 @@ elif [[ "$DECISION" = "escalate" ]]; then
     if ci_withheld_claim_valid "$VERDICT_JSON" "$LIVE_ROLLUP" "${CI_GATE_AT:-}" "${CI_PENDING_AT_GATE_JSON:-[]}"; then
       CI_WITHHELD="true"
     else
-      echo "::warning::the review says approval is withheld only for unfinished CI, but the verdict or the live checks on $PR_URL do not confirm it — posting an ordinary fix-request (#2945)"
+      echo "::warning::the review says approval is withheld only for unfinished CI, but the verdict or the live checks on $PR_URL do not confirm it — decision will be made by the standard delegation rules (#2945)"
     fi
   fi
   if [[ "$CI_WITHHELD" = "true" ]] \
