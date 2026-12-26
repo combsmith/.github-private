@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[11]: TBD"
+  _fails_with "pause_triggers[12]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -246,10 +246,19 @@ del node[p[-1]]"
   _fails_with "kill_switch.repository_variable: must match"
 }
 
+@test "a price source that is not an https URL fails" {
+  _mutate 'd["cost"]["price_source"]["claude"] = "http://example.com/pricing"'
+  _validate
+  _fails_with "cost.price_source.claude: must match"
+  _mutate 'd["cost"]["price_source"]["claude"] = "https://example.com/a b"'
+  _validate
+  _fails_with "cost.price_source.claude: must match"
+}
+
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[11]: must be one of"
+  _fails_with "pause_triggers[12]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {

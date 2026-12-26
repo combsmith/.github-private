@@ -6,13 +6,15 @@
 #     template. Do not let template syncs remove it.
 #   • The decisions are in scripts/lib/model-detection.sh and the I/O in
 #     scripts/model-detection.sh (tests: tests/test_model_detection.bats).
-#   • No model call: it lists models and opens issues. Keep it that way; it is
+#   • The `price` job (#2126) opens the pricing pull request of each started rollout:
+#     scripts/model-price-pr.sh (tests: tests/test_model_price_pr.bats).
+#   • No model call: it lists models, opens issues and reads a price page. Keep it that way; it is
 #     exempt from the fleet pause for that reason.
 #   • The kill switch's name comes from config/model-rollout-policy.yml. Do not
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125)
+# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125), and a pull request with its prices (#2126)
 
 on:
   schedule:
@@ -64,3 +66,30 @@ jobs:
           MODEL_ID: ${{ inputs.model_id }}
           INCUMBENT: ${{ inputs.incumbent }}
         run: bash scripts/model-detection.sh
+
+  price:
+    needs: detect
+    # Also after a failed detection: records opened earlier still need their price.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # every write uses the PAT below
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-price-pr.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Open the pricing pull requests
+        env:
+          # A PAT: checks do not run on a pull request opened with github.token.
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+        run: bash scripts/model-price-pr.sh open

@@ -40,6 +40,7 @@ PAUSE_TRIGGERS = (
     "budget_exhausted",
     "infra_failure_after_retries",
     "price_change_invalidates_cost_evidence",
+    "price_missing_from_source",
     "data_retention_not_acceptable",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
@@ -86,6 +87,7 @@ SCHEMA = {
         "unit": string(one_of=("usd_per_invocation",)),
         "max_increase_pct": number(0),
         "evidence_method": string(one_of=("reprice_incumbent_records",)),
+        "price_source": {"claude": string(pattern=r"^https://\S+\Z")},
     },
     "latency": {
         "p50_max_increase_pct": number(0),

@@ -40,6 +40,10 @@ cost:
   unit: usd_per_invocation
   max_increase_pct: 10
   evidence_method: reprice_incumbent_records
+  # Where a provider publishes its prices (#2126). The pricing pull request for a new
+  # model takes its rates from here, and they are read again before promotion.
+  price_source:
+    claude: https://platform.claude.com/docs/en/about-claude/pricing.md
 
 # Stage 7: latency per invocation against the incumbent.
 latency:
@@ -103,7 +107,7 @@ concurrency:
   max_rollouts_in_flight_per_family_tier: 1
 
 # The only reasons the pipeline pauses for a human (discussion #2095, plus the
-# refinement on #2116). INSUFFICIENT data waits and retries; it never passes.
+# refinements on #2116 and #2126). INSUFFICIENT data waits and retries; it never passes.
 pause_triggers:
   - holdout_regression
   - compatibility_mismatch
@@ -115,5 +119,6 @@ pause_triggers:
   - budget_exhausted
   - infra_failure_after_retries
   - price_change_invalidates_cost_evidence
+  - price_missing_from_source
   - data_retention_not_acceptable
 insufficient_data: wait

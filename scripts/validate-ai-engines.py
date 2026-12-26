@@ -75,7 +75,7 @@ def glob_to_regex(glob: str) -> "re.Pattern[str]":
 
 
 def load_price_rows(path: Path):
-    """[(regex, effective_from)] from the TSV, skipping comments and short rows."""
+    """[(regex, effective_from)] of the base-price rows: no comments, short rows or tiers."""
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
@@ -88,6 +88,8 @@ def load_price_rows(path: Path):
         fields = line.split("\t")
         if len(fields) < 6:
             continue
+        if len(fields) > 6 and fields[6]:
+            continue  # over_prompt_tokens: prices large prompts only, not the model
         rows.append((glob_to_regex(fields[0]), fields[1]))
     return rows
 

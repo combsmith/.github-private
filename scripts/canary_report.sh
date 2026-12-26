@@ -249,7 +249,8 @@ canary_annotate() {
       ] | join("\u001f")' "${files[@]}" 2>/dev/null \
   | awk -F'\037' -v OFS='\t' -v table="${PRICING_TABLE:-}" '
       # One awk pass with the dated price table loaded once (same selection rule as
-      # price_for: most-specific glob, ties -> latest effective_from) — not a price_for
+      # price_for: most-specific glob, ties -> latest effective_from -> highest
+      # over_prompt_tokens the prompt is over) — not a price_for
       # subprocess plus two cost awks per record.
       function glob2re(g,   re) {
         re = g
@@ -263,16 +264,21 @@ canary_annotate() {
           while ((getline line < table) > 0) {
             if (line ~ /^[[:space:]]*#/) continue
             n = split(line, f, "\t"); if (n < 6) continue
+            if (n < 7) f[7] = ""
+            if (f[7] != "" && f[7] !~ /^[1-9][0-9]*$/) continue   # unreadable tier
             nr++; gre[nr] = glob2re(f[1]); eff[nr] = f[2]
             tin[nr] = f[3]; tcr[nr] = f[4]; tcw[nr] = f[5]; tout[nr] = f[6]
+            over[nr] = f[7] + 0   # over_prompt_tokens; 0 = the base price
             lit = f[1]; gsub(/[*?]/, "", lit); spec[nr] = length(lit)
           }
       }
       {
-        d = substr($1, 1, 10); bs = -1; be = ""; bi = 0
+        d = substr($1, 1, 10); bs = -1; be = ""; bo = 0; bi = 0; prompt = $5 + $6 + $7
         for (i = 1; i <= nr; i++)
-          if ($4 ~ gre[i] && eff[i] <= d)
-            if (spec[i] > bs || (spec[i] == bs && eff[i] > be)) { bs = spec[i]; be = eff[i]; bi = i }
+          if ($4 ~ gre[i] && eff[i] <= d && (over[i] == 0 || prompt > over[i]))
+            if (spec[i] > bs || (spec[i] == bs && (eff[i] > be || (eff[i] == be && over[i] > bo)))) {
+              bs = spec[i]; be = eff[i]; bo = over[i]; bi = i
+            }
         # A matched row with any non-numeric/negative rate is UNPRICED, never coerced
         # to a zero rate (which would fabricate a cheap candidate).
         if (bi > 0 && israte(tin[bi]) && israte(tcr[bi]) && israte(tcw[bi]) && israte(tout[bi])) {
