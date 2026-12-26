@@ -260,9 +260,9 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
 }
 
 @test "dir: an identical copy of a file is not counted twice, distinct calls are kept" {
+  shadow 1 ok false LOW false LOW
   triage_call 1 refusal; triage_call 2
   cp "$FILE" "$DIR/copy.jsonl"
-  shadow 1 ok false LOW false LOW
   report
   [ "$(cand '.incumbents[0].refusals | [.refused, .answered]')" = '[1,2]' ]
 }
