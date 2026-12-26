@@ -43,20 +43,22 @@ sf_should_record() {
   esac
 }
 
-# sf_single_object <input> — the input compacted to one line when it holds exactly
-# one JSON object, else nothing (adjacent values such as `{...} {}` are rejected).
+# sf_single_object — reads stdin; prints it compacted to one line when it holds
+# exactly one JSON object, else nothing (adjacent values such as `{...} {}` are
+# rejected). jq reads the raw bytes, so a NUL is never silently dropped first.
 sf_single_object() {
-  printf '%s' "${1:-}" | jq -ce -s 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' 2>/dev/null || true
+  jq -ce -s 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' 2>/dev/null || true
 }
 
 # sf_error_type <input_json> — the error type, or nothing when the input is not a
-# JSON object or carries no usable error.
+# JSON object or the error is not exactly an allowed type (checked inside jq, before
+# command substitution can strip a trailing newline or NUL).
 sf_error_type() {
   printf '%s' "${1:-}" | jq -r '
     if type == "object" then
       (.error | if type == "string" then . elif type == "object" then (.type // "") else "" end)
     else "" end
-    | if type == "string" then . else "" end' 2>/dev/null || true
+    | if . == "rate_limit" or . == "server_error" then . else "" end' 2>/dev/null || true
 }
 
 # sf_record <error_type> <input_json> — the JSONL line (no trailing newline).
@@ -72,8 +74,7 @@ sf_record() {
 main() {
   local log="${ENGINE_STOPFAILURE_LOG:-}" input err line
   [[ -n "$log" ]] || return 0
-  input="$(cat 2>/dev/null)" || return 0
-  input="$(sf_single_object "$input")"
+  input="$(sf_single_object)"
   [[ -n "$input" ]] || return 0
   err="$(sf_error_type "$input")"
   sf_should_record "$err" || return 0

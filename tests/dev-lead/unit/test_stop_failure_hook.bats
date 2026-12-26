@@ -93,6 +93,22 @@ _lines() { [[ -f "$ENGINE_STOPFAILURE_LOG" ]] && wc -l < "$ENGINE_STOPFAILURE_LO
   [ ! -e "$log" ]
 }
 
+@test "a NUL byte in stdin is rejected, not stripped into a rate_limit record" {
+  printf '{"error":"rate_\0limit"}' > "$BATS_TEST_TMPDIR/in.json"
+  run --separate-stderr bash "$HOOK" < "$BATS_TEST_TMPDIR/in.json"
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ ! -e "$ENGINE_STOPFAILURE_LOG" ]
+}
+
+@test "an error with a trailing newline is not recorded as rate_limit" {
+  printf '{"error":"rate_limit\\n"}' > "$BATS_TEST_TMPDIR/in.json"
+  run --separate-stderr bash "$HOOK" < "$BATS_TEST_TMPDIR/in.json"
+  [ "$status" -eq 0 ]
+  [ -z "$stderr" ]
+  [ ! -e "$ENGINE_STOPFAILURE_LOG" ]
+}
+
 @test "malformed JSON exits 0 with nothing written" {
   for bad in '{"error":"rate_limit"' 'not json at all' '' '["rate_limit"]' '"rate_limit"' \
     '{"error":"rate_limit"} {}' '{"error":"rate_limit"}{"error":"rate_limit"}'; do
