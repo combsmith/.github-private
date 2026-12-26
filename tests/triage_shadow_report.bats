@@ -299,3 +299,46 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
   report
   [ "$(jq .input.untrusted_records_ignored "$JSON")" = 1 ]
 }
+
+@test "input: --dir may be a symlink to the records directory" {
+  seed
+  ln -s "$DIR" "$BATS_TEST_TMPDIR/link"
+  run bash "$SCRIPT" --dir "$BATS_TEST_TMPDIR/link" --json "$JSON"
+  [ "$status" -eq 0 ]
+  [ "$(cand .shadow_runs)" = "5" ]
+}
+
+@test "main: a caller that sourced the script keeps its EXIT trap and variables" {
+  export TMP_NOTE="$BATS_TEST_TMPDIR/note"
+  run bash -c '
+    source "$1"
+    collect_org_jsonl() { mkdir -p "$1"; dirname "$1" > "$TMP_NOTE"; echo "days=$LOOKBACK_DAYS"; echo "1 0 0 0 0" > "$COLLECT_STATS_FILE"; }
+    LOOKBACK_DAYS=99
+    trap "echo caller-trap" EXIT
+    main --days 3
+    echo "after=$LOOKBACK_DAYS stats=${COLLECT_STATS_FILE:-unset}"
+    [ ! -e "$(cat "$TMP_NOTE")" ] && echo "tmp removed"
+  ' _ "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"days=3"* ]]
+  [[ "$output" == *"after=99 stats=unset"* ]]
+  [[ "$output" == *"tmp removed"* ]]
+  [ "${lines[-1]}" = "caller-trap" ]
+}
+
+@test "records: what the pr-review writers emit is what the report reads" {
+  run bash -c '
+    export TOKEN_LOG_FILE="$2" GITHUB_RUN_ID=77
+    source "$1/scripts/lib/token-metrics.sh"
+    emit_triage_shadow_record pr-review claude claude-cand ok "{\"escalate\":false,\"risk\":\"LOW\"}" \
+      claude-inc "{\"escalate\":true,\"risk\":\"HIGH\"}" MISMATCH 5 "$3"
+    emit_triage_shadow_deep_record pr-review escalate HIGH "$3"
+  ' _ "$REPO_ROOT" "$FILE" "$(url 7)"
+  [ "$status" -eq 0 ]
+  report
+  [ "$status" -eq 0 ]
+  [ "$(jq .input.malformed_records_ignored "$JSON")" -eq 0 ]
+  [ "$(cand .confusion_matrix.candidate_approve_incumbent_escalate)" = "1" ]
+  [ "$(cand .deep_agreement.candidate_approve_deep_escalate)" = "1" ]
+}

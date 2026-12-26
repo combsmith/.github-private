@@ -59,11 +59,12 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/token_report.sh"
 shadow_summary() {
   local dir="$1" strict="$2"
   # Files are read recursively, so a downloaded-artifacts tree
-  # (artifacts/<name>/records.jsonl) is not mistaken for an empty one.
+  # (artifacts/<name>/records.jsonl) is not mistaken for an empty one. -H follows
+  # $dir itself when it is a symlink, but no symlink inside it.
   local files=() f
   while IFS= read -r -d '' f; do
     files+=("$f")
-  done < <(find "$dir" -type f -name '*.jsonl' -print0 | sort -z)
+  done < <(find -H "$dir" -type f -name '*.jsonl' -print0 | sort -z)
   [[ "${#files[@]}" -gt 0 ]] || files=(/dev/null)
   jq -n --argjson strict "$strict" '
     def rate($n; $d): if $d > 0 then $n / $d else null end;
@@ -238,7 +239,9 @@ render_shadow_report() {
 
 _shadow_usage() { sed -n '/^# Usage:/,/^$/p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
 
-main() {
+# The body runs in a subshell: its EXIT trap and the variables it sets for
+# collect_org_jsonl never reach a caller that sourced this file.
+main() (
   local dir="" days=14 json_out=""
   while [[ "$#" -gt 0 ]]; do
     case "$1" in
@@ -294,7 +297,7 @@ main() {
     return 3
   fi
   render_shadow_report <<<"$summary"
-}
+)
 
 # Only run main when executed directly (not when sourced by tests).
 if [[ "${BASH_SOURCE[0]}" = "${0}" ]]; then
