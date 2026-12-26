@@ -195,6 +195,60 @@ emit_verification_record() {
   printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
 }
 
+# emit_triage_shadow_record <workflow> <engine> <model> <outcome> <decision_json>
+#                           <incumbent_model> <incumbent_json> <comparison>
+#                           <duration_ms> <context>
+# Appends one kind:"triage_shadow" record to TOKEN_LOG_FILE (#2121): what a shadow
+# candidate model decided at triage next to what the incumbent decided. The two JSON
+# arguments are {"escalate":bool,"risk":string}, or empty when there was no usable
+# decision (both fields are then null). The call's tokens are a separate, priced
+# record under tier "triage-shadow"; this one is an audit record that cost reports
+# skip. No-op when TOKEN_LOG_FILE is unset; swallows I/O errors.
+emit_triage_shadow_record() {
+  [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
+
+  local workflow="${1:-}" engine="${2:-}" model="${3:-}" outcome="${4:-}"
+  local decision="${5:-}" incumbent_model="${6:-}" incumbent="${7:-}"
+  local comparison="${8:-}" duration_ms="${9:-}" context="${10:-}"
+
+  local ts record
+  ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
+
+  record=$(jq -cn \
+    --arg ts "$ts" \
+    --arg workflow "$workflow" \
+    --arg engine "$engine" \
+    --arg model "$model" \
+    --arg outcome "$outcome" \
+    --argjson decision "${decision:-null}" \
+    --arg incumbent_model "$incumbent_model" \
+    --argjson incumbent "${incumbent:-null}" \
+    --arg comparison "$comparison" \
+    --arg duration_ms "$duration_ms" \
+    --arg run_id "${GITHUB_RUN_ID:-}" \
+    --arg context "$context" \
+    '{
+      kind: "triage_shadow",
+      ts: $ts,
+      workflow: $workflow,
+      tier: "triage-shadow",
+      engine: $engine,
+      model: $model,
+      outcome: $outcome,
+      escalate: $decision.escalate,
+      risk: $decision.risk,
+      incumbent_model: $incumbent_model,
+      incumbent_escalate: $incumbent.escalate,
+      incumbent_risk: $incumbent.risk,
+      comparison: $comparison,
+      duration_ms: ($duration_ms | tonumber? // null),
+      run_id: $run_id,
+      context: $context
+    }' 2>/dev/null) || return 0
+
+  printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
+}
+
 # emit_lsp_coldstart_record <workflow> <candidate> <cold_start_ms> <cache>
 #                           <skipped> <sla_ms> [reason]
 # Appends one LSP cold-start record to TOKEN_LOG_FILE on the SAME JSONL channel as
