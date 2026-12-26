@@ -3887,7 +3887,7 @@ commit_and_push() {
     # The branch can also move between that check and the push itself, which then
     # rejects it. The same check on the new head decides whether to try again, so a
     # tested pass is not lost to a merge that landed seconds too early.
-    local pnc_try pnc_remote pnc_rc pnc_now pnc_from="${RESOLUTION_BASE_SHA:-}"
+    local pnc_try pnc_remote pnc_rc pnc_now pnc_pushed pnc_from="${RESOLUTION_BASE_SHA:-}"
     for pnc_try in 1 2 3; do
       if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
         pnc_remote="" pnc_rc=0
@@ -3916,7 +3916,9 @@ commit_and_push() {
         _PUSH_GUARD_MUST_INCORPORATE=""
         if [[ "$boa_ok" = "true" ]]; then _PUSH_GUARD_MUST_INCORPORATE=true; fi
       fi
-      if push_no_clobber; then break; fi
+      pnc_pushed=true
+      push_no_clobber || pnc_pushed=false
+      if [[ "$pnc_pushed" = "true" ]]; then break; fi
       # Try again only when the branch really moved past the head that was checked.
       if [[ "${DEV_LEAD_PHASE:-}" = "push" ]] && [[ "$pnc_try" -lt 3 ]] && [[ "$pnc_rc" -eq 0 ]] \
         && pnc_now=$(cl_remote_head) && [[ "$pnc_now" != "$pnc_remote" ]]; then
