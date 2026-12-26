@@ -1494,7 +1494,10 @@ _claude_chain_invoke() {
   # change. Falls back to raw output if extraction yields nothing.
   declare -f reset_engine_usage >/dev/null 2>&1 && reset_engine_usage
   local _usage_json=0 fmt_args=()
-  if [[ -n "${TOKEN_LOG_FILE:-}" ]] && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
+  # CLAUDE_DETECT_REFUSAL=1 (set by run_triage, #2117) also needs the envelope so a
+  # refusal is detectable when token logging is off.
+  if { [[ -n "${TOKEN_LOG_FILE:-}" ]] || [[ "${CLAUDE_DETECT_REFUSAL:-0}" = "1" ]]; } \
+     && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
      && declare -f parse_engine_usage >/dev/null 2>&1; then
     _usage_json=1
     fmt_args=(--output-format json)
@@ -1863,7 +1866,8 @@ _mcp_review_flags() {
 #
 # A refusal (#2117) returns 1 with the raw claude result envelope on stdout, so the
 # caller can tell it from other failures (claude_result_refused). It needs the JSON
-# envelope: with TOKEN_LOG_FILE unset or ENGINE_USAGE_JSON=0 it is a plain failure.
+# envelope: run_triage requests it even with TOKEN_LOG_FILE unset; only
+# ENGINE_USAGE_JSON=0 makes a refusal a plain failure.
 run_triage() {
   local prompt_file="$1"
   local attempt=1 rc=0
@@ -1912,7 +1916,9 @@ run_triage() {
           # un-retried failure (#1952, cubic P2).
           _tok_emit_pending=1
         else
-          _claude_chain_invoke "$_triage_chain" "$prompt_file" "$TRIAGE_TIMEOUT_SEC" \
+          # No token sidecar: still ask for the JSON envelope so a refusal is
+          # detectable; the chain emits plain .result text on success.
+          CLAUDE_DETECT_REFUSAL=1 _claude_chain_invoke "$_triage_chain" "$prompt_file" "$TRIAGE_TIMEOUT_SEC" \
             --disallowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit" \
             || rc=$?
         fi
