@@ -163,11 +163,17 @@ run_review() {
   [ "$status" -ne 100 ]
 }
 
-@test "withheld for CI, still running past the bound: not reviewed again yet" {
-  write_snapshot "[$GREEN,$(bats_running 7200)]" "$(withheld_marker '[]')"
+@test "withheld for CI, still running within the bound: not reviewed again yet" {
+  write_snapshot "[$GREEN,$(bats_running 60)]" "$(withheld_marker '[]')"
   run_review
   [ "$status" -eq 100 ]
-  [[ "$output" == *'"reason":"ci-withheld-pending"'* ]]
+  [[ "$output" != *"withheld only for unfinished CI"* ]]
+}
+
+@test "withheld for CI, a check hung past the bound: reviewed again, not held forever" {
+  write_snapshot "[$GREEN,$(bats_running 7200)]" "$(withheld_marker '[]')"
+  run_review
+  [[ "$output" != *'"reason":"ci-withheld-pending"'* ]]
 }
 
 @test "withheld for CI, then failing: FORCE_RE_REVIEW does not bypass the hold" {
@@ -227,6 +233,36 @@ $(withheld_marker '[]')"
   [ "$output" = "[]" ]
 }
 
+@test "lib: state treats a hung check as finished, but a failure stays a failure" {
+  run ci_withheld_state "[$GREEN,$(bats_running 7200)]" '[]'
+  [ "$output" = "ready" ]
+  run ci_withheld_state "[$GREEN,$(bats_running 60)]" '[]'
+  [ "$output" = "pending" ]
+  run ci_withheld_state "[$GREEN,$(bats_running 7200),$DRIFT_RED]" '[]'
+  [ "$output" = "failed: template-drift" ]
+}
+
+@test "lib: a cancelled non-required check counts as finished" {
+  run ci_withheld_state "[$GREEN,{\"name\":\"bats\",\"status\":\"COMPLETED\",\"conclusion\":\"CANCELLED\"}]" '[]'
+  [ "$output" = "ready" ]
+}
+
+@test "lib: a same-name check failing later is not hidden by the red baseline" {
+  local a='{"name":"CodeQL","workflowName":"CodeQL","status":"COMPLETED","conclusion":"FAILURE"}'
+  local b='{"name":"CodeQL","workflowName":"","status":"COMPLETED","conclusion":"FAILURE"}'
+  local red; red=$(ci_external_checks "[$a]" failing keyed)
+  run ci_withheld_state "[$a]" "$red"
+  [ "$output" = "ready" ]
+  run ci_withheld_state "[$a,$b]" "$red"
+  [[ "$output" == "failed: CodeQL" ]]
+}
+
+@test "lib: a plain-name baseline from an older marker still matches" {
+  local a='{"name":"CodeQL","workflowName":"CodeQL","status":"COMPLETED","conclusion":"FAILURE"}'
+  run ci_withheld_state "[$a]" '["CodeQL"]'
+  [ "$output" = "ready" ]
+}
+
 claim() { printf '%s' "$1" > "$TEST_DIR/v.json"; ci_withheld_claim_valid "$TEST_DIR/v.json" "$2" "${3:-}"; }
 CLAIM='{"decision":"escalate","risk":"LOW","ci_pending_only":true,"findings":[{"severity":"info","category":"ci-pending"}]}'
 
@@ -252,4 +288,35 @@ CLAIM='{"decision":"escalate","risk":"LOW","ci_pending_only":true,"findings":[{"
   [ "$status" -ne 0 ]
   run claim "$(jq -c '.adjudication={decision:"request_changes"}' <<< "$CLAIM")" "$r"
   [ "$status" -ne 0 ]
+}
+
+@test "lib: a minor or mislabelled finding disqualifies the claim" {
+  local r; r="[$(bats_running 60)]"
+  run claim "$(jq -c '.findings += [{severity:"minor",category:"correctness"}]' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+  run claim "$(jq -c '.findings += [{severity:"major",category:"ci-pending"}]' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+  run claim "$(jq -c '.findings += [{category:"ci-pending"}]' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+}
+
+@test "lib: pending_at_gate accepts a status that was running at the gate and has finished" {
+  run claim "$CLAIM" "[$BATS_GREEN]"
+  [ "$status" -ne 0 ]
+  run ci_withheld_claim_valid <(printf '%s' "$CLAIM") "[$BATS_GREEN]" "" '["ci/status"]'
+  [ "$status" -eq 0 ]
+}
+
+@test "lib: a terminal StatusContext created after the gate counts" {
+  local ctx='{"context":"ci/status","state":"SUCCESS","createdAt":"2026-12-23T15:37:00Z"}'
+  run claim "$CLAIM" "[$ctx]" "2026-12-23T15:20:00Z"
+  [ "$status" -eq 0 ]
+  run claim "$CLAIM" "[$ctx]" "2026-12-23T15:40:00Z"
+  [ "$status" -ne 0 ]
+}
+
+@test "lib: ci_withheld_latest_when returns the newest marker's timestamp" {
+  write_snapshot "[$GREEN]" "$(withheld_marker '[]')"
+  run ci_withheld_latest_when "$(cat "$SNAPSHOT")" donpetry-bot
+  [ "$output" = "2026-12-23T15:20:00Z" ]
 }

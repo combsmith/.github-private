@@ -852,7 +852,9 @@ elif [[ "$DECISION" = "escalate" ]]; then
   # for no fix, so it must not fall to the human hold when delegation is off. An unconfirmed claim stays an ordinary fix-request.
   CI_WITHHELD="false"
   if [[ "$GATE4_DOWNGRADED" != "true" ]] && [[ "$(jq -r '.ci_pending_only // false' "$VERDICT_JSON")" = "true" ]]; then
-    LIVE_ROLLUP=$(gh pr view "$PR_URL" --json statusCheckRollup --jq '.statusCheckRollup' 2>/dev/null || true)
+    # The rollup is the live head's; trust it only while the head is still PR_HEAD_SHA.
+    LIVE_ROLLUP=$(gh pr view "$PR_URL" --json statusCheckRollup,headRefOid \
+      --jq 'if .headRefOid == "'"$PR_HEAD_SHA"'" then .statusCheckRollup else empty end' 2>/dev/null || true)
     if ci_withheld_claim_valid "$VERDICT_JSON" "$LIVE_ROLLUP" "${CI_GATE_AT:-}" "${CI_PENDING_AT_GATE_JSON:-[]}"; then
       CI_WITHHELD="true"
     else

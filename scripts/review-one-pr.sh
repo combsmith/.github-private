@@ -678,7 +678,7 @@ if [[ -n "$NON_REQUIRED_CI_FAILURES" ]]; then
 fi
 # Every check already red at the gate. A verdict withheld only for unfinished CI
 # records it, so a later re-review can tell a new failure from these (#2945).
-CI_RED_AT_GATE_JSON=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" failing || echo '[]')
+CI_RED_AT_GATE_JSON=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" failing keyed || echo '[]')
 export CI_RED_AT_GATE_JSON
 # Checks still running at the gate (#2945): a commit status has no completedAt, so
 # post-pr-review.sh tells it finished by its name leaving the running set.

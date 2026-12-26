@@ -718,7 +718,17 @@ while IFS= read -r pr_url; do
       | select(test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " ") and test("reset=[^ ]+"))
       | capture("reset=(?<r>[^ ]+)") | .r ]
     | last // ""' <<< "$snapshot" 2>/dev/null || echo "")
-  if [[ -n "$rl_reset" && -z "$ci_withheld_red_json" ]]; then
+  # A ci-withheld marker only stands in for the rate-limit branch when it is newer
+  # than the rate-limit marker; an older one must not hide the recorded reset.
+  rl_at=$(jq -r --arg sha "$head_sha" '
+    [ ((.reviews // []) | map({w: .submittedAt, b: (.body // "")})) + ((.comments // []) | map({w: .createdAt, b: (.body // "")}))
+      | .[] | select(.b | test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " ")) | .w ] | max // ""' <<< "$snapshot" 2>/dev/null || echo "")
+  withheld_newer_than_rl="$ci_withheld_red_json"
+  if [[ -n "$ci_withheld_red_json" && -n "$rl_at" ]]; then
+    wh_at=$(ci_withheld_latest_when "$snapshot" "${BOT_USER:-donpetry-bot}")
+    [[ "$wh_at" < "$rl_at" ]] && withheld_newer_than_rl=""
+  fi
+  if [[ -n "$rl_reset" && -z "$withheld_newer_than_rl" ]]; then
     if [ "${standing_verdict_at_head:-0}" -gt 0 ]; then
       # A verdict that STANDS at head resolves the rate-limit state — a standing
       # approval (non-dismissed APPROVED review) or a terminal escalated/fix-

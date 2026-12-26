@@ -47,18 +47,37 @@ ci_withheld_latest_marker() {
   ' <<< "$1" 2>/dev/null || true
 }
 
+# ci_withheld_latest_when <snapshot_json> <bot_login> — timestamp of the newest v1
+# marker by <bot_login> (same selection as ci_withheld_latest_marker); empty if none.
+ci_withheld_latest_when() {
+  jq -r --arg bot "$2" '
+    ((.reviews  // [] | map({when: .submittedAt, body, login: .author?.login})) +
+     (.comments // [] | map({when: .createdAt,   body, login: .author?.login})))
+    | map(select(.login == $bot and ((.body // "") | test("<!-- pr-review-agent v1 sha=[a-f0-9]+"))))
+    | sort_by(.when) | last | .when // ""
+  ' <<< "$1" 2>/dev/null || true
+}
+
 # ci_withheld_state <rollup_json> <red_json> — one of:
-#   ready           every external check finished, with no failure outside <red_json>
-#   pending         at least one is still running
+#   ready           every external check finished (or has been pending longer than
+#                   CI_PENDING_MAX_AGE_SEC, the bound the CI gate uses), with no
+#                   failure outside <red_json>
+#   pending         at least one is still running within that bound
 #   failed: <names> a check failed that was not failing at the withheld review
 #   unreadable      the rollup could not be read (never treated as ready)
+# <red_json> holds names keyed as `ci_external_checks ... keyed` writes them; an
+# entry from an older marker (plain name) still matches its check. A CANCELLED check
+# counts as finished and non-failing, as in compute_ci_status.
 ci_withheld_state() {
-  local running failing new
+  local running failing new max_age="${CI_PENDING_MAX_AGE_SEC:-1800}"
+  case "$max_age" in ''|*[!0-9]*) max_age=1800 ;; esac
   running=$(ci_external_checks "${1:-}" pending) \
-    && failing=$(ci_external_checks "${1:-}" failing) \
-    && new=$(jq -rn --argjson f "$failing" --argjson r "${2:-[]}" '($f - $r) | join(", ")' 2>/dev/null) \
+    && failing=$(ci_external_checks "${1:-}" failing keyed) \
+    && new=$(jq -rn --argjson f "$failing" --argjson r "${2:-[]}" '
+         [ $f[] | select(. as $k | ($r | index($k)) == null
+                         and ($r | index($k | sub(" \\[[^]]*\\]$"; ""))) == null) ] | join(", ")' 2>/dev/null) \
     || { echo "unreadable"; return 0; }
-  if [[ "$running" != "[]" ]]; then
+  if [[ "$running" != "[]" && "$(ci_pending_age_exceeded "${1:-}" "$max_age")" != "true" ]]; then
     echo "pending"
   elif [[ -n "$new" ]]; then
     echo "failed: $new"
@@ -72,7 +91,8 @@ ci_withheld_state() {
 #   (`ci_pending_only: true`) AND the checks bear that out. The flag is model text
 #   written after reading an untrusted diff, so it is never enough alone:
 #     - the decision is a LOW/MEDIUM escalate that tier 4 did not adjudicate;
-#     - no major or critical finding other than the CI one (category `ci-pending`);
+#     - every finding is `info` severity (the CI one is category `ci-pending`); any
+#       other severity, or a missing one, means the review asks for a change;
 #     - an external check is running now, or finished after <gate_at_iso>. A commit
 #       status (StatusContext) has no completedAt, so a check that was running at the
 #       gate (<pending_at_gate_json>, a JSON array of names) and no longer is counts too.
@@ -84,8 +104,7 @@ ci_withheld_claim_valid() {
     and (.risk == "LOW" or .risk == "MEDIUM")
     and (.adjudication == null)
     and ([ (.findings // [])[]? | objects
-           | select(((.severity // "") | tostring | ascii_downcase | IN("major", "critical", "high", "blocker"))
-                    and (.category // "") != "ci-pending") ] | length) == 0
+           | select(((.severity // "") | tostring | ascii_downcase) != "info") ] | length) == 0
   ' "$verdict" >/dev/null 2>&1 || return 1
   running=$(ci_external_checks "$rollup" pending) || return 1
   [[ "$running" = "[]" ]] || return 0
@@ -93,9 +112,13 @@ ci_withheld_claim_valid() {
   jq -e 'type == "array" and length > 0' <<< "$pending_at_gate" >/dev/null 2>&1 && return 0
   [[ -n "$gate_at" ]] || return 1
   agent_roles="$(_ci_status_agent_roles_json)"
+  # A StatusContext has no completedAt; a terminal one created after the gate counts.
   jq -e --argjson agent_roles "$agent_roles" --arg gate "$gate_at" "
     $_CI_STATUS_JQ_IS_OWN_CHECK
     $_CI_STATUS_JQ_IS_AGENT_CHECK
-    any(.[]; ((is_own_check or is_agent_check) | not) and ((.completedAt // \"\") > \$gate))
+    any(.[]; ((is_own_check or is_agent_check) | not) and
+      (((.completedAt // \"\") > \$gate) or
+       ((.state // \"\") as \$st | (\$st == \"SUCCESS\" or \$st == \"FAILURE\" or \$st == \"ERROR\")
+        and ((.createdAt // \"\") > \$gate))))
   " <<< "$rollup" >/dev/null 2>&1
 }
