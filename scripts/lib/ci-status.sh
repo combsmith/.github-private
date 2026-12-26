@@ -309,6 +309,61 @@ ci_nonrequired_failures() {
   " <<< "$rollup_json" 2>/dev/null || true
 }
 
+# ci_external_checks <rollup_json> <pending|failing> [keyed]
+#
+# With a third argument of `keyed`, every check is named "<name> [<workflowName>]",
+# with empty brackets when it has no workflowName, so two checks that share a name
+# (CodeQL, SonarCloud) stay distinct and a plain name only ever means a legacy
+# marker entry (#2945).
+#
+# Emit a JSON array of the unique names of the external (non-own, non-agent) checks
+# in that state, required or not. The states match compute_ci_status. Prints nothing
+# and returns 1 when the rollup is not a JSON array, so a caller can tell "none"
+# from "cannot tell" (#2945).
+ci_external_checks() {
+  local rollup_json="${1:-}" state="${2:-}" keyed="${3:-}" agent_roles
+  agent_roles="$(_ci_status_agent_roles_json)"
+  jq -ce --argjson agent_roles "$agent_roles" --arg state "$state" --arg keyed "$keyed" "
+    def is_terminal:
+      (.conclusion != null and .conclusion != \"\");
+    def is_pending:
+      (is_terminal | not) and (
+        .status == \"IN_PROGRESS\" or .status == \"QUEUED\" or .status == \"WAITING\" or
+        .status == \"COMPLETED\"  or
+        .state  == \"PENDING\"     or .state  == \"EXPECTED\"
+      );
+    def is_ok:
+      .conclusion == \"SUCCESS\" or .conclusion == \"SKIPPED\" or .conclusion == \"NEUTRAL\" or
+      .conclusion == \"CANCELLED\" or .state == \"SUCCESS\";
+    $_CI_STATUS_JQ_IS_OWN_CHECK
+    $_CI_STATUS_JQ_IS_AGENT_CHECK
+    if type != \"array\" then error(\"rollup is not an array\") else . end
+    | [ .[]
+        | select((is_own_check or is_agent_check) | not)
+        | select(if \$state == \"pending\" then is_pending else ((is_pending or is_ok) | not) end)
+        | (.name // .context // \"(unnamed check)\") as \$n
+        | if \$keyed == \"keyed\" then \$n + \" [\" + (.workflowName // \"\") + \"]\" else \$n end ]
+    | unique
+  " <<< "$rollup_json" 2>/dev/null
+}
+
+# ci_gate_status <rollup_json> [required_names_json]
+#
+# compute_ci_status, but "pending" also while a NON-required check is still running
+# (#2945). The review reads every check and withholds approval while one is running,
+# so a gate that passed there bought a verdict that could only be "CI not finished".
+# Failing non-required checks are still ignored (#1795). Callers bound the wait with
+# ci_pending_age_exceeded.
+ci_gate_status() {
+  local status running
+  status="$(compute_ci_status "${1:-[]}" "${2:-[]}")"
+  if [[ "$status" = "passing" ]]; then
+    running="$(ci_external_checks "${1:-[]}" pending)" || running="[]"
+    [[ "$running" = "[]" ]] || status="pending"
+  fi
+  printf '%s\n' "$status"
+}
+
 # ci_pending_age_exceeded <rollup_json> <max_age_sec> [now_epoch]
 #
 # Bounded-deferral guard (issue #1427, AC #3/#4). Given the same external checks
@@ -364,7 +419,7 @@ ci_pending_age_exceeded() {
 # from this list (or that has no workflowName at all) is un-eventable and falls
 # to the scheduled cron backstop. Must stay in sync with pr-review-sweep.yml;
 # test_ci_status.bats validates drift automatically.
-_CI_STATUS_EVENTABLE_WORKFLOWS='["CI","Tests","Holdout Guard","SonarCloud Analysis","Lint"]'
+_CI_STATUS_EVENTABLE_WORKFLOWS='["CI","Tests","Holdout Guard","SonarCloud Analysis","Lint","Test Dev-Lead Agent"]'
 
 # classify_rollup_eventability <rollup_json>
 #

@@ -453,6 +453,12 @@ while IFS= read -r pr_url; do
         ci-pending|ci-pending-after-poll)
           deferred=$((deferred + 1))
           echo "::notice::Deferred — CI still pending; a review is owed once checks go green" ;;
+        ci-withheld-pending)
+          deferred=$((deferred + 1))
+          echo "::notice::Deferred — approval withheld for unfinished CI; will re-review when the checks finish" ;;
+        ci-withheld-failed)
+          deferred=$((deferred + 1))
+          echo "::notice::Deferred — approval withheld for unfinished CI, and a check then failed; a re-run or new commit re-opens review" ;;
         ci-failing)
           deferred=$((deferred + 1))
           echo "::notice::Deferred — CI failing; will re-review after fixes land" ;;

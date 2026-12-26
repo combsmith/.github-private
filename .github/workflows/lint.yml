@@ -290,6 +290,7 @@ jobs:
             tests/test_review_one_pr_escalation_hold.bats \
             tests/test_review_one_pr_self_dismissed_reeval.bats \
             tests/test_review_one_pr_metadata_rearm.bats \
+            tests/test_review_one_pr_ci_withheld.bats \
             tests/test_review_one_pr_claim_observe.bats \
             tests/test_review_one_pr_gate4_idempotent.bats \
             tests/test_pr_metadata_digest.bats \

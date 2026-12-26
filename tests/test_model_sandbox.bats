@@ -500,9 +500,10 @@ STUB
 }
 
 @test "unknown fields are dropped and flags must be real booleans" {
-  local vf; vf=$(verdict '{"decision":"escalate","risk":"LOW","body":"x","metadata_only":"true","escalate_to_ai":1,"extra":"y","sha":"bbbb"}')
+  local vf; vf=$(verdict '{"decision":"escalate","risk":"LOW","body":"x","metadata_only":"true","ci_pending_only":"true","escalate_to_ai":1,"extra":"y","sha":"bbbb"}')
   model_sandbox_validate_verdict "$vf" "$SHA"
   [ "$(jq -r .metadata_only "$vf")" = "false" ]
+  [ "$(jq -r .ci_pending_only "$vf")" = "false" ]
   [ "$(jq -r .escalate_to_ai "$vf")" = "false" ]
   [ "$(jq -r .sha "$vf")" = "$SHA" ]
   [ "$(jq 'has("extra")' "$vf")" = "false" ]
@@ -693,4 +694,10 @@ STUB
   run grep -nE -- '-H "Authorization: Bearer|--header "Authorization: Bearer' \
     "$REPO_ROOT/scripts/engine.sh" "$REPO_ROOT/scripts/review-batch.sh"
   [ "$status" -eq 1 ]
+}
+
+@test "#2945: ci_pending_only survives validation as a boolean" {
+  local vf; vf=$(verdict '{"decision":"escalate","risk":"LOW","body":"x","ci_pending_only":true}')
+  model_sandbox_validate_verdict "$vf" "$SHA"
+  [ "$(jq -c .ci_pending_only "$vf")" = "true" ]
 }

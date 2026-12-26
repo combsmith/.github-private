@@ -49,12 +49,14 @@ Common reasons:
 
 | `reason` | What it means | What clears it |
 |---|---|---|
-| `ci-failing` / `ci-pending` | A required check is red or still running | Fix the check or wait for it; the sweep re-reviews |
+| `ci-failing` / `ci-pending` | A required check is red, or any check is still running (the wait is bounded, 30 minutes by default) | Fix the check or wait for it; the sweep re-reviews |
 | `waiting-for-advisory-bots` | Advisory reviewers have not all reported | Their review event re-triggers pr-review; a head-age timeout eventually proceeds without them |
 | `changes-requested` | A reviewer requested changes and that review still stands | The author pushes a new commit (making that review stale), or @mentions the bot for a re-review |
 | `undispositioned-pr-comment` | A PR comment has no verified disposition | dev-lead replies with a disposition and the comment is minimized RESOLVED |
 | `unaddressed-maintainer-review-thread` | A maintainer review thread is open since the last push | Resolve the thread |
 | `already-reviewed-at-head` | pr-review already gave a verdict at this commit | Push a commit, or change the PR metadata if the verdict was metadata-only |
+| `ci-withheld-pending` | The last review withheld approval only because CI had not finished, and a check is still running | Wait for the checks; the sweep then re-reviews the same commit |
+| `ci-withheld-failed` | The same, but a check has since failed | Fix the check and push, or re-run it until it passes |
 | `human-escalated` | pr-review escalated to a human and `needs-human-review` is on | A human reviews and removes the label, or @mentions the bot |
 | `max-cycles-reached` | Three review cycles without converging | A human removes `needs-human-review` for a fresh budget |
 | `automation-budget-exhausted` | Too much automated activity since a human last acted | Any human comment or approval resets it |

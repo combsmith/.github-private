@@ -62,7 +62,9 @@ on:
     # most likely to observe green). Keyed on broadly-run, stable workflow names
     # (must match each workflow's `name:`); the scheduled sweep backstops any
     # rename/miss, so this list is best-effort, not load-bearing.
-    workflows: ["CI", "Tests", "Holdout Guard", "SonarCloud Analysis", "Lint"]
+    # "Test Dev-Lead Agent" is here because its `unit` job is often the last check to
+    # finish, and the review now waits for running non-required checks (#2945).
+    workflows: ["CI", "Tests", "Holdout Guard", "SonarCloud Analysis", "Lint", "Test Dev-Lead Agent"]
     types: [completed]
   workflow_dispatch:
     inputs:

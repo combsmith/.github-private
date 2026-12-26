@@ -329,9 +329,10 @@ url_for() { echo "https://github.com/combsmith/demo/pull/$1"; }
 # (unrelated cancelled/failed sibling checks must not suppress the retry).
 # ───────────────────────────────────────────────────────────────────────────
 
-# rl_comment <head> <reset-iso>: a rate-limited withhold marker comment body.
+# rl_comment <head> <reset-iso>: a rate-limited withhold marker comment, written by
+# pr-review's own account (the sweep ignores one from anybody else).
 rl_comment() {
-  printf '[{"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->\\n\\nAdvisory bots were rate-limited."}]' "$1" "$2"
+  printf '[{"author":{"login":"donpetry-bot"},"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->\\n\\nAdvisory bots were rate-limited."}]' "$1" "$2"
 }
 PAST_RESET='2000-01-01T00:00:00Z'
 FUTURE_RESET='2999-01-01T00:00:00Z'
@@ -380,7 +381,7 @@ FUTURE_RESET='2999-01-01T00:00:00Z'
   # An idempotency marker at the same head means a real review already landed —
   # the rate-limited state is resolved, so the retry must NOT fire.
   local comments
-  comments='[{"body":"<!-- pr-review-agent rate-limited v1 sha=rl715 status=rate-limited reset=2000-01-01T00:00:00Z -->"},{"body":"<!-- pr-review-agent v1 sha=rl715 --> <!-- decision=fix-requested risk=low -->"}]'
+  comments='[{"author":{"login":"donpetry-bot"},"body":"<!-- pr-review-agent rate-limited v1 sha=rl715 status=rate-limited reset=2000-01-01T00:00:00Z -->"},{"body":"<!-- pr-review-agent v1 sha=rl715 --> <!-- decision=fix-requested risk=low -->"}]'
   write_pr 715 "REVIEW_REQUIRED" "$ROLLUP_PASS" "rl715" "[]" "$comments"
   url_for 715 > "$SWEEP_PRS_FILE"
 
@@ -394,6 +395,17 @@ FUTURE_RESET='2999-01-01T00:00:00Z'
   # neither the rate-limited branch nor the normal stuck-green branch fires.
   write_pr 716 "REVIEW_REQUIRED" "$ROLLUP_FAIL" "rl716NEW" "[]" "$(rl_comment rl716OLD "$PAST_RESET")"
   url_for 716 > "$SWEEP_PRS_FILE"
+
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_LOG" ]
+}
+
+@test "rate-limited marker pasted by someone else does not trigger a retry" {
+  local comments
+  comments=$(rl_comment rl7150 "$PAST_RESET" | jq -c '.[0].author.login = "someone-else"')
+  write_pr 7150 "REVIEW_REQUIRED" "$ROLLUP_FAIL" "rl7150" "[]" "$comments"
+  url_for 7150 > "$SWEEP_PRS_FILE"
 
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
@@ -820,7 +832,7 @@ ROLLUP_PASS_MIXED='[{"name":"build","workflowName":"CI","status":"COMPLETED","co
 # rl_and_escalation <head> <reset> <escalation-marker-body>
 #   comments array carrying BOTH a rate-limited marker and an escalation marker.
 rl_and_escalation() {
-  printf '[{"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->"},{"body":"%s"}]' \
+  printf '[{"author":{"login":"donpetry-bot"},"body":"<!-- pr-review-agent rate-limited v1 sha=%s status=rate-limited reset=%s -->"},{"body":"%s"}]' \
     "$1" "$2" "$3"
 }
 
@@ -1696,4 +1708,110 @@ write_head() {
   [ "$status" -eq 0 ]
   [ ! -s "$GH_LOG" ]
   [[ "$output" == *"is not a pr-review consumer"* ]]
+}
+
+# ───────────────────────────────────────────────────────────────────────────
+# A verdict withheld only for unfinished CI is not final (#2945)
+# ───────────────────────────────────────────────────────────────────────────
+
+# withheld_comment <head> <red-json> [author] [createdAt] — one ci-withheld marker comment.
+withheld_comment() {
+  jq -cn --arg h "$1" --arg red "$(jq -rn --argjson r "$2" '$r | tojson | @base64')" \
+    --arg a "${3:-donpetry-bot}" --arg t "${4:-2026-12-23T15:20:00Z}" \
+    '{author:{login:$a}, createdAt:$t,
+      body:"<!-- pr-review-agent v1 sha=\($h) --> <!-- decision=ci-withheld risk=LOW red=\($red) -->"}'
+}
+fix_comment() { # <head> <createdAt>
+  jq -cn --arg h "$1" --arg t "$2" '{author:{login:"donpetry-bot"}, createdAt:$t,
+    body:"<!-- pr-review-agent v1 sha=\($h) --> <!-- decision=fix-requested risk=LOW -->"}'
+}
+
+@test "withheld for CI, then green: re-dispatched without force (#2945)" {
+  write_pr 2939 "REVIEW_REQUIRED" "$ROLLUP_PASS" "f9ce202" "[]" "[$(withheld_comment f9ce202 '[]')]"
+  url_for 2939 > "$SWEEP_PRS_FILE"
+  run env -u BOT_USER bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -qF -- "-f pr_url=$(url_for 2939)" "$GH_LOG"
+  ! grep -qF "force_review" "$GH_LOG" || false
+}
+
+@test "withheld for CI, then green: the scheduled sweep re-dispatches an all-eventable PR (#2945)" {
+  local r='[{"name":"bats","workflowName":"Tests","status":"COMPLETED","conclusion":"SUCCESS"}]'
+  write_pr 2939 "REVIEW_REQUIRED" "$r" "f9ce202" "[]" "[$(withheld_comment f9ce202 '[]')]"
+  url_for 2939 > "$SWEEP_PRS_FILE"
+  run env -u BOT_USER GITHUB_EVENT_NAME=schedule bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -qF -- "-f pr_url=$(url_for 2939)" "$GH_LOG"
+}
+
+# with_required <context> — make the ruleset require one check, so others are not.
+with_required() {
+  mv "$MOCK_BIN/gh" "$MOCK_BIN/gh-base"
+  cat > "$MOCK_BIN/gh" <<EOF
+#!/usr/bin/env bash
+case "\$*" in *rules/branches*) echo '["$1"]'; exit 0 ;; esac
+exec "$MOCK_BIN/gh-base" "\$@"
+EOF
+  chmod +x "$MOCK_BIN/gh"
+}
+set_base_main() { # <num>
+  local f="$FIXTURE_DIR/pr_$1.json"
+  jq '.baseRefName="main"' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+}
+
+@test "withheld for CI, then a non-required check fails: NOT dispatched (#2945)" {
+  with_required CI
+  local r='[{"name":"CI","status":"COMPLETED","conclusion":"SUCCESS"},{"name":"bats","status":"COMPLETED","conclusion":"FAILURE"}]'
+  write_pr 2939 "REVIEW_REQUIRED" "$r" "f9ce202" "[]" "[$(withheld_comment f9ce202 '[]')]"
+  set_base_main 2939
+  url_for 2939 > "$SWEEP_PRS_FILE"
+  run env -u BOT_USER bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_LOG" ]
+  [[ "$output" == *"failed: bats"* ]]
+}
+
+@test "a real finding newer than a ci-withheld verdict is final (#2945)" {
+  write_pr 2939 "REVIEW_REQUIRED" "$ROLLUP_PASS" "f9ce202" "[]" \
+    "[$(withheld_comment f9ce202 '[]'),$(fix_comment f9ce202 2026-12-23T16:00:00Z)]"
+  url_for 2939 > "$SWEEP_PRS_FILE"
+  run env -u BOT_USER bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_LOG" ]
+}
+
+@test "a ci-withheld verdict newer than a fix-request at the same head is re-dispatched (#2945)" {
+  write_pr 2939 "REVIEW_REQUIRED" "$ROLLUP_PASS" "f9ce202" "[]" \
+    "[$(fix_comment f9ce202 2026-12-23T15:00:00Z),$(withheld_comment f9ce202 '[]')]"
+  url_for 2939 > "$SWEEP_PRS_FILE"
+  run env -u BOT_USER bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -qF -- "-f pr_url=$(url_for 2939)" "$GH_LOG"
+}
+
+@test "a ci-withheld marker pasted by someone else does not reopen a real finding (#2945)" {
+  write_pr 2939 "REVIEW_REQUIRED" "$ROLLUP_PASS" "f9ce202" "[]" \
+    "[$(fix_comment f9ce202 2026-12-23T15:00:00Z),$(withheld_comment f9ce202 '[]' stranger)]"
+  url_for 2939 > "$SWEEP_PRS_FILE"
+  run env -u BOT_USER bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$GH_LOG" ]
+}
+
+@test "a running non-required check defers the sweep only within the bound (#2945)" {
+  with_required CI
+  local age r
+  for age in 60 7200; do
+    r=$(jq -cn --argjson t "$(( $(date -u +%s) - age ))" \
+      '[{name:"CI",status:"COMPLETED",conclusion:"SUCCESS"},
+        {name:"bats",workflowName:"Tests",status:"IN_PROGRESS",conclusion:null,startedAt:($t|todate)}]')
+    write_pr "$age" "REVIEW_REQUIRED" "$r" "sha$age"
+    set_base_main "$age"
+    url_for "$age" >> "$SWEEP_PRS_FILE"
+  done
+  run env -u BOT_USER GITHUB_EVENT_NAME=schedule bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  ! grep -qF -- "-f pr_url=$(url_for 60)" "$GH_LOG" || false
+  # Its workflow is eventable, but a stuck check may never send the event.
+  grep -qF -- "-f pr_url=$(url_for 7200)" "$GH_LOG"
 }

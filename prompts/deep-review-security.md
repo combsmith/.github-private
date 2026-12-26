@@ -75,6 +75,10 @@ enumeration. No actions on other PRs.
    fabricate a scan result.
 6. Fetch linked issues if any and confirm the diff actually addresses them.
 7. Check `statusCheckRollup` for CI status.
+   - A **running** check is unfinished, not failed. Do not count the review agents' own
+     checks (`review`, `PR Review …`, `dev-lead / …`), or a check named in
+     `$CI_BOUNDED_OUT_CHECKS` while it is still running: the CI gate has stopped waiting for
+     those. One that has since finished and failed is judged like any other failure.
 
 ## Your lens — paranoid security (mirrors `security-audit.md`)
 
@@ -143,6 +147,7 @@ Write a JSON object to `$OUTPUT_FILE`:
   "escalate_to_opus": true|false,
   "risk": "LOW|MEDIUM|HIGH",
   "decision": "approve|escalate",
+  "ci_pending_only": true|false,
   "reason_codes": ["..."],
   "summary": "2-3 sentences",
   "findings": [
@@ -156,5 +161,11 @@ Write a JSON object to `$OUTPUT_FILE`:
   ]
 }
 ```
+
+`ci_pending_only` (#2945): set `true` ONLY when `decision` is `escalate` AND the only
+reason is that a CI check is still running, so nothing in the PR needs to change.
+Report that check as an `info` finding with category `ci-pending`. A check that is failing and is not a non-required failure the CI gate already recorded
+(`$NON_REQUIRED_CI_FAILURES`), or any finding the author must act on, means `false`. When `true`, the same commit is
+reviewed again once CI finishes; `false` keeps the verdict final. Default `false`.
 
 Write with `cat > "$OUTPUT_FILE" <<'JSON' ... JSON`. Ensure it parses with `jq`.

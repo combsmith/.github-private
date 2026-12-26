@@ -263,6 +263,10 @@ source "$SCRIPT_DIR/lib/finding-verification.sh"
 # shellcheck source=lib/pr-metadata-digest.sh
 source "$SCRIPT_DIR/lib/pr-metadata-digest.sh"
 
+# A verdict withheld only for unfinished CI, and when to review that commit again (#2945).
+# shellcheck source=lib/ci-withheld.sh
+source "$SCRIPT_DIR/lib/ci-withheld.sh"
+
 # Recognises an approval at the head that pr-review's own gate dismissed (#1933):
 # a "pending re-evaluation" state the same-SHA idempotency no-op must not stand on.
 # shellcheck source=lib/self-dismissed-approval.sh
@@ -438,6 +442,11 @@ echo "    output_channel=$REVIEW_OUTPUT_CHANNEL"
 #                NEUTRAL covers informational checks that don't gate merging.
 #      failing — anything else (FAILURE, ACTION_REQUIRED, TIMED_OUT, CANCELLED,
 #                STALE, STARTUP_FAILURE, or unknown conclusions)
+#
+# CI_GATE_AT (#2945): when the gate read the checks. post-pr-review.sh uses it to tell
+# whether a check was still unfinished while the review ran.
+CI_GATE_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+export CI_GATE_AT
 PR_SNAPSHOT=$(gh pr view "$PR_URL" --json headRefOid,baseRefName,statusCheckRollup,reviewDecision,reviews,labels,comments,body,closingIssuesReferences,isDraft)
 PR_HEAD_SHA=$(echo "$PR_SNAPSHOT" | jq -r '.headRefOid')
 export PR_HEAD_SHA
@@ -482,7 +491,15 @@ resolve_required_checks() {
 PR_BASE_REF=$(jq -r '.baseRefName // ""' <<< "$PR_SNAPSHOT")
 resolve_required_checks "$PR_BASE_REF"
 
-CI_STATUS=$(compute_ci_status "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" "$REQUIRED_CHECKS_JSON")
+# The gate also waits for running NON-required checks (#2945): the review reads every
+# check, so it must not start while one is still running. The wait has the same
+# CI_PENDING_MAX_AGE_SEC bound as a required check. A human's FORCE_REVIEW does not
+# wait for them.
+if [[ "${FORCE_REVIEW:-false}" = "true" ]]; then
+  CI_STATUS=$(compute_ci_status "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" "$REQUIRED_CHECKS_JSON")
+else
+  CI_STATUS=$(ci_gate_status "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" "$REQUIRED_CHECKS_JSON")
+fi
 echo "    CI status: $CI_STATUS"
 
 REVIEW_DECISION=$(echo "$PR_SNAPSHOT" | jq -r '.reviewDecision // ""')
@@ -523,6 +540,10 @@ fi
 # merge on any genuinely-pending *required* check, so this can never merge a
 # not-yet-green PR (fail-safe, not fail-open). Own-agent and other first-party agent
 # checks are already excluded by compute_ci_status / ci_pending_age_exceeded.
+#
+# CI_BOUNDED_OUT_CHECKS names the checks the gate stopped waiting for. The reviewers
+# read it and do not withhold approval for them, so gate and review agree (#2945).
+export CI_BOUNDED_OUT_CHECKS=""
 if [[ "$CI_STATUS" = "pending" ]]; then
   _CI_PENDING_MAX_AGE="${CI_PENDING_MAX_AGE_SEC:-1800}"
   case "$_CI_PENDING_MAX_AGE" in ''|*[!0-9]*) _CI_PENDING_MAX_AGE=1800 ;; esac
@@ -539,6 +560,7 @@ if [[ "$CI_STATUS" = "pending" ]]; then
     fi
     unset _timeout_marker
     CI_STATUS="passing"
+    CI_BOUNDED_OUT_CHECKS=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" pending | jq -r 'join(",")' 2>/dev/null || true)
     echo "    ci-pending bounded out (stuck > ${_CI_PENDING_MAX_AGE}s) — proceeding with the review"
   fi
   unset _CI_PENDING_MAX_AGE
@@ -654,6 +676,14 @@ if [[ -n "$NON_REQUIRED_CI_FAILURES" ]]; then
   echo "::notice::proceeding past non-required failing check(s) the branch ruleset does not require: ${NON_REQUIRED_CI_FAILURES} — the merge gate still blocks on any failing REQUIRED check (#1795)"
   export NON_REQUIRED_CI_FAILURES
 fi
+# Every check already red at the gate. A verdict withheld only for unfinished CI
+# records it, so a later re-review can tell a new failure from these (#2945).
+CI_RED_AT_GATE_JSON=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" failing keyed || echo '[]')
+export CI_RED_AT_GATE_JSON
+# Checks still running at the gate (#2945): a commit status has no completedAt, so
+# post-pr-review.sh tells it finished by its name leaving the running set.
+CI_PENDING_AT_GATE_JSON=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" pending || echo '[]')
+export CI_PENDING_AT_GATE_JSON
 
 # Advisory bot review gate — instant check for advisory bot reviews (Gemini, Copilot, SonarCloud, Codex)
 # This ensures valid code reviews are incorporated before pr-review posts approval (issue #457).
@@ -943,6 +973,15 @@ if [[ -n "${EXISTING_MARKER_SHA:-}" ]] && [[ "$EXISTING_MARKER_SHA" = "$PR_HEAD_
        && [[ "$LATEST_MARKER_BODY" =~ decision=fix-requested ]]; then
     VERDICT_AT_HEAD=true
   fi
+  # #2945: a verdict withheld only for unfinished CI is not final. Every gate above
+  # has just passed, so review again once the checks finished with no new failure.
+  # The orphan bypass must not skip that check, so this counts as a verdict.
+  CI_WITHHELD_STATE=""
+  if _ci_withheld_red=$(ci_withheld_red "$LATEST_MARKER_BODY" "$PR_HEAD_SHA"); then
+    VERDICT_AT_HEAD=true
+    CI_WITHHELD_STATE=$(ci_withheld_state "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" "$_ci_withheld_red")
+  fi
+  unset _ci_withheld_red
   # #1933: an approval verdict at head that pr-review's OWN gate later dismissed
   # (#1813 comment disposition, #1415 maintainer thread) is "pending
   # re-evaluation", not "reviewed". Every gate above has just passed on this run,
@@ -962,6 +1001,16 @@ if [[ -n "${EXISTING_MARKER_SHA:-}" ]] && [[ "$EXISTING_MARKER_SHA" = "$PR_HEAD_
     echo "    force-review: prior marker $PR_HEAD_SHA matches head, but FORCE_REVIEW/FORCE_RE_REVIEW=true — re-running cascade (idempotency bypass)"
   elif [[ "$SELF_DISMISSED_REEVAL" = "true" ]]; then
     echo "    re-review: pr-review's approval at $PR_HEAD_SHA was dismissed by its own gate, and every gate now passes — re-evaluating at the same head (#1933)"
+  elif [[ "$CI_WITHHELD_STATE" = "ready" ]]; then
+    echo "    re-review: the verdict at $PR_HEAD_SHA was withheld only for unfinished CI, and the checks have finished — reviewing the same commit again (#2945)"
+  elif [[ "$CI_WITHHELD_STATE" = failed:* ]]; then
+    echo "    noop: approval at $PR_HEAD_SHA was withheld for unfinished CI, and a check then failed (${CI_WITHHELD_STATE#failed: }) — still withheld (#2945)"
+    emit_verdict noop ci-withheld-failed "the failed check(s) pass on a re-run (${CI_WITHHELD_STATE#failed: }), or a new commit moves the head SHA"
+    exit 100
+  elif [[ -n "$CI_WITHHELD_STATE" ]]; then
+    echo "    noop: approval at $PR_HEAD_SHA was withheld for unfinished CI, and the checks are $CI_WITHHELD_STATE (#2945)"
+    emit_verdict noop ci-withheld-pending "every check on the commit finishes; the pr-review sweep then re-reviews the same commit"
+    exit 100
   else
     # Metadata-digest re-arm (#1551). A metadata-only fix-request stamps
     # `meta=<digest>` (body + closingIssuesReferences + labels) into its marker.
@@ -1551,6 +1600,9 @@ TRIAGE_PROMPT_FILE="/tmp/cascade/triage-prompt.md"
   # or withhold approval solely because one is red — just name it.
   if [[ -n "${NON_REQUIRED_CI_FAILURES:-}" ]]; then
     printf '\nNON_REQUIRED_CI_FAILURES (advisory checks that are RED but NOT required by the branch ruleset — name these in your review body; they do NOT block merge and are not a reason to withhold approval or escalate):\n%s\n' "$NON_REQUIRED_CI_FAILURES"
+  fi
+  if [[ -n "${CI_BOUNDED_OUT_CHECKS:-}" ]]; then
+    printf '\nCI_BOUNDED_OUT_CHECKS (checks still running past the CI wait bound; the gate stopped waiting for them, so they are not a reason to escalate):\n%s\n' "$CI_BOUNDED_OUT_CHECKS"
   fi
   # Inline the DOWNSTREAM_IMPACT block (no-op when the Story 5 flag is off, so
   # the triage prompt stays byte-identical to pre-feature behavior).

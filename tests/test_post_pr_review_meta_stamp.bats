@@ -100,3 +100,52 @@ write_verdict() {
   [ "$status" -eq 1 ]
   grep -q 'after new commits are pushed' "$COMMENT_OUT"
 }
+
+# ── #2945: a verdict withheld only for unfinished CI ─────────────────────────
+
+# ci_verdict <rollup-json> [jq-edit] — a ci_pending_only verdict, with the live rollup
+# the gh stub returns.
+ci_verdict() {
+  printf '%s' "$1" > "$TEST_DIR/rollup.json"
+  mv "$TEST_DIR/bin/gh" "$TEST_DIR/bin/gh-base"
+  cat > "$TEST_DIR/bin/gh" <<EOF
+#!/bin/bash
+case "\$*" in *statusCheckRollup*) cat "$TEST_DIR/rollup.json"; exit 0 ;; esac
+exec "$TEST_DIR/bin/gh-base" "\$@"
+EOF
+  chmod +x "$TEST_DIR/bin/gh"
+  jq -n '{decision:"escalate", risk:"LOW", summary:"s", body:"CI still running", escalate_to_ai:true,
+          ci_pending_only:true, findings:[{severity:"info", category:"ci-pending"}]}' \
+    | jq "${2:-.}" > "$TEST_DIR/verdict.json"
+}
+RUNNING='[{"name":"bats","status":"IN_PROGRESS","conclusion":null}]'
+FINISHED='[{"name":"bats","status":"COMPLETED","conclusion":"SUCCESS"}]'
+
+@test "withheld only for unfinished CI → ci-withheld marker, not a fix-request (#2945)" {
+  export CI_RED_AT_GATE_JSON='["template-drift"]'
+  ci_verdict "$RUNNING"
+  run bash "$POST_SCRIPT" "$PR_URL" "$TEST_DIR/verdict.json" "false"
+  cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 0 ]
+  head -n1 "$COMMENT_OUT" | grep -qF "<!-- pr-review-agent v1 sha=$SHA --> <!-- decision=ci-withheld risk=LOW red="
+  ! grep -q 'decision=fix-requested' "$COMMENT_OUT" || false
+  source "$REPO_ROOT/scripts/lib/ci-withheld.sh"
+  run ci_withheld_red "$(cat "$COMMENT_OUT")" "$SHA"
+  [ "$output" = '["template-drift"]' ]
+}
+
+@test "a CI-only claim with no unfinished check stays an ordinary fix-request (#2945)" {
+  ci_verdict "$FINISHED"
+  run bash "$POST_SCRIPT" "$PR_URL" "$TEST_DIR/verdict.json" "false"
+  [ "$status" -eq 0 ]
+  grep -q 'decision=fix-requested' "$COMMENT_OUT"
+  ! grep -q 'ci-withheld' "$COMMENT_OUT" || false
+}
+
+@test "a CI-only claim beside a real finding stays an ordinary fix-request (#2945)" {
+  ci_verdict "$RUNNING" '.findings += [{severity:"major", category:"correctness"}]'
+  run bash "$POST_SCRIPT" "$PR_URL" "$TEST_DIR/verdict.json" "false"
+  [ "$status" -eq 0 ]
+  grep -q 'decision=fix-requested' "$COMMENT_OUT"
+  ! grep -q 'ci-withheld' "$COMMENT_OUT" || false
+}

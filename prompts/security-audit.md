@@ -95,6 +95,7 @@ Write a JSON object to `$OUTPUT_FILE`:
   "tier": "audit",
   "risk": "LOW|MEDIUM|HIGH",
   "decision": "approve|escalate",
+  "ci_pending_only": true|false,
   "reason_codes": ["..."],
   "summary": "2-3 sentences",
   "findings": [
@@ -110,5 +111,15 @@ Write a JSON object to `$OUTPUT_FILE`:
   "sonnet_findings_dismissed": ["<indices you disagree with, with reason>"]
 }
 ```
+
+`ci_pending_only` (#2945): set `true` ONLY when `decision` is `escalate` AND the only
+reason is that a CI check is still running, so nothing in the PR needs to change.
+Report that check as an `info` finding with category `ci-pending`. A check that is failing and is not a non-required failure the CI gate already recorded
+(`$NON_REQUIRED_CI_FAILURES`), or any finding the author must act on, means `false`. When `true`, the same commit is
+reviewed again once CI finishes; `false` keeps the verdict final. Default `false`.
+
+A running check is unfinished, not failed. Do not count the review agents' own checks
+(`review`, `PR Review …`, `dev-lead / …`), or a check named in `$CI_BOUNDED_OUT_CHECKS` while it is still running (one that has since
+finished and failed is judged like any other failure).
 
 Write with `cat > "$OUTPUT_FILE" <<'JSON' ... JSON`. Ensure it parses with `jq`.
