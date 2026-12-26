@@ -381,6 +381,52 @@ repositories can read.
   `prompts/adjudicate.md`. Guardrails and posting are described in
   [`docs/pr-review-agent/pr-review-agent.md`](pr-review-agent/pr-review-agent.md#tier-4-adjudicate).
 
+## Shadow triage (a candidate model, logged only, opt-in)
+
+Before a new model takes over triage, PR review can run it next to the incumbent on
+real PRs (#2121). The candidate gets the same prompt after the incumbent has decided.
+Its decision is logged and never used: only the incumbent's result drives the review.
+Shadow triage is off by default.
+
+| Goal | Set |
+|---|---|
+| Start a shadow | `TRIAGE_SHADOW_MODEL=<claude-* id>` **and** `TRIAGE_SHADOW_END_DATE=<YYYY-MM-DD>` |
+| Stop it now | delete `TRIAGE_SHADOW_MODEL` at every scope where it is set (repository and/or organization) |
+
+```bash
+gh variable set TRIAGE_SHADOW_END_DATE --body "$(date -u -d '+14 days' +%Y-%m-%d 2>/dev/null || date -u -v+14d +%Y-%m-%d)" --repo combsmith/.github-private
+gh variable set TRIAGE_SHADOW_MODEL --body <candidate-id> --repo combsmith/.github-private
+```
+
+As with tier 4, a called workflow reads the **caller's** variables, so set both in each
+calling repository, or at the organization level.
+
+- **It stops by itself.** The end date is the last UTC day the shadow runs. It is
+  required, and may be at most `shadow.window_cap_days` (14, in
+  `config/model-rollout-policy.yml`) ahead. With a missing, invalid or more distant
+  date the shadow does not run, and the log says why.
+- **One concrete Claude id.** A chain or a family name is refused, because the record
+  must name the model that answered. The shadow is skipped while a fallback engine
+  is reviewing.
+- **It cannot change a review.** The call runs after the incumbent's result is
+  validated and makes one attempt per credential, each stopped after 120 seconds
+  (`TRIAGE_SHADOW_TIMEOUT_SEC`, plus a 30-second kill grace). When both Claude
+  credentials are set and the API key is refused, the same model is retried on the
+  OAuth token, so the total can reach about twice that. It does add its own running
+  time to the job, and no deadline bounds it against the job's remaining time: a job
+  already near the 60-minute `review` limit when the shadow starts can end before the
+  review posts.
+- **What is logged.** Each run adds a `kind: "triage_shadow"` record to
+  `TOKEN_LOG_FILE`: `model`, `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
+  `error` or `invalid-json`), `escalate` and `risk`, the same for the incumbent
+  (`incumbent_*`), and `comparison` (`MATCH`, `DIVERGED` or `REGRESSION`, as in
+  [shadow mode](release/shadow-mode.md)). A would-be false approve is
+  `escalate: false` next to `incumbent_escalate: true`.
+- **Cost.** A successful call also writes a token record under tier `triage-shadow`
+  with the candidate's id, so the token report prices it on its own row. Failed calls
+  write no token record, as on every tier.
+- **Code.** `scripts/lib/triage-shadow.sh`.
+
 ## Model isolation in PR review
 
 `pr-review.yml` runs every review model as the unprivileged `pr-review-model` user

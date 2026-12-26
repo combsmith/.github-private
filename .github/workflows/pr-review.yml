@@ -302,6 +302,12 @@ jobs:
       # docs/pr-review-agent/pr-review-agent.md ("Tier 4: adjudicate").
       CLAUDE_FABLE_MODEL_CHAIN: ${{ vars.CLAUDE_FABLE_MODEL_CHAIN || '' }}
       PR_REVIEW_ADJUDICATE: ${{ vars.PR_REVIEW_ADJUDICATE || 'false' }}
+      # Shadow triage (#2121): log a candidate triage model's decision next to the
+      # incumbent's; it never changes a review. Off unless BOTH repo variables are
+      # set: the candidate's model id, and the last day to run (YYYY-MM-DD, at most
+      # 14 days ahead). Guide: docs/engine-configuration.md ("Shadow triage").
+      TRIAGE_SHADOW_MODEL: ${{ vars.TRIAGE_SHADOW_MODEL || '' }}
+      TRIAGE_SHADOW_END_DATE: ${{ vars.TRIAGE_SHADOW_END_DATE || '' }}
       # Pin via vars.CLAUDE_CODE_VERSION for fully reproducible caching; default
       # 'latest' caches an install indefinitely under that key — flush via the
       # Actions cache UI or bump the variable to pick up new releases.
