@@ -80,7 +80,7 @@ ci_withheld_state() {
   if [[ "$running" != "[]" && "$(ci_pending_age_exceeded "${1:-}" "$max_age")" != "true" ]]; then
     echo "pending"
   elif [[ -n "$new" ]]; then
-    echo "failed: $new"
+    echo "failed: ${new// \[\]/}"
   else
     echo "ready"
   fi
@@ -90,9 +90,11 @@ ci_withheld_state() {
 #   0 when the verdict says it was withheld only for unfinished CI
 #   (`ci_pending_only: true`) AND the checks bear that out. The flag is model text
 #   written after reading an untrusted diff, so it is never enough alone:
-#     - the decision is a LOW/MEDIUM escalate that tier 4 did not adjudicate;
-#     - every finding is `info` severity (the CI one is category `ci-pending`); any
-#       other severity, or a missing one, means the review asks for a change;
+#     - the decision is a LOW/MEDIUM escalate that tier 4 did not turn into an
+#       approve/request_changes, or a human escalation (a guard such as audit-high);
+#     - `findings` is an array of objects, all `info` severity, with at least one of
+#       category `ci-pending`; a missing or malformed array, any other severity, or a
+#       missing one, means the review asks for a change;
 #     - an external check is running now, or finished after <gate_at_iso>. A commit
 #       status (StatusContext) has no completedAt, so a check that was running at the
 #       gate (<pending_at_gate_json>, a JSON array of names) and no longer is counts too.
@@ -102,9 +104,12 @@ ci_withheld_claim_valid() {
   jq -e '
     .ci_pending_only == true and .decision == "escalate"
     and (.risk == "LOW" or .risk == "MEDIUM")
-    and (.adjudication == null)
-    and ([ (.findings // [])[]? | objects
-           | select(((.severity // "") | tostring | ascii_downcase) != "info") ] | length) == 0
+    and ((.adjudication // {}) as $a
+         | (($a.decision // "") == "" or $a.decision == "escalate")
+           and (($a.guard // "") == ""))
+    and ((.findings | type) == "array")
+    and (.findings | all(type == "object" and ((.severity // "") | tostring | ascii_downcase) == "info"))
+    and (.findings | any(.category == "ci-pending"))
   ' "$verdict" >/dev/null 2>&1 || return 1
   running=$(ci_external_checks "$rollup" pending) || return 1
   [[ "$running" = "[]" ]] || return 0

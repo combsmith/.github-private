@@ -25,6 +25,7 @@ setup() {
   export PR_URL="https://github.com/combsmith/.github-private/pull/2939"
   export TEST_DIR="$BATS_TEST_TMPDIR"
   mkdir -p "$TEST_DIR/bin"
+  ln -s "$REPO_ROOT/prompts" "$TEST_DIR/prompts"
   cd "$TEST_DIR"
   export SNAPSHOT="$TEST_DIR/snapshot.json"
   export GH_LOG="$TEST_DIR/gh_calls.log"
@@ -56,7 +57,7 @@ exit 0
 GHEOF
   chmod +x "$TEST_DIR/bin/gh"
   for e in claude copilot gemini; do
-    printf '#!/bin/bash\nexit 0\n' > "$TEST_DIR/bin/$e"
+    printf '#!/bin/bash\necho "$0" >> "$TEST_DIR/engine.log"\nexit 0\n' > "$TEST_DIR/bin/$e"
     chmod +x "$TEST_DIR/bin/$e"
   done
   export PATH="$TEST_DIR/bin:$PATH"
@@ -140,6 +141,7 @@ run_review() {
   [[ "$output" == *"withheld only for unfinished CI"* ]]
   [[ "$output" != *"already-reviewed-at-head"* ]]
   [ "$status" -ne 100 ]
+  [ -s "$TEST_DIR/engine.log" ]
 }
 
 @test "withheld for CI, then a non-required check fails: not reviewed again" {
@@ -161,6 +163,7 @@ run_review() {
   run_review
   [[ "$output" == *"withheld only for unfinished CI"* ]]
   [ "$status" -ne 100 ]
+  [ -s "$TEST_DIR/engine.log" ]
 }
 
 @test "withheld for CI, still running within the bound: not reviewed again yet" {
@@ -176,6 +179,7 @@ run_review() {
   [ "$status" -ne 100 ]
   [[ "$output" == *"withheld only for unfinished CI"* ]]
   [[ "$output" != *'"reason":"ci-withheld-pending"'* ]]
+  [ -s "$TEST_DIR/engine.log" ]
 }
 
 @test "withheld for CI, then failing: FORCE_RE_REVIEW does not bypass the hold" {
@@ -321,4 +325,32 @@ CLAIM='{"decision":"escalate","risk":"LOW","ci_pending_only":true,"findings":[{"
   write_snapshot "[$GREEN]" "$(withheld_marker '[]')"
   run ci_withheld_latest_when "$(cat "$SNAPSHOT")" donpetry-bot
   [ "$output" = "2026-12-23T15:20:00Z" ]
+}
+
+@test "lib: a claim needs a well-formed findings array with the ci-pending entry" {
+  local r; r="[$(bats_running 60)]"
+  run claim "$(jq -c 'del(.findings)' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+  run claim "$(jq -c '.findings=["x"]' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+  run claim "$(jq -c '.findings=[]' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+}
+
+@test "lib: a tier-4 record that keeps the CI-only escalate still holds, a replacement does not" {
+  local r; r="[$(bats_running 60)]"
+  run claim "$(jq -c '.adjudication={decision:"escalate",guard:""}' <<< "$CLAIM")" "$r"
+  [ "$status" -eq 0 ]
+  run claim "$(jq -c '.adjudication={decision:""}' <<< "$CLAIM")" "$r"
+  [ "$status" -eq 0 ]
+  run claim "$(jq -c '.adjudication={decision:"escalate",guard:"audit-high"}' <<< "$CLAIM")" "$r"
+  [ "$status" -ne 0 ]
+}
+
+@test "lib: an empty-workflow failure does not hide a later same-name failure in a workflow" {
+  local a='{"name":"CodeQL","workflowName":"","status":"COMPLETED","conclusion":"FAILURE"}'
+  local b='{"name":"CodeQL","workflowName":"CodeQL","status":"COMPLETED","conclusion":"FAILURE"}'
+  local red; red=$(ci_external_checks "[$a]" failing keyed)
+  run ci_withheld_state "[$a,$b]" "$red"
+  [ "$output" = "failed: CodeQL [CodeQL]" ]
 }

@@ -776,10 +776,13 @@ while IFS= read -r pr_url; do
   rollup=$(jq '.statusCheckRollup' <<< "$snapshot")
   ci_status=$(ci_gate_status "$rollup" "$required_checks")
   # Same bound as review-one-pr.sh: stop waiting for a NON-required check that runs
-  # past CI_PENDING_MAX_AGE_SEC (#2945). A running required check still skips.
+  # past CI_PENDING_MAX_AGE_SEC (#2945). A running required check still skips, except
+  # on the ci-withheld path, where review-one-pr.sh bounds it too (the ruleset still
+  # blocks the merge).
   ci_bounded_out=false
   if [[ "$ci_status" = "pending" ]] \
-     && [[ "$(compute_ci_status "$rollup" "$required_checks")" = "passing" ]] \
+     && { [[ -n "$ci_withheld_red_json" ]] \
+          || [[ "$(compute_ci_status "$rollup" "$required_checks")" = "passing" ]]; } \
      && [[ "$(ci_pending_age_exceeded "$rollup" "${CI_PENDING_MAX_AGE_SEC:-1800}")" = "true" ]]; then
     ci_status="passing"
     ci_bounded_out=true

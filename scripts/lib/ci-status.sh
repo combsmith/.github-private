@@ -311,9 +311,10 @@ ci_nonrequired_failures() {
 
 # ci_external_checks <rollup_json> <pending|failing> [keyed]
 #
-# With a third argument of `keyed`, a check run that has a workflowName is named
-# "<name> [<workflowName>]", so two checks that share a name (CodeQL, SonarCloud)
-# stay distinct (#2945).
+# With a third argument of `keyed`, every check is named "<name> [<workflowName>]",
+# with empty brackets when it has no workflowName, so two checks that share a name
+# (CodeQL, SonarCloud) stay distinct and a plain name only ever means a legacy
+# marker entry (#2945).
 #
 # Emit a JSON array of the unique names of the external (non-own, non-agent) checks
 # in that state, required or not. The states match compute_ci_status. Prints nothing
@@ -341,7 +342,7 @@ ci_external_checks() {
         | select((is_own_check or is_agent_check) | not)
         | select(if \$state == \"pending\" then is_pending else ((is_pending or is_ok) | not) end)
         | (.name // .context // \"(unnamed check)\") as \$n
-        | if \$keyed == \"keyed\" and ((.workflowName // \"\") != \"\") then \$n + \" [\" + .workflowName + \"]\" else \$n end ]
+        | if \$keyed == \"keyed\" then \$n + \" [\" + (.workflowName // \"\") + \"]\" else \$n end ]
     | unique
   " <<< "$rollup_json" 2>/dev/null
 }

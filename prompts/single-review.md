@@ -201,6 +201,11 @@ METADATA_ONLY="false"
 # ($NON_REQUIRED_CI_FAILURES), or any finding the author must act on, means "false". "true" gets the same
 # commit reviewed again once CI finishes; "false" keeps the verdict final.
 CI_PENDING_ONLY="false"
+# FINDINGS_JSON: the findings above as a JSON array of {"severity","category"} objects,
+# severity one of info|minor|major|critical. When CI_PENDING_ONLY is "true" it holds
+# exactly one {"severity":"info","category":"ci-pending"} entry and nothing else; a
+# real finding in the array makes the CI-only claim fail. "[]" when there are none.
+FINDINGS_JSON="[]"
 # Marker vocabulary: "approved"/"escalated" (review-cycle.sh expects these exact strings)
 DECISION_MARKER=$([ "$DECISION" = "approve" ] && echo "approved" || echo "escalated")
 ```
@@ -252,7 +257,8 @@ jq -n \
   --argjson escalate_to_ai "$ESCALATE_TO_AI" \
   --argjson metadata_only "$METADATA_ONLY" \
   --argjson ci_pending_only "$CI_PENDING_ONLY" \
-  '{pr: $pr, sha: $sha, risk: $risk, decision: $decision, mode: $mode, summary: $summary, body: $body, escalate_to_ai: $escalate_to_ai, metadata_only: $metadata_only, ci_pending_only: $ci_pending_only}' \
+  --argjson findings "$FINDINGS_JSON" \
+  '{pr: $pr, sha: $sha, risk: $risk, decision: $decision, mode: $mode, summary: $summary, body: $body, escalate_to_ai: $escalate_to_ai, metadata_only: $metadata_only, ci_pending_only: $ci_pending_only, findings: $findings}' \
   > "$OUTPUT_FILE"
 ```
 
