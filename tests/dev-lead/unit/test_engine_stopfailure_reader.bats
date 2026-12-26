@@ -101,8 +101,18 @@ _assert_records_removed() {
   export STUB_CLAUDE_ERROR_STATUS_BY_MODEL="claude-a=500"
   export ON_HOP='printf "%s\n" "${RECORD/rate_limit/server_error}" >> "$sf"'
   run _chain "claude-a"
+  [ "$status" -ne 0 ]
+  [ "$status" -ne 2 ]
   grep -q "model=claude-a rc=1 class=server_error$" "$CLAUDE_CHAIN_HOP_LOG"
   run ! grep -q "model=claude-a .*source=" "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "a server_error record over an explicit HTTP 529 → source=both" {
+  export STUB_CLAUDE_ERROR_STATUS_BY_MODEL="claude-a=529"
+  export ON_HOP='printf "%s\n" "${RECORD/rate_limit/server_error}" >> "$sf"'
+  run _chain "claude-a"
+  [ "$status" -eq 2 ]
+  grep -q "model=claude-a rc=1 class=rate_limit source=both$" "$CLAUDE_CHAIN_HOP_LOG"
 }
 
 @test "a rate_limit record still counts over an explicit HTTP 500" {
@@ -250,13 +260,27 @@ _assert_records_removed() {
   grep -q "model=claude-a rc=1 class=rate_limit source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
 }
 
-@test "the API-key retry line logs the record's source" {
+@test "passthrough: a server_error record alone does not count" {
+  export MK_COUNT="$BATS_TEST_TMPDIR/mk"
+  : > "$MK_COUNT"
+  mktemp() {
+    echo x >> "$MK_COUNT"
+    [ "$(wc -l < "$MK_COUNT")" -ge 3 ] || return 1
+    command mktemp "$@"
+  }
+  export ON_HOP='printf "%s\n" "${RECORD/rate_limit/server_error}" >> "$sf"'
+  run _chain "claude-a"
+  [ "$status" -eq 1 ]
+  run ! grep -q "source=" "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "the API-key retry line carries no source (it is not a rate-limit decision)" {
   export ANTHROPIC_API_KEY=dummy-key CLAUDE_CODE_OAUTH_TOKEN=dummy-token
   export CLAUDE_API_KEY_EXHAUSTED_FILE="$BATS_TEST_TMPDIR/spent"
   export STUB_CLAUDE_API_KEY_EXIT=1 STUB_CLAUDE_API_KEY_RESPONSE="Credit balance is too low"
   export ON_HOP='[ "$hop" -ne 1 ] || printf "%s\n" "$RECORD" >> "$sf"'
   run _chain "claude-a"
-  grep -q "class=api_key_unusable source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
+  grep -q "class=api_key_unusable$" "$CLAUDE_CHAIN_HOP_LOG"
 }
 
 @test "no temp file can be made → the variable is empty and the hop still runs" {
