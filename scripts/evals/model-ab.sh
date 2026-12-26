@@ -187,11 +187,11 @@ confusion_counts() {
   local skill="$1" scored="$2" report="$3" counts=""
   if [[ "$skill" = triage ]] && [[ "$scored" = true ]]; then
     counts="$(jq -c '
-      def n(want; got): [.cases[]
+      def n(want; got): [.cases[]?
         | select((.expected.escalate|tostring) == want and (.actual.escalate|tostring) == got)] | length;
       {false_approves:  n("true"; "false"),
        false_escalates: n("false"; "true"),
-       no_decision: ([.cases[]
+       no_decision: ([.cases[]?
          | select((.actual.escalate|tostring) as $a | $a != "true" and $a != "false")] | length)}
     ' <<<"$report" 2>/dev/null)" || counts=""
   fi

@@ -574,6 +574,16 @@ SH
   wf="$ROOT/.github/workflows/model-ab.yml"
   grep -qE '^      candidate_effort:$' "$wf"
   grep -qE '^      incumbent_effort:$' "$wf"
-  [ "$(grep -cF -- '--candidate-effort "$CANDIDATE_EFFORT"' "$wf")" -eq 2 ]
-  [ "$(grep -cF -- '--incumbent-effort "$INCUMBENT_EFFORT"' "$wf")" -eq 2 ]
+  # Each input is bound to its own env variable (a swap would pass a count)...
+  grep -qxF '      CANDIDATE_EFFORT: ${{ inputs.candidate_effort }}' "$wf"
+  grep -qxF '      INCUMBENT_EFFORT: ${{ inputs.incumbent_effort }}' "$wf"
+  # ...and each step that invokes the dispatch carries both flags itself.
+  for step in "Validate dispatch inputs" "Run model A/B"; do
+    block="$(awk -v name="$step" '
+      /^      - name:/ { on = index($0, name) > 0 }
+      on { print }' "$wf")"
+    [[ "$block" == *'model-ab-dispatch.sh'* ]]
+    [[ "$block" == *'--candidate-effort "$CANDIDATE_EFFORT"'* ]]
+    [[ "$block" == *'--incumbent-effort "$INCUMBENT_EFFORT"'* ]]
+  done
 }
