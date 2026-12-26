@@ -310,7 +310,7 @@ assert_old_or_marker() {
   done
 }
 
-@test "#2963: a NUL byte before the header or in the key does not let the key through" {
+@test "#2963: a NUL byte before the header does not let the key through" {
   local dir footer f="$BATS_TEST_TMPDIR/in" empty="$BATS_TEST_TMPDIR/empty"
   : > "$empty"
   key_pieces > "$BATS_TEST_TMPDIR/pieces"
@@ -332,6 +332,10 @@ assert_old_or_marker() {
     printf 'one\n' > "$f"
     [ "$(new_under "$dir" < "$f" | od -c)" = "$(od -c < "$f")" ]
     [ -z "$(printf '' | new_under "$dir")" ]
+    printf 'one' > "$f"
+    [ "$(new_under "$dir" < "$f" | od -c)" = "$(od -c < "$f")" ]
+    printf 'one\ntwo' > "$f"
+    [ "$(new_under "$dir" < "$f" | od -c)" = "$(od -c < "$f")" ]
   done
 }
 

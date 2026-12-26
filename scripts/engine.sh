@@ -2219,8 +2219,7 @@ run_writer() {
   if [[ -n "$_tmp" ]]; then
     # Redact once: write secret-scrubbed content to the persisted path, then
     # use that redacted file as the source for the step summary so credentials
-    # cannot leak via /tmp persistence or the public run summary. Patterns
-    # kept in sync with scripts/dev-lead-fix-reviews.sh:redact_secrets.
+    # cannot leak via /tmp persistence or the public run summary.
     #
     # This runs for ALL terminal paths — success, generic failure, AND the
     # rate-limit early return below — so the session output (where the real
@@ -2229,17 +2228,8 @@ run_writer() {
     # capture ($_tmp), which redaction leaves intact (separate file), so
     # persisting first is safe.
     rm -f "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"
-    if ! sed -E \
-      -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
-      -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
-      -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
-      -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
-      -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
-      -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
-      -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-      -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\
-***REDACTED-PRIVATE-KEY***' \
-      "$_tmp" > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"; then
+    if ! declare -F redact_secrets > /dev/null 2>&1 \
+      || ! redact_secrets < "$_tmp" > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"; then
       : > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt" 2>/dev/null || true
       echo "::warning::Failed to redact/persist $DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt" >&2
     fi
