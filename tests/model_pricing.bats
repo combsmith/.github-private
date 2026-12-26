@@ -403,3 +403,21 @@ _tiers() {
   run price_for "claude-sonnet-5-6" "2026-12-26" 0
   [ "$output" = "2.00 0.10 2.50 10.00" ]
 }
+
+@test "price_for: claude-sonnet-5-6 before 2026-12-26 falls back to the claude-sonnet-5-* rate" {
+  run price_for "claude-sonnet-5-6" "2026-12-25"
+  [ "$output" = "2.00 0.20 2.50 10.00" ]
+}
+
+@test "et_multiplier_for: claude-sonnet-5-6 → 2.0" {
+  run et_multiplier_for "claude-sonnet-5-6" "2026-12-26"
+  [ "$output" = "2.0" ]
+}
+
+@test "price_for: a dated or suffixed sonnet 5.6 id takes the 5-6 row" {
+  local id
+  for id in "claude-sonnet-5-6-20261226" "claude-sonnet-5-6[1m]"; do
+    run price_for "$id" "2026-12-26"
+    [ "$output" = "2.00 0.10 2.50 10.00" ]
+  done
+}
