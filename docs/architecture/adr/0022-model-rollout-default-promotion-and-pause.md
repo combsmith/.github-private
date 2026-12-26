@@ -137,7 +137,8 @@ on one of these triggers (#2095, plus the data-retention rule above):
 2. a liveness or probe failure, or a refusal or error-rate spike on real traffic;
 3. cost or latency worse than the incumbent beyond tolerance, or a ring spike-cap breach;
 4. the evaluation budget exhausted, or an infra failure that survives its retries;
-5. a price change between detection and promotion that invalidates the cost evidence;
+5. a price change between detection and promotion that invalidates the cost evidence, or no price for the
+   model in the price source, so there is no cost evidence at all (added by #2126);
 6. a data-retention requirement that is not acceptable.
 
 The policy file lists them as `pause_triggers`. Everything else proceeds without anyone being asked.

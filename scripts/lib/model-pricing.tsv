@@ -10,16 +10,22 @@
 #   4 cache_read      USD / MTok for cache-read (hit) tokens
 #   5 cache_write     USD / MTok for cache-creation (write) tokens
 #   6 output          USD / MTok for output tokens
+#   7 over_prompt_tokens  optional: the row prices only calls whose prompt (input +
+#                     cache_read + cache_write) is OVER this many tokens. Left out, the
+#                     row is the base price and applies to a prompt of any size.
 #
 # SELECTION (deterministic): for a record with model M and timestamp T, pick the row
 # whose glob matches M AND whose effective_from <= T, choosing the MOST SPECIFIC glob
-# (most literal characters); ties break to the LATEST effective_from. So a call is
-# always priced at the rate in effect on the day it ran.
+# (most literal characters); ties break to the LATEST effective_from, then to the HIGHEST
+# over_prompt_tokens the prompt is over. So a call is always priced at the rate in effect
+# on the day it ran.
 #
 # PRICE CHANGES: never edit an existing row — APPEND a new row for the same glob with a
 # later effective_from. Old records keep their historical rate; new ones pick up the new
 # rate automatically. Example (Sonnet drops on 2026-09-01):
 #   claude-sonnet-4-*    2026-09-01    2.50    0.25    3.125    12.50
+# For a model with tiers, append the base row AND a row per tier, all with the new date: a
+# later base row alone also prices the large prompts.
 #
 # cache_write is Anthropic's 5-minute cache-write rate (1.25x base input). Batch (-50%),
 # fast-mode, data-residency (1.1x) and server-tool surcharges are NOT modelled.
@@ -27,7 +33,7 @@
 # Claude rates verified against https://platform.claude.com/docs/en/docs/about-claude/pricing
 # (2026-06-06). Non-Claude rows are best-effort — verify before trusting (marked VERIFY).
 #
-# model_glob	effective_from	input	cache_read	cache_write	output
+# model_glob	effective_from	input	cache_read	cache_write	output	over_prompt_tokens
 
 # ── Anthropic Claude (authoritative) ──────────────────────────────────────────
 claude-fable-5*	2026-06-11	10.00	1.00	12.50	50.00
@@ -67,10 +73,11 @@ claude-sonnet-5-5*	2026-10-08	2.00	0.10	2.50	10.00
 # claude-haiku-4-5 id, so Haiku 4.5 (and the ET baseline) keep their row. Rates are the
 # "prompts up to 100,000 tokens" tier, retrieved 2026-12-23 from
 # https://platform.claude.com/docs/en/about-claude/pricing.
-# UNDER-PRICES LONG PROMPTS: a request whose prompt (input + cache_read + cache_write)
-# is over 100,000 tokens bills at 5x these rates (0.50 / 0.05 / 0.625 / 2.50). This row
-# does not model that tier; token_report.sh counts such calls instead.
 claude-haiku-5-5*	2026-10-07	0.10	0.01	0.125	0.50
+# Haiku 5.5, prompts over 100,000 tokens (#2126): 5x the base rates, in effect since the
+# launch. Rates re-verified 2026-12-26 against the same page. Token records are whole
+# runs, so a run whose requests only add up to more than 100,000 is priced here too.
+claude-haiku-5-5*	2026-10-07	0.50	0.05	0.625	2.50	100000
 claude-haiku-4-5*	2025-10-01	1.00	0.10	1.25	5.00
 claude-haiku-3-5*	2024-01-01	0.80	0.08	1.00	4.00
 

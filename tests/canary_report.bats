@@ -614,3 +614,15 @@ seed_pass() {
   chmod 755 "$DIR"
   [ "$status" -eq 66 ]
 }
+
+@test "canary_annotate: the prompt-size tier prices the call, on input + cache read + cache write — #2126" {
+  printf 'model-new\t2026-09-10\t10\t1\t12.5\t50\t100000\n' >> "$PRICING_TABLE"
+  mkrec "$FILE" "2026-09-26T10:01:00Z" pr-review deep model-new 60000 30000 10000 1000 "c" 700
+  mkrec "$FILE" "2026-09-26T10:02:00Z" pr-review deep model-new 60000 30000 10001 1000 "c" 700
+  run canary_annotate "$DIR"
+  [ "$status" -eq 0 ]
+  # 60000*5 + 30000*0.5 + 10000*6.25 + 1000*25
+  [ "$(cut -f11,12 <<< "${lines[0]}")" = $'0.402500\t0.015000' ]
+  # 60000*10 + 30000*1 + 10001*12.5 + 1000*50
+  [ "$(cut -f11,12 <<< "${lines[1]}")" = $'0.805012\t0.030000' ] || [ "$(cut -f11,12 <<< "${lines[1]}")" = $'0.805013\t0.030000' ]
+}
