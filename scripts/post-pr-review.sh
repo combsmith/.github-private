@@ -35,6 +35,11 @@ fi
 POST_PR_SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=lib/pr-metadata-digest.sh
 source "$POST_PR_SCRIPT_DIR/lib/pr-metadata-digest.sh"
+# Verdicts withheld only for unfinished CI (#2945); ci-withheld.sh needs ci-status.sh.
+# shellcheck source=lib/ci-status.sh
+source "$POST_PR_SCRIPT_DIR/lib/ci-status.sh"
+# shellcheck source=lib/ci-withheld.sh
+source "$POST_PR_SCRIPT_DIR/lib/ci-withheld.sh"
 # shellcheck source=lib/verify-approval-review.sh
 source "$POST_PR_SCRIPT_DIR/lib/verify-approval-review.sh"
 # shellcheck source=lib/merge-queue-dequeue.sh
@@ -841,7 +846,23 @@ elif [[ "$DECISION" = "escalate" ]]; then
   # adjudicate_guard already turns a HIGH request_changes into escalate, and the
   # risk check here keeps that true for any record that reaches this script.
   # Everything else escalates to a human.
-  if { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
+  # Withheld only for unfinished CI (#2945): nothing to fix, so no commit will
+  # follow. Record a decision that is not final, once the live checks confirm the
+  # reviewer's claim. Classified before the delegation test: a CI-only verdict asks
+  # for no fix, so it must not fall to the human hold when delegation is off. An unconfirmed claim stays an ordinary fix-request.
+  CI_WITHHELD="false"
+  if [[ "$GATE4_DOWNGRADED" != "true" ]] && [[ "$(jq -r '.ci_pending_only // false' "$VERDICT_JSON")" = "true" ]]; then
+    # The rollup is the live head's; trust it only while the head is still PR_HEAD_SHA.
+    LIVE_ROLLUP=$(gh pr view "$PR_URL" --json statusCheckRollup,headRefOid \
+      --jq 'if .headRefOid == "'"$PR_HEAD_SHA"'" then .statusCheckRollup else empty end' 2>/dev/null || true)
+    if ci_withheld_claim_valid "$VERDICT_JSON" "$LIVE_ROLLUP" "${CI_GATE_AT:-}" "${CI_PENDING_AT_GATE_JSON:-[]}"; then
+      CI_WITHHELD="true"
+    else
+      echo "::warning::the review says approval is withheld only for unfinished CI, but the verdict or the live checks on $PR_URL do not confirm it — decision will be made by the standard delegation rules (#2945)"
+    fi
+  fi
+  if [[ "$CI_WITHHELD" = "true" ]] \
+     || { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
      || ! adjudicate_escalates_to_human "$DECISION" "$RISK"; then
     # Post fix-request comment
     COMMENT_FILE="/tmp/pr-comment-$$.txt"
@@ -875,7 +896,20 @@ elif [[ "$DECISION" = "escalate" ]]; then
         echo "::warning::metadata snapshot fetch failed for $PR_URL — stamping a commit-only marker (no meta=)"
       fi
     fi
-    cat > "$COMMENT_FILE" <<COMMENT_END
+    if [[ "$CI_WITHHELD" = "true" ]]; then
+      cat > "$COMMENT_FILE" <<COMMENT_END
+<!-- pr-review-agent v1 sha=$PR_HEAD_SHA --> $(ci_withheld_marker "$RISK" "${CI_RED_AT_GATE_JSON:-[]}")
+
+## Review — waiting for CI (cycle $NEXT_CYCLE/${MAX_REVIEW_CYCLES:-3})
+
+The automated review found nothing to change. It withheld approval only because CI checks had not finished.
+
+$BODY_FOR_COMMENT
+
+_The review cascade will review this same commit again once every check has finished. If a check fails, approval stays withheld until it passes or a new commit is pushed._
+COMMENT_END
+    else
+      cat > "$COMMENT_FILE" <<COMMENT_END
 <!-- pr-review-agent v1 sha=$PR_HEAD_SHA --> <!-- decision=fix-requested risk=$RISK$META_ATTR -->
 
 ## Review — fix requested (cycle $NEXT_CYCLE/${MAX_REVIEW_CYCLES:-3})
@@ -893,6 +927,7 @@ $BODY_FOR_COMMENT
 
 $REARM_FOOTER
 COMMENT_END
+    fi
     if [[ -n "$ADJ_NOTE" ]]; then
       printf '\n%s\n' "$ADJ_NOTE" >> "$COMMENT_FILE"
     fi
