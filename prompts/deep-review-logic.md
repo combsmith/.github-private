@@ -61,6 +61,9 @@ enumeration. No actions on other PRs.
 4. `gh pr diff "$PR_URL"` — read the diff.
 5. Fetch linked issues if any and confirm the diff actually addresses them.
 6. Check `statusCheckRollup` for CI status.
+   - A **running** check is unfinished, not failed. Do not count the review agents' own
+     checks (`review`, `PR Review …`, `dev-lead / …`), or a check named in
+     `$CI_BOUNDED_OUT_CHECKS`: the CI gate has stopped waiting for those.
 7. **Iterative validation (issue #1092).** Before you report a suspected logic /
    correctness bug, try to *confirm* it by running the repo's relevant lint/test
    tool with your **Bash** tool (the same Bash/Read/Grep/Glob sandbox you already
@@ -148,6 +151,7 @@ Write a JSON object to `$OUTPUT_FILE`:
   "escalate_to_opus": true|false,
   "risk": "LOW|MEDIUM|HIGH",
   "decision": "approve|escalate",
+  "ci_pending_only": true|false,
   "reason_codes": ["..."],
   "summary": "2-3 sentences",
   "findings": [
@@ -162,5 +166,11 @@ Write a JSON object to `$OUTPUT_FILE`:
   ]
 }
 ```
+
+`ci_pending_only` (#2945): set `true` ONLY when `decision` is `escalate` AND the only
+reason is that a CI check is still running, so nothing in the PR needs to change.
+Report that check as an `info` finding with category `ci-pending`. A failing check, or
+any finding the author must act on, means `false`. When `true`, the same commit is
+reviewed again once CI finishes; `false` keeps the verdict final. Default `false`.
 
 Write with `cat > "$OUTPUT_FILE" <<'JSON' ... JSON`. Ensure it parses with `jq`.

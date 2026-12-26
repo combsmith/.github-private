@@ -95,6 +95,9 @@ stays dynamic; keep using `gh`, `gh api`, and the MCP tools for those.
      **Never** fail the review over MCP availability, and never fabricate a result.
 4. Fetch linked issues (same as shared.md).
 5. Inspect `statusCheckRollup`.
+   - A **running** check is unfinished, not failed. Do not count the review agents' own
+     checks (`review`, `PR Review …`, `dev-lead / …`), or a check named in
+     `$CI_BOUNDED_OUT_CHECKS`: the CI gate has stopped waiting for those.
 
 ## Risk classification
 
@@ -191,6 +194,11 @@ CI_STATUS="..."
 # finding needs a code edit, leave it "false". This lets the demanded metadata fix
 # (which mints no commit) re-arm the re-review; "false" keeps commit-only re-arm.
 METADATA_ONLY="false"
+# ci_pending_only (#2945): set "true" ONLY when DECISION="escalate" and the only reason
+# is that a CI check is still running, so nothing in the PR needs to change. A failing
+# check, or any finding the author must act on, means "false". "true" gets the same
+# commit reviewed again once CI finishes; "false" keeps the verdict final.
+CI_PENDING_ONLY="false"
 # Marker vocabulary: "approved"/"escalated" (review-cycle.sh expects these exact strings)
 DECISION_MARKER=$([ "$DECISION" = "approve" ] && echo "approved" || echo "escalated")
 ```
@@ -241,7 +249,8 @@ jq -n \
   --arg body      "$BODY" \
   --argjson escalate_to_ai "$ESCALATE_TO_AI" \
   --argjson metadata_only "$METADATA_ONLY" \
-  '{pr: $pr, sha: $sha, risk: $risk, decision: $decision, mode: $mode, summary: $summary, body: $body, escalate_to_ai: $escalate_to_ai, metadata_only: $metadata_only}' \
+  --argjson ci_pending_only "$CI_PENDING_ONLY" \
+  '{pr: $pr, sha: $sha, risk: $risk, decision: $decision, mode: $mode, summary: $summary, body: $body, escalate_to_ai: $escalate_to_ai, metadata_only: $metadata_only, ci_pending_only: $ci_pending_only}' \
   > "$OUTPUT_FILE"
 ```
 

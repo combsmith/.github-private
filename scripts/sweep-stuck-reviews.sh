@@ -30,6 +30,9 @@
 # leaves the CI/advisory/maintainer gates armed, so a rescue can never bypass a
 # quality gate and a CI status that went red since this sweep's snapshot is
 # re-validated when review-one-pr.sh runs (issue #1590).
+# A verdict withheld only for unfinished CI (`decision=ci-withheld`, #2945) is not
+# final either: the PR is re-dispatched, unforced, once its checks have finished with
+# no new failure. review-one-pr.sh makes the same check before it reviews.
 # Each selected PR is re-dispatched with `-f pr_url=<url>`; review-one-pr.sh
 # remains the authoritative gate, so the sweep only decides WHAT to re-trigger.
 #
@@ -77,6 +80,9 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # classifying, exactly as review-one-pr.sh does (issue #469).
 # shellcheck source=lib/ci-status.sh
 source "$SCRIPT_DIR/lib/ci-status.sh"
+# Verdicts withheld only for unfinished CI (#2945).
+# shellcheck source=lib/ci-withheld.sh
+source "$SCRIPT_DIR/lib/ci-withheld.sh"
 # Escalation gate (#946): pr_has_escalation_label / NEEDS_HUMAN_REVIEW_LABEL.
 # shellcheck source=lib/pr-automation-budget.sh
 source "$SCRIPT_DIR/lib/pr-automation-budget.sh"
@@ -691,6 +697,13 @@ while IFS= read -r pr_url; do
             and ($b | test("<!-- decision=fix-requested\\b")));
     [ ((.reviews // []) + (.comments // []))[] | select(is_terminal_verdict($sha)) ]
     | length' <<< "$snapshot" 2>/dev/null || echo 0)
+  # A newest verdict of ci-withheld (#2945) supersedes an older one at this head and is
+  # not final, so it leaves only a standing approval to stop the sweep.
+  ci_withheld_red_json=""
+  if ci_withheld_red_json=$(ci_withheld_red \
+       "$(ci_withheld_latest_marker "$snapshot" "${BOT_USER:-donpetry-bot}")" "$head_sha"); then
+    other_verdict_at_head=0
+  fi
   standing_verdict_at_head=$(( ${standing_approval_at_head:-0} + ${other_verdict_at_head:-0} ))
 
   # Rate-limited withhold retry (issue #711). A pr-review run that withheld
@@ -749,7 +762,17 @@ while IFS= read -r pr_url; do
     owner_repo="${BASH_REMATCH[1]}"
   fi
   required_checks=$(ruleset_required_checks "$owner_repo" "$base_ref" || true)
-  ci_status=$(compute_ci_status "$(jq '.statusCheckRollup' <<< "$snapshot")" "$required_checks")
+  rollup=$(jq '.statusCheckRollup' <<< "$snapshot")
+  ci_status=$(ci_gate_status "$rollup" "$required_checks")
+  # Same bound as review-one-pr.sh: stop waiting for a NON-required check that runs
+  # past CI_PENDING_MAX_AGE_SEC (#2945). A running required check still skips.
+  ci_bounded_out=false
+  if [[ "$ci_status" = "pending" ]] \
+     && [[ "$(compute_ci_status "$rollup" "$required_checks")" = "passing" ]] \
+     && [[ "$(ci_pending_age_exceeded "$rollup" "${CI_PENDING_MAX_AGE_SEC:-1800}")" = "true" ]]; then
+    ci_status="passing"
+    ci_bounded_out=true
+  fi
   if [[ "$ci_status" != "passing" ]]; then
     echo "  skip $pr_url — CI '$ci_status' (not green yet)"
     continue
@@ -757,6 +780,18 @@ while IFS= read -r pr_url; do
 
   if [ "${standing_verdict_at_head:-0}" -gt 0 ]; then
     echo "  skip $pr_url — already reviewed at head ${head_sha:0:8} (standing approval or terminal verdict)"
+    continue
+  fi
+
+  # Withheld only for unfinished CI (#2945). Runs before the scheduled narrowing: when
+  # the last check finished before the verdict was posted, no later event covers it.
+  if [[ -n "$ci_withheld_red_json" ]]; then
+    ci_withheld_now=$(ci_withheld_state "$rollup" "$ci_withheld_red_json")
+    if [[ "$ci_withheld_now" = "ready" ]]; then
+      dispatch_review "$pr_url" "$snapshot" "ci-withheld (head ${head_sha:0:8}, checks finished)"
+    else
+      echo "  skip $pr_url — approval withheld for unfinished CI at head ${head_sha:0:8}; checks now: $ci_withheld_now (#2945)"
+    fi
     continue
   fi
 
@@ -800,7 +835,9 @@ while IFS= read -r pr_url; do
   # would be the redundant re-review this story removes. However, exclude PRs that
   # are waiting for advisory bots, since advisory checks are non-eventable and are
   # not covered by the workflow_run fast path.
-  if [[ "$SCHEDULED_SWEEP" = "true" ]]; then
+  # A check still running past the CI bound may never complete, so no event is due for
+  # that PR either (#2945).
+  if [[ "$SCHEDULED_SWEEP" = "true" && "$ci_bounded_out" != "true" ]]; then
     eventability=$(classify_rollup_eventability "$(jq '.statusCheckRollup? // []' <<< "$snapshot" 2>/dev/null || echo '[]')")
     if [[ "$eventability" = "eventable-only" && -z "$advisory_held_deadline_iso" ]]; then
       echo "  skip $pr_url — all checks eventable (workflow_run fast path owns it); scheduled sweep is un-eventable-only (#1408)"

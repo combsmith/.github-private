@@ -74,6 +74,7 @@ Write a JSON object to `$OUTPUT_FILE`:
   "decision": "approve|escalate",
   "escalate_to_opus": true|false,
   "metadata_only": true|false,
+  "ci_pending_only": true|false,
   "reason_codes": ["..."],
   "agreement": "full|partial|divergent",
   "summary": "2-4 sentences",
@@ -96,6 +97,11 @@ or its linked/closing issues — with NO code change (e.g. a `Closes #N` that wo
 wrongly auto-close a staged issue, where the fix is to write "Refs #N"). If any
 blocking finding needs a code edit, set `false`. This lets the demanded metadata fix
 (which mints no commit) re-arm the re-review instead of deadlocking. Default `false`.
+
+`ci_pending_only` (#2945): set `true` ONLY when `decision` is `escalate` AND every
+reviewer that said `escalate` set its own `ci_pending_only` to `true`, AND no finding
+from either reviewer needs a change to the PR. Keep category `ci-pending` on the
+findings about running checks. Default `false`.
 
 `agreement` values:
 - `full` — same risk AND same decision

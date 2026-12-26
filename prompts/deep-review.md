@@ -106,6 +106,9 @@ enumeration. No actions on other PRs.
      review because MCP was unavailable, and never fabricate a scan result.
 6. Fetch linked issues if any.
 7. Check `statusCheckRollup` for CI status.
+   - A **running** check is unfinished, not failed. Do not count the review agents' own
+     checks (`review`, `PR Review …`, `dev-lead / …`), or a check named in
+     `$CI_BOUNDED_OUT_CHECKS`: the CI gate has stopped waiting for those.
 
 ## Semantic safety checks (issue #305 — the LLM-only half)
 
@@ -210,6 +213,7 @@ Write a JSON object to `$OUTPUT_FILE`:
   "risk": "LOW|MEDIUM|HIGH",
   "decision": "approve|escalate",
   "metadata_only": true|false,
+  "ci_pending_only": true|false,
   "reason_codes": ["..."],
   "summary": "2-3 sentences",
   "findings": [
@@ -231,5 +235,11 @@ or its linked/closing issues — with NO code change (e.g. a `Closes #N` that wo
 wrongly auto-close a staged issue, where the fix is to write "Refs #N"). If any
 blocking finding needs a code edit, set `false`. This lets the demanded metadata fix
 (which mints no commit) re-arm the re-review instead of deadlocking. Default `false`.
+
+`ci_pending_only` (#2945): set `true` ONLY when `decision` is `escalate` AND the only
+reason is that a CI check is still running, so nothing in the PR needs to change.
+Report that check as an `info` finding with category `ci-pending`. A failing check, or
+any finding the author must act on, means `false`. When `true`, the same commit is
+reviewed again once CI finishes; `false` keeps the verdict final. Default `false`.
 
 Write with `cat > "$OUTPUT_FILE" <<'JSON' ... JSON`. Ensure it parses with `jq`.
