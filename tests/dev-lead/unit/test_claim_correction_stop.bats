@@ -452,6 +452,39 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   done
 }
 
+@test "#2943: an explicit fix claim stays a claim over deferred-only bullets" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "I have fixed the crash.
+- Thread X: deferred"
+  [ "$status" -eq 0 ]
+}
+
+@test "#2943: a disposition word used as prose after a label stays a fix" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Review comments addressed:
+- scripts/run.sh: invalid JSON is now rejected" "Review comments addressed:
+- Invalid-input handling added"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: a fix verb inside a file name does not undo a deferral" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Review comments addressed:
+- scripts/changed-run.sh: deferred — out of scope" "Addressed 1 thread
+- Thread X: deferred to #2820" "Addressed 1 thread
+- Thread X: **skipped** (duplicate)"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+}
+
 @test "#2943 AC3: the harness invocation log in a worktree-local sidecar dir is not change evidence" {
   local sidecar="$REPO_DIR/sidecar"
   mkdir -p "$sidecar"

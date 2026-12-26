@@ -91,27 +91,37 @@ ccs_is_claim() {
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
   # A here-string, not a pipe: grep -q exits on the first match, and under
   # pipefail the writer’s SIGPIPE would turn that match into a failure.
+  # A first-person fix claim ("I have fixed", "fixed in", ...) is a claim whatever
+  # the list below it says. Only the summary forms ("Review comments addressed",
+  # "dev-lead:addressed", "Addressed N threads") go on to the deferral filter.
+  local -a direct=()
+  for p in "${CCS_CLAIM_PHRASES[@]}"; do
+    case "$p" in "review comments addressed"|"dev-lead:addressed") ;; *) direct+=(-e "$p") ;; esac
+  done
+  if grep -qF "${direct[@]}" <<< "$text"; then return 0; fi
   if ! grep -qF "${args[@]}" <<< "$text"; then
     grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
   fi
   # A summary whose list entries are all deferred/skipped/outdated/invalid/not-valid
-  # makes no fix claim (deferral needs no fix and is valid on no-commit passes).
-  # This applies to a phrase match too ("Review comments addressed:" over deferred
-  # entries only, #2943).
+  # makes no fix claim (deferral needs no fix and is valid on no-commit passes),
+  # #2943.
   # An entry is deferred when its disposition word is a status, not prose:
   #   label form  "- <label>: deferred ...", "- <label> — skipped", "- <label> - invalid"
   #               (the label may hold ':', '(' or ',', as in "scripts/run.sh:42" or
   #               "Thread X (nit)"; the disposition must follow a ':', '—' or ' -')
-  #   bare form   "- Deferred: ...", "- **Skipped** — ...", "- outdated" (the word is
-  #               followed by a separator or the line end, so "- Invalid input
-  #               handling added" stays prose)
-  # An entry with a fix verb before its disposition ("- Fixed X — invalid input now
-  # rejected") is never deferred: it claims a change.
+  #   bare form   "- Deferred: ...", "- **Skipped** — ...", "- outdated"
+  # In both forms the word must end the entry or be followed by a separator
+  # ("—", ":", "(", ",", " -", ...) or a linking word ("to", "as", "per", "until",
+  # "pending", "for", "because"), so prose such as "- scripts/run.sh: invalid JSON
+  # is now rejected" or "- Invalid-input handling added" stays a fix.
+  # An entry with a fix verb (a whole word, not part of a file name such as
+  # "changed-run.sh") before its disposition is never deferred: it claims a change.
   local entries deferred
-  local disp='\**(deferred|skipped|outdated|invalid|not valid)\b'
-  local label_form="^[[:space:]]*-[[:space:]]+.*([:—]|[[:space:]]-+)[[:space:]]*${disp}"
-  local bare_form="^[[:space:]]*-[[:space:]]+${disp}\**[[:space:]]*([:—(.,-]|$)"
-  local fix_first="^[[:space:]]*-[[:space:]]+.*\b(fixed|added|applied|implemented|updated|changed|removed|committed)\b.*([:—]|[[:space:]]-+)[[:space:]]*${disp}"
+  local disp='\**(deferred|skipped|outdated|invalid|not valid)\**'
+  local follow='([[:space:]]*([—:(.,;[]|$)|[[:space:]]+(-+|(to|as|per|until|pending|for|because)([[:space:]]|$)))'
+  local label_form="^[[:space:]]*-[[:space:]]+.*([:—]|[[:space:]]-+)[[:space:]]*${disp}${follow}"
+  local bare_form="^[[:space:]]*-[[:space:]]+${disp}${follow}"
+  local fix_first="^[[:space:]]*-[[:space:]]+(.*[[:space:]*])?(fixed|added|applied|implemented|updated|changed|removed|committed)([[:space:]:,.;*]|$).*([:—]|[[:space:]]-+)[[:space:]]*${disp}"
   entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
   deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -E -e "$label_form" -e "$bare_form" | grep -cvE "$fix_first" || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
