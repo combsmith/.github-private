@@ -182,6 +182,7 @@ _fmt_usd_or_na() {
 #   8 output  9 context  10 duration_ms (empty when null)
 #   11 cost_usd (-1 when unpriced)  12 cache_read_cost_usd (-1 when unpriced)
 #   13 known (1 priced / 0 unpriced)
+#   14 over_prompt_tokens of the price row used (0 = the base price, or unpriced)
 canary_annotate() {
   local dir="$1"
   local files=("$dir"/*.jsonl)
@@ -286,7 +287,7 @@ canary_annotate() {
           crcost = sprintf("%.6f", $6 * tcr[bi] / 1000000)
           known = 1
         } else { cost = "-1"; crcost = "-1"; known = 0 }
-        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known
+        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known, (known ? bo : 0)
       }'
 }
 
@@ -622,6 +623,15 @@ render_canary_report() {
   printf '| Latency / duration_ms (≥ %s better) | %s | %s | %s | %s |\n\n' \
     "$(_fmt_pct "$latency_bar")" "$(_fmt_ms "$c_mdur")" "$(_fmt_ms "$i_mdur")" \
     "$( [[ "$lat_red" = "-999" ]] && printf 'n/a' || _fmt_pct "$lat_red" )" "$latency_status"
+
+  # A record is a whole run, but a provider applies a prompt-size tier per request (#2126).
+  local c_tiered i_tiered
+  c_tiered="$(awk -F'\t' '$14 > 0 { n++ } END { print n + 0 }' "$cand_file")"
+  i_tiered="$(awk -F'\t' '$14 > 0 { n++ } END { print n + 0 }' "$inc_file")"
+  if [[ "$c_tiered" -gt 0 || "$i_tiered" -gt 0 ]]; then
+    printf '⚠️ **Large-prompt price used** for %s candidate and %s incumbent record(s). A record sums a whole run, so a run made of smaller requests is over-priced: too many on the incumbent can cause a false cost PASS, on the candidate a false FAIL.\n\n' \
+      "$(_fmt_int "$c_tiered")" "$(_fmt_int "$i_tiered")"
+  fi
 
   if [[ "$latency_status" = "INSUFFICIENT" ]]; then
     local lat_note=""

@@ -626,3 +626,17 @@ seed_pass() {
   # 60000*10 + 30000*1 + 10001*12.5 + 1000*50
   [ "$(cut -f11,12 <<< "${lines[1]}")" = $'0.805012\t0.030000' ] || [ "$(cut -f11,12 <<< "${lines[1]}")" = $'0.805013\t0.030000' ]
 }
+
+@test "render_canary_report: warns when either arm used a large-prompt price, and only then — #2126" {
+  seed_pass
+  run render_canary_report "$DIR"
+  [[ "$output" != *"Large-prompt price used"* ]]
+  printf 'model-old\t2025-11-01\t75\t7.5\t93.75\t375\t100000\n' >> "$PRICING_TABLE"
+  mkrec "$FILE" "2026-09-20T11:00:00Z" pr-review deep model-old 90000 20000 0 100 "https://github.com/combsmith/.github-private/pull/109" 1000
+  run render_canary_report "$DIR"
+  [[ "$output" == *"Large-prompt price used** for 0 candidate and 1 incumbent record(s)"* ]]
+  printf 'model-new\t2026-09-10\t25\t2.5\t31.25\t125\t100000\n' >> "$PRICING_TABLE"
+  mkrec "$FILE" "2026-09-26T11:00:00Z" pr-review deep model-new 90000 20000 0 100 "https://github.com/combsmith/.github-private/pull/9" 700
+  run render_canary_report "$DIR"
+  [[ "$output" == *"for 1 candidate and 1 incumbent record(s)"* ]]
+}

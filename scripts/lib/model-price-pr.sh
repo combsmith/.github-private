@@ -110,7 +110,7 @@ mpp_append_only() {
   # an old last line without a newline would be continued, not kept
   [[ "$size" -eq 0 ]] || [[ -z "$(tail -c 1 "$1")" ]] || return 1
   tail -c "+$((size + 1))" "$2" | awk -F'\t' '
-    NR == FNR { if ($0 !~ /^[[:space:]]*#/ && NF >= 6 && $2 > last[$1]) last[$1] = $2; next }
+    old { if ($0 !~ /^[[:space:]]*#/ && NF >= 6 && $2 > last[$1]) last[$1] = $2; next }
     /^[[:space:]]*(#|$)/ { next }
     {
       added++
@@ -119,7 +119,7 @@ mpp_append_only() {
       if (NF == 7 && $7 !~ /^[1-9][0-9]*$/) bad = 1
       if (($1 in last) && $2 <= last[$1]) bad = 1
     }
-    END { exit (bad || !added) }' "$1" -
+    END { exit (bad || !added) }' old=1 "$1" old=0 -
 }
 
 # mpp_compare <table> <model id> <date> <tiers.json>

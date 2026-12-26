@@ -79,7 +79,8 @@ claude-haiku-5-5*    2026-10-07    0.50    0.05    0.625    2.50    100000   # p
   A later base row alone also prices the large prompts.
 - **Multi-turn records are priced from the aggregate.** The provider applies the tier to each
   request, but a token record sums a whole run. A run whose requests are each under the
-  threshold can total more than it, and is then priced at the higher rate.
+  threshold can total more than it, and is then priced at the higher rate. The token report and
+  the canary report say how many records that could affect.
 - The ET multiplier always uses the base price.
 
 ### Pricing a new model
@@ -88,7 +89,8 @@ The `price` job of `model-detection.yml` runs `scripts/model-price-pr.sh open` f
 `model-onboarding` issue. When the model has no price row of its own, it opens a pull request that only
 appends rows and their test, with rates from `cost.price_source` in
 `config/model-rollout-policy.yml`. It does not merge it; merge it before any run of the model,
-because an unpriced model has no cost and an ET multiplier of 1.0.
+because an unpriced model has no cost and an ET multiplier of 1.0. Two of these pull requests append
+to the end of the same files, so the second conflicts once the first merges: keep both blocks.
 
 Before promotion, `scripts/model-price-pr.sh verify <issue>` reads the source again and compares it
 with the merged rows. Exit 0 means unchanged. Exit 3 means the rollout was paused. Any other exit

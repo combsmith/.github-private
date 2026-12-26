@@ -47,11 +47,32 @@ _tiers() {
   mpp_tiers "$1" "$T/rates.json" > "$T/tiers.json"
 }
 
+# _real_page — rows copied from the real pricing page on 2026-12-26: its header, a
+# footnote mark, a link note with brackets inside, and a tiered model.
+_real_page() {
+  cat <<'MD'
+| Model | Base input tokens | 5m cache writes | 1h cache writes | Cache hits and refreshes | Output tokens |
+| :---- | :---- | :---- | :---- | :---- | :---- |
+| Claude Mythos 5 ([limited availability](https://support.claude.com/articles/14604842)) | $10 / MTok | $12.50 / MTok | $20 / MTok | $1 / MTok | $50 / MTok |
+| Claude Opus 4.1 ([retired, except on Claude Models on Google Cloud (Google managed) and Bedrock](https://platform.claude.com/docs/en/about-claude/model-deprecations)) | $15 / MTok | $18.75 / MTok | $30 / MTok | $1.50 / MTok | $75 / MTok |
+| Claude Sonnet 5 | $2 / MTok<sup>3</sup> | $2.50 / MTok | $4 / MTok | $0.20 / MTok | $10 / MTok<sup>3</sup> |
+| Claude Haiku 5.5 (for prompts up to 100,000 tokens) | $0.10 / MTok | $0.125 / MTok | $0.20 / MTok | $0.01 / MTok | $0.50 / MTok |
+| Claude Haiku 5.5 (for prompts over 100,000 tokens) | $0.50 / MTok | $0.625 / MTok | $1 / MTok | $0.05 / MTok | $2.50 / MTok |
+MD
+}
+
 # ── Reading the source ───────────────────────────────────────────────────────
 
 @test "source: a plain model gives one base price, from the list-price table only" {
   _tiers claude-nova-6-1
   [ "$(jq -c 'map([.over, .input, .cache_read, .cache_write, .output])' "$T/tiers.json")" = '[[0,"8.00","0.20","10.00","40.00"]]' ]
+}
+
+@test "source: rows copied from the real page are all readable" {
+  _real_page > "$T/page.md"
+  mpp_rates_anthropic < "$T/page.md" > "$T/rates.json"
+  [ "$(jq -c 'map([.stem, .over, .readable, .input, .output])' "$T/rates.json")" = \
+    '[["claude-mythos-5",0,true,"10.00","50.00"],["claude-opus-4-1",0,true,"15.00","75.00"],["claude-sonnet-5",0,true,"2.00","10.00"],["claude-haiku-5-5",0,true,"0.10","0.50"],["claude-haiku-5-5",100000,true,"0.50","2.50"]]' ]
 }
 
 @test "source: prompt-size rows give a base price and a tier" {
@@ -157,6 +178,15 @@ _tiers() {
     run mpp_append_only "$T/table.tsv" "$T/new.tsv"
     [ "$status" -ne 0 ] || { echo "passed: $row"; return 1; }
   done
+}
+
+@test "append-only: an empty old table still has its first added row checked" {
+  : > "$T/empty.tsv"
+  printf 'claude-nova-6-1*\t2027-01-02\t8.00\t0.20\t10.00\t40.00\n' > "$T/new.tsv"
+  mpp_append_only "$T/empty.tsv" "$T/new.tsv"
+  { printf 'claude-odd-7*\t2027-01-02\tfree\t0.20\t10.00\t40.00\n'; cat "$T/new.tsv"; } > "$T/bad.tsv"
+  run mpp_append_only "$T/empty.tsv" "$T/bad.tsv"
+  [ "$status" -ne 0 ]
 }
 
 # ── Price-change detection ───────────────────────────────────────────────────
@@ -278,6 +308,19 @@ _wrote() { grep -Eq 'git/(trees|commits|refs)|^pr create|^issue (comment|edit)' 
   ! grep -q 'auto' <<< "$(grep '^pr ' "$GH_LOG")" || false
   # the page asked for is the one the policy names
   grep -qF "$(yq -r .cost.price_source.claude "$ROOT/config/model-rollout-policy.yml")" "$T/curl.log"
+}
+
+@test "script: one model that cannot be handled fails the run, but not the next model" {
+  _stubs
+  _record claude-odd-7; mv "$T/issues.json" "$T/first.json"
+  _record claude-tiny-6
+  jq -s '[(.[0][0] | .number = 40), .[1][0]]' "$T/first.json" "$T/issues.json" > "$T/both.json"
+  mv "$T/both.json" "$T/issues.json"
+  run bash "$SCRIPT" open
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"the price of claude-odd-7 "*"could not be understood"* ]]
+  [ "$(grep -c '^pr create' "$GH_LOG")" -eq 1 ]
+  grep -q 'Refs #41' "$T/sent/pr.md"
 }
 
 @test "script: an open or closed pricing PR is not opened again; a fork's PR does not count" {

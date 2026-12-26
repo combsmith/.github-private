@@ -201,8 +201,7 @@ setup() {
 }
 
 @test "cost_usd: haiku 5.5 10K/10K/10K/10K → \$0.00735 at the 5.5 rates — #2115" {
-  # input 0.10 + cache_read 0.01 + output 0.50 + cache_write 0.125 = 0.735, per 1M; the
-  # prompt is 30K, because one of 3M tokens takes the over-100K tier (#2126)
+  # (0.10 + 0.01 + 0.50 + 0.125) x 10K / 1M. The prompt is 30K tokens, so the base rates apply.
   run cost_usd "claude-haiku-5-5" 10000 10000 10000 "2026-10-07" 10000
   [ "$output" = "0.007350" ]
 }
@@ -296,7 +295,7 @@ setup() {
 # Prompt-size tiers (#2126): column 7, over_prompt_tokens
 # ---------------------------------------------------------------------------
 
-# _tiers — a fixture with a base price, two tiers, and a later price for all three.
+# _tiers — a fixture with a base price and two tiers, all from one date.
 _tiers() {
   PRICING_TABLE="$BATS_TEST_TMPDIR/tiers.tsv"
   {
