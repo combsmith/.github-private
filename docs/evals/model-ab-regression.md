@@ -123,9 +123,11 @@ What to know when reading it, or when consuming the JSON:
   token can list are read, and one it cannot see gives no failed read and no warning.
   `input.repository_coverage_verified` is always `false`; compare the repositories you
   expect to run shadow triage with the ones the token sees.
-- **`--dir`** reads `*.jsonl` recursively and skips a file that is byte-identical to an
-  earlier one, so a downloaded-artifacts tree works and a copy of the same file is not
-  counted twice.
+- **`--dir`** reads `*.jsonl` recursively, so a downloaded-artifacts tree works. Records
+  that appear in more than one file are deduplicated per record, not per file: a shadow
+  record is counted once, and an incumbent triage record counts as many times as its
+  largest per-file count. A copy of a file, or a file that overlaps another in part, adds
+  nothing.
 - **Records from fork or Dependabot runs are ignored** and counted, because anyone could
   upload them.
 

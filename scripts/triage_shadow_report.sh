@@ -117,7 +117,7 @@ shadow_summary() {
 
     | {
         input: {
-          untrusted_records_ignored: ([$all[] | select(is_shadow and (trusted | not))] | length),
+          untrusted_records_ignored: ([$all[] | select(is_shadow and (trusted | not))] | unique | length),
           malformed_records_ignored: (($audit | length) - ($good | length))
         },
         candidates: ($runs | group_by(.model) | map(

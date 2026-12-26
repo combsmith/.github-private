@@ -277,7 +277,25 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
 }
 
 @test "coverage: an org collection says the repository set is unverified" {
+  source "$SCRIPT"
+  collect_org_jsonl() {
+    mkdir -p "$1"
+    shadow 1 ok false LOW false LOW
+    cp "$FILE" "$1/x.jsonl"
+    echo "1 1 0 0 0" > "$COLLECT_STATS_FILE"
+    echo "1 1"
+  }
+  run main --json "$JSON"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.input | [.source, .repository_coverage_verified]' "$JSON")" = '["org-artifacts",false]' ]
+  [[ "$output" == *"Coverage is unverified"* ]]
+}
+
+@test "dir: an untrusted record copied into another file is counted once" {
   shadow 1 ok false LOW false LOW
+  jq -c '.provenance = {run_id: 5, trusted: false, basis: "x"}' "$FILE" > "$DIR/u.jsonl"
+  rm "$FILE"; cp "$DIR/u.jsonl" "$DIR/b.jsonl"
   report
-  [ "$(jq .input.repository_coverage_verified "$JSON")" = false ]
+  [ "$(jq .input.untrusted_records_ignored "$JSON")" = 1 ]
 }
