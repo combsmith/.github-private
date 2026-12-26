@@ -41,7 +41,7 @@ place token counts become dollars (`cost_usd`) or ET multipliers (`et_multiplier
 so cost and ET can never drift apart.
 
 ```
-cost = (input × P_in + cache_read × P_cache + output × P_out) / 1,000,000
+cost = (input × P_in + cache_read × P_cache + cache_write × P_write + output × P_out) / 1,000,000
 ```
 
 ### Effective-dated pricing
@@ -62,6 +62,47 @@ claude-sonnet-4-*    2026-09-01    2.50    0.25    3.125   12.50   # ← append,
 ```
 
 (Columns: `input  cache_read  cache_write  output`, USD/MTok.)
+
+### Prompt-size tiers
+
+Some models charge more for a large prompt. An optional 7th column, `over_prompt_tokens`,
+limits a row to calls whose prompt (input + cache-read + cache-write) is **over** that many
+tokens; a row without it is the base price. Among rows with the same glob and date, the
+highest threshold the prompt is over wins (#2126):
+
+```
+claude-haiku-5-5*    2026-10-07    0.10    0.01    0.125    0.50
+claude-haiku-5-5*    2026-10-07    0.50    0.05    0.625    2.50    100000   # prompts over 100,000
+```
+
+- **Changing a tiered price:** append the base row and every tier row, all with the new date.
+  A later base row alone also prices the large prompts.
+- **Multi-turn records are priced from the aggregate.** The provider applies the tier to each
+  request, but a token record sums a whole run. A run whose requests are each under the
+  threshold can total more than it, and is then priced at the higher rate. The token report says
+  how many records that could affect, for Haiku 5.5 only. The canary report says it for any
+  tiered model, and checks its cost bars at both prices: when they disagree, the result is
+  `INSUFFICIENT`.
+- The ET multiplier always uses the base price.
+
+### Pricing a new model
+
+The `price` job of `model-detection.yml` runs `scripts/model-price-pr.sh open` for every started
+`model-onboarding` issue. When the model has no price row of its own, it opens a pull request that only
+appends rows and their test, with rates from `cost.price_source` in
+`config/model-rollout-policy.yml`. It does not merge it; merge it before any run of the model,
+because an unpriced model has no cost and an ET multiplier of 1.0. Two of these pull requests append
+to the end of the same files, so the second conflicts once the first merges: keep both blocks.
+
+Before promotion, `scripts/model-price-pr.sh verify <issue>` reads the source again and compares it
+with the merged rows. Exit 0 means unchanged. Exit 3 means the rollout was paused. Any other exit
+means the price was not checked. Only exit 0 may promote. (The promotion stage that calls it is a
+later story of epic #2113.)
+
+A rollout pauses when the source gives no price for the model, or when its price differs from the
+merged rows ("price change invalidates cost evidence"). The reason is a comment on the onboarding
+issue, which also gets the label `model-onboarding:paused`; remove the label to resume. A page that
+cannot be read or understood fails the run instead.
 
 ### Real token usage (incl. cache)
 
@@ -85,11 +126,11 @@ reported zero cache.
 
 - **Unknown model → never silent $0.** Calls with no matching price row are excluded
   from cost totals and flagged (`*` + a ⚠️ note), so missing prices are visible.
-- **Haiku 5.5 long prompts are counted.** The table prices `claude-haiku-5-5*` at its
-  rate for prompts up to 100,000 tokens. A priced record whose input + cache-read + cache-write
-  total is over 100,000 (a record is a whole run, so this may be accumulated across requests)
-  may have billed at 5×, which the table does not model, so the Totals section shows
-  how many such records there were (⚠️ note, next to the unpriced count) (#2115).
+- **Haiku 5.5 long prompts are counted.** A `claude-haiku-5-5*` record whose input +
+  cache-read + cache-write total is over 100,000 is priced at the over-100,000 rate (5×). A
+  record is a whole run, so the total may be accumulated across smaller requests and the cost
+  over-reported. The Totals section shows how many such records there were (⚠️ note, next to
+  the unpriced count) (#2115, #2126).
 - **Scope:** cost covers metered per-token engines (Claude, Gemini, o4-mini). It does
   **not** cover Copilot code review, which bills GitHub Actions minutes / AI credits
   from 2026-06-01 — a different unit. Cache-write, batch (−50%), fast-mode and
@@ -150,7 +191,8 @@ ORG=combsmith LOOKBACK_DAYS=7 GH_TOKEN="$(gh auth token)" \
 | File | Role |
 |---|---|
 | `scripts/lib/model-pricing.tsv` | Single source of truth for prices — effective-dated rows. |
-| `scripts/lib/model-pricing.sh` | `price_for` / `cost_usd` / `et_multiplier_for` (glob + date lookup). |
+| `scripts/lib/model-pricing.sh` | `price_for` / `cost_usd` / `et_multiplier_for` (glob + date + prompt-size lookup). |
+| `scripts/model-price-pr.sh`, `scripts/lib/model-price-pr.sh` | Pricing pull request for a new model, and the price check before promotion (tests: `tests/test_model_price_pr.bats`). |
 | `scripts/token_report.sh` | Org-wide collection (`main`/`collect_org_jsonl`) + pure rendering (`annotate_records`, `render_token_report`). |
 | `tests/token_report.bats`, `tests/model_pricing.bats` | Unit tests for rendering and dated pricing. |
 | `.github/workflows/token-report.yml` | Weekly cron → tracking-issue comment. |
