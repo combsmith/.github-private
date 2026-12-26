@@ -115,8 +115,9 @@ What to know when reading it, or when consuming the JSON:
   would have let a PR through; one PR reviewed twice counts twice. `deep_agreement.candidate_approve_deep_escalate` is the part
   (also in runs) the deep review also escalated. The deep tier only sees PRs the incumbent escalated, so
   the incumbent's own false approves are not measured here.
-- **A null rate means "not measured".** An incumbent refusal rate stays null until a
-  refusal is on record. Before #2117, a refused triage left no record at all.
+- **A null rate means "not measured".** An incumbent refusal rate counts only
+  calls that recorded an `outcome`. Calls made before #2117 recorded none, so they are left
+  out, and the rate is null when no call has one.
 - **`input.complete: false`** means some reads from GitHub failed and runs may be missing.
   The warnings on stderr name each failed read, so check whether a shadowed repository is
   among them. `complete: true` is not organization-wide coverage: only repositories the

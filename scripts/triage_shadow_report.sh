@@ -14,8 +14,8 @@
 # Records read (written by pr-review, see scripts/lib/token-metrics.sh):
 #   kind "triage_shadow"       both triage decisions for one shadow run
 #   kind "triage_shadow_deep"  the deep tier's decision for a PR that had a shadow run
-#   tier "triage" token calls  the incumbent's calls; `outcome: "refusal"` marks a
-#                              refused one (#2117)
+#   tier "triage" token calls  the incumbent's calls; `outcome` is "refusal" for a
+#                              refused one and "ok" for an answered one (#2117)
 #
 # How the numbers are counted:
 #   - A run is one shadow call. A PR reviewed again after a push is another run, so
@@ -24,9 +24,9 @@
 #     timed-out candidate call is in `outcomes`, never in the matrix.
 #   - A refusal rate is over ANSWERED calls: a rate-limited or failed call had no
 #     chance to refuse.
-#   - An incumbent refusal rate is null while no refusal is on record for that model.
-#     Before #2117 a refused triage failed the review and left no record, so zero
-#     records cannot be read as zero refusals.
+#   - An incumbent refusal rate counts only calls that recorded an `outcome`, and is
+#     null when none did. Before #2117 a refused triage failed the review and left no
+#     record, so older calls cannot be read as calls that were not refused.
 #   - The deep tier runs only when the incumbent escalated. Deep agreement therefore
 #     says nothing about PRs the incumbent approved.
 #
@@ -151,7 +151,8 @@ shadow_summary() {
               incumbents: ($mine | group_by(.incumbent_model) | map(
                 .[0].incumbent_model as $m
                 | ([.[].workflow] | unique) as $workflows
-                | [$triage_calls[] | select(.model == $m and (.workflow | IN($workflows[])))] as $calls
+                | [$triage_calls[] | select(.model == $m and (.workflow | IN($workflows[]))
+                                            and (.outcome | IN("ok", "refusal")))] as $calls
                 | ([$calls[] | select(.outcome == "refusal")] | length) as $r
                 | {
                     model: (if $m == "" then "unknown" else $m end),
@@ -159,8 +160,8 @@ shadow_summary() {
                     refusals: {
                       refused: $r,
                       answered: ($calls | length),
-                      rate: (if $r > 0 then rate($r; $calls | length) else null end),
-                      recorded: ($r > 0)
+                      rate: rate($r; $calls | length),
+                      recorded: ($calls != [])
                     }
                   })),
               deep_agreement: {
@@ -219,7 +220,7 @@ render_shadow_report() {
           "| Refusal rate, candidate | \(.refusals | share(.refused; .answered)) |",
           (.incumbents[]
             | "| Refusal rate, incumbent `\(.model)` | \(if .refusals.recorded then (.refusals | share(.refused; .answered))
-                else "not measured (no refusal on record in \(.refusals.answered) call(s), see #2117)" end) |"),
+                else "not measured (no call recorded an outcome, see #2117)" end) |"),
           "| Agreement with deep review, candidate | \(.deep_agreement | share(.agree; .total)) |",
           "| Agreement with deep review, incumbent | \(.deep_agreement | "\(.incumbent_rate | pct) (\(.incumbent_agree) of \(.total))") |",
           "| Escalated runs with no deep result on record | \(.deep_agreement.without_deep_result) |", "",

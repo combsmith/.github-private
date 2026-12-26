@@ -107,18 +107,33 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
 
 @test "refusals: the incumbent rate comes from its own pr-review triage calls" {
   shadow 1 ok false LOW false LOW
-  triage_call 1; triage_call 2; triage_call 3; triage_call 4 refusal
+  triage_call 1 ok; triage_call 2 ok; triage_call 3 ok; triage_call 4 refusal
   triage_call 9 refusal dev-lead
   report
   [ "$(cand '.incumbents')" = '[{"model":"claude-inc","shadow_runs":1,"refusals":{"refused":1,"answered":4,"rate":0.25,"recorded":true}}]' ]
 }
 
-@test "refusals: with no incumbent refusal on record the rate is null, never 0%" {
+@test "refusals: with no recorded outcome the incumbent rate is null, never 0%" {
   shadow 1 ok false LOW false LOW
   triage_call 1
   report
-  [ "$(cand '.incumbents[0].refusals')" = '{"refused":0,"answered":1,"rate":null,"recorded":false}' ]
+  [ "$(cand '.incumbents[0].refusals')" = '{"refused":0,"answered":0,"rate":null,"recorded":false}' ]
   [[ "$output" == *"not measured"* ]]
+}
+
+@test "refusals: an incumbent that answered every measured call has a 0% rate, not a null one" {
+  shadow 1 ok false LOW false LOW
+  triage_call 1 ok; triage_call 2 ok
+  report
+  [ "$(cand '.incumbents[0].refusals')" = '{"refused":0,"answered":2,"rate":0,"recorded":true}' ]
+  [[ "$output" == *"| Refusal rate, incumbent \`claude-inc\` | 0.0% (0 of 2) |"* ]]
+}
+
+@test "refusals: calls from before outcomes were recorded do not dilute the incumbent rate" {
+  shadow 1 ok false LOW false LOW
+  triage_call 1; triage_call 2; triage_call 3; triage_call 4 ok; triage_call 5 refusal
+  report
+  [ "$(cand '.incumbents[0].refusals | [.refused, .answered, .rate]')" = '[1,2,0.5]' ]
 }
 
 @test "deep: agreement is scored only where the PR was escalated to deep review" {
@@ -261,7 +276,7 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
 
 @test "dir: an identical copy of a file is not counted twice, distinct calls are kept" {
   shadow 1 ok false LOW false LOW
-  triage_call 1 refusal; triage_call 2
+  triage_call 1 refusal; triage_call 2 ok
   cp "$FILE" "$DIR/copy.jsonl"
   report
   [ "$(cand '.incumbents[0].refusals | [.refused, .answered]')" = '[1,2]' ]
@@ -269,7 +284,7 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
 
 @test "dir: partial overlap between files is not double counted, distinct calls kept" {
   shadow 1 ok false LOW false LOW
-  triage_call 1 refusal; triage_call 2
+  triage_call 1 refusal; triage_call 2 ok
   # a second file repeating only the success record
   grep '"tier":"triage"' "$FILE" | grep -v refusal > "$DIR/partial.jsonl" || true
   report
