@@ -81,6 +81,11 @@ source "$SCRIPT_DIR/lib/fewshot.sh"
 # when off. Story 5 consumers verify the PR_HEAD_SHA stamp before use.
 # shellcheck source=lib/pr-context-prefetch.sh
 source "$SCRIPT_DIR/lib/pr-context-prefetch.sh"
+# Shadow triage (#2121): triage_shadow_run logs a candidate model's triage decision
+# next to the incumbent's. Gated default-off behind TRIAGE_SHADOW_MODEL and an end
+# date; it never changes the review.
+# shellcheck source=lib/triage-shadow.sh
+source "$SCRIPT_DIR/lib/triage-shadow.sh"
 
 # A sandboxed model has no `gh`, so the pre-fed context is its only view of the PR.
 model_sandbox_require || exit 1
@@ -1649,6 +1654,10 @@ if adjudicate_enabled; then
   printf '%s\n' "$TRIAGE_RESULT" > /tmp/cascade/adjudicate-triage.json
   adj_context_add "triage (tier 1)" /tmp/cascade/adjudicate-triage.json
 fi
+
+# Shadow triage (#2121): the incumbent has decided. Log what the candidate would have
+# said, in a subshell whose variables, failures and exit code cannot reach the review.
+( triage_shadow_run "$TRIAGE_PROMPT_FILE" "$TRIAGE_RESULT" ) || true
 
 # HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Just before the
 # agentic tiers (single / deep / audit) consume the Story 2 pre-fed context,
