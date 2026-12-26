@@ -1344,13 +1344,25 @@ post_bot_thread_exhausted_notice() {
   [[ "$DRY_RUN" = "true" ]] && return 0
   list=$(jq -r '.exhausted_unnoticed as $n | .threads[] | select(.id as $i | $n | index($i) != null)
       | "- `\(.path // "?"):\(.line // "?")` (\(.login))"' <<< "$decisions" 2>/dev/null || true)
-  body="**dev-lead: bot review threads still unprocessed after automatic retries**
+  local has_threads
+  has_threads=$(jq -r '.exhausted_unnoticed as $n | any(.threads[] | select(.id as $i | $n | index($i) != null) | .path != "pr-review fix request")' <<< "$decisions" 2>/dev/null || false)
+  if [[ "$has_threads" == "true" ]]; then
+    body="**dev-lead: bot review threads still unprocessed after automatic retries**
 
 dev-lead retried the fix-reviews pass for these trusted-bot review threads (or pr-review fix requests), but none of them received a dev-lead reply. An unresolved thread blocks the merge (\`required_review_thread_resolution\`), so a maintainer needs to address or resolve it. A fix request is not a thread and cannot be resolved: make the change it asks for. Or @mention dev-lead to try again:
 
 ${list}
 
 $(btr_exhausted_marker "$ids")"
+  else
+    body="**dev-lead: pr-review fix requests still unprocessed after automatic retries**
+
+dev-lead retried the fix-reviews pass for these pr-review fix requests, but none of them received a dev-lead reply. These are not review threads and do not block the merge. Make the changes they ask for, or @mention dev-lead to try again:
+
+${list}
+
+$(btr_exhausted_marker "$ids")"
+  fi
   if ! gh api --method POST "repos/${repo}/issues/${pr_number}/comments" -f body="$body" >/dev/null 2>&1; then
     echo "  ::warning::bot-thread retry: could not post the exhaustion notice on PR ${pr_number} in ${repo}" >&2
   fi
