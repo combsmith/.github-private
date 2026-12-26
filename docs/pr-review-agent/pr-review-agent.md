@@ -70,6 +70,10 @@ and **Copilot**.
      `decision=approved` marker.
    - `request_changes` posts a fix-request comment, even where AI delegation is off,
      unless the PR is HIGH risk (see the guardrails).
+     On a PR dev-lead authored, any fix-request comment starts dev-lead's
+     `fix-reviews` pass by itself (`scripts/dev-lead-intent.sh`). If that run is
+     lost, the `dev-lead-retry.sh` sweep dispatches it again, within its usual
+     attempt limits.
    - `escalate` proceeds to today's human escalation.
 
    Guardrails:
