@@ -1524,6 +1524,11 @@ _claude_chain_invoke() {
         _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
           < "$prompt_file" || rc=$?
         _ENGINE_CLAUDE_CREDENTIAL=""
+        # A structured record can exist even though the capture files could not
+        # be made: read it before deleting so the cross-provider signal (2) holds.
+        if [[ "$rc" -ne 0 ]] && is_rate_limited_record "$ENGINE_STOPFAILURE_LOG"; then
+          rc=2
+        fi
         rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
         _CLAUDE_CHAIN_MODEL_USED="$model"
         _CLAUDE_CHAIN_CREDENTIAL_USED="$cred"
@@ -1539,7 +1544,7 @@ _claude_chain_invoke() {
 
       if [[ "$rc" -ne 0 ]] && [[ "$cred" = "api_key" ]] && [[ "$creds" = "api_key oauth" ]] \
          && _claude_hop_credential_unusable "$stdout_tmp" "$stderr_tmp"; then
-        _claude_log_hop "$model" "$rc" "api_key_unusable" "$stdout_tmp" "$stderr_tmp"
+        _claude_log_hop "$model" "$rc" "api_key_unusable" "$stdout_tmp" "$stderr_tmp" "$([[ "$sf_hit" -eq 1 ]] && echo structured)"
         _claude_mark_api_key_exhausted
         # Warning phrasing intentionally avoids "usage limit"/"quota"/"429" etc. —
         # review-one-pr.sh scans stderr with is_rate_limited() even after rc=0
