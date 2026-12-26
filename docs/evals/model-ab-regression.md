@@ -106,8 +106,11 @@ numbers and makes no promotion decision. The thresholds are on epic #2113 and in
 
 What to know when reading it, or when consuming the JSON:
 
-- **Runs and PRs.** The matrix and the rates count shadow runs. A PR reviewed again after
-  a push is another run. For a minimum number of PRs, use `compared_prs`.
+- **Runs and PRs.** The matrix counts shadow runs. The candidate's refusal rate counts
+  answered shadow-run calls. The incumbent's refusal rate counts answered triage calls
+  associated with those shadow-run workflows — this may differ from the shadow run count.
+  A PR reviewed again after a push is another run. For a minimum number of PRs, use
+  `compared_prs`.
 - **False approves.** `candidate_approve_incumbent_escalate` counts the PRs the candidate
   would have let through. `deep_agreement.candidate_approve_deep_escalate` is the part
   the deep review also escalated. The deep tier only sees PRs the incumbent escalated, so
