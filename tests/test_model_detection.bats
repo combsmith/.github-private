@@ -261,10 +261,20 @@ _forced() {
   [ "$(jq -r '.candidates[0].action' <<<"$output")" = start ]
 }
 
-@test "records: pull requests and issues without a readable marker are not records" {
-  run md_records <<<'[{"number":1,"state":"open","body":null},{"number":2,"state":"open","body":"<!-- model-onboarding-record: {oops -->"},{"number":3,"state":"open","pull_request":{},"body":"<!-- model-onboarding-record: {\"model\":\"m\"} -->"}]'
+@test "records: pull requests and issues without a marker are not records" {
+  run md_records <<<'[{"number":1,"state":"open","body":null},{"number":2,"state":"open","body":"no marker"},{"number":3,"state":"open","pull_request":{},"body":"<!-- model-onboarding-record: {oops -->"}]'
   [ "$status" -eq 0 ]
   [ "$output" = '[]' ]
+}
+
+@test "records: a damaged marker, open or closed, fails and names the issue" {
+  local marker body
+  for marker in '{oops' '{oops}' '{"model":"m"}' '{"provider":"anthropic","model":7}'; do
+    body="<!-- model-onboarding-record: $marker -->"
+    run md_records <<<"$(jq -n --arg b "$body" '[{number:41,state:"closed",body:$b}]')"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"issue #41 has a damaged"* ]]
+  done
 }
 
 @test "queue: an open record on a shared task queues the newer model behind it" {
@@ -477,6 +487,16 @@ SH
   run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [[ "$output" == *"::error::"*"claude-opus-5-6"* ]]
+}
+
+@test "script: a damaged record stops it before any issue is opened, and is named" {
+  _model claude-opus-5-6 opus 2026-12-24T00:00:00Z
+  jq -n '[{number: 41, state: "open", body: "<!-- model-onboarding-record: {oops -->"}]' > "$T/issues.json"
+  _stubs
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"issue #41 has a damaged"* ]]
+  ! grep -q '^issue create' "$GH_LOG" || false
 }
 
 @test "script: a set AI_MODELS_CLAUDE is recorded on the issue, and only then" {

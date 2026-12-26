@@ -159,14 +159,19 @@ md_record_marker() {
 
 # md_records   (stdin: a JSON array of REST issues, any state)
 # Prints the onboarding records among them: [{number, state, provider, model, tasks, …}].
+# An issue without a marker is not a record. A marker that cannot be read fails
+# the call and names the issue: skipping it would open a second record.
 md_records() {
   jq -c --arg label "$MD_LABEL" '
     [.[] | select(.pull_request == null)
      | {number, state: (.state | ascii_downcase)} as $issue
-     | ((.body // "") | capture("<!-- \($label)-record: (?<json>\\{[^\\n]*?\\}) -->") | .json
-        | try fromjson catch empty)
-     | select((.model | type) == "string")
-     | . + $issue]'
+     | (.body // "") | select(contains("<!-- \($label)-record:"))
+     | ((try (capture("<!-- \($label)-record: (?<json>\\{[^\\n]*?\\}) -->") | .json | fromjson)
+         catch null) // null)
+     | if type == "object" and (.model | type) == "string" and (.provider | type) == "string"
+       then . + $issue
+       else error("issue #\($issue.number) has a damaged \($label)-record marker; repair it")
+       end]'
 }
 
 # md_decide <max in flight> <detected.json> <records.json>
