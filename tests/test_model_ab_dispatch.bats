@@ -233,6 +233,14 @@ _calls() { cat "$COUNTER"; }
   [ "$(_calls)" = "" ] || [ "$(_calls)" = "0" ]
 }
 
+@test "same model with different efforts is NOT rejected as identical" {
+  MODEL_AB_CMD="bash $STUB" SEQ="0" \
+    run bash "$DISPATCH" --candidate claude-opus-5-5 --incumbent claude-opus-5-5 \
+      --candidate-effort high --incumbent-effort low \
+      --sets "triage" --runs 1 --evals-dir "$TMP/evals"
+  [[ "$output" != *"identical"* ]]
+}
+
 # ── set-matrix bounding: dedup, cap, multiline, engine-compat ─────────────────
 
 @test "a duplicate set is a hard error BEFORE any arm runs" {

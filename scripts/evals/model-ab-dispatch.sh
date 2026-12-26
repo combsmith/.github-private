@@ -269,7 +269,9 @@ main() {
   # both arms' tokens on two nondeterministic runs of ONE model, and the score delta
   # is reported as accept OR regression despite providing no replacement evidence
   # (#1952, codex P2). Fail offline before either paid probe.
-  [[ "$candidate" != "$incumbent" ]] || die "candidate and incumbent are identical ('$candidate') — an A/B must compare two different models"
+  # The same model is allowed when the arms' efforts differ (an effort-only A/B).
+  [[ "$candidate" != "$incumbent" || "$candidate_effort" != "$incumbent_effort" ]] \
+    || die "candidate and incumbent are identical ('$candidate', effort '${candidate_effort:-default}') — an A/B must compare two different models or efforts"
 
   # Reject multiline input outright: `read -ra <<<"$sets_raw"` consumes only the
   # FIRST line, so a value like $'triage\ndeep-review' would silently validate and
