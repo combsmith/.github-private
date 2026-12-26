@@ -111,7 +111,8 @@ set -euo pipefail
 #   a fix-reviews pass, but that run can be superseded in the per-PR lane, or skip on
 #   a hold label pr-review clears just after it posts. The scan treats an unanswered
 #   request at the live head as one more unreplied thread (prfr_unanswered_node), so
-#   one dispatch covers both and the same caps apply.
+#   one dispatch covers both and the same caps apply. It waits
+#   BOT_THREAD_RETRY_PENDING_SEC first, since that pass may still be running.
 #
 # Each payload is gated on the target repo's own dev-lead.yml pin (#2086). The
 #   sweep runs one release of scripts/ (this repo's pinned channel), but every
@@ -1438,6 +1439,17 @@ scan_pr_for_unreplied_bot_threads() {
   pr_review_login=$(pr_review_identity)
   if ! fix_request=$(prfr_unanswered_node "$comments" "$pr_review_login" "$head_sha" "$pr_number" "$pr_author"); then
     echo "  [warn] bot-thread retry: could not check PR ${pr_number} for an unanswered pr-review fix request" >&2
+    fix_request=""
+  fi
+  # The request's own comment event starts a pass, which can outlast the threads'
+  # short grace and leaves no marker until it ends. So the request gets the same
+  # window as a dispatched retry before its pass counts as lost.
+  local event_window="${BOT_THREAD_RETRY_PENDING_SEC:-9000}"
+  [[ "$event_window" =~ ^[0-9]+$ ]] || event_window=9000
+  if [[ -n "$fix_request" ]] && jq -e --argjson now "$(get_now_epoch)" --argjson w "$event_window" '
+       $now - (.comments.nodes[0].createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < $w' \
+       <<< "$fix_request" >/dev/null 2>&1; then
+    echo "  [skip] bot-thread retry: the pr-review fix request on PR ${pr_number} may still have its pass running" >&2
     fix_request=""
   fi
   if [[ -n "$fix_request" ]]; then

@@ -610,7 +610,7 @@ HEAD40="0940901d0940901d0940901d0940901d0940901d"
 
 # _fix_request [sha] [createdAt] [login]
 _fix_request() {
-  jq -nc --arg s "${1:-$HEAD40}" --arg c "${2:-2026-10-01T23:00:00Z}" --arg l "${3:-donpetry-bot}" '
+  jq -nc --arg s "${1:-$HEAD40}" --arg c "${2:-2026-10-01T22:00:00Z}" --arg l "${3:-donpetry-bot}" '
     {id:"IC_fixreq", author:{login:$l, __typename:"User"}, authorAssociation:"MEMBER",
      body:("<!-- pr-review-agent v1 sha=" + $s + " --> <!-- decision=fix-requested risk=MEDIUM -->\nfix it"),
      createdAt:$c, lastEditedAt:null, isMinimized:false, minimizedReason:null}'
@@ -652,7 +652,7 @@ _scan_fix_request() {
 @test "sweep: a pass that started after the fix request and ended answers it" {
   local st
   for st in applied no-changes; do
-    _scan_fix_request "$(_fix_request)" "$(_pass "$st" 2026-10-01T23:05:00.123Z)"
+    _scan_fix_request "$(_fix_request)" "$(_pass "$st" 2026-10-01T22:05:00.123Z)"
     [ "${lines[-1]}" = "0" ]
     run ! grep -q '/dispatches' "$GH_LOG"
   done
@@ -660,9 +660,9 @@ _scan_fix_request() {
 
 @test "sweep: a pass that started before the fix request, failed, or ran elsewhere does not answer it" {
   local pass
-  for pass in "$(_pass applied 2026-10-01T22:59:00Z)" "$(_pass failed 2026-10-01T23:05:00Z)" \
-              "$(_pass applied 2026-10-01T23:05:00Z ffffffffffffffffffffffffffffffffffffffff)" \
-              "$(_pass applied 2026-10-01T23:05:00Z "$HEAD40" mallory)"; do
+  for pass in "$(_pass applied 2026-10-01T21:59:00Z)" "$(_pass failed 2026-10-01T22:05:00Z)" \
+              "$(_pass applied 2026-10-01T22:05:00Z ffffffffffffffffffffffffffffffffffffffff)" \
+              "$(_pass applied 2026-10-01T22:05:00Z "$HEAD40" mallory)"; do
     _scan_fix_request "$(_fix_request)" "$pass"
     [ "${lines[-1]}" = "1" ]
   done
@@ -672,7 +672,7 @@ _scan_fix_request() {
   local req
   for req in "$(_fix_request ffffffffffffffffffffffffffffffffffffffff)" \
              "$(_fix_request "$HEAD40" 2026-10-02T00:55:00Z)" \
-             "$(_fix_request "$HEAD40" 2026-10-01T23:00:00Z mallory)"; do
+             "$(_fix_request "$HEAD40" 2026-10-01T22:00:00Z mallory)"; do
     _scan_fix_request "$req"
     [ "${lines[-1]}" = "0" ]
     run ! grep -q '/dispatches' "$GH_LOG"
@@ -686,4 +686,57 @@ _scan_fix_request() {
   [ "${lines[-1]}" = "0" ]
   run ! grep -q '/dispatches' "$GH_LOG"
   grep -q 'pr-review fix request:IC_fixreq' "$GH_LOG"
+}
+
+@test "sweep: a fix request whose event-started pass may still run is not dispatched again" {
+  # Two hours old: past the threads' 15-minute grace, inside the pass window.
+  _scan_fix_request "$(_fix_request "$HEAD40" 2026-10-01T23:00:00Z)"
+  [ "${lines[-1]}" = "0" ]
+  [[ "$output" == *"may still have its pass running"* ]]
+  run ! grep -q '/dispatches' "$GH_LOG"
+}
+
+@test "sweep: the marker post_reviews_terminal really writes answers the fix request" {
+  # Sourcing the sweep replaces SCRIPT_DIR, so the repository path is taken first.
+  local fn marker st src="$SCRIPT_DIR/scripts/dev-lead-fix-reviews.sh"
+  fn=$(sed -n '/^post_reviews_terminal() {/,/^}/p' "$src")
+  for st in applied no-changes; do
+    marker=$(bash -c "$fn"'
+      cc_record_verdict() { :; }
+      REVIEWS_MARKER_PREFIX=$(sed -n "s/^REVIEWS_MARKER_PREFIX=\"\(.*\)\"$/\1/p" "$1")
+      PR_NUMBER=1953 HEAD_SHA="$2" PASS_STARTED_AT=2026-10-01T22:05:00.123Z
+      DEV_LEAD_DRY_RUN=true REPO=o/r
+      post_reviews_terminal fix-reviews "$3" "done"' _ "$src" "$HEAD40" "$st" \
+      | grep -o '<!-- dev-lead-fix-reviews .*')
+    [[ "$marker" == *"status=$st"* ]]
+    _scan_fix_request "$(_fix_request)" "$(_ours "$marker" 2026-10-01T22:40:00Z)"
+    [ "${lines[-1]}" = "0" ]
+    run ! grep -q '/dispatches' "$GH_LOG"
+  done
+}
+
+@test "sweep: a held PR's fix request waits, and clearing the hold dispatches once" {
+  local held budget="$SCRIPT_DIR/scripts/lib/pr-automation-budget.sh"
+  for held in true false; do
+    COMMENTS_RESPONSE="$(_comments_page "$(_fix_request)")"; THREADS_RESPONSE="$(_threads_page)"
+    PR_JSON=$(jq -nc --arg s "$HEAD40" --argjson h "$held" '
+      {state:"open", head:{sha:$s, ref:"x", repo:{full_name:"combsmith/.github-private"}}, user:{login:"don-petry"},
+       labels:(if $h then [{name:"dev-lead:hands-off"}] else [] end)}')
+    export COMMENTS_RESPONSE THREADS_RESPONSE PR_JSON
+    _setup_sweep
+    # The real hold check, with only its API-backed budget read stubbed.
+    # shellcheck source=/dev/null
+    source "$budget"
+    gather_pr_automation_events() { echo '[]'; }
+    run scan_pr_for_unreplied_bot_threads "combsmith/.github-private" 1953
+    echo "$output"
+    if [ "$held" = true ]; then
+      [ "${lines[-1]}" = "0" ]
+      [[ "$output" == *"human hold"* ]]
+      run ! grep -q '/dispatches' "$GH_LOG"
+    else
+      [ "${lines[-1]}" = "1" ]
+      [ "$(grep -c '/dispatches' "$GH_LOG")" -eq 1 ]
+    fi
+  done
 }
