@@ -692,6 +692,21 @@ is_rate_limited_files() {
   grep -qiE "$(_rate_limit_pattern)" "${files[@]}"
 }
 
+# is_rate_limited_record <file>
+# The structured source beside the regex above (#2934). Returns 0 if the file
+# holds at least one valid StopFailure record, as written by
+# scripts/hooks/sensors/stop-failure.sh, whose error is rate_limit or
+# server_error (a 529 overload arrives as the latter). Lines that are not such a
+# record are skipped. A missing, empty, unreadable or non-regular file is no
+# signal, never an error: the regex then decides alone.
+is_rate_limited_record() {
+  local file="${1:-}"
+  [[ -n "$file" ]] && [[ -f "$file" ]] && [[ -r "$file" ]] && [[ -s "$file" ]] || return 1
+  jq -Rne 'any(inputs | fromjson?;
+      type == "object" and .event == "StopFailure"
+      and (.error == "rate_limit" or .error == "server_error"))' "$file" >/dev/null 2>&1
+}
+
 # is_cli_error <text>
 # Returns 0 (true) if the text looks like a CLI invocation error —
 # bad flags, wrong syntax, or a missing command.
@@ -1316,11 +1331,14 @@ _claude_hop_credential_unusable() {
   [[ -n "$err" ]] && [[ -f "$err" ]] && grep -qiE "$pat" "$err"
 }
 
-# _claude_log_hop <model> <rc> <class> <stdout_file> <stderr_file>
+# _claude_log_hop <model> <rc> <class> <stdout_file> <stderr_file> [source]
 # Appends a failed hop's error to the hop log so an earlier hop's real error
 # survives — only the final hop's output reaches the caller (#1957). The log is
 # CLAUDE_CHAIN_HOP_LOG, defaulting under $RUNNER_TEMP/cascade/ (uploaded with the
 # pr-review debug artifact); outside Actions with no override it is off.
+# [source] is set for a rate-limited hop and ends the header line as source=...:
+# structured (the StopFailure record), regex (_claude_hop_failure_class, its HTTP
+# status check included) or both. The soak computes breaker precision from it (#2934).
 # Kept deliberately narrow because it lands in an artifact: for a JSON envelope
 # only its error fields (is_error, api_error_status, subtype, .result) — non-JSON
 # stdout is omitted, since it may be a raw agent transcript — plus the head of
@@ -1337,8 +1355,8 @@ _claude_log_hop() {
   [[ -n "$log" ]] || return 0
   mkdir -p "$(dirname "$log")" 2>/dev/null || return 0
   {
-    printf '=== %s model=%s rc=%s class=%s\n' \
-      "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" "$1" "$2" "$3"
+    printf '=== %s model=%s rc=%s class=%s%s\n' \
+      "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" "$1" "$2" "$3" "${6:+ source=$6}"
     if declare -F redact_secrets >/dev/null 2>&1; then
       if [[ -f "$out" ]]; then
         printf -- '--- error\n'
@@ -1421,6 +1439,11 @@ _claude_hooks_settings_file() {
 # When ENGINE_CLAUDE_HOOKS_FILE names a hooks file in this engine's own checkout,
 # every hop also gets --settings <file> (ADR-0021); --setting-sources user stays.
 # Unset, the command line is exactly what it was before (#2817).
+# Every claude invocation also gets its own empty ENGINE_STOPFAILURE_LOG file, which
+# the StopFailure hook in that hooks file appends to. A valid record in it makes a
+# failed hop rate-limited whatever _claude_hop_failure_class says (#2934). With no
+# hooks loaded nothing writes the file. The model sandbox resets the environment, so
+# hooks there do not see it.
 _claude_chain_invoke() {
   local chain_csv="$1" prompt_file="$2" timeout_sec="$3"
   shift 3
@@ -1456,6 +1479,9 @@ _claude_chain_invoke() {
   local final_stdout="" final_stderr="" final_model="" final_rc=0
   local rc=0 attempted=0 succeeded=0 last_cls=""
   local model
+  # Exported for this function's children only; the caller's value is untouched.
+  local -x ENGINE_STOPFAILURE_LOG=""
+  local sf_hit=0 rl_source=""
 
   for model in "${models[@]}"; do
     # Trim whitespace
@@ -1474,6 +1500,9 @@ _claude_chain_invoke() {
       [[ -n "$hooks_file" ]] && hooks_args=(--settings "$hooks_file")
       stdout_tmp="$(mktemp 2>/dev/null)" || stdout_tmp=""
       stderr_tmp="$(mktemp 2>/dev/null)" || stderr_tmp=""
+      # Empty when mktemp fails: the hook then writes nothing.
+      ENGINE_STOPFAILURE_LOG="$(mktemp 2>/dev/null)" || ENGINE_STOPFAILURE_LOG=""
+      sf_hit=0
       rc=0
 
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
@@ -1494,11 +1523,18 @@ _claude_chain_invoke() {
         _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
           < "$prompt_file" || rc=$?
         _ENGINE_CLAUDE_CREDENTIAL=""
+        rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
         _CLAUDE_CHAIN_MODEL_USED="$model"
         _CLAUDE_CHAIN_CREDENTIAL_USED="$cred"
         export _CLAUDE_CHAIN_MODEL_USED _CLAUDE_CHAIN_CREDENTIAL_USED
         return "$rc"
       fi
+
+      # Read this hop's record, then drop it so it cannot reach the next hop.
+      if [[ "$rc" -ne 0 ]] && is_rate_limited_record "$ENGINE_STOPFAILURE_LOG"; then
+        sf_hit=1
+      fi
+      rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
 
       if [[ "$rc" -ne 0 ]] && [[ "$cred" = "api_key" ]] && [[ "$creds" = "api_key oauth" ]] \
          && _claude_hop_credential_unusable "$stdout_tmp" "$stderr_tmp"; then
@@ -1529,7 +1565,14 @@ _claude_chain_invoke() {
     # File-based classification — avoids loading large agent output into a
     # shell variable via $(cat ...) (OOM risk on big captures).
     last_cls="$(_claude_hop_failure_class "$stdout_tmp" "$stderr_tmp")"
-    _claude_log_hop "$model" "$rc" "$last_cls" "$stdout_tmp" "$stderr_tmp"
+    rl_source=""
+    [[ "$last_cls" = "rate_limit" ]] && rl_source="regex"
+    if [[ "$sf_hit" -eq 1 ]]; then
+      rl_source="${rl_source:+both}"
+      rl_source="${rl_source:-structured}"
+      last_cls="rate_limit"
+    fi
+    _claude_log_hop "$model" "$rc" "$last_cls" "$stdout_tmp" "$stderr_tmp" "$rl_source"
     # Warning phrasing intentionally avoids "rate-limit"/"429"/"quota" etc. —
     # those tokens match is_rate_limited()/_rate_limit_pattern, and downstream
     # callers (e.g. review-one-pr.sh) that scan our stderr would then
