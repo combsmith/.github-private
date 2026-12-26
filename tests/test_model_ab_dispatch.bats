@@ -63,6 +63,7 @@ exit "${codes[idx]}"
 SH
   chmod +x "$STUB"
   export COUNTER EVALS_SEEN
+  unset AB_CANDIDATE_EFFORT AB_INCUMBENT_EFFORT
 }
 
 teardown() { rm -rf "$TMP"; }
@@ -524,4 +525,55 @@ SH
       --sets "triage deep-review" --runs 3 --evals-dir "$TMP/evals"
   [ "$status" -eq 2 ]
   [ "$(_calls)" -eq 1 ]            # hard error: single attempt, no retry
+}
+
+# ── per-arm effort (#2118) ────────────────────────────────────────────────────
+
+# _effort_stub — model-ab.sh stand-in that echoes the efforts it was handed.
+_effort_stub() {
+  cat >"$TMP/effort_stub.sh" <<'SH'
+#!/usr/bin/env bash
+printf '{"c":"%s","i":"%s","args":"%s"}\n' "${AB_CANDIDATE_EFFORT:-}" "${AB_INCUMBENT_EFFORT:-}" "$*"
+SH
+  export MODEL_AB_CMD="bash $TMP/effort_stub.sh"
+}
+
+@test "--candidate-effort / --incumbent-effort reach model-ab.sh, alone or together" {
+  _effort_stub
+  run bash "$DISPATCH" --candidate c --incumbent i --sets triage --evals-dir "$TMP/evals" \
+    --candidate-effort low
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"c":"low","i":"","args":"c i triage"}' ]
+  # The token-log path is a separate invocation: it must forward them too.
+  TOKEN_LOG_FILE="$TMP/tok.jsonl" run bash "$DISPATCH" --candidate c --incumbent i --sets triage \
+    --evals-dir "$TMP/evals" --candidate-effort high --incumbent-effort high
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"c":"high","i":"high","args":"c i triage"}' ]
+}
+
+@test "empty efforts (the workflow's defaults) leave both arms at the CLI default" {
+  _effort_stub
+  run bash "$DISPATCH" --candidate c --incumbent i --sets triage --evals-dir "$TMP/evals" \
+    --candidate-effort "" --incumbent-effort ""
+  [ "$status" -eq 0 ]
+  [ "$output" = '{"c":"","i":"","args":"c i triage"}' ]
+}
+
+@test "an invalid effort fails --validate-only and runs NO arm" {
+  for flag in --candidate-effort --incumbent-effort; do
+    MODEL_AB_CMD="bash $STUB" SEQ="0" \
+      run bash "$DISPATCH" --validate-only --candidate c --incumbent i \
+        --sets triage --evals-dir "$TMP/evals" "$flag" turbo
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"::error::"*"turbo"* ]]
+  done
+  [ "$(_calls)" = "" ] || [ "$(_calls)" = "0" ]
+}
+
+@test "model-ab.yml exposes both effort inputs and passes them to validation and the A/B" {
+  wf="$ROOT/.github/workflows/model-ab.yml"
+  grep -qE '^      candidate_effort:$' "$wf"
+  grep -qE '^      incumbent_effort:$' "$wf"
+  [ "$(grep -cF -- '--candidate-effort "$CANDIDATE_EFFORT"' "$wf")" -eq 2 ]
+  [ "$(grep -cF -- '--incumbent-effort "$INCUMBENT_EFFORT"' "$wf")" -eq 2 ]
 }
