@@ -105,6 +105,32 @@ CI-transition re-trigger regardless. The pre-existing stall detector (`scripts/p
 from `daily-pr-review-health.yml`) remains the detect-only net for a PR that ends up green +
 `REVIEW_REQUIRED` with no pending event — the instrument built *before* the timers narrow.
 
+## Unfinished CI: the gate waits, and a CI-only verdict is not final (#2945)
+
+The CI gate and the review look at the same running checks:
+
+- **The gate waits for running non-required checks** as well as required ones, for at most
+  `CI_PENDING_MAX_AGE_SEC` (default 30 minutes). The alternative was to make the review ignore them.
+  That was rejected because an approval could then auto-merge a PR while its bats shards were still
+  running. A *failing* non-required check still does not block the gate (#1795), and `FORCE_REVIEW`
+  does not wait for non-required checks.
+- **After the bound**, the gate passes and names the checks it stopped waiting for in
+  `CI_BOUNDED_OUT_CHECKS`. The reviewers do not withhold approval for those.
+
+A check can still start, or restart, while a review runs. When that is the only reason to withhold
+approval, the reviewer sets `ci_pending_only`. `post-pr-review.sh` confirms it against the live checks
+and posts `decision=ci-withheld` instead of `decision=fix-requested`. `scripts/lib/ci-withheld.sh`
+defines the marker and what happens next at that commit:
+
+| Checks now | Result |
+|---|---|
+| All finished, no new failure | The sweep re-dispatches and the commit is reviewed again, with every other gate still armed |
+| One is still running | `ci-withheld-pending`: wait |
+| One failed that was not failing at that review | `ci-withheld-failed`: approval stays withheld, even if the check is not required |
+
+A `ci-withheld` verdict counts toward `MAX_REVIEW_CYCLES`, so it cannot loop. An unconfirmed
+`ci_pending_only` claim, and every verdict with a real finding, stays final at the commit.
+
 ## Measuring it (AC #1)
 
 The cancellation rate is now a **tracked number**, not an anecdote. `scripts/pr_review_health.sh`
