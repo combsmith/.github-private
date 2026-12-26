@@ -177,3 +177,23 @@ apply_dry() { # apply_dry <plan.json>
   [ "$(grep -c '"op":"create_issue"' "$LOG")" -eq 4 ]
   [ "$(grep '"op":"add_blocked_by"' "$LOG" | jq -c 'select(.issue==587)' | wc -l)" -eq 0 ]
 }
+
+# ── #2830: a private-key header with no footer in model text must not cut off ──
+# the idempotency footer (epic) or the reconcile-key marker (materialized story).
+# apply-plan.sh redacts the model text before it appends them. The PEM header is
+# assembled from pieces; the body line is fake.
+@test "#2830: a footerless key header in the plan keeps the epic idempotency footer and the reconcile-key marker" {
+  local d="-----"; local hdr="${d}BEGIN RSA PRIVATE KEY${d}"
+  jq --arg h "$hdr" '
+    .epic.body += "\nmodel quoted " + $h + "\nFAKEKEYBODYLINE"
+    | .open_questions[0].proposed_story.acceptance_criteria[0] += " " + $h + " FAKEKEYBODYLINE"
+  ' "$PLAN_ACCEPTED" > "$TMP/pem.json"
+  run apply_dry "$TMP/pem.json"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  epic="$(grep '"op":"create_issue"' "$LOG" | head -1 | jq -r '.body')"
+  [[ "$epic" == *"Planned from idea discussion "*"#572 by the BMAD Scrum Master"* ]]
+  [ "$(jq -r 'select(.op=="create_issue") | .body' "$LOG" | grep -c '^<!-- reconcile-key: .* -->$')" -ge 1 ]
+  run grep -cE 'FAKEKEYBODYLINE|BEGIN RSA PRIVATE' "$LOG"
+  [ "$output" = "0" ]
+}

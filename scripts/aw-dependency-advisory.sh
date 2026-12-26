@@ -15,6 +15,9 @@ set -euo pipefail
 # Model family → current id resolver (#1979): name a family, never pin a version.
 # shellcheck source=scripts/lib/engine-models.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine-models.sh"
+# redact_secrets (#2830): the advisory is model-written and lands on a public PR.
+# shellcheck source=scripts/lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/redact.sh"
 
 PR_NUMBER="${PR_NUMBER:?PR_NUMBER is required}"
 REPO="${REPO:?REPO is required}"
@@ -190,7 +193,8 @@ while :; do
   exit 1
 done
 
-advisory_body=$(cat "$ADVISORY_FILE")
+# Scrub credential-shaped text from the model's output before it is posted (#2830).
+advisory_body=$(redact_secrets < "$ADVISORY_FILE")
 
 # ---------------------------------------------------------------------------
 # 5. Post or update PR comment
@@ -207,7 +211,7 @@ if [[ -n "$existing_comment_id" ]]; then
   echo "Updating existing advisory comment #${existing_comment_id}..."
   gh api "repos/${REPO}/issues/comments/${existing_comment_id}" \
     --method PATCH \
-    --field "body=${advisory_body}" \
+    --raw-field "body=${advisory_body}" \
     --silent
 else
   echo "Posting new advisory comment on PR #${PR_NUMBER}..."

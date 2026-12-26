@@ -56,6 +56,10 @@ BRANCH_PREFIX="${BRANCH_PREFIX:-incubate}"
 PR_LABEL="${PR_LABEL:-decision-brief}"
 IDEA_TITLE="${IDEA_TITLE:-discussion #${DISCUSSION_NUMBER}}"
 APPROVED="${APPROVED:-0}"
+# redact_secrets (#2830): the status summary below is model-written and lands in
+# a public PR body (and the DRY_RUN log), so it is scrubbed first.
+# shellcheck source=../lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
 [[ "$APPROVED" == "1" || "${APPROVED,,}" == "true" ]] && APPROVED=1 || APPROVED=0
 
 [[ "$DISCUSSION_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::DISCUSSION_NUMBER must be a positive integer" >&2; exit 1; }
@@ -98,7 +102,7 @@ if [[ -n "${STATUS_PATH:-}" && -s "${STATUS_PATH}" ]] && jq -e . "$STATUS_PATH" 
     "**Assumptions tagged in the brief:**\n" + list(.assumptions // []) + "\n\n" +
     "**Open questions for the decider:**\n" + list(.open_questions // []) + "\n\n" +
     "**Sources cited:** " + ((.sources // []) | length | tostring)
-  ' "$STATUS_PATH")"
+  ' "$STATUS_PATH" | redact_secrets)"
 fi
 # One list line per file (a single printf with two %s would reuse the format
 # across the argument list and pair the files with each other).

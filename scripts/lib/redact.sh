@@ -3,8 +3,13 @@
 #
 # Extracted so every caller reuses one definition rather than re-implementing it
 # (the drift .github-private#1775 AC #4 exists to prevent). Sourced by
-# scripts/dev-lead-fix-reviews.sh and scripts/lib/persona-runner.sh. Defines a
-# function only; runs nothing at source time and does not call `set`.
+# scripts/dev-lead-fix-reviews.sh, scripts/lib/persona-runner.sh, engine.sh and
+# every script that posts model-written text to GitHub (#2830: post-pr-review.sh,
+# aw.sh, aw-dependency-advisory.sh, decision-brief/post-discussion.sh,
+# initiative-planner/lib/mutations.sh, dev-lead-fix-issue.sh).
+# tests/test_github_post_redaction_audit.bats fails on a new posting script until
+# it is classified as redacting or exempt. Defines a function only; runs nothing
+# at source time and does not call `set`.
 
 # redact_secrets: scrub common credential token formats from stdin → stdout.
 # Defense-in-depth before publishing agent/model output to a PR comment, run
@@ -16,6 +21,16 @@ redact_secrets() {
   # The PEM range (-----BEGIN ... -----END ...) uses sed's c\ range-change
   # so the *entire* multiline block is replaced — header line alone leaves
   # the key body lines intact and still leakable.
+  #
+  # The range closes only on a footer with no further '-' after it, so a footer
+  # line that also opens a second key keeps the range open (fail closed).
+  #
+  # A header with no footer after it drops everything to the end of the input,
+  # with no marker. That is deliberate: it never lets key material through,
+  # whatever the line endings or layout. So a caller that appends a marker or
+  # key after model text must redact the model text BEFORE appending it, as
+  # initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
+  # tests/test_redact.bats holds the cases from the #2953 security reads.
   sed -E \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
@@ -24,6 +39,7 @@ redact_secrets() {
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/c\
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
 ***REDACTED-PRIVATE-KEY***'
 }
