@@ -668,10 +668,12 @@ case "$EVENT_NAME" in
     # untrusted and waited for a person to dispatch the pass. Both the exact login
     # and the marker at the body's start are required, before the trigger-phrase
     # check, so a finding that quotes a trigger phrase is not read as a mention.
+    # The prefix test comes first: it spares every other comment the persona lookup.
     # The context carries no comment text and no head: the pass resolves the live
     # head and selects the request itself (export_pr_review_fix_request, #2168).
     # A run lost in the per-PR lane is re-dispatched by dev-lead-retry.sh.
-    if [[ "$commenter" = "$(prfr_pr_review_login "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")" ]] \
+    if [[ "$comment_body" == "<!-- pr-review-agent "* ]] \
+      && [[ "$commenter" = "$(prfr_pr_review_login "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")" ]] \
       && prfr_is_fix_request_body "$comment_body"; then
       # Authorship gate (#1311): the PR's author, never its branch name.
       if ! is_dev_lead_authored; then
