@@ -38,6 +38,7 @@ setup() {
 teardown() {
   unset STUB_CLAUDE_API_KEY_EXIT STUB_CLAUDE_API_KEY_RESPONSE STUB_CLAUDE_API_KEY_STATUS
   unset STUB_ENGINE_EXIT STUB_ENGINE_RESPONSE STUB_CLAUDE_ERROR_STATUS_BY_MODEL
+  unset STUB_ENGINE_EXIT_BY_MODEL STUB_ENGINE_RESPONSE_BY_MODEL CLAUDE_CHAIN_HOP_LOG
   unset ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN _CLAUDE_API_KEY_EXHAUSTED
 }
 
@@ -89,6 +90,7 @@ teardown() {
 
 @test "credentials: JSON envelope HTTP 400 workspace usage limit on the key → same model retried on OAuth" {
   export TOKEN_LOG_FILE="$BATS_TEST_TMPDIR/tokens.log"
+  export CLAUDE_CHAIN_HOP_LOG="$BATS_TEST_TMPDIR/hops.log"
   export STUB_CLAUDE_API_KEY_EXIT=1
   export STUB_CLAUDE_API_KEY_STATUS=400
   export STUB_CLAUDE_API_KEY_RESPONSE="API Error: 400 You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
@@ -99,7 +101,36 @@ teardown() {
   [ "$(paste -sd' ' "$STUB_CLAUDE_RECORD_CREDS")" = "api_key oauth" ]
   [ "$(paste -sd' ' "$STUB_ENGINE_RECORD_MODELS")" = "claude-sonnet-5-5 claude-sonnet-5-5" ]
   [ -f "$CLAUDE_API_KEY_EXHAUSTED_FILE" ]
+  [[ "$output" == *"spend cap hit"* ]]
   [[ "$output" == *"retrying claude-sonnet-5-5 on the OAuth token"* ]]
+  if is_rate_limited "$output"; then false; fi
+  grep -q 'class=api_key_unusable' "$CLAUDE_CHAIN_HOP_LOG"
+  grep -q '"api_error_status":400' "$CLAUDE_CHAIN_HOP_LOG"
+}
+
+@test "credentials: API key org-scoped API usage limit (singular) → same model retried on OAuth" {
+  export STUB_CLAUDE_API_KEY_EXIT=1
+  export STUB_CLAUDE_API_KEY_RESPONSE="API Error: 400 You have reached your specified API usage limit. You will regain access on 2027-01-01 at 00:00 UTC."
+  export STUB_ENGINE_RESPONSE="oauth review"
+  run _claude_chain_invoke "claude-sonnet-5-5,claude-opus-5-5" "$TEST_PROMPT" 30
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"oauth review"* ]]
+  [ "$(paste -sd' ' "$STUB_CLAUDE_RECORD_CREDS")" = "api_key oauth" ]
+  [ "$(paste -sd' ' "$STUB_ENGINE_RECORD_MODELS")" = "claude-sonnet-5-5 claude-sonnet-5-5" ]
+  [ -f "$CLAUDE_API_KEY_EXHAUSTED_FILE" ]
+}
+
+@test "credentials: JSON envelope non-credential HTTP 400 on the key → no OAuth retry, chain moves on" {
+  export TOKEN_LOG_FILE="$BATS_TEST_TMPDIR/tokens.log"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-opus-5-5=0"
+  export STUB_CLAUDE_ERROR_STATUS_BY_MODEL="claude-sonnet-5-5=400"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=API Error: 400 thinking.type.disabled is not supported for this model|claude-opus-5-5=ok"
+  run _claude_chain_invoke "claude-sonnet-5-5,claude-opus-5-5" "$TEST_PROMPT" 30
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"ok"* ]]
+  [ "$(paste -sd' ' "$STUB_CLAUDE_RECORD_CREDS")" = "api_key api_key" ]
+  [ "$(paste -sd' ' "$STUB_ENGINE_RECORD_MODELS")" = "claude-sonnet-5-5 claude-opus-5-5" ]
+  [ ! -f "$CLAUDE_API_KEY_EXHAUSTED_FILE" ]
 }
 
 @test "credentials: key marked spent → later calls go straight to OAuth" {

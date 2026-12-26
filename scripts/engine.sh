@@ -1303,7 +1303,7 @@ _claude_credentials() {
 # review.
 _claude_hop_credential_unusable() {
   local out="$1" err="$2" status="" pat
-  pat='credit balance (is )?too low|insufficient (credit|funds)|reached your (specified )?workspace api usage limits|invalid (x-)?api[ -]?key|incorrect api key|authentication_error'
+  pat='credit balance (is )?too low|insufficient (credit|funds)|reached your (specified )?(workspace )?api usage limits?|invalid (x-)?api[ -]?key|incorrect api key|authentication_error'
   if [[ -n "$out" ]] && [[ -s "$out" ]] && command -v jq >/dev/null 2>&1 \
      && jq -es 'any(.[]; type == "object" and has("type"))' "$out" >/dev/null 2>&1; then
     status="$(jq -rs '[.[] | select(type == "object" and .is_error == true)] | last
@@ -1505,7 +1505,10 @@ _claude_chain_invoke() {
          && _claude_hop_credential_unusable "$stdout_tmp" "$stderr_tmp"; then
         _claude_log_hop "$model" "$rc" "api_key_unusable" "$stdout_tmp" "$stderr_tmp"
         _claude_mark_api_key_exhausted
-        echo "::warning::[claude] the API key cannot be used (credit balance too low or key refused) — retrying $model on the OAuth token for the rest of this job" >&2
+        # Warning phrasing intentionally avoids "usage limit"/"quota"/"429" etc. —
+        # review-one-pr.sh scans stderr with is_rate_limited() even after rc=0
+        # (see lines 1534-1537).
+        echo "::warning::[claude] the API key cannot be used (credit balance too low, spend cap hit, or key refused) — retrying $model on the OAuth token for the rest of this job" >&2
         rm -f "$stdout_tmp" "$stderr_tmp"
         continue
       fi
