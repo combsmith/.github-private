@@ -49,7 +49,7 @@ md_normalize_anthropic() {
       error("not a model list") else . end
     | [.[].data[]
        | if (.id | type) != "string" or (.id | test($id_re) and (contains("\n") | not) | not) then error("unusable model id") else . end
-       | if .line != null and ((.line | type) != "string" or (.line | test("^[a-z][a-z0-9_-]*$") | not))
+       | if .line != null and ((.line | type) != "string" or (.line | test("^[a-z][a-z0-9_-]*$") and (contains("\n") | not) | not))
          then error("unusable line for \(.id)") else . end
        | {id, line, lifecycle: (.lifecycle // "active"), released: (.created_at | released)}]
     | if length == 0 then error("the model list is empty") else unique_by(.id) end

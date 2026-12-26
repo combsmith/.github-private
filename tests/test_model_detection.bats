@@ -195,7 +195,7 @@ _decide() {
   run md_normalize_anthropic <<<'{"data":[{"id":"m","line":"opus","created_at":"2026-12-21T01:02:03.456Z"}]}'
   [ "$status" -eq 0 ]
   [ "$(jq '.[0].released' <<<"$output")" -eq 1797814923 ]
-  for bad in '{"error":"x"}' '{"data":[]}' '{"data":[{"id":"a --> b"}]}' '{"data":[{"id":"m\n"}]}' '{"data":[{"id":"m","line":"<x>"}]}' 'nope' ''; do
+  for bad in '{"error":"x"}' '{"data":[]}' '{"data":[{"id":"a --> b"}]}' '{"data":[{"id":"m\n"}]}' '{"data":[{"id":"m","line":"<x>"}]}' '{"data":[{"id":"m","line":"opus\n"}]}' 'nope' ''; do
     run md_normalize_anthropic <<<"$bad"
     [ "$status" -ne 0 ] || { echo "accepted: $bad"; return 1; }
   done
