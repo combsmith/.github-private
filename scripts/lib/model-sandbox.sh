@@ -25,7 +25,7 @@ MODEL_SANDBOX_TOOLS="Read,Grep,Glob"
 MODEL_SANDBOX_PROMPT_VARS="PR_URL PR_HEAD_SHA PR_ORG DRY_RUN REVIEW_CYCLE MAX_REVIEW_CYCLES REVIEW_MODE
 AI_DELEGATION_ENABLED TRIAGE_RESULT TRIAGE_TYPE PRIOR_REVIEW_SHA PRIOR_REVIEW_FILE PRIOR_REVIEW_BODY
 DOWNSTREAM_IMPACT_FILE SAFETY_CHECKS_FILE FEWSHOT_FILE SYMBOL_CONTEXT_FILE ADVISORY_BOT_FEEDBACK_FILE
-NON_REQUIRED_CI_FAILURES PR_CONTEXT_METADATA_FILE PR_CONTEXT_DIFF_FILE PR_CONTEXT_EXTRAS_FILE
+NON_REQUIRED_CI_FAILURES CI_BOUNDED_OUT_CHECKS PR_CONTEXT_METADATA_FILE PR_CONTEXT_DIFF_FILE PR_CONTEXT_EXTRAS_FILE
 FINAL_RESULT FINAL_TIER DEEP_RESULT DUCK_RESULT TIER2_RESULT ENGINE_LABEL ENGINE_SINGLE_LABEL
 DUCK_ENGINE DUCK_MODEL"
 
@@ -328,6 +328,7 @@ model_sandbox_validate_verdict() {
               summary: ((.summary // "") | tostring | .[0:4000]),
               findings: (.findings // []),
               metadata_only: (.metadata_only == true),
+              ci_pending_only: (.ci_pending_only == true),
               escalate_to_ai: (.escalate_to_ai == true),
               body: (marker + "\n\n" + (.body | gsub("<!--[\\s\\S]*?-->"; "") | gsub("<!--[\\s\\S]*$"; "") | sub("^\\s+"; "")))
             }
