@@ -1346,7 +1346,7 @@ post_bot_thread_exhausted_notice() {
       | "- `\(.path // "?"):\(.line // "?")` (\(.login))"' <<< "$decisions" 2>/dev/null || true)
   body="**dev-lead: bot review threads still unprocessed after automatic retries**
 
-dev-lead retried the fix-reviews pass for these trusted-bot review threads (or pr-review fix requests), but none of them received a dev-lead reply. Unresolved threads block the merge (\`required_review_thread_resolution\`), so a maintainer needs to address or resolve them, or @mention dev-lead to try again:
+dev-lead retried the fix-reviews pass for these trusted-bot review threads (or pr-review fix requests), but none of them received a dev-lead reply. An unresolved thread blocks the merge (\`required_review_thread_resolution\`), so a maintainer needs to address or resolve it. A fix request is not a thread and cannot be resolved: make the change it asks for. Or @mention dev-lead to try again:
 
 ${list}
 
