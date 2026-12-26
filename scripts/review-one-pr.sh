@@ -1198,11 +1198,12 @@ ESCALATION_END
 fi
 
 # Per-PR automation budget (#926): bound TOTAL automated activity on this PR over
-# its lifetime — agent commits + review cycles + acks since the last human
+# its lifetime — agent commits + review cycles + acks since the last maintainer
 # interaction. Unlike the cycle cap, FORCE_REVIEW does NOT bypass this: the self-
 # mention ack that defeated every other guard must not be able to re-arm it. Only
-# a human interaction resets the budget. On exhaustion enforce_pr_budget escalates
-# once (deduped comment + needs-human-review + auto-merge off) and we stop.
+# a maintainer interaction (from an owner, member, or collaborator) resets the budget.
+# On exhaustion enforce_pr_budget escalates once (deduped comment + needs-human-review
+# + auto-merge off) and we stop.
 if [[ "${DRY_RUN:-false}" != "true" ]]; then
   PR_BUDGET_NUMBER=$(echo "$PR_URL" | sed -E 's|.*/pull/([0-9]+).*|\1|')
   PR_BUDGET_REPO=$(echo "$PR_URL" | sed -E 's|https://github.com/([^/]+/[^/]+)/pull/.*|\1|')
@@ -1211,7 +1212,7 @@ if [[ "${DRY_RUN:-false}" != "true" ]]; then
   # later runs that only find the budget already exhausted are holds and keep 100.
   if enforce_pr_budget "$PR_BUDGET_NUMBER" "$PR_BUDGET_REPO"; then
     echo "    cap: per-PR automation budget exhausted — halting automated review (escalated to human)"
-    emit_verdict escalate automation-budget-exhausted "a human interaction (comment or approval) resets the per-PR automation budget"
+    emit_verdict escalate automation-budget-exhausted "only a maintainer (owner, member, or collaborator) can reset the per-PR automation budget"
     if [[ "${PR_AUTOMATION_NEWLY_ESCALATED:-false}" != "true" ]]; then
       exit 100
     fi
@@ -1229,7 +1230,7 @@ elif [[ "${PR_REVIEW_DIAGNOSE:-false}" = "true" ]]; then
     exit 100
   fi
   if pr_budget_exhausted "$_diag_events"; then
-    emit_verdict escalate automation-budget-exhausted "a human interaction (comment or approval) resets the per-PR automation budget"
+    emit_verdict escalate automation-budget-exhausted "only a maintainer (owner, member, or collaborator) can reset the per-PR automation budget"
     exit 100
   fi
 fi
