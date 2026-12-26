@@ -424,20 +424,6 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   [ "$status" -eq 0 ]
 }
 
-@test "#2943: a deferral whose label holds ':', '(' or ',' is still deferred-only" {
-  # shellcheck source=/dev/null
-  source "$HOOK"
-  local m
-  for m in "Addressed 1 thread
-- scripts/run.sh:42: deferred — out of scope" "Review comments addressed:
-- Thread X (nit): deferred — out of scope" "Addressed 1 thread
-- Thread X, Y: skipped — duplicate" "Addressed 1 thread
-- Deferred: out of scope"; do
-    run ccs_is_claim "$m"
-    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
-  done
-}
-
 @test "#2943: a fix bullet that mentions a disposition word in prose stays a claim" {
   # shellcheck source=/dev/null
   source "$HOOK"
@@ -472,16 +458,38 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   done
 }
 
-@test "#2943: a fix verb inside a file name does not undo a deferral" {
+@test "#2943: deferrals in the fix-reviews summary format are deferred-only" {
   # shellcheck source=/dev/null
   source "$HOOK"
   local m
   for m in "Review comments addressed:
-- scripts/changed-run.sh: deferred — out of scope" "Addressed 1 thread
-- Thread X: deferred to #2820" "Addressed 1 thread
-- Thread X: **skipped** (duplicate)"; do
+- Thread X (nit): deferred — out of scope" "Addressed 2 threads:
+- **Thread 1:** deferred to #2950
+- **Thread 2**: skipped (nit)" "Addressed 1 thread
+- Thread X: **skipped** (duplicate)" "Addressed 1 thread
+- Thread X: deferred by the maintainer" "Addressed 1 thread
+- Thread X: deferred — has been fixed in #123 upstream" "Review comments addressed:
+- Thread changed.sh: deferred — out of scope" "Addressed 1 finding
+- Finding 2: not valid — the guard already exists"; do
     run ccs_is_claim "$m"
     [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: any entry outside the summary format reads as a fix (fails closed)" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Addressed 1 thread
+- scripts/run.sh:42: deferred — out of scope" "Addressed 1 thread
+- Deferred: out of scope" "Review comments addressed:
+- Parser: invalid, null and empty input is now rejected" "Review comments addressed:
+1. Fixed the regex in run.sh
+- Thread 2: deferred to #2950" "Review comments addressed:
+* Fixed the regex in run.sh
+- Thread 2: deferred to #2950"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
   done
 }
 

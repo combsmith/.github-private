@@ -89,41 +89,38 @@ ccs_is_claim() {
     -e "s/no +fix +(was +|been +)?(applied|made)/ /g" \
     -e "s/(was|were|already|previously|originally) +(fixed|applied|addressed|committed) +in/ /g")"
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
-  # A here-string, not a pipe: grep -q exits on the first match, and under
-  # pipefail the writer’s SIGPIPE would turn that match into a failure.
+  # A summary entry is deferred only in the form the fix-reviews prompt requires
+  # (prompts/dev-lead/fix-reviews.md, Output Format):
+  #   - Thread <id>: deferred — <reason> [replied + deferred ref=#<n>]
+  #   - Thread <id>: skipped|outdated — ...      - Finding <n>: not valid|invalid — ...
+  # with optional bold ("- **Thread 1:** deferred") and an optional "(nit)" after the
+  # id. Any other entry, bullet ("- ", "* ") or numbered ("1. "), is read as a fix.
+  # This fails closed on purpose: a misread deferral blocks the stop once, while a
+  # misread fix would let an unbacked claim through unchecked (#2943, PR #2950).
+  local deferred_re='^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+\**(thread|finding)[[:space:]]+[^[:space:]:*()]+([[:space:]]*\([^)]*\))?[[:space:]]*\**[[:space:]]*:[[:space:]]*\**[[:space:]]*(deferred|skipped|outdated|invalid|not valid)\b'
+  local entry_re='^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+'
+  # Text outside the deferred entries: a deferral's reason may mention an upstream
+  # fix ("deferred — has been fixed in #123 upstream") without claiming one here.
+  local rest
+  rest="$(grep -vE "$deferred_re" <<< "$text" || true)"
   # A first-person fix claim ("I have fixed", "fixed in", ...) is a claim whatever
   # the list below it says. Only the summary forms ("Review comments addressed",
-  # "dev-lead:addressed", "Addressed N threads") go on to the deferral filter.
+  # "dev-lead:addressed", "Addressed N threads") go on to the deferral count.
+  # A here-string, not a pipe: grep -q exits on the first match, and under
+  # pipefail the writer's SIGPIPE would turn that match into a failure.
   local -a direct=()
   for p in "${CCS_CLAIM_PHRASES[@]}"; do
     case "$p" in "review comments addressed"|"dev-lead:addressed") ;; *) direct+=(-e "$p") ;; esac
   done
-  if grep -qF "${direct[@]}" <<< "$text"; then return 0; fi
+  if grep -qF "${direct[@]}" <<< "$rest"; then return 0; fi
   if ! grep -qF "${args[@]}" <<< "$text"; then
     grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
   fi
-  # A summary whose list entries are all deferred/skipped/outdated/invalid/not-valid
-  # makes no fix claim (deferral needs no fix and is valid on no-commit passes),
-  # #2943.
-  # An entry is deferred when its disposition word is a status, not prose:
-  #   label form  "- <label>: deferred ...", "- <label> — skipped", "- <label> - invalid"
-  #               (the label may hold ':', '(' or ',', as in "scripts/run.sh:42" or
-  #               "Thread X (nit)"; the disposition must follow a ':', '—' or ' -')
-  #   bare form   "- Deferred: ...", "- **Skipped** — ...", "- outdated"
-  # In both forms the word must end the entry or be followed by a separator
-  # ("—", ":", "(", ",", " -", ...) or a linking word ("to", "as", "per", "until",
-  # "pending", "for", "because"), so prose such as "- scripts/run.sh: invalid JSON
-  # is now rejected" or "- Invalid-input handling added" stays a fix.
-  # An entry with a fix verb (a whole word, not part of a file name such as
-  # "changed-run.sh") before its disposition is never deferred: it claims a change.
+  # A summary whose entries are all deferred makes no fix claim: deferral needs no
+  # fix and is valid on no-commit passes.
   local entries deferred
-  local disp='\**(deferred|skipped|outdated|invalid|not valid)\**'
-  local follow='([[:space:]]*([—:(.,;[]|$)|[[:space:]]+(-+|(to|as|per|until|pending|for|because)([[:space:]]|$)))'
-  local label_form="^[[:space:]]*-[[:space:]]+.*([:—]|[[:space:]]-+)[[:space:]]*${disp}${follow}"
-  local bare_form="^[[:space:]]*-[[:space:]]+${disp}${follow}"
-  local fix_first="^[[:space:]]*-[[:space:]]+(.*[[:space:]*])?(fixed|added|applied|implemented|updated|changed|removed|committed)([[:space:]:,.;*]|$).*([:—]|[[:space:]]-+)[[:space:]]*${disp}"
-  entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
-  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -E -e "$label_form" -e "$bare_form" | grep -cvE "$fix_first" || true)"
+  entries="$(grep -cE "$entry_re" <<< "$text" || true)"
+  deferred="$(grep -cE "$deferred_re" <<< "$text" || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
   return 0
 }
