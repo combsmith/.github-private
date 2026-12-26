@@ -201,7 +201,7 @@ setup() {
 }
 
 @test "cost_usd: haiku 5.5 10K/10K/10K/10K → \$0.00735 at the 5.5 rates — #2115" {
-  # (0.10 + 0.01 + 0.50 + 0.125) x 10K / 1M. The prompt is 30K tokens, so the base rates apply.
+  # (0.10 + 0.01 + 0.50 + 0.125) x 10K / 1M. The combined input+cache_read+cache_write total is 30K, below the 100K tier, so base rates apply.
   run cost_usd "claude-haiku-5-5" 10000 10000 10000 "2026-10-07" 10000
   [ "$output" = "0.007350" ]
 }
