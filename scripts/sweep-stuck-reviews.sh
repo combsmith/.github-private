@@ -718,7 +718,7 @@ while IFS= read -r pr_url; do
       | select(test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " ") and test("reset=[^ ]+"))
       | capture("reset=(?<r>[^ ]+)") | .r ]
     | last // ""' <<< "$snapshot" 2>/dev/null || echo "")
-  if [[ -n "$rl_reset" ]]; then
+  if [[ -n "$rl_reset" && -z "$ci_withheld_red_json" ]]; then
     if [ "${standing_verdict_at_head:-0}" -gt 0 ]; then
       # A verdict that STANDS at head resolves the rate-limit state — a standing
       # approval (non-dismissed APPROVED review) or a terminal escalated/fix-

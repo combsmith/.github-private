@@ -680,6 +680,10 @@ fi
 # records it, so a later re-review can tell a new failure from these (#2945).
 CI_RED_AT_GATE_JSON=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" failing || echo '[]')
 export CI_RED_AT_GATE_JSON
+# Checks still running at the gate (#2945): a commit status has no completedAt, so
+# post-pr-review.sh tells it finished by its name leaving the running set.
+CI_PENDING_AT_GATE_JSON=$(ci_external_checks "$(jq '.statusCheckRollup' <<< "$PR_SNAPSHOT")" pending || echo '[]')
+export CI_PENDING_AT_GATE_JSON
 
 # Advisory bot review gate — instant check for advisory bot reviews (Gemini, Copilot, SonarCloud, Codex)
 # This ensures valid code reviews are incorporated before pr-review posts approval (issue #457).

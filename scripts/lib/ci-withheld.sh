@@ -67,16 +67,18 @@ ci_withheld_state() {
   fi
 }
 
-# ci_withheld_claim_valid <verdict_file> <rollup_json> [gate_at_iso]
+# ci_withheld_claim_valid <verdict_file> <rollup_json> [gate_at_iso] [pending_at_gate_json]
 #   0 when the verdict says it was withheld only for unfinished CI
 #   (`ci_pending_only: true`) AND the checks bear that out. The flag is model text
 #   written after reading an untrusted diff, so it is never enough alone:
 #     - the decision is a LOW/MEDIUM escalate that tier 4 did not adjudicate;
 #     - no major or critical finding other than the CI one (category `ci-pending`);
-#     - an external check is running now, or finished after <gate_at_iso>.
+#     - an external check is running now, or finished after <gate_at_iso>. A commit
+#       status (StatusContext) has no completedAt, so a check that was running at the
+#       gate (<pending_at_gate_json>, a JSON array of names) and no longer is counts too.
 #   Otherwise the verdict stays an ordinary, final fix-request.
 ci_withheld_claim_valid() {
-  local verdict="$1" rollup="${2:-}" gate_at="${3:-}" running agent_roles
+  local verdict="$1" rollup="${2:-}" gate_at="${3:-}" pending_at_gate="${4:-[]}" running agent_roles
   jq -e '
     .ci_pending_only == true and .decision == "escalate"
     and (.risk == "LOW" or .risk == "MEDIUM")
@@ -87,6 +89,8 @@ ci_withheld_claim_valid() {
   ' "$verdict" >/dev/null 2>&1 || return 1
   running=$(ci_external_checks "$rollup" pending) || return 1
   [[ "$running" = "[]" ]] || return 0
+  # Nothing is running now: any check recorded as running at the gate has finished.
+  jq -e 'type == "array" and length > 0' <<< "$pending_at_gate" >/dev/null 2>&1 && return 0
   [[ -n "$gate_at" ]] || return 1
   agent_roles="$(_ci_status_agent_roles_json)"
   jq -e --argjson agent_roles "$agent_roles" --arg gate "$gate_at" "

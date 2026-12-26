@@ -846,7 +846,21 @@ elif [[ "$DECISION" = "escalate" ]]; then
   # adjudicate_guard already turns a HIGH request_changes into escalate, and the
   # risk check here keeps that true for any record that reaches this script.
   # Everything else escalates to a human.
-  if { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
+  # Withheld only for unfinished CI (#2945): nothing to fix, so no commit will
+  # follow. Record a decision that is not final, once the live checks confirm the
+  # reviewer's claim. Classified before the delegation test: a CI-only verdict asks
+  # for no fix, so it must not fall to the human hold when delegation is off. An unconfirmed claim stays an ordinary fix-request.
+  CI_WITHHELD="false"
+  if [[ "$GATE4_DOWNGRADED" != "true" ]] && [[ "$(jq -r '.ci_pending_only // false' "$VERDICT_JSON")" = "true" ]]; then
+    LIVE_ROLLUP=$(gh pr view "$PR_URL" --json statusCheckRollup --jq '.statusCheckRollup' 2>/dev/null || true)
+    if ci_withheld_claim_valid "$VERDICT_JSON" "$LIVE_ROLLUP" "${CI_GATE_AT:-}" "${CI_PENDING_AT_GATE_JSON:-[]}"; then
+      CI_WITHHELD="true"
+    else
+      echo "::warning::the review says approval is withheld only for unfinished CI, but the verdict or the live checks on $PR_URL do not confirm it — posting an ordinary fix-request (#2945)"
+    fi
+  fi
+  if [[ "$CI_WITHHELD" = "true" ]] \
+     || { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
      || ! adjudicate_escalates_to_human "$DECISION" "$RISK"; then
     # Post fix-request comment
     COMMENT_FILE="/tmp/pr-comment-$$.txt"
@@ -878,18 +892,6 @@ elif [[ "$DECISION" = "escalate" ]]; then
         REARM_FOOTER="_The review cascade will automatically re-review after new commits are pushed, or after a change to the PR body, labels, or linked issues._"
       else
         echo "::warning::metadata snapshot fetch failed for $PR_URL — stamping a commit-only marker (no meta=)"
-      fi
-    fi
-    # Withheld only for unfinished CI (#2945): nothing to fix, so no commit will
-    # follow. Record a decision that is not final, once the live checks confirm the
-    # reviewer's claim. An unconfirmed claim stays an ordinary fix-request.
-    CI_WITHHELD="false"
-    if [[ "$GATE4_DOWNGRADED" != "true" ]] && [[ "$(jq -r '.ci_pending_only // false' "$VERDICT_JSON")" = "true" ]]; then
-      LIVE_ROLLUP=$(gh pr view "$PR_URL" --json statusCheckRollup --jq '.statusCheckRollup' 2>/dev/null || true)
-      if ci_withheld_claim_valid "$VERDICT_JSON" "$LIVE_ROLLUP" "${CI_GATE_AT:-}"; then
-        CI_WITHHELD="true"
-      else
-        echo "::warning::the review says approval is withheld only for unfinished CI, but the verdict or the live checks on $PR_URL do not confirm it — posting an ordinary fix-request (#2945)"
       fi
     fi
     if [[ "$CI_WITHHELD" = "true" ]]; then

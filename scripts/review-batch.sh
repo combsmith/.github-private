@@ -457,7 +457,8 @@ while IFS= read -r pr_url; do
           deferred=$((deferred + 1))
           echo "::notice::Deferred — approval withheld for unfinished CI; will re-review when the checks finish" ;;
         ci-withheld-failed)
-          echo "::notice::No-op — approval withheld for unfinished CI, and a check then failed" ;;
+          deferred=$((deferred + 1))
+          echo "::notice::Deferred — approval withheld for unfinished CI, and a check then failed; a re-run or new commit re-opens review" ;;
         ci-failing)
           deferred=$((deferred + 1))
           echo "::notice::Deferred — CI failing; will re-review after fixes land" ;;

@@ -97,7 +97,8 @@ stays dynamic; keep using `gh`, `gh api`, and the MCP tools for those.
 5. Inspect `statusCheckRollup`.
    - A **running** check is unfinished, not failed. Do not count the review agents' own
      checks (`review`, `PR Review …`, `dev-lead / …`), or a check named in
-     `$CI_BOUNDED_OUT_CHECKS`: the CI gate has stopped waiting for those.
+     `$CI_BOUNDED_OUT_CHECKS` while it is still running: the CI gate has stopped waiting for
+     those. One that has since finished and failed is judged like any other failure.
 
 ## Risk classification
 
@@ -195,8 +196,9 @@ CI_STATUS="..."
 # (which mints no commit) re-arm the re-review; "false" keeps commit-only re-arm.
 METADATA_ONLY="false"
 # ci_pending_only (#2945): set "true" ONLY when DECISION="escalate" and the only reason
-# is that a CI check is still running, so nothing in the PR needs to change. A failing
-# check, or any finding the author must act on, means "false". "true" gets the same
+# is that a CI check is still running, so nothing in the PR needs to change. A check that is
+# failing and is not a non-required failure the gate already recorded
+# ($NON_REQUIRED_CI_FAILURES), or any finding the author must act on, means "false". "true" gets the same
 # commit reviewed again once CI finishes; "false" keeps the verdict final.
 CI_PENDING_ONLY="false"
 # Marker vocabulary: "approved"/"escalated" (review-cycle.sh expects these exact strings)
