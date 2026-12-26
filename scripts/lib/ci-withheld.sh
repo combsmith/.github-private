@@ -124,6 +124,6 @@ ci_withheld_claim_valid() {
     any(.[]; ((is_own_check or is_agent_check) | not) and
       (((.completedAt // \"\") > \$gate) or
        ((.state // \"\") as \$st | (\$st == \"SUCCESS\" or \$st == \"FAILURE\" or \$st == \"ERROR\")
-        and ((.createdAt // \"\") > \$gate))))
+        and (((.startedAt // .createdAt // \"\")) > \$gate))))
   " <<< "$rollup" >/dev/null 2>&1
 }
