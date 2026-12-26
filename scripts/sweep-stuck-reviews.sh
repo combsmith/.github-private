@@ -712,11 +712,10 @@ while IFS= read -r pr_url; do
   # Handle it BEFORE the CI gate so unrelated cancelled/failed sibling checks
   # cannot suppress the retry (AC3). Extract the reset for a marker at the
   # current head (sha followed by a space, never a prefix match).
-  rl_reset=$(jq -r --arg sha "$head_sha" '
-    [ ((.reviews // []) + (.comments // []))[]
-      | (.body // "")
-      | select(test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " ") and test("reset=[^ ]+"))
-      | capture("reset=(?<r>[^ ]+)") | .r ]
+  rl_reset=$(jq -r --arg sha "$head_sha" --arg bot "${BOT_USER:-donpetry-bot}" '
+    [ ((.reviews // []) | map({b: (.body // ""), l: .author?.login})) + ((.comments // []) | map({b: (.body // ""), l: .author?.login}))
+      | .[] | select(.l == $bot and (.b | test("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " ") and test("reset=[^ ]+")))
+      | (.b | capture("reset=(?<r>[^ ]+)") | .r) ]
     | last // ""' <<< "$snapshot" 2>/dev/null || echo "")
   # A ci-withheld marker only stands in for the rate-limit branch when it is newer
   # than the rate-limit marker; an older one must not hide the recorded reset.
