@@ -640,3 +640,55 @@ seed_pass() {
   run render_canary_report "$DIR"
   [[ "$output" == *"for 1 candidate and 1 incumbent record(s)"* ]]
 }
+
+@test "canary_annotate: a tiered record also carries its cost at the base price — #2126" {
+  printf 'model-new\t2026-09-10\t10\t1\t12.5\t50\t100000\n' >> "$PRICING_TABLE"
+  mkrec "$FILE" "2026-09-26T10:01:00Z" pr-review deep model-new 90000 20000 0 1000 "c" 700
+  mkrec "$FILE" "2026-09-26T10:02:00Z" pr-review deep model-new 1000 1000 0 1000 "c" 700
+  run canary_annotate "$DIR"
+  [ "$(cut -f11,12,14,15,16 <<< "${lines[0]}")" = $'0.970000\t0.020000\t100000\t0.485000\t0.010000' ]
+  [ "$(cut -f11,14,15 <<< "${lines[1]}")" = $'0.030500\t0\t0.030500' ]
+}
+
+@test "canary_annotate: a tier without a base price is unpriced — #2126" {
+  printf 'model-new\t2026-09-10\t10\t1\t12.5\t50\t100000\n' > "$PRICING_TABLE"
+  mkrec "$FILE" "2026-09-26T10:01:00Z" pr-review deep model-new 90000 20000 0 1000 "c" 700
+  run canary_annotate "$DIR"
+  [ "$(cut -f11,13,14 <<< "${lines[0]}")" = $'-1\t0\t0' ]
+}
+
+# seed_tiered <candidate in> <candidate cr> <incumbent in> <incumbent cr>: five records per arm.
+seed_tiered() {
+  local i
+  : > "$FILE"
+  for i in 1 2 3 4 5; do
+    mkrec "$FILE" "2026-09-26T10:0${i}:00Z" pr-review deep model-new "$1" "$2" 0 0 "https://github.com/combsmith/.github-private/pull/${i}" 700
+    mkrec "$FILE" "2026-09-20T10:0${i}:00Z" pr-review deep model-old "$3" "$4" 0 0 "https://github.com/combsmith/.github-private/pull/10${i}" 1000
+  done
+}
+
+@test "render_canary_report: a cost bar met only at the incumbent's large-prompt price is INSUFFICIENT — #2126" {
+  # 60K + 50K tokens can be two requests under the tier: 0.0065 each run, not 0.0325.
+  # The candidate costs 0.0201, a regression that the tier price would hide.
+  printf 'model-new\t2025-01-01\t1.00\t0.10\t1.25\t5.00\nmodel-old\t2025-01-01\t0.10\t0.01\t0.125\t0.50\nmodel-old\t2025-01-01\t0.50\t0.05\t0.625\t2.50\t100000\n' > "$PRICING_TABLE"
+  seed_tiered 20000 1000 60000 50000
+  run render_canary_report "$DIR"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"- cost: INSUFFICIENT"* ]]
+  [[ "$output" == *"- cache_read: PASS"* ]]
+  [[ "$output" == *"- latency: PASS"* ]]
+}
+
+@test "render_canary_report: tiered records still give a result when both prices agree — #2126" {
+  printf 'model-new\t2025-01-01\t0.10\t0.01\t0.125\t0.50\nmodel-new\t2025-01-01\t0.50\t0.05\t0.625\t2.50\t100000\nmodel-old\t2025-01-01\t1.25\t0.10\t1.25\t5.00\n' > "$PRICING_TABLE"
+  # cheaper than the incumbent at either price
+  seed_tiered 60000 50000 60000 50000
+  run render_canary_report "$DIR"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"- cost: PASS"* ]]
+  # dearer than the incumbent at either price
+  seed_tiered 900000 50000 1000 50000
+  run render_canary_report "$DIR"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"- cost: FAIL"* ]]
+}

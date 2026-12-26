@@ -79,8 +79,10 @@ claude-haiku-5-5*    2026-10-07    0.50    0.05    0.625    2.50    100000   # p
   A later base row alone also prices the large prompts.
 - **Multi-turn records are priced from the aggregate.** The provider applies the tier to each
   request, but a token record sums a whole run. A run whose requests are each under the
-  threshold can total more than it, and is then priced at the higher rate. The token report and
-  the canary report say how many records that could affect.
+  threshold can total more than it, and is then priced at the higher rate. The token report says
+  how many records that could affect, for Haiku 5.5 only. The canary report says it for any
+  tiered model, and checks its cost bars at both prices: when they disagree, the result is
+  `INSUFFICIENT`.
 - The ET multiplier always uses the base price.
 
 ### Pricing a new model

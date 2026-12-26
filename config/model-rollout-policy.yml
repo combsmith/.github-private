@@ -107,7 +107,8 @@ concurrency:
   max_rollouts_in_flight_per_family_tier: 1
 
 # The only reasons the pipeline pauses for a human (discussion #2095, plus the
-# refinements on #2116 and #2126). INSUFFICIENT data waits and retries; it never passes.
+# refinements on #2116). #2126 added price_missing_from_source: without a price there is
+# no cost evidence, so it extends trigger 5 of ADR-0022. INSUFFICIENT data waits and retries; it never passes.
 pause_triggers:
   - holdout_regression
   - compatibility_mismatch

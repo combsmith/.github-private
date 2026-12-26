@@ -128,17 +128,26 @@ mpp_append_only() {
 #   same     every rate is equal
 #   changed  otherwise; one line per difference follows
 mpp_compare() {
-  local model="$2" date="$3" stem overs over prompt want got diff=""
+  local model="$2" date="$3" stem own overs glob eff over prompt want got diff=""
   local PRICING_TABLE="$1"
   stem="$(mpp_stem "$model")"
-  overs="$(awk -F'\t' -v a="$stem*" -v b="$stem" -v c="$model" -v d="$date" '
+  own="$(awk -F'\t' -v a="$stem*" -v b="$stem" -v c="$model" -v d="$date" '
     /^[[:space:]]*#/ || NF < 6 { next }
-    ($1 == a || $1 == b || $1 == c) && $2 <= d { print ($7 ~ /^[1-9][0-9]*$/ ? $7 : 0) }' "$PRICING_TABLE")" || return 1
-  if [[ -z "$overs" ]]; then
+    ($1 == a || $1 == b || $1 == c) && $2 <= d { print 1 }' "$PRICING_TABLE")" || return 1
+  if [[ -z "$own" ]]; then
     echo missing
     return 0
   fi
-  overs="$( { printf '%s\n' "$overs"; jq -r '.[].over' "$4"; } | sort -nu)" || return 1
+  # Every row that can price this model sets a threshold to check, also one of another
+  # glob: price_for takes the most specific match, which can be a tier of a dated glob.
+  overs="$( {
+    echo 0
+    while IFS=$'\t' read -r glob eff over; do
+      # shellcheck disable=SC2053  # the table holds globs: match, do not compare
+      if [[ "$model" == $glob && ! "$eff" > "$date" ]]; then printf '%s\n' "$over"; fi
+    done < <(awk -F'\t' -v OFS='\t' '!/^[[:space:]]*#/ && $7 ~ /^[1-9][0-9]*$/ { print $1, $2, $7 }' "$PRICING_TABLE")
+    jq -r '.[].over' "$4"
+  } | sort -nu)" || return 1
   while IFS= read -r over; do
     prompt=$((over > 0 ? over + 1 : 0))
     want="$(jq -r --argjson p "$prompt" '
@@ -173,7 +182,7 @@ mpp_pause_comment() {
       next="append rows with the new rates to \`scripts/lib/model-pricing.tsv\` (never edit the old ones), and redo the cost evidence" ;;
     price_missing_from_source)
       reason="the price source gives no price for this model"
-      next="check the source, or append the rows to \`scripts/lib/model-pricing.tsv\` by hand" ;;
+      next="wait until the source lists a price for the model, or correct the source in \`config/model-rollout-policy.yml\` (rows added by hand do not help: the source is read first)" ;;
     *) return 1 ;;
   esac
   printf '**Paused: %s.**\n\nModel `%s`, source %s (trigger `%s`).\n' "$reason" "$2" "$3" "$1"

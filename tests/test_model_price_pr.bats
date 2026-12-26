@@ -232,6 +232,20 @@ _compare() { _tiers "$1" && mpp_compare "$T/table.tsv" "$1" 2027-01-02 "$T/tiers
   [ "${lines[0]}" = "changed" ]
 }
 
+@test "compare: a tier of another glob that prices the model is checked too" {
+  # the page gives Nova 6.1 one price; the dated glob adds a tier the page does not have
+  printf 'claude-nova-6-1*\t2027-01-01\t8.00\t0.20\t10.00\t40.00\nclaude-nova-6-1-2*\t2027-01-01\t9.00\t0.20\t10.00\t40.00\t50000\n' > "$T/table.tsv"
+  run _compare claude-nova-6-1-20270101
+  [ "${lines[0]}" = "changed" ]
+  [[ "$output" == *"prompts over 50000 tokens"* ]]
+  # that glob does not match the bare alias, and a tier from a later date does not count yet
+  run _compare claude-nova-6-1
+  [ "$output" = "same" ]
+  sed -i.bak 's/^\(claude-nova-6-1-2\*\t\)2027-01-01/\12027-01-03/' "$T/table.tsv"
+  run _compare claude-nova-6-1-20270101
+  [ "$output" = "same" ]
+}
+
 @test "ready: only started, open records are priced" {
   local rec='<!-- model-onboarding-record: {"provider":"claude","model":"claude-nova-6-1","line":"nova","tasks":["deep"],"incumbent":null} -->'
   jq -n --arg b "$rec" '[
