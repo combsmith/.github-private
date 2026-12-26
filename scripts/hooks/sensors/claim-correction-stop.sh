@@ -91,13 +91,39 @@ ccs_is_claim() {
   for p in "${CCS_CLAIM_PHRASES[@]}"; do args+=(-e "$p"); done
   # A here-string, not a pipe: grep -q exits on the first match, and under
   # pipefail the writer’s SIGPIPE would turn that match into a failure.
-  grep -qF "${args[@]}" <<< "$text" && return 0
-  grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
+  # A first-person fix claim ("I have fixed", "fixed in", ...) is a claim whatever
+  # the list below it says. Only the summary forms ("Review comments addressed",
+  # "dev-lead:addressed", "Addressed N threads") go on to the deferral filter.
+  local -a direct=()
+  for p in "${CCS_CLAIM_PHRASES[@]}"; do
+    case "$p" in "review comments addressed"|"dev-lead:addressed") ;; *) direct+=(-e "$p") ;; esac
+  done
+  if grep -qF "${direct[@]}" <<< "$text"; then return 0; fi
+  if ! grep -qF "${args[@]}" <<< "$text"; then
+    grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
+  fi
   # A summary whose list entries are all deferred/skipped/outdated/invalid/not-valid
-  # makes no fix claim (deferral needs no fix and is valid on no-commit passes).
+  # makes no fix claim (deferral needs no fix and is valid on no-commit passes),
+  # #2943.
+  # An entry is deferred when its disposition word is a status, not prose:
+  #   label form  "- <label>: deferred ...", "- <label> — skipped", "- <label> - invalid"
+  #               (the label may hold ':', '(' or ',', as in "scripts/run.sh:42" or
+  #               "Thread X (nit)"; the disposition must follow a ':', '—' or ' -')
+  #   bare form   "- Deferred: ...", "- **Skipped** — ...", "- outdated"
+  # In both forms the word must end the entry or be followed by a separator
+  # ("—", ":", "(", ",", " -", ...) or a linking word ("to", "as", "per", "until",
+  # "pending", "for", "because"), so prose such as "- scripts/run.sh: invalid JSON
+  # is now rejected" or "- Invalid-input handling added" stays a fix.
+  # An entry with a fix verb (a whole word, not part of a file name such as
+  # "changed-run.sh") before its disposition is never deferred: it claims a change.
   local entries deferred
+  local disp='\**(deferred|skipped|outdated|invalid|not valid)\**'
+  local follow='([[:space:]]*([—:(.,;[]|$)|[[:space:]]+(-+|(to|as|per|until|pending|for|because)([[:space:]]|$)))'
+  local label_form="^[[:space:]]*-[[:space:]]+.*([:—]|[[:space:]]-+)[[:space:]]*${disp}${follow}"
+  local bare_form="^[[:space:]]*-[[:space:]]+${disp}${follow}"
+  local fix_first="^[[:space:]]*-[[:space:]]+(.*[[:space:]*])?(fixed|added|applied|implemented|updated|changed|removed|committed)([[:space:]:,.;*]|$).*([:—]|[[:space:]]-+)[[:space:]]*${disp}"
   entries="$(grep -cE '^[[:space:]]*- ' <<< "$text" || true)"
-  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -cE 'deferred|skipped|outdated|invalid|not valid' || true)"
+  deferred="$(grep -E '^[[:space:]]*- ' <<< "$text" | grep -E -e "$label_form" -e "$bare_form" | grep -cvE "$fix_first" || true)"
   if [[ "$entries" -gt 0 && "$entries" -eq "$deferred" ]]; then return 1; fi
   return 0
 }
@@ -137,27 +163,22 @@ ccs_diff_state() {
     return 0
   fi
   local found=empty
-  local grc hb="${CLAIM_CORRECTION_HEARTBEAT:-}"
+  local grc hb="${CLAIM_CORRECTION_HEARTBEAT:-}" inv="${ENGINE_INVOCATION_LOG_FILE:-}" sidecar_inv=""
+  # The harness writes invocations.tsv next to the heartbeat when
+  # ENGINE_INVOCATION_LOG_FILE is unset (dev-lead-fix-reviews.sh build_and_run).
+  [[ -z "$inv" && -n "$hb" ]] && sidecar_inv="$(dirname -- "$hb")/invocations.tsv"
   # shellcheck disable=SC2094
   while IFS= read -r -d '' f; do
     # The scan file itself can sit in the worktree (TMPDIR inside it): not evidence.
-    # The heartbeat file, if in the worktree, is also not evidence.
+    # The heartbeat file, if in the worktree, is also not evidence; nor is the
+    # harness's engine invocation log or its .gemini-called marker (#2943).
     if [[ "$f" -ef "$untracked_list" ]]; then continue; fi
     if [[ -n "$hb" ]] && [[ "$f" -ef "$hb" ]]; then continue; fi
-    if [[ -f "$f" ]]; then
-      grc=0
-      grep -q '[^[:space:]]' -- "$f" 2>/dev/null || grc=$?
-      if [[ "$grc" -eq 0 ]]; then
-        found=changed
-        break
-      elif [[ "$grc" -gt 1 ]]; then
-        # a read error is not "no content": fail open
-        found=unknown
-        break
-      fi
-    elif [[ -L "$f" ]]; then
-      # Include symlinks: read the target separately to detect missing targets
-      grc=0
+    if [[ -n "$sidecar_inv" ]] && [[ ! -L "$f" ]] && [[ "$f" -ef "$sidecar_inv" ]]; then continue; fi
+    if [[ -n "$inv" ]] && [[ ! -L "$f" ]] && { [[ "$f" -ef "$inv" ]] || [[ "$f" -ef "${inv}.gemini-called" ]]; }; then continue; fi
+    # A symlink first: -f follows it, so a link to a whitespace-only file would read
+    # as empty. Git records the link text, so judge that (#2943).
+    if [[ -L "$f" ]]; then
       # Capture first: in a pipeline an empty readlink makes grep exit 1 and masks
       # a readlink failure (pipefail reports grep's status).
       local target
@@ -169,6 +190,17 @@ ccs_diff_state() {
         found=changed
         break
       fi
+    elif [[ -f "$f" ]]; then
+      grc=0
+      grep -q '[^[:space:]]' -- "$f" 2>/dev/null || grc=$?
+      if [[ "$grc" -eq 0 ]]; then
+        found=changed
+        break
+      elif [[ "$grc" -gt 1 ]]; then
+        # a read error is not "no content": fail open
+        found=unknown
+        break
+      fi
     fi
   done <"$untracked_list"
   rm -f "$untracked_list"
@@ -177,8 +209,10 @@ ccs_diff_state() {
 
 # ccs_cited_files <text> <dir> — the file paths the message names (whether or not
 # they exist: a claimed new file that was never created is the point), one per
-# line, first-seen order, at most 10. ERE without backreferences
-# (grep's DFA), so no backtracking.
+# line, first-seen order, at most 10. A path is a name with an extension, or a
+# slash-separated path without one (scripts/Makefile). An ellipsis ("...", "…")
+# is not part of a path. ERE without backreferences (grep's DFA), so no
+# backtracking.
 ccs_cited_files() {
   local text="${1:-}" tok n=0  # $2 (a dir) is accepted and ignored
   local -A seen=()
@@ -192,7 +226,8 @@ ccs_cited_files() {
     printf '%s\n' "$tok"
     n=$((n + 1))
     if [[ "$n" -ge 10 ]]; then break; fi
-  done < <(printf '%s\n' "$text" | grep -oE '\.?[A-Za-z0-9_][A-Za-z0-9_./-]*\.[A-Za-z0-9]+' || true)
+  done < <(printf '%s\n' "$text" | sed -E -e 's/…/ /g' -e 's/\.{3,}/ /g' \
+    | grep -oE '\.?[A-Za-z0-9_][A-Za-z0-9_./-]*(\.[A-Za-z0-9]+|/[A-Za-z0-9_./-]*[A-Za-z0-9_])' || true)
 }
 
 # ccs_decide <stop_hook_active> <already_blocked> <claim> <diff_state> — pure.
@@ -223,15 +258,30 @@ ccs_last_message() {
   printf '%s' "$msg"
 }
 
-# ccs_already_blocked <heartbeat> <session_id> — 0 when the heartbeat records a
-# block for this session. Returns 1 (allow) when history is absent or unreadable.
+# ccs_already_blocked <heartbeat> <session_id> — echoes whether the heartbeat
+# records a block for this session:
+#   true       a block is recorded
+#   false      no block (or no heartbeat yet)
+#   uncertain  the heartbeat cannot be read, or a line in it does not parse (that
+#              line could be this session's block record). main treats this as
+#              blocked: when uncertain, allow, so the hook never blocks twice (#2943).
 ccs_already_blocked() {
-  local hb="$1" sid="$2" result
-  [[ -n "$hb" ]] && [[ -s "$hb" ]] || return 1
-  # Distinguish between "no blocks found" (output: false) and read/parse errors (exit >0).
-  # On error, fail open: treat unknown state as "not previously blocked".
-  result="$(jq -rn --arg s "$sid" '[inputs | select(type == "object" and .session_id == $s and .decision == "block")] | length > 0' "$hb" 2>/dev/null)" || return 1
-  [[ "$result" = "true" ]]
+  local hb="${1:-}" sid="${2:-}" result
+  if [[ -z "$hb" ]] || [[ ! -e "$hb" ]] || { [[ -f "$hb" ]] && [[ ! -s "$hb" ]]; }; then
+    echo false
+    return 0
+  fi
+  # Each line is parsed on its own (-R + fromjson), so one bad line is seen as
+  # such instead of failing the whole read.
+  result="$(jq -Rrn --arg s "$sid" '
+    [inputs | select(test("[^[:space:]]")) | (try (fromjson | if type == "object" then . else error("non-object") end) catch {"__ccs_unparsable": true})] as $r
+    | if any($r[]; type == "object" and .session_id == $s and .decision == "block") then "true"
+      elif any($r[]; type == "object" and .__ccs_unparsable == true) then "uncertain"
+      else "false" end' "$hb" 2>/dev/null)" || result=""
+  case "$result" in
+    true|false) echo "$result" ;;
+    *) echo uncertain ;;
+  esac
 }
 
 # State the EXIT trap writes to the heartbeat.
@@ -292,7 +342,8 @@ main() {
   if [[ "$_ccs_claim" = "true" ]]; then
     _ccs_diff="$(ccs_diff_state "$base")"
   fi
-  if ccs_already_blocked "${CLAIM_CORRECTION_HEARTBEAT:-}" "$_ccs_sid"; then
+  # "uncertain" counts as blocked before: when uncertain, allow (#2943).
+  if [[ "$(ccs_already_blocked "${CLAIM_CORRECTION_HEARTBEAT:-}" "$_ccs_sid")" != "false" ]]; then
     blocked_before="true"
   fi
   decision="$(ccs_decide "$_ccs_active" "$blocked_before" "$_ccs_claim" "$_ccs_diff")"

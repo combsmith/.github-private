@@ -351,3 +351,201 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 - Thread X: deferred — out of scope [replied + deferred ref=#5]"
   [ "$status" -eq 1 ]
 }
+
+# ── #2943: reviewer edge cases deferred from PR #2918 ──────────────────────────
+
+@test "#2943 AC1: a corrupt line beside a recorded block is uncertain, and the session is not blocked again" {
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-a)"
+  [ "$(_decision)" = "block" ]
+  printf '{"truncated":\n' >> "$CLAIM_CORRECTION_HEARTBEAT"
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-a)"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last decision)" = "allow" ]
+}
+
+@test "#2943 AC1: ccs_already_blocked reports true, false and uncertain" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local hb="$BATS_TEST_TMPDIR/hb.jsonl"
+  [ "$(ccs_already_blocked "$hb" s1)" = "false" ]
+  printf '{"session_id":"s1","decision":"allow"}\n' > "$hb"
+  [ "$(ccs_already_blocked "$hb" s1)" = "false" ]
+  printf '{"session_id":"s1","decision":"block"}\n' >> "$hb"
+  [ "$(ccs_already_blocked "$hb" s1)" = "true" ]
+  [ "$(ccs_already_blocked "$hb" s2)" = "false" ]
+  printf 'not json\n' >> "$hb"
+  [ "$(ccs_already_blocked "$hb" s2)" = "uncertain" ]
+  # A jq failure is uncertain too.
+  jq() { return 5; }
+  [ "$(ccs_already_blocked "$hb" s1)" = "uncertain" ]
+}
+
+@test "#2943 AC1: a corrupt heartbeat with no recorded block allows the stop" {
+  printf 'garbage\n' > "$CLAIM_CORRECTION_HEARTBEAT"
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-new)"
+  [ "$status" -eq 0 ]
+  [ "$(_decision)" = "allow" ]
+}
+
+@test "#2943: a fix claim whose bullet merely mentions 'invalid' stays a claim" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "I have fixed the JSON validation bug.
+- Fixed invalid input handling in scripts/run.sh."
+  [ "$status" -eq 0 ]
+}
+
+@test "#2943: a null heartbeat record is uncertain" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  printf 'null\n' > "$CLAIM_CORRECTION_HEARTBEAT"
+  [ "$(ccs_already_blocked "$CLAIM_CORRECTION_HEARTBEAT" s1)" = "uncertain" ]
+}
+
+@test "#2943 AC2: a phrase-matched summary whose entries are all deferred is not a claim" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "Review comments addressed:
+- Thread X: deferred — out of scope [replied + deferred ref=#5]"
+  [ "$status" -eq 1 ]
+  ccs_is_claim "Review comments addressed:
+- Thread X: fixed in scripts/run.sh
+- Thread Y: deferred"
+}
+
+@test "#2943: a hyphenated thread id before the disposition is still deferred-only" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "Addressed 1 thread
+- Thread PRRT_kwDO-abc: deferred — out of scope"
+  [ "$status" -eq 1 ]
+  run ccs_is_claim "Addressed 1 thread
+- Thread PRRT_kwDO-abc: fixed in scripts/run.sh"
+  [ "$status" -eq 0 ]
+}
+
+@test "#2943: a deferral whose label holds ':', '(' or ',' is still deferred-only" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Addressed 1 thread
+- scripts/run.sh:42: deferred — out of scope" "Review comments addressed:
+- Thread X (nit): deferred — out of scope" "Addressed 1 thread
+- Thread X, Y: skipped — duplicate" "Addressed 1 thread
+- Deferred: out of scope"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: a fix bullet that mentions a disposition word in prose stays a claim" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "I have fixed the validation bug.
+- Invalid input handling added in scripts/run.sh." "I have fixed the validation bug.
+- Fixed validation for empty, invalid, and null inputs in scripts/run.sh." "I have fixed the parser bug.
+- Fixed parser (invalid JSON handling) in scripts/run.sh." "I have fixed the parser bug.
+- Fixed the parser — invalid JSON is now rejected"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: an explicit fix claim stays a claim over deferred-only bullets" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "I have fixed the crash.
+- Thread X: deferred"
+  [ "$status" -eq 0 ]
+}
+
+@test "#2943: a disposition word used as prose after a label stays a fix" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Review comments addressed:
+- scripts/run.sh: invalid JSON is now rejected" "Review comments addressed:
+- Invalid-input handling added"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: a fix verb inside a file name does not undo a deferral" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Review comments addressed:
+- scripts/changed-run.sh: deferred — out of scope" "Addressed 1 thread
+- Thread X: deferred to #2820" "Addressed 1 thread
+- Thread X: **skipped** (duplicate)"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
+  done
+}
+
+@test "#2943 AC3: the harness invocation log in a worktree-local sidecar dir is not change evidence" {
+  local sidecar="$REPO_DIR/sidecar"
+  mkdir -p "$sidecar"
+  export CLAIM_CORRECTION_HEARTBEAT="$sidecar/heartbeat.jsonl"
+  export ENGINE_INVOCATION_LOG_FILE="$sidecar/invocations.tsv"
+  printf 'gemini\tfailed\nclaude\tserved\n' > "$ENGINE_INVOCATION_LOG_FILE"
+  printf '1\n' > "$ENGINE_INVOCATION_LOG_FILE.gemini-called"
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "block" ]
+  [ "$(_hb_last diff)" = "empty" ]
+}
+
+@test "#2943 AC3: invocations.tsv beside the heartbeat is skipped even when the log var is unset" {
+  local sidecar="$REPO_DIR/sidecar"
+  mkdir -p "$sidecar"
+  export CLAIM_CORRECTION_HEARTBEAT="$sidecar/heartbeat.jsonl"
+  unset ENGINE_INVOCATION_LOG_FILE
+  printf 'gemini\tfailed\n' > "$sidecar/invocations.tsv"
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "block" ]
+  # Any other file there is still a change.
+  printf 'echo hi\n' > "$sidecar/other.sh"
+  _run_hook "$(_stop_input "$CLAIM_MSG" false sess-2)"
+  [ "$(_decision)" = "allow" ]
+}
+
+@test "#2943 AC4: an untracked symlink to a whitespace-only tracked file counts as a change" {
+  printf '  \n' > blank.txt
+  git add blank.txt
+  git commit -q -m blank
+  export CLAIM_CORRECTION_BASE_SHA="$(git rev-parse HEAD)"
+  ln -s blank.txt link.txt
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "changed" ]
+}
+
+@test "#2943 AC5: a slash-separated path with no extension is a cited file" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_cited_files "Fixed in scripts/Makefile and scripts/run.sh, then v1.2.3." "$PWD"
+  [ "${lines[0]}" = "scripts/Makefile" ]
+  [ "${lines[1]}" = "scripts/run.sh" ]
+  [ "${#lines[@]}" -eq 2 ]
+  _run_hook "$(_stop_input "Fixed in scripts/Makefile: added the target.")"
+  [ "$(_decision)" = "block" ]
+  [[ "$(printf '%s' "$output" | jq -r .reason)" == *"scripts/Makefile"* ]]
+}
+
+@test "#2943 AC5: the ten-file cap holds for extensionless paths" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_cited_files "a/b1 a/b2 a/b3 a/b4 a/b5 a/b6 a/b7 a/b8 a/b9 a/b10 a/b11 a/b1" "$PWD"
+  [ "${#lines[@]}" -eq 10 ]
+}
+
+@test "#2943 AC6: an ellipsis before a path is not part of it" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_cited_files "Fixed in ...scripts/run.sh and …README.md" "$PWD"
+  [ "${lines[0]}" = "scripts/run.sh" ]
+  [ "${lines[1]}" = "README.md" ]
+  [ "${#lines[@]}" -eq 2 ]
+}
