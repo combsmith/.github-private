@@ -17,7 +17,6 @@
         "hooks": [
           {
             "type": "command",
-            "async": true,
             "command": "[ -z \"${ENGINE_STOPFAILURE_LOG:-}\" ] || [ -z \"${ENGINE_CLAUDE_HOOKS_FILE:-}\" ] || { s=\"$(dirname -- \"$ENGINE_CLAUDE_HOOKS_FILE\")/../scripts/hooks/sensors/stop-failure.sh\"; [ ! -f \"$s\" ] || exec \"$s\"; }",
             "timeout": 10
           }
