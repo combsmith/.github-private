@@ -249,6 +249,32 @@ emit_triage_shadow_record() {
   printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
 }
 
+# emit_triage_shadow_deep_record <workflow> <decision> <risk> <context>
+# Appends one kind:"triage_shadow_deep" record to TOKEN_LOG_FILE (#2122): what the
+# deep tier decided on a PR that had a shadow triage run, so
+# scripts/triage_shadow_report.sh can compare the two. An audit record that cost
+# reports skip. risk is null when empty. No-op when TOKEN_LOG_FILE is unset; swallows
+# I/O errors.
+emit_triage_shadow_deep_record() {
+  [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
+  local record
+  record=$(jq -cn \
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")" \
+    --arg workflow "${1:-}" --arg decision "${2:-}" --arg risk "${3:-}" \
+    --arg run_id "${GITHUB_RUN_ID:-}" --arg context "${4:-}" \
+    '{
+      kind: "triage_shadow_deep",
+      ts: $ts,
+      workflow: $workflow,
+      tier: "deep",
+      decision: $decision,
+      risk: (if $risk == "" then null else $risk end),
+      run_id: $run_id,
+      context: $context
+    }' 2>/dev/null) || return 0
+  printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
+}
+
 # emit_lsp_coldstart_record <workflow> <candidate> <cold_start_ms> <cache>
 #                           <skipped> <sla_ms> [reason]
 # Appends one LSP cold-start record to TOKEN_LOG_FILE on the SAME JSONL channel as
