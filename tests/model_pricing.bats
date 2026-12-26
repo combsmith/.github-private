@@ -177,15 +177,33 @@ setup() {
   [ -z "$output" ]
 }
 
+# Prompts over 100,000 tokens bill at their own rates (#2126). Re-verified against
+# https://platform.claude.com/docs/en/about-claude/pricing (2026-12-26).
+@test "price_for: haiku 5.5 over 100K prompt tokens → \$0.50 / \$0.05 / \$0.625 / \$2.50; exactly 100K keeps the base rate — #2126" {
+  run price_for "claude-haiku-5-5" "2026-10-07" 100001
+  [ "$output" = "0.50 0.05 0.625 2.50" ]
+  run price_for "claude-haiku-5-5" "2026-10-07" 100000
+  [ "$output" = "0.10 0.01 0.125 0.50" ]
+}
+
+@test "cost_usd: input + cache_read + cache_write together pick the haiku 5.5 tier — #2126" {
+  # 60000*0.50 + 30000*0.05 + 20000*0.625 + 1000*2.50 = 46500 / 1e6
+  run cost_usd "claude-haiku-5-5" 60000 30000 1000 "2026-12-26" 20000
+  [ "$output" = "0.046500" ]
+  # one of the three is 10000 lower: 100000 in total, so the base rates apply
+  run cost_usd "claude-haiku-5-5" 60000 30000 1000 "2026-12-26" 10000
+  [ "$output" = "0.008050" ]
+}
+
 @test "price_for: claude-haiku-4-5-20251001 still resolves to the haiku 4.5 row — #2115" {
   run price_for "claude-haiku-4-5-20251001" "2026-12-23"
   [ "$output" = "1.00 0.10 1.25 5.00" ]
 }
 
-@test "cost_usd: haiku 5.5 1M/1M/1M/1M → \$0.735 at the 5.5 rates — #2115" {
-  # input 0.10 + cache_read 0.01 + output 0.50 + cache_write 0.125 = 0.735
-  run cost_usd "claude-haiku-5-5" 1000000 1000000 1000000 "2026-10-07" 1000000
-  [ "$output" = "0.735000" ]
+@test "cost_usd: haiku 5.5 10K/10K/10K/10K → \$0.00735 at the 5.5 rates — #2115" {
+  # (0.10 + 0.01 + 0.50 + 0.125) x 10K / 1M. The combined input+cache_read+cache_write total is 30K, below the 100K tier, so base rates apply.
+  run cost_usd "claude-haiku-5-5" 10000 10000 10000 "2026-10-07" 10000
+  [ "$output" = "0.007350" ]
 }
 
 @test "et_multiplier_for: haiku 5.5 → 0.1 against the unchanged haiku 4.5 baseline — #2115" {
@@ -271,6 +289,69 @@ setup() {
   run price_for "test-model-x" "2025-01-01"
   rm -f "$PRICING_TABLE"
   [ -z "$output" ]
+}
+
+# ---------------------------------------------------------------------------
+# Prompt-size tiers (#2126): column 7, over_prompt_tokens
+# ---------------------------------------------------------------------------
+
+# _tiers — a fixture with a base price and two tiers, all from one date.
+_tiers() {
+  PRICING_TABLE="$BATS_TEST_TMPDIR/tiers.tsv"
+  {
+    printf 'tier-m*\t2026-01-01\t1.00\t0.10\t1.25\t5.00\n'
+    printf 'tier-m*\t2026-01-01\t2.00\t0.20\t2.50\t10.00\t100000\n'
+    printf 'tier-m*\t2026-01-01\t4.00\t0.40\t5.00\t20.00\t200000\n'
+  } > "$PRICING_TABLE"
+}
+
+@test "tiers: the highest threshold the prompt is over wins, whatever the row order" {
+  _tiers
+  [ "$(price_for tier-m 2026-06-01 100000)" = "1.00 0.10 1.25 5.00" ]
+  [ "$(price_for tier-m 2026-06-01 100001)" = "2.00 0.20 2.50 10.00" ]
+  [ "$(price_for tier-m 2026-06-01 200001)" = "4.00 0.40 5.00 20.00" ]
+  tac "$PRICING_TABLE" > "$PRICING_TABLE.r"
+  PRICING_TABLE="$PRICING_TABLE.r"
+  [ "$(price_for tier-m 2026-06-01 0)" = "1.00 0.10 1.25 5.00" ]
+  [ "$(price_for tier-m 2026-06-01 200001)" = "4.00 0.40 5.00 20.00" ]
+}
+
+@test "tiers: without a prompt size, price_for and the ET multiplier use the base row" {
+  _tiers
+  [ "$(price_for tier-m 2026-06-01)" = "1.00 0.10 1.25 5.00" ]
+  printf 'claude-haiku-4-5*\t2025-01-01\t1.00\t0.10\t1.25\t5.00\n' >> "$PRICING_TABLE"
+  [ "$(et_multiplier_for tier-m 2026-06-01)" = "1.0" ]
+}
+
+@test "tiers: a later base row replaces the whole earlier set" {
+  _tiers
+  printf 'tier-m*\t2026-07-01\t3.00\t0.30\t3.75\t15.00\n' >> "$PRICING_TABLE"
+  [ "$(price_for tier-m 2026-06-30 150000)" = "2.00 0.20 2.50 10.00" ]
+  [ "$(price_for tier-m 2026-07-01 150000)" = "3.00 0.30 3.75 15.00" ]
+}
+
+@test "tiers: a row whose threshold cannot be read never prices a call" {
+  _tiers
+  local bad
+  for bad in "100K" "-1" "0"; do
+    printf 'tier-m*\t2026-08-01\t9.00\t9.00\t9.00\t9.00\t%s\n' "$bad" > "$PRICING_TABLE.b"
+    cat "$PRICING_TABLE" >> "$PRICING_TABLE.b"
+    [ "$(PRICING_TABLE="$PRICING_TABLE.b" price_for tier-m 2026-09-01 150000)" = "2.00 0.20 2.50 10.00" ]
+  done
+}
+
+@test "tiers: every row without a threshold resolves the same at any prompt size, unless its model has a tier" {
+  local glob eff in cr cw out tier model n=0 tiered
+  tiered="$(awk -F'\t' '!/^#/ && NF >= 7 { print $1 }' "$PRICING_TABLE" | sort -u)"
+  while IFS=$'\t' read -r glob eff in cr cw out tier; do
+    [ -z "$tier" ] || continue
+    model="${glob//\*/}"
+    # a later row for the same glob and date never exists, so the row's own date selects it
+    [ "$(price_for "$model" "$eff")" = "$in $cr $cw $out" ]
+    grep -qxF -- "$glob" <<< "$tiered" || [ "$(price_for "$model" "$eff" 5000000)" = "$in $cr $cw $out" ]
+    n=$((n + 1))
+  done < <(grep -v '^#' "$PRICING_TABLE" | awk -F'\t' 'NF >= 6')
+  [ "$n" -ge 20 ]
 }
 
 # ---------------------------------------------------------------------------
