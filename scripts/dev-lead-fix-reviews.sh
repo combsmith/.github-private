@@ -3893,7 +3893,7 @@ commit_and_push() {
         pnc_remote="" pnc_rc=0
         pnc_remote=$(cl_remote_head) || pnc_rc=$?
         local boa_ok=false
-        if [ "$pnc_rc" -ne 1 ] && { [ "$pnc_rc" -ne 0 ] || [[ "$pnc_remote" != "$pnc_from" ]]; }; then
+        if [[ "$pnc_rc" -ne 1 ]] && { [[ "$pnc_rc" -ne 0 ]] || [[ "$pnc_remote" != "$pnc_from" ]]; }; then
           local boa_why="the remote head could not be read" boa_base=""
           if [[ "$pnc_rc" -eq 0 ]]; then
             boa_base=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.base.ref // empty' 2>/dev/null) || boa_base=""
@@ -3918,7 +3918,7 @@ commit_and_push() {
       fi
       if push_no_clobber; then break; fi
       # Try again only when the branch really moved past the head that was checked.
-      if [[ "${DEV_LEAD_PHASE:-}" = "push" ]] && [ "$pnc_try" -lt 3 ] && [[ "$pnc_rc" -eq 0 ]] \
+      if [[ "${DEV_LEAD_PHASE:-}" = "push" ]] && [[ "$pnc_try" -lt 3 ]] && [[ "$pnc_rc" -eq 0 ]] \
         && pnc_now=$(cl_remote_head) && [[ "$pnc_now" != "$pnc_remote" ]]; then
         echo "::notice::push phase: the remote head moved to ${pnc_now} while the pass was being pushed — checking it again (attempt $((pnc_try + 1)) of 3)"
         # The next check starts from the head the pass now sits on.
