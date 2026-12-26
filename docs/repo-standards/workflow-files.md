@@ -279,7 +279,11 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   call. A refused or incomplete comparison fails the run; it never reports "no new models". The kill
   switch and the one-in-flight limit come from `config/model-rollout-policy.yml` (ADR-0022). Pure logic is
   in `scripts/lib/model-detection.sh`, I/O in `scripts/model-detection.sh`, tests in
-  `tests/test_model_detection.bats`. It must not be removed by template syncs.
+  `tests/test_model_detection.bats`. Its `price` job (#2126) then opens an append-only pricing pull request
+  for each started rollout without a price, reports agreement when the merged price matches the price
+  source, and pauses the rollout when it differs or the source has no price
+  (`scripts/model-price-pr.sh`, tests in `tests/test_model_price_pr.bats`; see
+  [`docs/token-report.md`](../token-report.md#pricing-a-new-model)). It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +
   `workflow_dispatch` post-merge canary that fires a **dry-run** dispatch of `initiative-driver.yml`

@@ -182,6 +182,8 @@ _fmt_usd_or_na() {
 #   8 output  9 context  10 duration_ms (empty when null)
 #   11 cost_usd (-1 when unpriced)  12 cache_read_cost_usd (-1 when unpriced)
 #   13 known (1 priced / 0 unpriced)
+#   14 over_prompt_tokens of the price row used (0 = the base price, or unpriced)
+#   15 cost_usd at the base price  16 cache_read_cost_usd at the base price
 canary_annotate() {
   local dir="$1"
   local files=("$dir"/*.jsonl)
@@ -249,7 +251,8 @@ canary_annotate() {
       ] | join("\u001f")' "${files[@]}" 2>/dev/null \
   | awk -F'\037' -v OFS='\t' -v table="${PRICING_TABLE:-}" '
       # One awk pass with the dated price table loaded once (same selection rule as
-      # price_for: most-specific glob, ties -> latest effective_from) — not a price_for
+      # price_for: most-specific glob, ties -> latest effective_from -> highest
+      # over_prompt_tokens the prompt is over) — not a price_for
       # subprocess plus two cost awks per record.
       function glob2re(g,   re) {
         re = g
@@ -263,24 +266,37 @@ canary_annotate() {
           while ((getline line < table) > 0) {
             if (line ~ /^[[:space:]]*#/) continue
             n = split(line, f, "\t"); if (n < 6) continue
+            if (n < 7) f[7] = ""
+            if (f[7] != "" && f[7] !~ /^[1-9][0-9]*$/) continue   # unreadable tier
             nr++; gre[nr] = glob2re(f[1]); eff[nr] = f[2]
             tin[nr] = f[3]; tcr[nr] = f[4]; tcw[nr] = f[5]; tout[nr] = f[6]
+            over[nr] = f[7] + 0   # over_prompt_tokens; 0 = the base price
             lit = f[1]; gsub(/[*?]/, "", lit); spec[nr] = length(lit)
           }
       }
       {
-        d = substr($1, 1, 10); bs = -1; be = ""; bi = 0
-        for (i = 1; i <= nr; i++)
-          if ($4 ~ gre[i] && eff[i] <= d)
-            if (spec[i] > bs || (spec[i] == bs && eff[i] > be)) { bs = spec[i]; be = eff[i]; bi = i }
+        d = substr($1, 1, 10); bs = -1; be = ""; bo = 0; bi = 0; prompt = $5 + $6 + $7
+        zs = -1; ze = ""; zi = 0   # the base row the prompt would use without a tier
+        for (i = 1; i <= nr; i++) {
+          if (over[i] == 0 && $4 ~ gre[i] && eff[i] <= d)
+            if (spec[i] > zs || (spec[i] == zs && eff[i] > ze)) { zs = spec[i]; ze = eff[i]; zi = i }
+          if ($4 ~ gre[i] && eff[i] <= d && (over[i] == 0 || prompt > over[i]))
+            if (spec[i] > bs || (spec[i] == bs && (eff[i] > be || (eff[i] == be && over[i] > bo)))) {
+              bs = spec[i]; be = eff[i]; bo = over[i]; bi = i
+            }
+        }
         # A matched row with any non-numeric/negative rate is UNPRICED, never coerced
-        # to a zero rate (which would fabricate a cheap candidate).
-        if (bi > 0 && israte(tin[bi]) && israte(tcr[bi]) && israte(tcw[bi]) && israte(tout[bi])) {
+        # to a zero rate (which would fabricate a cheap candidate). The same holds for a
+        # tier without a readable base price: its cost has no lower bound.
+        if (bi > 0 && israte(tin[bi]) && israte(tcr[bi]) && israte(tcw[bi]) && israte(tout[bi]) &&
+            zi > 0 && israte(tin[zi]) && israte(tcr[zi]) && israte(tcw[zi]) && israte(tout[zi])) {
           cost = sprintf("%.6f", ($5 * tin[bi] + $6 * tcr[bi] + $7 * tcw[bi] + $8 * tout[bi]) / 1000000)
           crcost = sprintf("%.6f", $6 * tcr[bi] / 1000000)
+          zcost = sprintf("%.6f", ($5 * tin[zi] + $6 * tcr[zi] + $7 * tcw[zi] + $8 * tout[zi]) / 1000000)
+          zcrcost = sprintf("%.6f", $6 * tcr[zi] / 1000000)
           known = 1
-        } else { cost = "-1"; crcost = "-1"; known = 0 }
-        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known
+        } else { cost = "-1"; crcost = "-1"; zcost = "-1"; zcrcost = "-1"; known = 0 }
+        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known, (known ? bo : 0), zcost, zcrcost
       }'
 }
 
@@ -345,6 +361,30 @@ _bar_status() {
     if (i <= 0 || c < 0) { print "INSUFFICIENT"; exit }
     if (c <= i * (1 - bar)) print "PASS"; else print "FAIL"
   }'
+}
+
+# _canary_cost_range <enriched_arm_file>  (stdout: "lo_cost hi_cost lo_cache hi_cache")
+# The lowest and highest possible means of an arm's priced records. A record sums a
+# whole run, but a provider applies a prompt-size tier per request (#2126), so each
+# record cost something between the base price and the tier price. Without a tier the
+# two ends are equal. Prints -1 for an arm with no priced record.
+_canary_cost_range() {
+  awk -F'\t' '
+    $13 == 1 {
+      n++
+      lc += ($11 + 0 < $15 + 0 ? $11 : $15); hc += ($11 + 0 > $15 + 0 ? $11 : $15)
+      lr += ($12 + 0 < $16 + 0 ? $12 : $16); hr += ($12 + 0 > $16 + 0 ? $12 : $16)
+    }
+    END { if (n) printf "%.6f %.6f %.6f %.6f\n", lc / n, hc / n, lr / n, hr / n; else print "-1 -1 -1 -1" }'
+}
+
+# _bar_status_range <cand_lo> <cand_hi> <inc_lo> <inc_hi> <bar_fraction>
+# The bar at both extremes: a result only when they agree, else INSUFFICIENT.
+_bar_status_range() {
+  local worst best
+  worst="$(_bar_status "$2" "$3" "$5")"
+  best="$(_bar_status "$1" "$4" "$5")"
+  if [[ "$worst" = "$best" ]]; then echo "$worst"; else echo INSUFFICIENT; fi
 }
 
 # render_canary_report <jsonl_dir>
@@ -548,8 +588,11 @@ render_canary_report() {
   if [ "$base_insuff" -eq 1 ] || [ "$c_priced" -eq 0 ] || [ "$i_priced" -eq 0 ] || [ "$c_unpr" -gt 0 ] || [ "$i_unpr" -gt 0 ]; then
     cost_status="INSUFFICIENT"; cache_status="INSUFFICIENT"
   else
-    cost_status="$(_bar_status "$c_mcost" "$i_mcost" "$cost_bar")"
-    cache_status="$(_bar_status "$c_mcr" "$i_mcr" "$cache_bar")"
+    local c_lo c_hi cr_lo cr_hi i_lo i_hi ir_lo ir_hi
+    read -r c_lo c_hi cr_lo cr_hi <<< "$(_canary_cost_range < "$cand_file")"
+    read -r i_lo i_hi ir_lo ir_hi <<< "$(_canary_cost_range < "$inc_file")"
+    cost_status="$(_bar_status_range "$c_lo" "$c_hi" "$i_lo" "$i_hi" "$cost_bar")"
+    cache_status="$(_bar_status_range "$cr_lo" "$cr_hi" "$ir_lo" "$ir_hi" "$cache_bar")"
   fi
   # Latency needs the SAME sample floor as the other bars: it is not enough for each
   # arm to carry a single non-null duration. Require at least min_inv durations per
@@ -616,6 +659,15 @@ render_canary_report() {
   printf '| Latency / duration_ms (≥ %s better) | %s | %s | %s | %s |\n\n' \
     "$(_fmt_pct "$latency_bar")" "$(_fmt_ms "$c_mdur")" "$(_fmt_ms "$i_mdur")" \
     "$( [[ "$lat_red" = "-999" ]] && printf 'n/a' || _fmt_pct "$lat_red" )" "$latency_status"
+
+  # A record is a whole run, but a provider applies a prompt-size tier per request (#2126).
+  local c_tiered i_tiered
+  c_tiered="$(awk -F'\t' '$14 > 0 { n++ } END { print n + 0 }' "$cand_file")"
+  i_tiered="$(awk -F'\t' '$14 > 0 { n++ } END { print n + 0 }' "$inc_file")"
+  if [[ "$c_tiered" -gt 0 || "$i_tiered" -gt 0 ]]; then
+    printf '⚠️ **Large-prompt price used** for %s candidate and %s incumbent record(s). A record sums a whole run, so a run made of smaller requests is over-priced here. The cost and cache-read bars are therefore checked at both the base and the large-prompt price, and are INSUFFICIENT when the two disagree.\n\n' \
+      "$(_fmt_int "$c_tiered")" "$(_fmt_int "$i_tiered")"
+  fi
 
   if [[ "$latency_status" = "INSUFFICIENT" ]]; then
     local lat_note=""

@@ -154,7 +154,8 @@ setup() {
 }
 
 # #2115: Haiku 5.5 bills prompts over 100K tokens (input + cache_read + cache_write)
-# at 5x, which the pricing table does not model. The report counts those calls.
+# at 5x. The table prices that tier (#2126); the report still counts those calls, because
+# a record is a whole run and may only cross the line on accumulated usage.
 @test "render_token_report: counts haiku 5.5 calls with a prompt over 100K — #2115" {
   tmp="$(mktemp -d)"
   printf '%s\n' \
@@ -165,6 +166,23 @@ setup() {
   rm -rf "$tmp"
   [ "$status" -eq 0 ]
   [[ "$output" == *"1 claude-haiku-5-5 call(s) recorded over 100,000 prompt tokens"* ]]
+}
+
+@test "annotate_records: prices the over-100K tier on the whole prompt, and keeps the base ET multiplier — #2126" {
+  tmp="$(mktemp -d)"
+  printf '%s\n' \
+    '{"ts":"2026-10-08T00:00:00Z","workflow":"x","tier":"y","model":"claude-haiku-5-5","input_tokens":60000,"cache_read_tokens":30000,"cache_creation_tokens":20000,"output_tokens":1000,"repo":"r","context":""}' \
+    '{"ts":"2026-10-08T00:00:00Z","workflow":"x","tier":"y","model":"claude-haiku-5-5","input_tokens":60000,"cache_read_tokens":30000,"cache_creation_tokens":10000,"output_tokens":1000,"repo":"r","context":""}' \
+    > "$tmp/h.jsonl"
+  run annotate_records "$tmp"
+  rm -rf "$tmp"
+  [ "$status" -eq 0 ]
+  # the same figures cost_usd gives in model_pricing.bats
+  [ "$(cut -f8 <<< "${lines[0]}")" = "0.046500" ]
+  [ "$(cut -f8 <<< "${lines[1]}")" = "0.008050" ]
+  # ET = 0.1 x (60000 + 0.1 x 30000 + 4 x 1000) for both
+  [ "$(cut -f9 <<< "${lines[0]}")" = "6700.0000" ]
+  [ "$(cut -f9 <<< "${lines[1]}")" = "6700.0000" ]
 }
 
 @test "render_token_report: no over-100K line when no haiku 5.5 prompt crosses it — #2115" {

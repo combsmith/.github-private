@@ -156,6 +156,15 @@ _validate() {
   [[ "$output" == *"no price row"* ]]
 }
 
+@test "a row for large prompts only does not price the model" {
+  grep -v '^o4-mini' "$PRICING" > "$BATS_TEST_TMPDIR/pricing.tsv"
+  printf 'o4-mini*\t2025-01-01\t2.00\t0.50\t2.00\t8.00\t100000\n' >> "$BATS_TEST_TMPDIR/pricing.tsv"
+  cp "$CONFIG" "$FIXTURE"
+  _validate --pricing "$BATS_TEST_TMPDIR/pricing.tsv"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"no price row"* ]]
+}
+
 @test "a disabled provider's model needs no price row" {
   grep -v '^o4-mini' "$PRICING" > "$BATS_TEST_TMPDIR/pricing.tsv"
   _mutate '.providers.copilot.enabled = false'
