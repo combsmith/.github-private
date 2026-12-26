@@ -398,3 +398,8 @@ _tiers() {
   run et_multiplier_for "mystery-model-v9" "2026-06-07"
   [ "$output" = "1.0" ]
 }
+
+@test "price_for: claude-sonnet-5-6 from 2026-12-26, at the rates its onboarding read — #2988" {
+  run price_for "claude-sonnet-5-6" "2026-12-26" 0
+  [ "$output" = "2.00 0.10 2.50 10.00" ]
+}

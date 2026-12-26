@@ -90,3 +90,6 @@ gemini-3.5-flash*	2026-06-11	0.30	0.03	0.30	1.20
 gemini-3.5-flash*	2026-07-14	1.50	0.15	1.50	9.00
 *gemini*flash*	2025-01-01	0.50	0.05	0.50	2.00
 *gemini*pro*	2025-01-01	2.00	0.20	2.00	8.00
+# claude-sonnet-5-6 (#2988): appended by the pricing step of model onboarding (#2126). Rates read
+# 2026-12-26 from https://platform.claude.com/docs/en/about-claude/pricing.md.
+claude-sonnet-5-6*	2026-12-26	2.00	0.10	2.50	10.00
