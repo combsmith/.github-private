@@ -20,6 +20,16 @@
 
 set -euo pipefail
 
+# redact_secrets (#2830): issue titles/bodies and comments built from the plan are
+# model-written and land in public repos, so every one is scrubbed of
+# credential-shaped text before it is posted (and before it is DRY_RUN-logged, so
+# the log shows what would really be posted).
+# shellcheck source=../../lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib/redact.sh"
+
+# _redact <text> — print <text> with credential-shaped values redacted.
+_redact() { printf '%s' "$1" | redact_secrets; }
+
 _is_dry_run() { [[ "${DRY_RUN:-0}" == "1" ]]; }
 
 _dry_log() {
@@ -45,7 +55,9 @@ create_issue() {
     printf '[create_issue] expected 4 args (repo title body labels_csv), got %d\n' "$#" >&2
     return 64
   fi
-  local repo="$1" title="$2" body="$3" labels="$4"
+  local repo="$1" title body labels="$4"
+  title="$(_redact "$2")"
+  body="$(_redact "$3")"
 
   if _is_dry_run; then
     local n
@@ -128,7 +140,8 @@ add_blocked_by() {
 # (which may differ from the repo the epic is created in). discussion_repo is
 # recorded in the DRY_RUN log so that routing is auditable and testable.
 comment_on_discussion() {
-  local node_id="$1" disc_repo="$2" body="$3"
+  local node_id="$1" disc_repo="$2" body
+  body="$(_redact "$3")"
   if _is_dry_run; then
     _dry_log "$(jq -nc --arg op comment_on_discussion \
       --arg id "$node_id" --arg repo "$disc_repo" --arg body "$body" \
@@ -183,7 +196,8 @@ existing_reconcile_keys() {
 # close_issue <repo> <number> [comment] — close an issue, optionally leaving a
 # comment first. DRY_RUN-aware (logs a structured action instead of mutating).
 close_issue() {
-  local repo="$1" number="$2" comment="${3:-}"
+  local repo="$1" number="$2" comment
+  comment="$(_redact "${3:-}")"
   if _is_dry_run; then
     _dry_log "$(jq -nc --arg op close_issue \
       --argjson number "$number" --arg comment "$comment" \

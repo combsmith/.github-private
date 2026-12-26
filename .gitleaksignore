@@ -68,3 +68,7 @@ f0978d814b7149848e4f39e2739ed4ad3b0233fd:tests/dev-lead/unit/test_gemini_tier_vi
 # fake "Authorization: Bearer" fixture value that trips curl-auth-header; reworded in
 # a later commit, but gitleaks scans every PR commit. Fake value, not a credential.
 1d3cba95fde8a4a20434d04667525db11e6d59c6:tests/fixtures/otel-collector/logs.json:curl-auth-header:306
+# commit d57ab9b (#2953 redact second-key regression test): the test line held literal
+# PEM header/footer lines around placeholder bodies; reworded in ce01f20a, but gitleaks
+# scans every PR commit. Placeholder text, not a credential.
+d57ab9b77d8f186c8d222589d78004243bbd280d:tests/test_redact.bats:private-key:86

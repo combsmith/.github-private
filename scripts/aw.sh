@@ -3,6 +3,11 @@
 # Subcommands: compile, run, safe-output
 set -euo pipefail
 
+# redact_secrets (#2830): the safe-output comment is model-written and lands on a
+# public issue, so it is scrubbed of credential-shaped text before posting.
+# shellcheck source=lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/redact.sh"
+
 WORKFLOWS_DIR=".github/workflows"
 COMMAND="${1:-}"
 shift || true
@@ -581,6 +586,11 @@ with open(sys.argv[1], encoding='utf-8') as f:
 c = r.get('comment', '') if not r.get('skip') else ''
 sys.stdout.write(c)
 PYEOF
+  # Scrub credential-shaped text from the model's comment before it is posted (#2830).
+  local redacted_file
+  redacted_file="$(mktemp)"
+  redact_secrets < "$comment_file" > "$redacted_file"
+  mv "$redacted_file" "$comment_file"
   if [[ -s "$comment_file" ]]; then
     gh issue comment "$issue_number" --repo "$repo" --body-file "$comment_file"
   fi
