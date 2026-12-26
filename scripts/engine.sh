@@ -1282,7 +1282,7 @@ _claude_hop_failure_class() {
 # safety classifier declined, #2117). The CLI exits 1 on a refusal with
 # api_error_status null, so the exit code alone cannot tell it from other errors.
 claude_result_refused() {
-  jq -es 'last | type == "object" and .type == "result" and .stop_reason == "refusal"' \
+  jq -es '.[-1] | type == "object" and .type == "result" and .stop_reason == "refusal"' \
     >/dev/null 2>&1
 }
 
@@ -1605,6 +1605,9 @@ _claude_chain_invoke() {
 
     if [[ "$_usage_json" -eq 1 ]] && claude_result_refused < "$stdout_tmp"; then
       _CLAUDE_CHAIN_REFUSED=1
+      # A refusal is a failure whatever the exit code: never hand a non-triage
+      # caller (deep, writer) the raw refusal envelope as a success.
+      [[ "$rc" -eq 0 ]] && rc=1
     fi
 
     if [[ "$rc" -eq 0 ]]; then
