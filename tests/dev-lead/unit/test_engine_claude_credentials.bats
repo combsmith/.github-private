@@ -74,6 +74,34 @@ teardown() {
   [ -f "$CLAUDE_API_KEY_EXHAUSTED_FILE" ]
 }
 
+@test "credentials: API key workspace usage limit (plain stdout) → same model retried on OAuth" {
+  export STUB_CLAUDE_API_KEY_EXIT=1
+  export STUB_CLAUDE_API_KEY_RESPONSE="API Error: 400 You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+  export STUB_ENGINE_RESPONSE="oauth review"
+  run _claude_chain_invoke "claude-sonnet-5-5,claude-opus-5-5" "$TEST_PROMPT" 30
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"oauth review"* ]]
+  [ "$(paste -sd' ' "$STUB_CLAUDE_RECORD_CREDS")" = "api_key oauth" ]
+  [ "$(paste -sd' ' "$STUB_ENGINE_RECORD_MODELS")" = "claude-sonnet-5-5 claude-sonnet-5-5" ]
+  [ -f "$CLAUDE_API_KEY_EXHAUSTED_FILE" ]
+  [[ "$output" == *"retrying claude-sonnet-5-5 on the OAuth token"* ]]
+}
+
+@test "credentials: JSON envelope HTTP 400 workspace usage limit on the key → same model retried on OAuth" {
+  export TOKEN_LOG_FILE="$BATS_TEST_TMPDIR/tokens.log"
+  export STUB_CLAUDE_API_KEY_EXIT=1
+  export STUB_CLAUDE_API_KEY_STATUS=400
+  export STUB_CLAUDE_API_KEY_RESPONSE="API Error: 400 You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+  export STUB_ENGINE_RESPONSE="oauth review"
+  run _claude_chain_invoke "claude-sonnet-5-5,claude-opus-5-5" "$TEST_PROMPT" 30
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"oauth review"* ]]
+  [ "$(paste -sd' ' "$STUB_CLAUDE_RECORD_CREDS")" = "api_key oauth" ]
+  [ "$(paste -sd' ' "$STUB_ENGINE_RECORD_MODELS")" = "claude-sonnet-5-5 claude-sonnet-5-5" ]
+  [ -f "$CLAUDE_API_KEY_EXHAUSTED_FILE" ]
+  [[ "$output" == *"retrying claude-sonnet-5-5 on the OAuth token"* ]]
+}
+
 @test "credentials: key marked spent → later calls go straight to OAuth" {
   mkdir -p "$(dirname "$CLAUDE_API_KEY_EXHAUSTED_FILE")"
   : > "$CLAUDE_API_KEY_EXHAUSTED_FILE"

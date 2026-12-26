@@ -1297,12 +1297,13 @@ _claude_credentials() {
 
 # _claude_hop_credential_unusable <stdout_file> <stderr_file>
 # True when a failed hop on the API key failed because of the key: its credit is
-# spent ("Credit balance is too low"), or the API refused it (HTTP 401, an
-# invalid key). Only asked of a hop that ran on the API key, so a false match
-# costs one retry on the OAuth token, never a lost review.
+# spent ("Credit balance is too low"), it hit its workspace API usage limit, or
+# the API refused it (HTTP 401, an invalid key). Only asked of a hop that ran on
+# the API key, so a false match costs one retry on the OAuth token, never a lost
+# review.
 _claude_hop_credential_unusable() {
   local out="$1" err="$2" status="" pat
-  pat='credit balance (is )?too low|insufficient (credit|funds)|invalid (x-)?api[ -]?key|incorrect api key|authentication_error'
+  pat='credit balance (is )?too low|insufficient (credit|funds)|reached your (specified )?workspace api usage limits|invalid (x-)?api[ -]?key|incorrect api key|authentication_error'
   if [[ -n "$out" ]] && [[ -s "$out" ]] && command -v jq >/dev/null 2>&1 \
      && jq -es 'any(.[]; type == "object" and has("type"))' "$out" >/dev/null 2>&1; then
     status="$(jq -rs '[.[] | select(type == "object" and .is_error == true)] | last
