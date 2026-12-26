@@ -162,7 +162,7 @@ jobs:
           aggregate="$workdir/token-usage-summary.json"
           # Only priced calls: audit records on the same channel (finding_verification,
           # lsp_cold_start, gemini_key_cooldown #2030, gemini_attempt /
-          # gemini_rejection_sample #2041) are not LLM calls.
+          # gemini_rejection_sample #2041, triage_shadow #2121) are not LLM calls.
           jq -s '
             map(select((.kind // "token_usage") == "token_usage")) |
             sort_by(.workflow) |

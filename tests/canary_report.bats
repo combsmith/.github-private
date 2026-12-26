@@ -370,6 +370,7 @@ seed_pass() {
   seed_pass
   printf '{"kind":"finding_verification","ts":"2026-09-26T10:00:00Z","workflow":"pr-review","tier":"deep","outcome":"confirmed"}\n' >> "$FILE"
   printf '{"kind":"lsp_cold_start","ts":"2026-09-26T10:00:00Z","workflow":"pr-review"}\n' >> "$FILE"
+  printf '{"kind":"triage_shadow","ts":"2026-09-26T10:00:00Z","workflow":"pr-review","tier":"triage-shadow","outcome":"ok"}\n' >> "$FILE"
   run render_canary_report "$DIR"
   [ "$status" -eq 0 ]
   [[ "$output" == *"- candidate invocations: 5"* ]]
