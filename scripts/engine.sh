@@ -1853,7 +1853,9 @@ run_triage() {
         # branches above rather than mis-recorded as the chain head here (#1952).
         _triage_used="$ENGINE_TRIAGE_MODEL"
       fi
-      _record_engine_tokens "triage" "$REVIEW_ENGINE" "$_triage_used" "$prompt_file" "$_tok_tmp" "$_dur"
+      # TRIAGE_TOKEN_TIER labels a shadow call (lib/triage-shadow.sh, #2121) so its
+      # tokens never mix with the incumbent's `triage` rows.
+      _record_engine_tokens "${TRIAGE_TOKEN_TIER:-triage}" "$REVIEW_ENGINE" "$_triage_used" "$prompt_file" "$_tok_tmp" "$_dur"
       _record_model_used "$_triage_used"
       [[ -n "$_tok_tmp" ]] && rm -f "$_tok_tmp"
       return 0
