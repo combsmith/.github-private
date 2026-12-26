@@ -260,6 +260,7 @@ jobs:
             tests/test_holdout_guard.bats \
             tests/test_shadow_compare.bats \
             tests/test_triage_shadow.bats \
+            tests/triage_shadow_report.bats \
             tests/test_skill_eval_report.bats \
             tests/test_discover_parity_skills.bats \
             tests/test_eval_health_notify.bats \

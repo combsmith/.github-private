@@ -82,12 +82,15 @@ estimate_tokens_from_file() {
 # gains a `key_index` field the Gemini quota gate meters per key (numeric, or a
 # string like "1b" for a second primary credential); when omitted the field is
 # absent, so other records are byte-for-byte unchanged.
+# outcome (#2117) is optional: "refusal" marks a call the model refused, which the
+# triage shadow report reads for the incumbent's refusal rate; absent otherwise.
 emit_token_record() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
 
   local workflow="$1" tier="$2" engine="$3" model="$4"
   local input="${5:-0}" cache="${6:-0}" output="${7:-0}" context="${8:-}"
   local cache_write="${9:-0}" duration_ms="${10:-}" key_index="${11:-}"
+  local call_outcome="${12:-}"
 
   # Drop empty, model-less records: no model (empty or "-") AND zero usage across
   # every token count. These carry no signal — a dev-lead error/fallback branch can
@@ -124,6 +127,7 @@ emit_token_record() {
     --arg context "$context" \
     --arg duration_ms "$duration_ms" \
     --arg key_index "$key_index" \
+    --arg call_outcome "$call_outcome" \
     '{
       ts: $ts,
       workflow: $workflow,
@@ -141,6 +145,7 @@ emit_token_record() {
     } + (if ($key_index | test("^[0-9]+$")) then { key_index: ($key_index | tonumber) }
         elif ($key_index | test("^[0-9]+[a-z]+$")) then { key_index: $key_index }
         else {} end)
+      + (if $call_outcome == "" then {} else { outcome: $call_outcome } end)
     ' 2>/dev/null) || return 0
 
   printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
@@ -246,6 +251,32 @@ emit_triage_shadow_record() {
       context: $context
     }' 2>/dev/null) || return 0
 
+  printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
+}
+
+# emit_triage_shadow_deep_record <workflow> <decision> <risk> <context>
+# Appends one kind:"triage_shadow_deep" record to TOKEN_LOG_FILE (#2122): what the
+# deep tier decided on a PR that had a shadow triage run, so
+# scripts/triage_shadow_report.sh can compare the two. An audit record that cost
+# reports skip. risk is null when empty. No-op when TOKEN_LOG_FILE is unset; swallows
+# I/O errors.
+emit_triage_shadow_deep_record() {
+  [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
+  local record
+  record=$(jq -cn \
+    --arg ts "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")" \
+    --arg workflow "${1:-}" --arg decision "${2:-}" --arg risk "${3:-}" \
+    --arg run_id "${GITHUB_RUN_ID:-}" --arg context "${4:-}" \
+    '{
+      kind: "triage_shadow_deep",
+      ts: $ts,
+      workflow: $workflow,
+      tier: "deep",
+      decision: $decision,
+      risk: (if $risk == "" then null else $risk end),
+      run_id: $run_id,
+      context: $context
+    }' 2>/dev/null) || return 0
   printf '%s\n' "$record" >> "$TOKEN_LOG_FILE" 2>/dev/null || true
 }
 

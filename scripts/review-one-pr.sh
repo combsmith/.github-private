@@ -1945,6 +1945,8 @@ adj_context_add "deep review (tier 2)" "$OUTPUT_FILE"
 DEEP_DECISION=$(jq -r '.decision' "$OUTPUT_FILE")
 DEEP_RISK=$(jq -r '.risk' "$OUTPUT_FILE")
 echo "    [tier2] deep: decision=$DEEP_DECISION risk=$DEEP_RISK"
+# For the shadow report (#2122): a no-op unless this PR's triage was shadowed.
+( triage_shadow_deep_result "$DEEP_DECISION" "$DEEP_RISK" ) || true
 
 # Validate rubber duck (optional — graceful degradation if it fails)
 DUCK_VALID=false

@@ -85,3 +85,82 @@ the Phase-3 human go/no-go — a regression on **either** set is a blocking resu
 never silently accepted. The comparator reads the two aggregate scores directly
 rather than using `gate.sh`'s strict `>` verdict, because the bar here is
 model-replacement non-regression (`>=`), not strict skill improvement.
+
+## Shadow report: the same question on real PRs
+
+A 5-case held-out set cannot show a small rise in false approves. While
+[shadow triage](../engine-configuration.md#shadow-triage-a-candidate-model-logged-only-opt-in)
+is on, both models' decisions on real PRs are logged, and this report compares them:
+
+```bash
+# Collect the last 14 days across the organization (needs actions:read).
+GH_TOKEN=<pat> bash scripts/triage_shadow_report.sh --days 14 --json /tmp/shadow.json
+
+# Or read artifacts you already downloaded.
+bash scripts/triage_shadow_report.sh --dir ./artifacts --json /tmp/shadow.json
+```
+
+Artifacts expire after 30 days, so run it soon after the window ends. The report prints
+numbers and makes no promotion decision. The thresholds are on epic #2113 and in
+`config/model-rollout-policy.yml`.
+
+What to know when reading it, or when consuming the JSON:
+
+- **Runs and PRs.** The matrix counts shadow runs. The candidate's refusal rate counts
+  answered shadow-run calls. The incumbent's refusal rate counts answered triage calls
+  associated with those shadow-run workflows — this may differ from the shadow run count.
+  A PR reviewed again after a push is another run. For a minimum number of PRs, use
+  `compared_prs`.
+- **False approves.** `candidate_approve_incumbent_escalate` counts the shadow runs in which the candidate
+  would have let a PR through; one PR reviewed twice counts twice. `deep_agreement.candidate_approve_deep_escalate` is the part
+  (also in runs) the deep review also escalated. The deep tier only sees PRs the incumbent escalated, so
+  the incumbent's own false approves are not measured here.
+- **A null rate means "not measured".** An incumbent refusal rate stays null until a
+  refusal is on record. Before #2117, a refused triage left no record at all.
+- **`input.complete: false`** means some reads from GitHub failed and runs may be missing.
+  The warnings on stderr name each failed read, so check whether a shadowed repository is
+  among them. `complete: true` is not organization-wide coverage: only repositories the
+  token can list are read, and one it cannot see gives no failed read and no warning.
+  `input.repository_coverage_verified` is always `false`; compare the repositories you
+  expect to run shadow triage with the ones the token sees.
+- **`--dir`** reads `*.jsonl` recursively, so a downloaded-artifacts tree works. Records
+  that appear in more than one file are deduplicated per record, not per file: a shadow
+  record is counted once, and an incumbent triage record counts as many times as its
+  largest per-file count. A copy of a file, or a file that overlaps another in part, adds
+  nothing.
+- **Records from fork or Dependabot runs are ignored** and counted, because anyone could
+  upload them.
+
+## From a disagreement to a held-out case
+
+A disagreement shows that two models differ. It does not show which one is right, so the
+report never writes a case. A person adds one, in a separate PR:
+
+1. **Pick** disagreements from the report, from both `candidate-approve` and
+   `candidate-escalate`. Taking only one type biases the set.
+2. **Label from the PR, not from the models.** Read the PR as it was at that run and apply
+   `prompts/triage.md` yourself. Decide `escalate` and `risk` before you look at what either
+   model or the deep review said. If the prompt does not settle it, leave the PR out.
+3. **Write the case.** Reconstruct the PR context as a short, self-contained `input`, and
+   [de-identify it](../../evals/README.md#de-identification-requirement-decision-a3). This
+   repository is public, so never copy content from a private repository. Name the prompt
+   criterion in `description`, and add a tag for the window, such as `shadow-2026-12`.
+4. **Append only.** Add lines at the end of `evals/triage/holdout/cases.jsonl`. Never edit,
+   reorder or remove an existing case, and do not copy a new one into `dev/`. Check both:
+
+   ```bash
+   # The second number (deleted lines) must be 0.
+   git diff --numstat origin/main -- evals/triage/holdout/cases.jsonl
+   python3 evals/validate-cases.py --schema-tree evals
+   ```
+
+5. **Open a PR with only this change.** In it, link the disagreement and say who labelled
+   each case. A second person reviews the labels; CODEOWNERS routes the file to
+   `org-leads`. No agent writes or labels these cases. `holdout-guard` blocks the
+   skill-proposer bot only, so the reviewer has to check this.
+6. **Check `quality_gate.holdout_cases_per_set`** in `config/model-rollout-policy.yml`. It
+   records 5 cases per set, which stops being true for triage; correct it in a follow-up PR.
+
+**A new case counts for later comparisons only.** It was chosen because these two models
+disagreed on it, so it must not help decide between them. If that A/B has to be run again,
+use the commit before the case was added.
