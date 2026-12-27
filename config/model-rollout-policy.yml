@@ -100,6 +100,9 @@ eval_judge:
 # provider does not report is accepted, not a pause (ADR-0023).
 data_retention:
   max_required_days: 30
+  # Optional `required_days_by_model: {<model id>: <days>}`: list a model whose
+  # documented requirement is longer than that, because the provider's model list has
+  # no such field. A model that is not listed is not a mismatch (#2948).
 
 # One repository variable stops detection and promotion: set it to `true` (like
 # AGENTS_PAUSED). A paused pipeline cuts and merges nothing.

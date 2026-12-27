@@ -498,6 +498,18 @@ _usage_threshold() {
   printf '%s' "$t"
 }
 
+# _claude_headroom_request <model> [body file]
+# The 1-token Messages request behind the claude headroom probe. Prints the response
+# headers; the response body goes to [body file] when one is given.
+# scripts/model-preflight.sh sends it to a candidate model (#2119).
+_claude_headroom_request() {
+  curl -s -D - -o "${2:-/dev/null}" -X POST https://api.anthropic.com/v1/messages \
+    -H "x-api-key: ${ANTHROPIC_API_KEY:-}" \
+    -H "anthropic-version: 2023-06-01" \
+    -H "content-type: application/json" \
+    --data-raw "{\"model\":\"${1}\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\".\"}]}"
+}
+
 # check_provider_headroom <engine>
 # Returns 0 (ok to proceed), 1 (at/above threshold — skip to next engine), or —
 # gemini only — 2 (constrained: limits unknown or ledger unreadable, see below).
@@ -520,12 +532,7 @@ check_provider_headroom() {
       _hmodel="$(_engine_chain_first "${CLAUDE_TRIAGE_MODEL_CHAIN:-$(ai_models_chain claude triage)}")"
       # Last-resort probe id when the configured triage chain is malformed — a known-good literal.
       [[ "$_hmodel" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _hmodel="claude-haiku-4-5-20251001" # model-pin-ok: last-resort fallback
-      _resp=$(curl -s -D - -o /dev/null -X POST https://api.anthropic.com/v1/messages \
-        -H "x-api-key: ${ANTHROPIC_API_KEY:-}" \
-        -H "anthropic-version: 2023-06-01" \
-        -H "content-type: application/json" \
-        --data-raw "{\"model\":\"${_hmodel}\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\".\"}]}" \
-        2>/dev/null || true)
+      _resp=$(_claude_headroom_request "$_hmodel" 2>/dev/null || true)
       remaining_tokens=$(printf '%s' "$_resp" | grep -i 'x-ratelimit-remaining-tokens:' \
         | cut -d: -f2 | tr -d '[:space:]' || true)
       limit_tokens=$(printf '%s' "$_resp" | grep -i 'x-ratelimit-limit-tokens:' \

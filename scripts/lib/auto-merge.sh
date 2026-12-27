@@ -33,6 +33,9 @@ set -euo pipefail
 # git-push-guard.sh (e.g. dev-lead-fix-ci.sh) still get those helpers.
 # shellcheck source=scripts/lib/git-push-guard.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/git-push-guard.sh"
+# auto_merge_base_gate: auto-merge only into the default branch (#3012).
+# shellcheck source=scripts/lib/pr-merge-gate.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pr-merge-gate.sh"
 
 # Set to 1 by hold_auto_merge only when it actually turned auto-merge off, so
 # restore_auto_merge re-enables exactly what we disabled and nothing else (it
@@ -52,12 +55,22 @@ _AM_COMMIT_MESSAGE=""
 _AM_HEAD_SHA=""
 
 # hold_auto_merge — disable auto-merge for the duration of the run, if it is on.
+# First, at pass start, a queued PR is handled (merge-queue-state.sh): the pass
+# ends cleanly before any write, and an unreadable queue state skips the pass.
+# Both checks come before --disable-auto, whose effect on a queued PR is untested.
 hold_auto_merge() {
   [[ -n "${PR_NUMBER:-}" ]] || return 0
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "[dry-run] would hold auto-merge OFF on PR #${PR_NUMBER} while working"
     return 0
   fi
+  local mq_rc=0
+  mq_pass_start_gate "${REPO:-}" "$PR_NUMBER" || mq_rc=$?
+  case "$mq_rc" in
+    0) ;;
+    10) return 0 ;;   # push phase on a queued PR: no hold; the push guard refuses
+    *) exit 0 ;;      # queued (handled) or unreadable (skipped, fail closed)
+  esac
   local state
   state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.auto_merge.merge_method // empty' 2>/dev/null || true)
   [[ -n "$state" ]] || return 0   # already off — leave it alone
@@ -86,6 +99,11 @@ hold_auto_merge() {
 # restore_auto_merge — EXIT-trap safety net: re-enable auto-merge iff
 # hold_auto_merge disabled it and the PR is still open. Best-effort and
 # idempotent; no-ops when the success path already re-enabled it.
+# It never re-arms a PR whose base is not the default branch (#3012), even one
+# that had auto-merge before the hold (the PR was retargeted, or armed by hand):
+# GitHub would merge it at once, unreviewed. Since that removes an auto-merge
+# someone set, it says so on the PR, once. An unreadable base is not re-armed
+# either; it only warns, and the next dev-lead pass re-arms it if it may.
 restore_auto_merge() {
   [[ "${_AM_NEEDS_RESTORE:-0}" = "1" ]] || return 0
   _AM_NEEDS_RESTORE=0
@@ -96,9 +114,31 @@ restore_auto_merge() {
   local pr_state
   pr_state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)
   [[ "$pr_state" != "closed" ]] || return 0   # merged/closed — nothing to restore
+  # Not on a PR a person put in the merge queue mid-run: it is handled. (The
+  # re-enqueue stop does not apply: this puts back what was armed at pass start.)
+  # When queue state is unreadable, we restore what was armed at pass start:
+  # a fail-open behavior matching the pre-change policy.
+  if mq_pr_is_queued "${REPO:-}" "$PR_NUMBER"; then
+    echo "::notice::PR #${PR_NUMBER} is in the merge queue — handled; auto-merge is not restored"
+    return 0
+  fi
+  # Two tries: one transient failure here would leave the held auto-merge off.
+  local pr_json="" gate_rc=0 _try
+  for _try in 1 2; do
+    pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null) && [[ -n "$pr_json" ]] && break
+    pr_json=""
+    [[ "$_try" -eq 1 ]] && sleep "${AM_READ_RETRY_DELAY_SEC:-2}"
+  done
   local am
   am=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.auto_merge // empty' 2>/dev/null || true)
-  if [[ -n "$am" ]]; then return 0; fi     # success path already restored it
+  if [[ -n "$am" ]]; then return 0; fi     # already on; nothing to restore
+  auto_merge_base_gate "$pr_json" "$PR_NUMBER" || gate_rc=$?
+  if [[ "$gate_rc" -eq 1 ]]; then
+    _am_note_not_restored "$(jq -r '.base.ref' <<<"$pr_json")" "$(jq -r '.base.repo.default_branch' <<<"$pr_json")"
+    return 0
+  elif [[ "$gate_rc" -ne 0 ]]; then
+    return 0
+  fi
   local merge_flag
   case "${_AM_MERGE_METHOD:-squash}" in
     merge)  merge_flag="--merge" ;;
@@ -123,10 +163,41 @@ restore_auto_merge() {
     || echo "::warning::could not restore auto-merge on PR #${PR_NUMBER}"
 }
 
+# Marker on the one comment restore_auto_merge posts when it does not put back an
+# auto-merge it held. It matches the agent-marker patterns (PR_BUDGET_AGENT_MARKER_RE,
+# _MAINTAINER_GATE_AGENT_MARKERS), so it is neither human interaction nor a blocker.
+AUTO_MERGE_NOT_RESTORED_MARKER='<!-- dev-lead auto-merge-not-restored -->'
+
+# _am_note_not_restored <base> <default> — the one PR comment restore_auto_merge
+# posts when it leaves a held auto-merge off (#3012). Skipped when the marker is
+# already on the PR or the comments cannot be read; never fails the run.
+_am_note_not_restored() {
+  # Branch names may hold backticks, `<`, `>` or `@`; keep only plain ref characters
+  # so a crafted name cannot leave the code span or mention anyone.
+  local base="${1//[^A-Za-z0-9._\/-]/?}" default="${2//[^A-Za-z0-9._\/-]/?}" bodies
+  bodies=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
+    --jq '.[].body' 2>/dev/null) || return 0
+  if [[ "$bodies" == *"$AUTO_MERGE_NOT_RESTORED_MARKER"* ]]; then return 0; fi
+  gh pr comment "$PR_NUMBER" --repo "$REPO" --body "${AUTO_MERGE_NOT_RESTORED_MARKER}
+## Dev-Lead — auto-merge left off
+
+dev-lead turned auto-merge off while it worked on this PR and has **not** turned it back on: the PR's base, \`${base}\`, is not the default branch, \`${default}\`. A PR into a branch with no review rules is merged by GitHub at once, with no review (#3012).
+
+Retarget this PR to \`${default}\` once its base has merged; dev-lead enables auto-merge again from then on." >/dev/null 2>&1 \
+    || echo "::warning::could not post the auto-merge-left-off notice on PR #${PR_NUMBER}"
+  return 0
+}
+
 # push_with_merge_guard [git push args...] — push the current branch, but exit 0
 # cleanly when the push fails because the PR was merged/closed (its branch
 # deleted) mid-run. Returns 0 on a real push; returns 1 on a genuine failure.
 push_with_merge_guard() {
+  # Never push to a queued branch (merge-queue ruling, 2026-12-27). A PR queued
+  # mid-run is handled, like one merged mid-run: nothing to push, exit cleanly.
+  if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+    echo "::notice::PR #${PR_NUMBER}: nothing pushed. Exiting cleanly."
+    exit 0
+  fi
   # #1607: reconcile with the true remote head first — incorporate a concurrent
   # steering commit, or stop/escalate (return non-zero) if it cannot be
   # incorporated cleanly. A fetch failure (e.g. the branch was deleted by a
@@ -145,6 +216,12 @@ push_with_merge_guard() {
       exit 0
     fi
     return "$reconcile_rc"
+  fi
+  # Again after the reconcile, which can fetch and rebase: not to a PR that joined
+  # the queue meanwhile.
+  if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+    echo "::notice::PR #${PR_NUMBER}: nothing pushed. Exiting cleanly."
+    exit 0
   fi
 
   local errf publishing
@@ -177,6 +254,13 @@ push_with_merge_guard() {
     local discarded
     discarded=$(git rev-list "HEAD..${upstream}" 2>/dev/null | tr '\n' ' ')
     echo "::notice::push rejected (non-fast-forward) and HEAD has diverged from ${upstream} — history was rewritten (likely a self-rebase); retrying with a pinned lease. Overwriting dev-lead's own commit(s): ${discarded:-<none>}" >&2
+    # The retry is a second push: not to a PR that joined the queue since the check above.
+    if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+      cat "$errf" >&2
+      rm -f "$errf"
+      echo "::notice::PR #${PR_NUMBER} joined the merge queue before the retry: nothing pushed. Exiting cleanly."
+      exit 0
+    fi
     if _pinned_force_push "$@" 2>>"$errf"; then
       rm -f "$errf"
       _push_guard_record_pushed "$publishing" "${1:-origin}"
@@ -194,6 +278,12 @@ push_with_merge_guard() {
   state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)
   if [[ -n "$state" ]] && [[ "$state" != "open" ]]; then
     echo "::notice::PR #${PR_NUMBER} is ${state} — its branch was merged/closed mid-run; nothing to push. Exiting cleanly."
+    exit 0
+  fi
+  # GitHub refuses a push to a queued branch (an App's with 409, Factory decision
+  # 0085). A PR that joined the queue after the pre-push check is handled too.
+  if [[ -n "${PR_NUMBER:-}" ]] && mq_pr_is_queued "${REPO:-}" "$PR_NUMBER"; then
+    echo "::notice::PR #${PR_NUMBER} is in the merge queue — the push was refused; nothing pushed. Exiting cleanly."
     exit 0
   fi
 
