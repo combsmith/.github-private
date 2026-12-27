@@ -83,6 +83,7 @@ escalate_marker_comment() {  # the trusted escalate marker for the default remov
     '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]'
 }
 payload() { cat "$GH_LOG.payload"; }
+fixci_bodies() { jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->" '[$b]'; }
 defect_marker() { printf '<!-- dev-lead-mq-config-defect context=%s key=%s -->' "$1" "$(printf '%s' "$1" | sha256sum | cut -c1-16)"; }
 marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1}" "$GH_LOG" || true; }
 
@@ -385,7 +386,7 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   MG_CHECKS='{"check_runs":[{"name":"unit","conclusion":"failure","details_url":"https://x/1","id":11,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}},{"name":"e2e","conclusion":"failure","details_url":"https://x/3","id":13,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}}]}'
   COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->" \
     '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
-  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  run dispatch_ci_retry owner/repo 7 "$H1" unit "$(fixci_bodies)"
   [ "$status" -eq 0 ]
   [ "$(jq -c '[.client_payload.checks[].name]' <<<"$(payload)")" = '["e2e","unit"]' ]
   [ "$(jq -c '[.client_payload.checks[].id]' <<<"$(payload)")" = '[13,11]' ]
@@ -395,7 +396,7 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
 
 @test "fix-ci rate-limit retry: with the ejection marker possibly out of view (truncated comments), nothing is dispatched" {
   export COMMENTS_TOTAL=500
-  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  run dispatch_ci_retry owner/repo 7 "$H1" unit "$(fixci_bodies)"
   [ "$status" -ne 0 ]
   run ! grep -q "/dispatches" "$GH_LOG"
 }
@@ -430,15 +431,17 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   run dispatch_ci_retry owner/repo 7 "$H1" unit
   [ "$status" -eq 0 ]
   grep -q "commits/${H1}/check-runs" "$GH_LOG"
+  # No marker among our comments: no queue read at all, even when it would fail.
+  run ! grep -q "graphql" "$GH_LOG"
   : > "$GH_LOG"
   COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->" \
     '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
   RUNS_FAIL=1
-  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  run dispatch_ci_retry owner/repo 7 "$H1" unit "$(fixci_bodies)"
   [ "$status" -ne 0 ]
   run ! grep -q "/dispatches" "$GH_LOG"
   : > "$GH_LOG"; RUNS_FAIL="" READ_FAILS=1
-  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  run dispatch_ci_retry owner/repo 7 "$H1" unit "$(fixci_bodies)"
   [ "$status" -ne 0 ]
   run ! grep -q "/dispatches" "$GH_LOG"
 }

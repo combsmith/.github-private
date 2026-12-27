@@ -438,7 +438,10 @@ gh_api_list() {
   return 1
 }
 
-# dispatch_ci_retry <repo> <pr_number> <head_sha> <check_name>
+# dispatch_ci_retry <repo> <pr_number> <head_sha> <check_name> [comment_bodies_json]
+# comment_bodies_json: our automation's comment bodies (scan_pr_for_rate_limits'
+# comments_json). When one is dev-lead's action=fix-ci merge-queue ejection
+# marker at this head, the retry re-sends the failed merge group's checks.
 # All logging goes to stderr so the function's stdout (empty) stays clean
 # when called from within a command substitution.
 dispatch_ci_retry() {
@@ -452,8 +455,12 @@ dispatch_ci_retry() {
   # A fix-ci that dev-lead dispatched for a failed merge group: re-send the
   # group's failed checks. The PR head is usually green, so the lookup below
   # would find nothing, or a same-named failure from another run.
-  local group_checks="" grc=0
-  group_checks=$(_mqe_ci_retry_checks "$repo" "$pr_number" "$head_sha") || grc=$?
+  local group_checks="" grc=1
+  if jq -e --arg p "${MQE_MARKER_PREFIX}removal=" --arg s " sha=${head_sha} class=failed action=fix-ci -->" \
+       'any(.[]?; type == "string" and startswith($p) and contains($s))' <<<"${5:-[]}" >/dev/null 2>&1; then
+    grc=0
+    group_checks=$(_mqe_ci_retry_checks "$repo" "$pr_number" "$head_sha") || grc=$?
+  fi
   if [[ "$grc" -eq 0 ]]; then
     dispatch_ci_checks_retry "$repo" "$pr_number" "$head_sha" "$group_checks"
     return
@@ -734,7 +741,7 @@ scan_pr_for_rate_limits() {
         # Count only a dispatch that was accepted: the caller gives a PR with no
         # dispatch this scan to the bot-comment retry (#2017), so a failed call must
         # not read as "this PR's one dispatch is used".
-        if dispatch_ci_retry "$repo" "$pr_number" "$head_sha" "$check_name"; then
+        if dispatch_ci_retry "$repo" "$pr_number" "$head_sha" "$check_name" "$comments_json"; then
           dispatched=$(( dispatched + 1 ))
         fi
       fi
