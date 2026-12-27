@@ -546,3 +546,19 @@ FAKE_GH_TOKEN='ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234'
   [[ "$body" != *"ghp_"* ]]
   [[ "$body" == *"From the issue: ${pad} ***REDACTED"* ]]
 }
+
+@test "build_body (#2965): a token split by an HTML comment is redacted after the comment is stripped" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "Log: ghp_FAKEFAKEFA<!--x-->KEFAKEFAKEFAKEFAKEFAKE1234 end" "scripts/x.sh")
+  [[ "$body" != *"ghp_FAKEFAKEFAKEFAKE"* ]]
+  [[ "$body" == *"From the issue: Log: ***REDACTED-GH-TOKEN*** end"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): a nested comment that re-forms after one strip cannot rejoin a token at the cut" {
+  local pad body
+  pad=$(printf 'x%.0s' {1..585})
+  body=$(dlpb_build_body "7" "Fix login" "${pad} ghp_FAKEFAKEFA<!-<!--a-->-b-->KEFAKEFAKEFAKEFAKEFAKE1234 tail" "scripts/x.sh")
+  [[ "$body" != *"ghp_"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}

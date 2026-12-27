@@ -97,7 +97,7 @@ EOS
   [ -z "$(find "$OUT" -type f)" ]
 }
 
-@test "readme-refresh (#2965): redact_content rejects a footerless key header and keeps a whole block as one marker" {
+@test "readme-refresh (#2965): redact_content rejects any private-key header, closed or not, and a crafted marker cannot hide one" {
   eval "$(awk '
     /^redact_content\(\)/ { f=1 }
     f                     { print }
@@ -110,8 +110,23 @@ EOS
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   run redact_content "$(printf '%s\n' '# T' "$b" FAKEKEYBODY1 "$e" tail)"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  # The reader's repro: a half marker completed by the token rule must not count.
+  run redact_content "$(printf '%s\n' '# T' "***REDACTED-PRIVATE-KEY${FAKE_GH_TOKEN}" "$b" FAKEKEYBODY1 '## Kept section' tail)"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
+
+@test "readme-refresh (#2965): redact_content passes clean content through and survives pipefail" {
+  eval "$(awk '
+    /^redact_content\(\)/ { f=1 }
+    f                     { print }
+    f && /^\}$/           { f=0 }
+  ' "$SCRIPT")"
+  source "$(dirname "$SCRIPT")/lib/redact.sh"
+  set -o pipefail
+  run redact_content "$(printf '%s\n' '# T' 'plain prose')"
   [ "$status" -eq 0 ]
-  [[ "$output" == *"***REDACTED-PRIVATE-KEY***"* ]]
-  [[ "$output" == *tail* ]]
-  [[ "$output" != *FAKEKEYBODY1* ]]
+  [ "$output" = "$(printf '%s\n' '# T' 'plain prose')" ]
 }

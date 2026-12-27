@@ -287,17 +287,27 @@ _dlpb_redact() {
 dlpb_build_body() {
   local issue="${1:-}" title="${2:-}" body="${3:-}" files="${4:-}" refs_reason="${5:-}"
   local problem risk test_plan rollback monitoring sections
-  # Redact the issue text and the model-written Refs reason first (#2965):
-  # before the problem line cuts the body at 600 characters (a cut token can
-  # fall below its pattern), before the reason is defused, and before the
-  # sections and the Closes/Refs line are added, so a footerless key header can
-  # only drop quoted text, never the closing line. A failed redaction withholds
-  # the text; a withheld reason still says Refs, never Closes.
+  # Redaction (#2965). The issue text is redacted before dlpb_problem_line cuts
+  # the body at 600 characters (a cut token can fall below its pattern), after
+  # HTML comments are stripped to a fixpoint (stripping one can rejoin a token a
+  # comment split, or form a new comment), and the assembled problem line is
+  # redacted again. The Refs reason is redacted before it is defused. All of it
+  # happens before the sections and the Closes/Refs line are added, so a
+  # footerless key header can only drop quoted text, never the closing line. A
+  # failed redaction withholds the text; a withheld reason still says Refs.
   local quotable=1
   title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
+  local prev=""
+  while [[ "$body" != "$prev" ]]; do
+    prev="$body"
+    body=$(printf '%s\n' "$body" | sed 's/<!--[^-]*-->//g')
+  done
   body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
   problem=$(dlpb_problem_line "$title" "$body")
-  if (( ! quotable )); then
+  # Second pass: dlpb_problem_line strips HTML comments, which can rejoin a token
+  # that a comment split, so the assembled line is redacted again.
+  problem=$(_dlpb_redact "$problem") || quotable=0
+  if (( ! quotable )) || [[ -z "$(printf '%s' "$problem" | tr -d '[:space:]')" ]]; then
     problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
   fi
   if [[ -n "$refs_reason" ]]; then

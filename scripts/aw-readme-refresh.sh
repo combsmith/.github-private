@@ -233,19 +233,17 @@ overlong_lines() {
 
 # redact_content <content> — <content> through redact_secrets (#2965). Fails
 # closed: it prints nothing and returns 1 when redact_secrets is not defined or
-# fails, and when a private-key header did not become a marker (redact.sh drops
-# everything after a header with no footer, which would commit a cut-short
-# README). process_repo then treats the output as invalid and leaves the target
-# unchanged.
+# fails, and when the content holds any private-key header. A README never needs
+# one, and redact.sh drops everything after a header with no footer, which would
+# commit a cut-short README; rejecting every header is simpler than proving each
+# one closed. process_repo then treats the output as invalid and leaves the
+# target unchanged.
 redact_content() {
   declare -F redact_secrets >/dev/null 2>&1 || return 1
-  local out headers in_markers out_markers
-  out="$(printf '%s\n' "$1" | redact_secrets)" || return 1
-  headers=$(printf '%s\n' "$1" | grep -oE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' | wc -l)
-  in_markers=$(printf '%s\n' "$1" | grep -oF -- '***REDACTED-PRIVATE-KEY***' | wc -l)
-  out_markers=$(printf '%s\n' "$out" | grep -oF -- '***REDACTED-PRIVATE-KEY***' | wc -l)
-  (( out_markers - in_markers >= headers )) || return 1
-  printf '%s\n' "$out"
+  if printf '%s\n' "$1" | grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+    return 1
+  fi
+  printf '%s\n' "$1" | redact_secrets
 }
 
 # Reject obviously-malformed output before writing (protects lint + prevents junk PRs).
