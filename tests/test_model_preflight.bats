@@ -147,7 +147,8 @@ _is() { jq -e "$1" <<<"$output" >/dev/null || { echo "not true: $1 in $output"; 
 
 @test "report: only a full set of passes is a pass" {
   local ok=$'PASS\tok' c='{"status":"PASS","mismatches":[]}' h='{"status":"PASS","reason":"ok"}'
-  _o() { run mp_report m "$@"; [ "$status" -eq 0 ]; jq -r .overall <<<"$output"; }
+  # Printed, not asserted: a failed check inside $(...) would be lost.
+  _o() { run mp_report m "$@"; [ "$status" -eq 0 ] || { echo "exit $status"; return 0; }; jq -r .overall <<<"$output"; }
   [ "$(_o "$c" "$ok" "$h" "$ok" "$ok" "$ok" "$ok" '{"escalate":false,"risk":"LOW"}')" = pass ]
   [ "$(_o "$c" "$ok" '{"status":"NO_HEADERS"}' "$ok" "$ok" "$ok" "$ok")" = pass ]
   [ "$(_o "$c" "$ok" '{"status":"NOT_RUN"}' "$ok" "$ok" "$ok" "$ok")" = inconclusive ]
@@ -276,6 +277,26 @@ _report() { jq -e "$1" "$T/report.json" >/dev/null || { echo "not true: $1"; cat
   done
   TRIAGE=400 _preflight
   _report '.overall == "fail" and .checks.triage == {status: "FAIL", reason: "invalid_request", decision: null}'
+}
+
+@test "end to end: with Claude switched off, no other engine answers for the candidate" {
+  _stub_clis
+  cat > "$T/bin/gemini" <<'SH'
+#!/usr/bin/env bash
+echo "gemini $*" >> "$CALLS"
+echo '{"escalate":false,"risk":"LOW"}'
+SH
+  chmod +x "$T/bin/gemini"
+  AI_ENGINES=gemini _preflight
+  _report '.overall == "inconclusive" and .checks.triage == {status: "NOT_RUN", reason: "engine-not-claude", decision: null}'
+  run ! grep '^gemini' "$CALLS"
+}
+
+@test "end to end: every CLI call the key's spend limit stopped is inconclusive" {
+  _stub_clis
+  export LIVE_ERROR="You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC."
+  _preflight
+  _report '.overall == "inconclusive" and .checks.liveness == {status: "INCONCLUSIVE", reason: "credential"}'
 }
 
 @test "end to end: a liveness call refused for data retention is a mismatch" {
