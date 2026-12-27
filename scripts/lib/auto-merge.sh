@@ -55,12 +55,22 @@ _AM_COMMIT_MESSAGE=""
 _AM_HEAD_SHA=""
 
 # hold_auto_merge — disable auto-merge for the duration of the run, if it is on.
+# First, at pass start, a queued PR is handled (merge-queue-state.sh): the pass
+# ends cleanly before any write, and an unreadable queue state skips the pass.
+# Both checks come before --disable-auto, whose effect on a queued PR is untested.
 hold_auto_merge() {
   [[ -n "${PR_NUMBER:-}" ]] || return 0
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "[dry-run] would hold auto-merge OFF on PR #${PR_NUMBER} while working"
     return 0
   fi
+  local mq_rc=0
+  mq_pass_start_gate "${REPO:-}" "$PR_NUMBER" || mq_rc=$?
+  case "$mq_rc" in
+    0) ;;
+    10) return 0 ;;   # push phase on a queued PR: no hold; the push guard refuses
+    *) exit 0 ;;      # queued (handled) or unreadable (skipped, fail closed)
+  esac
   local state
   state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.auto_merge.merge_method // empty' 2>/dev/null || true)
   [[ -n "$state" ]] || return 0   # already off — leave it alone
@@ -104,6 +114,14 @@ restore_auto_merge() {
   local pr_state
   pr_state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)
   [[ "$pr_state" != "closed" ]] || return 0   # merged/closed — nothing to restore
+  # Not on a PR a person put in the merge queue mid-run: it is handled. (The
+  # re-enqueue stop does not apply: this puts back what was armed at pass start.)
+  # When queue state is unreadable, we restore what was armed at pass start:
+  # a fail-open behavior matching the pre-change policy.
+  if mq_pr_is_queued "${REPO:-}" "$PR_NUMBER"; then
+    echo "::notice::PR #${PR_NUMBER} is in the merge queue — handled; auto-merge is not restored"
+    return 0
+  fi
   # Two tries: one transient failure here would leave the held auto-merge off.
   local pr_json="" gate_rc=0 _try
   for _try in 1 2; do
@@ -174,6 +192,12 @@ Retarget this PR to \`${default}\` once its base has merged; dev-lead enables au
 # cleanly when the push fails because the PR was merged/closed (its branch
 # deleted) mid-run. Returns 0 on a real push; returns 1 on a genuine failure.
 push_with_merge_guard() {
+  # Never push to a queued branch (merge-queue ruling, 2026-12-27). A PR queued
+  # mid-run is handled, like one merged mid-run: nothing to push, exit cleanly.
+  if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+    echo "::notice::PR #${PR_NUMBER}: nothing pushed. Exiting cleanly."
+    exit 0
+  fi
   # #1607: reconcile with the true remote head first — incorporate a concurrent
   # steering commit, or stop/escalate (return non-zero) if it cannot be
   # incorporated cleanly. A fetch failure (e.g. the branch was deleted by a
@@ -192,6 +216,12 @@ push_with_merge_guard() {
       exit 0
     fi
     return "$reconcile_rc"
+  fi
+  # Again after the reconcile, which can fetch and rebase: not to a PR that joined
+  # the queue meanwhile.
+  if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+    echo "::notice::PR #${PR_NUMBER}: nothing pushed. Exiting cleanly."
+    exit 0
   fi
 
   local errf publishing
@@ -224,6 +254,13 @@ push_with_merge_guard() {
     local discarded
     discarded=$(git rev-list "HEAD..${upstream}" 2>/dev/null | tr '\n' ' ')
     echo "::notice::push rejected (non-fast-forward) and HEAD has diverged from ${upstream} — history was rewritten (likely a self-rebase); retrying with a pinned lease. Overwriting dev-lead's own commit(s): ${discarded:-<none>}" >&2
+    # The retry is a second push: not to a PR that joined the queue since the check above.
+    if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+      cat "$errf" >&2
+      rm -f "$errf"
+      echo "::notice::PR #${PR_NUMBER} joined the merge queue before the retry: nothing pushed. Exiting cleanly."
+      exit 0
+    fi
     if _pinned_force_push "$@" 2>>"$errf"; then
       rm -f "$errf"
       _push_guard_record_pushed "$publishing" "${1:-origin}"
@@ -241,6 +278,12 @@ push_with_merge_guard() {
   state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)
   if [[ -n "$state" ]] && [[ "$state" != "open" ]]; then
     echo "::notice::PR #${PR_NUMBER} is ${state} — its branch was merged/closed mid-run; nothing to push. Exiting cleanly."
+    exit 0
+  fi
+  # GitHub refuses a push to a queued branch (an App's with 409, Factory decision
+  # 0085). A PR that joined the queue after the pre-push check is handled too.
+  if [[ -n "${PR_NUMBER:-}" ]] && mq_pr_is_queued "${REPO:-}" "$PR_NUMBER"; then
+    echo "::notice::PR #${PR_NUMBER} is in the merge queue — the push was refused; nothing pushed. Exiting cleanly."
     exit 0
   fi
 

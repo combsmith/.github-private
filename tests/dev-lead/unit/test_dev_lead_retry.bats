@@ -985,3 +985,123 @@ _scan_with_markers() {
   STALE_DISPOSITION_MAX_PASSES=1 run stale_disposition_needs_dispatch "$nodes" 2000
   [ "$status" -eq 3 ]
 }
+
+# ── queue-unreadable: a pass skipped because the merge-queue state could not be
+# read (merge-queue-state.sh, MQ2f ruling) is re-dispatched by the sweep, bounded
+# like history-unavailable, and only once the sweep itself reads "not queued".
+_qu_marker() { printf '<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=%s status=queue-unreadable reason=queue-unreadable reset=%s -->' "${1:-fix-reviews}" "${2:-2020-01-01T00:00:00Z}"; }
+
+@test "retry(queue-unreadable): readable and not queued -> re-dispatches the skipped pass" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker)\"]"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+}
+
+@test "retry(queue-unreadable): the PR is queued now -> handled, no dispatch" {
+  mq_pr_is_queued() { return 0; }
+  _scan_with_markers "[\"$(_qu_marker)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  [[ "$output" == *"in the merge queue"* ]]
+}
+
+@test "retry(queue-unreadable): the sweep cannot read the queue either -> no dispatch this tick" {
+  mq_pr_is_queued() { return 2; }
+  _scan_with_markers "[\"$(_qu_marker)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  [[ "$output" == *"could not read"* ]]
+}
+
+@test "retry(queue-unreadable): a rebase pass is re-dispatched too" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker rebase)\"]"
+  [[ "$output" == *"DISPATCH intent=rebase"* ]]
+}
+
+@test "retry(queue-unreadable): the backoff is honoured" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker fix-reviews 2099-01-01T00:00:00Z)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry(queue-unreadable): three markers at one head hit the retry limit" {
+  mq_pr_is_queued() { return 1; }
+  local m; m=$(_qu_marker)
+  _scan_with_markers "[\"$m\",\"$m\",\"$m\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  [[ "$output" == *"queue-unreadable 3x"* ]]
+}
+
+@test "retry(queue-unreadable): below the retry limit still dispatches" {
+  mq_pr_is_queued() { return 1; }
+  local m; m=$(_qu_marker)
+  _scan_with_markers "[\"$m\",\"$m\"]"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+}
+
+@test "retry(queue-unreadable): after an older terminal marker still dispatches; before a later one does not" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=applied -->\",\"$(_qu_marker)\"]"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+  _scan_with_markers "[\"$(_qu_marker)\",\"<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=applied -->\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry(queue-unreadable): a legacy human-pr hold does not bypass review-changes' queue hold" {
+  # human-pr is normalized to review-changes, which the loop has already handled
+  # (queue read, retry limit): the legacy name must not dispatch it again.
+  local legacy='<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->'
+  local done='<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=review-changes status=no-changes -->'
+  mq_pr_is_queued() { return 2; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$(_qu_marker review-changes)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  mq_pr_is_queued() { return 0; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$(_qu_marker review-changes)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  local m; m=$(_qu_marker review-changes)
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$m\",\"$m\",\"$m\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  # Readable and not queued: review-changes is dispatched once, not twice.
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$m\"]"
+  [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
+}
+
+@test "retry: a legacy human-pr hold does not bypass review-changes' backoff" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->","<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=review-changes status=blocked reason=blocked reset=2099-01-01T00:00:00Z -->"]'
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry: the canonical intent precedes its legacy alias in RETRYABLE_REVIEW_INTENTS" {
+  [[ " $RETRYABLE_REVIEW_INTENTS " == *" review-changes "*"human-pr "* ]]
+}
+
+@test "retry: a legacy human-pr hold alone still dispatches review-changes" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'
+  [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
+}
+
+@test "retry(queue-unreadable): other holds do not wait on the queue read" {
+  mq_pr_is_queued() { echo "QUEUE-READ" >&2; return 2; }
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+  [[ "$output" != *"QUEUE-READ"* ]]
+}
+
+@test "retry(queue-unreadable): the sweep reads the marker the pass-start writer posts" {
+  local posted="$BATS_TEST_TMPDIR/posted"
+  gh() { local prev=""; for a in "$@"; do [ "$prev" = "--body" ] && printf '%s' "$a" > "$posted"; prev="$a"; done; }
+  INTENT_TYPE=fix-reviews HEAD_SHA=abcabcabcabcabcabcabcabcabcabcabcabcabca \
+    mq_post_queue_unreadable_hold "combsmith/.github-private" 2000
+  grep -Eq 'reset=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z -->' "$posted"
+  # The fixture PR's head is "abc", and the backoff is moved into the past.
+  local body; body=$(sed -E 's/abcabcabcabcabcabcabcabcabcabcabcabcabca/abc/; s/reset=[0-9T:Z-]+/reset=2020-01-01T00:00:00Z/' "$posted")
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "$(jq -cn --arg b "$body" '[$b]')"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+}
+
+@test "retry(queue-unreadable): the reset comes from the newest marker, not the oldest" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker fix-reviews 2020-01-01T00:00:00Z)\",\"$(_qu_marker fix-reviews 2099-01-01T00:00:00Z)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+}
