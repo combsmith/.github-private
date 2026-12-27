@@ -237,7 +237,7 @@ kind_baseline AS (
 baselined AS (
   SELECT
     x.*,
-    b.persona_sessions,
+    coalesce(b.persona_sessions, 0) AS persona_sessions,
     CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.longest_same_tool_run_p99
          WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_same_tool_run_p99 END AS longest_same_tool_run_p99,
     CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.longest_failure_streak_p99
