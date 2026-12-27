@@ -43,8 +43,10 @@ replaced before a release lands the change in the file. The parsing is in
 
 Each entry is `<key>=<model>[,<fallback>,…]`. Separate entries with `;` or new
 lines. Keys are case-insensitive and spaces around names are ignored. A key you
-leave out keeps its default. A chain is walked left to right on a rate limit,
-before the next engine in `AI_ENGINES` is tried.
+leave out keeps its default. An override may list any number of models: the
+[two-model rule](#the-two-model-rule-current-and-fallback) is for the file only. A chain is
+walked left to right on a rate limit, before the next engine in `AI_ENGINES` is
+tried.
 
 Every provider takes the same six keys, one per task:
 
@@ -70,11 +72,11 @@ this table falls behind):
 
 | Key | `AI_MODELS_CLAUDE` | `AI_MODELS_GEMINI` | `AI_MODELS_COPILOT` |
 |---|---|---|---|
-| `triage` | `claude-haiku-4-5-20251001,claude-sonnet-5-5,claude-sonnet-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
-| `deep` | `claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
-| `audit` | `claude-opus-5-6,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
-| `action` | `claude-sonnet-5-5,claude-sonnet-5,claude-opus-5-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
-| `single` | `claude-opus-5-6,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `triage` | `claude-haiku-4-5-20251001,claude-sonnet-5-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
+| `deep` | `claude-opus-5-6,claude-opus-4-8` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `audit` | `claude-opus-5-6,claude-opus-4-8` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `action` | `claude-sonnet-5-5,claude-sonnet-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
+| `single` | `claude-opus-5-6,claude-opus-4-8` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
 | `duck` | `claude-sonnet-5-5` | the first `triage` model | the `triage` model |
 | `fable` | `claude-fable-5-2` | — | — |
 
@@ -104,7 +106,7 @@ stay for the tests and the model A/B runner, and operators should not set them.
 An unknown key, an entry without `=`, or a malformed model id is ignored, and
 that tier keeps the file's chain. Each problem is logged once per run as a
 `::warning::`. The run log's `engine:` line shows the chains in use, for
-example `deep: opus 5.6 [opus 4.8, sonnet 5.5]`.
+example `deep: opus 5.6 [opus 4.8]`.
 
 ## The engine configuration file (config/ai-engines.json)
 
@@ -141,9 +143,9 @@ The file has three sections:
 
 | Section | Holds |
 |---|---|
-| `models` | One entry per model id: `provider` (`claude`, `gemini` or `copilot`), `status` (`active`, `preview` or `retired`), and optional `notes`. |
+| `models` | One entry per model id: `provider` (`claude`, `gemini` or `copilot`), `status` (`active`, `preview` or `retired`), and optional `rate_limit_group`, `retirement_date` and `notes`. |
 | `providers` | `enabled` for each of `claude`, `gemini` and `copilot`, plus `fallback_order`, the default order across providers (today's `AI_ENGINES` default). |
-| `tasks` | `triage`, `deep`, `audit`, `action`, `single` and `duck`, plus Claude's `fable` family key. Each gives an ordered chain per provider, primary first. A provider left out has no default for that task. For `duck`, a provider left out uses its first `triage` model. |
+| `tasks` | `triage`, `deep`, `audit`, `action`, `single` and `duck`, plus Claude's `fable` family key. Each gives a chain per provider: `[current, fallback]`, except Copilot chains, `duck` and `fable`, which hold one model. A provider left out has no default for that task. For `duck`, a provider left out uses its first `triage` model. |
 
 A task may also carry `prefer`, a list of providers. The schema accepts it so
 that per-task provider preference can be added later, but nothing reads it.
@@ -159,11 +161,69 @@ the schema. It also fails when:
   [`scripts/lib/model-pricing.tsv`](../scripts/lib/model-pricing.tsv). Rows are
   matched on the id without its vendor prefix, the way token records store it
   (`openai/o4-mini` is priced by the `o4-mini*` row);
-- `duck`, `fable` or any Copilot chain lists more than one model.
+- `duck`, `fable` or any Copilot chain lists more than one model;
+- any other chain does not list exactly two models, the two share a
+  `rate_limit_group`, or one of them has none.
 
 To check a change locally, run `python3 scripts/validate-ai-engines.py` (it
 needs `jsonschema`) and `bats tests/test_ai_engines_parity.bats
 tests/dev-lead/unit/test_engine_models.bats`.
+
+### The two-model rule: current and fallback
+
+Every chain in the file is `[current, fallback]`
+([ADR-0023](architecture/adr/0023-two-model-chains.md), #2948). `duck`, `fable`
+and every Copilot chain hold the current model alone, because the code keeps only
+the first one there. When both models of a chain are throttled, the next provider
+in `AI_ENGINES` takes over.
+
+A promotion replaces the pair. The fallback is the first of these that qualifies:
+
+1. the previous current model;
+2. the existing fallback;
+3. the current model of another task of the same provider (`triage` is asked last,
+   `fable` is not asked, and neither is a task promoted in the same run).
+
+A model qualifies when it is `active`, has no `retirement_date`, and is in a
+different `rate_limit_group` from the new current model. A model with no group does
+not qualify. If nothing qualifies, the promotion stops for a human.
+`mc_select_chains` in [`scripts/lib/model-chain.sh`](../scripts/lib/model-chain.sh)
+implements this:
+
+```bash
+source scripts/lib/model-chain.sh
+mc_select_chains config/ai-engines.json claude-opus-5-6 deep audit single
+```
+
+To roll back, revert the promotion's pull request. The old model does not need to
+stay in the chain.
+
+**Rate-limit groups.** Claude's groups are from
+[Anthropic's rate-limits page](https://platform.claude.com/docs/en/api/rate-limits)
+(read 2026-12-27). Use these names when you add a model:
+
+| `rate_limit_group` | Models |
+|---|---|
+| `opus-5.5-5.6` | Opus 5.5, Opus 5.6 |
+| `opus-4.x` | Opus 4.5, 4.6, 4.7, 4.8 |
+| `sonnet-5.5-5.6` | Sonnet 5.5, Sonnet 5.6 |
+| `sonnet-5` | Sonnet 5 |
+| `sonnet-4.6` | Sonnet 4.6 |
+| `haiku-5.5` | Haiku 5.5 |
+| `haiku-4.5` | Haiku 4.5 |
+| `fable-5.2` | Fable 5.2 |
+| `fable-5-5.1` | Fable 5, Fable 5.1 |
+
+Each Gemini model in the file has its own group. The groups are the best published
+guide, not a guarantee: the agents may sign in with a subscription token, whose
+limits may be shared more widely.
+
+**Retirement dates.** Set `retirement_date` when the provider announces one. A
+"not sooner than" date on Anthropic's deprecations page is not an announcement.
+
+**Retired models.** Mark a model `retired` when no chain, pin, eval judge, A/B
+default or baseline uses it. Keep its price rows, so old token records can still be
+priced.
 
 ## Precedence
 
