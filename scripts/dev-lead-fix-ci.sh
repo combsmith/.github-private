@@ -278,7 +278,7 @@ main() {
   # Checked before holding auto-merge so the escalation's auto-merge disable is
   # not undone by the restore_auto_merge EXIT trap.
   if [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]] && enforce_pr_budget "$PR_NUMBER" "$REPO"; then
-    echo "::warning::PR #${PR_NUMBER} automation budget exhausted — skipping fix-ci"
+    echo "::warning::PR #${PR_NUMBER} automation budget exhausted or unreadable — skipping fix-ci"
     exit 0
   fi
 
