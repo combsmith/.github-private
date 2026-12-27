@@ -1645,6 +1645,20 @@ unset PR_DIFF PR_METADATA ADVISORY_BOT_FEEDBACK
 # some other providers (like gh copilot) write to stderr (TRIAGE_LOG) — check both.
 TRIAGE_STDERR=$(cat "$TRIAGE_LOG" 2>/dev/null || true)
 
+# A refusal by the triage model's safety classifier (#2117) goes to deep review: it
+# is no reason to fail the review or to switch engine. This runs before the checks
+# below because the CLI exits 1 on a refusal, and a digit run in the envelope's
+# metadata can match the rate-limit pattern. The decision that replaces the missing
+# one has no `type`, so the general deep prompt reviews the PR.
+TRIAGE_REFUSED=false
+if claude_result_refused <<<"$TRIAGE_RESULT"; then
+  echo "    [tier1] triage refusal — escalating to deep review"
+  TRIAGE_REFUSED=true
+  TRIAGE_RC=0
+  TRIAGE_STDERR=""
+  TRIAGE_RESULT='{"escalate":true,"risk":"MEDIUM","signals":["triage model refused this diff (stop_reason: refusal), so triage assessed nothing"],"summary":"No triage summary: the triage model refused the request."}'
+fi
+
 # Always check stderr for rate limits (common channel for CLI/gateway errors).
 if is_rate_limited "$TRIAGE_STDERR"; then
   echo "    [tier1] usage/rate limit detected on stderr — exiting with code 2 for engine fallback"
@@ -1709,7 +1723,12 @@ fi
 
 # Shadow triage (#2121): the incumbent has decided. Log what the candidate would have
 # said, in a subshell whose variables, failures and exit code cannot reach the review.
-( triage_shadow_run "$TRIAGE_PROMPT_FILE" "$TRIAGE_RESULT" ) || true
+# A refused incumbent decided nothing, so the candidate is not compared with the
+# decision made up above.
+_shadow_incumbent="$TRIAGE_RESULT"
+if [[ "$TRIAGE_REFUSED" = "true" ]]; then _shadow_incumbent=""; fi
+( triage_shadow_run "$TRIAGE_PROMPT_FILE" "$_shadow_incumbent" ) || true
+unset _shadow_incumbent
 
 # HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Just before the
 # agentic tiers (single / deep / audit) consume the Story 2 pre-fed context,
