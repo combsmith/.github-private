@@ -331,21 +331,39 @@ this. Adding `merge_group` is trigger-only: **never rename the job whose name is
 context**, because the ruleset matches by context string and a rename silently un-requires the check,
 leaving the old context name unsatisfied and the merge queue permanently blocked.
 
-- The locally-owned required checks are `SonarCloud` (`sonarcloud.yml`), `duplicate-decl-gate`
-  (`duplicate-decl-gate.yml`), and `CodeQL` (`codeql.yml`, advanced setup). CodeQL must use **advanced
-  setup**, not GitHub default setup — default setup analyzes `push`/`pull_request` only and cannot post
-  to the `merge_group` ref (github/codeql-action#1537).
-- CI enforcement: `tests/test_merge_group_required_checks.bats` pins the `merge_group` trigger and
-  asserts that required-check context names are unchanged on the three locally-owned workflows above
-  (`SonarCloud`, `duplicate-decl-gate`, `CodeQL`). For `SonarCloud` and `duplicate-decl-gate`, the
-  assertions pin the explicit job name; for `CodeQL`, the guard pins the aggregation job ID (which
-  resolves to the job name `CodeQL` if set) to catch any rename. This coverage is **not automatic** —
-  the guard only knows about workflows it explicitly names. When you add a new locally-owned required
-  check, you **must** extend this test with its workflow, or a required check missing the `merge_group`
-  trigger will slip through and reintroduce the merge-queue wall.
-- The two thin caller stubs `agent-shield.yml` and `dependency-audit.yml` also front required checks but
-  carry "You MUST NOT change: trigger events"; their `merge_group` wiring is owned upstream and tracked in
-  `combsmith/.github#1157`, not here.
+- **The inventory (2026-12-27).** The live required set on `main`, read from
+  `GET repos/combsmith/.github-private/rules/branches/main`, is six contexts. Every providing workflow
+  has a bare top-level `merge_group:` trigger:
+
+  | Required context | Workflow | Owner |
+  |---|---|---|
+  | `SonarCloud` | `sonarcloud.yml` | this repo |
+  | `CodeQL` | `codeql.yml` (advanced setup; aggregation job `CodeQL`) | this repo |
+  | `duplicate-decl-gate` | `duplicate-decl-gate.yml` | this repo |
+  | `agent-shield / AgentShield` | `agent-shield.yml` | caller stub; reusable in `combsmith/.github` |
+  | `dependency-audit / Audit gate` | `dependency-audit.yml` | caller stub; reusable in `combsmith/.github` |
+  | `nosonar-marker-gate / nosonar-marker-gate` | `nosonar-marker-gate.yml` | caller stub; source of truth in `combsmith/.github` |
+
+  This repo declares no further checks (no `.github/required-checks.json`). CodeQL must use **advanced
+  setup**, not GitHub default setup: default setup analyzes `push`/`pull_request` only and cannot post to
+  the `merge_group` ref (github/codeql-action#1537).
+- **CI enforcement.** `tests/test_required_check_inventory.bats` holds the table above and fails when a
+  listed workflow loses its bare `merge_group:` trigger, when its job stops resolving to the context
+  string, or when it could cancel a merge-group run. It also fails on any `push` trigger without a branch
+  or tag filter, because such a trigger also fires on every `gh-readonly-queue/*` branch the queue
+  creates. `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
+  this repo owns. The coverage is **not automatic**: when a ruleset adds a required context here, add
+  its row to the inventory test, or a check missing the `merge_group` trigger slips through and wedges
+  the queue.
+- **Never cancel a merge-group run.** A required workflow's concurrency may let a newer push cancel a
+  PR's or `main`'s run, but never a merge group's: `cancel-in-progress:
+  ${{ github.event_name != 'merge_group' }}` (Factory decision 0206; merge-queue ruling 2026-12-27).
+  `nosonar-marker-gate.yml` still has `cancel-in-progress: true`. Its group is keyed on `github.ref`, which
+  is unique per merge group, so it cannot cancel another group's run today. The file is template-managed,
+  so the fix belongs in its source of truth in `combsmith/.github`; the test names it as an exception.
+- **Unfiltered `push` triggers.** Only `copilot-setup-steps.yml`, which is template-managed,
+  paths-filtered to its own file and not a required check. Every other `push` trigger is limited to
+  `main`, which never matches `gh-readonly-queue/main/...`.
 
 **Cutover + verification before the queue is enabled (#1864 gate).** Enabling the merge queue is out of
 scope of #1871 and must not be switched on until this is confirmed:
@@ -353,9 +371,7 @@ scope of #1871 and must not be switched on until this is confirmed:
 1. **Manual cutover (repository setting, not a file change):** disable code-scanning **default setup** in
    Settings → Code security → Code scanning at the moment `codeql.yml` merges, so default and advanced
    setup do not both run.
-2. **Verify all five required contexts report on a `merge_group` run** — `SonarCloud`,
-   `duplicate-decl-gate`, `CodeQL`, `agent-shield / AgentShield`, and
-   `dependency-audit / Detect ecosystems` — by inspecting an actual `gh-readonly-queue/*` run (e.g. a
+2. **Verify all six required contexts in the inventory above report on a `merge_group` run** by inspecting an actual `gh-readonly-queue/*` run (e.g. a
    throwaway PR routed through a test queue). Do **not** enable the queue on the assumption that it works;
    a required check missing from the queue ref wedges every merge.
 
