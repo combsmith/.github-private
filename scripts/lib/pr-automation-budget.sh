@@ -443,7 +443,7 @@ gather_pr_automation_events() {
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" 2>/dev/null); then
     commits=$(jq -s "$_PR_BUDGET_JQ_DEFS"'
       [.[][] |
-        (.author?.login // .commit?.author?.name // "") as $login |
+        (.author?.login // "") as $login |
         {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}
         + (if (.commit?.message // "" | tostring | test("(^|\n)Dev-Lead-Stamp:"))
            then {agent_marked: true} else {} end)]' \
