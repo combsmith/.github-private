@@ -127,9 +127,15 @@ pr_json() {
 @test "try_enable_auto_merge: keeps the subject and body (T4) and the head pin" {
   load_try_enable
   _AM_COMMIT_TITLE="feat: x (#77)" _AM_COMMIT_MESSAGE="body text" HEAD_SHA=""
+  # The pin comes from `git rev-parse HEAD`, not from the PR JSON.
+  printf '%s\n' '#!/usr/bin/env bash' \
+    '[ "$*" = "rev-parse HEAD" ] && { echo 1111111111111111111111111111111111111111; exit 0; }' \
+    'exit 1' > "$STUB_BIN_DIR/git"
+  chmod +x "$STUB_BIN_DIR/git"
   run try_enable_auto_merge
   [ "$status" -eq 0 ]
   grep -q -- '--subject feat: x (#77) --body body text' "$GH_CALLS"
+  grep -q -- '--match-head-commit 1111111111111111111111111111111111111111$' "$GH_CALLS"
 }
 
 @test "try_enable_auto_merge: already enabled is a no-op" {
@@ -193,6 +199,17 @@ pr_json() {
   [[ "$output" == *"::warning::"* ]]
   run ! grep -q -- 'pr merge .*--auto' "$GH_CALLS"
   run ! grep -q 'pr comment' "$GH_CALLS"
+}
+
+@test "restore_auto_merge: two failed PR reads under errexit still warn and let the rest of the EXIT trap run" {
+  # The real callers run it from an EXIT trap under set -euo pipefail.
+  export AM_READ_RETRY_DELAY_SEC=0 PR_READ_FAIL=1
+  run bash -c 'set -euo pipefail; source "$1"; _AM_NEEDS_RESTORE=1
+    trap '"'"'restore_auto_merge; echo trap-continued'"'"' EXIT; exit 0' _ "$AM_LIB"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"* ]]
+  [[ "$output" == *"trap-continued"* ]]
+  run ! grep -q -- 'pr merge .*--auto' "$GH_CALLS"
 }
 
 # ── repair-pr-approvals.sh ────────────────────────────────────────────────────
