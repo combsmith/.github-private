@@ -60,10 +60,36 @@ Merge it. On a push to `main` that touches `otel/grafana/**`,
 [`otel-grafana-apply.yml`](../../.github/workflows/otel-grafana-apply.yml)
 (#2841) runs in the `otel-grafana` Environment (main only), assumes the
 least-privilege `otel-grafana-deployer` role through GitHub OIDC, mints a 10-minute token for the apply service account, runs the apply
-script, and always deletes the token. Re-run it by hand with
+script (which ends with the [smoke test](#smoke-test-3003)), and always deletes the token. Re-run it by hand with
 `gh workflow run otel-grafana-apply.yml --ref main`. Until an admin has done the
 one-time setup in [`../aws/README.md`](../aws/README.md#deploy-on-merge-one-time-setup-2841),
 the workflow skips with a notice.
+
+### Smoke test (#3003)
+
+Grafana saves a dashboard without running its queries, so `dashboard <uid>: ok`
+says nothing about them. Once every dashboard is saved, the apply script runs
+each panel's query against the `otel-athena` data source through
+`POST /api/ds/query`, and a query that returns an error fails the job:
+
+```text
+smoke test otel-agent-kpis: panel "Cost by model": <the error>
+```
+
+- **Time range:** the last 24 hours, fixed at the start of the run. Saved queries
+  with their own window keep it. An empty result is not an error.
+- **Variables:** the stored default, else the first option. `All` becomes every
+  option. A variable's own query runs only when a panel query uses the variable;
+  if it fails, the log names the variable. With no options the value is empty.
+- **Cost:** one query at a time, and panels with the same query share one run.
+- **Time budget:** 420 seconds, inside the 10-minute token. A panel not reached by
+  then is reported as `not checked` and fails the job.
+- It only reads, and uses only the apply token. The log is public, so ARNs,
+  account IDs, S3 locations and the workspace host are removed from the errors.
+
+The dashboards are already saved when it fails: fix the query and merge again. It
+checks queries only, so it does not notice a panel plugin (the Sankey) that fails
+to load in the browser.
 
 **Manual fallback.** If the workflow cannot run, mint a short-lived Admin token
 for a workspace service account (run by an admin; the IDs come from the stack
@@ -72,7 +98,7 @@ outputs, never from this repository), then:
 ```sh
 export GRAFANA_URL=https://<workspace-endpoint>
 export GRAFANA_TOKEN=<service-account token>   # expires; never commit it
-scripts/otel-grafana-apply.py
+scripts/otel-grafana-apply.py                  # applies, then runs the smoke test
 ```
 
 `scripts/otel-grafana-apply.py --render DIR` writes the rendered dashboards to
