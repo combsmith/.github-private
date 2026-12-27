@@ -263,6 +263,7 @@ Some bot comments are pure **operational notices**, not code findings: a rate-li
 
 ## Constraints
 
+- Never post a command to a reviewer bot, such as `@codex review` or `@coderabbitai review`, as a comment or a reply. The bots review a new push by themselves, and a comment that is only a command has no marker, so the maintainer-comment gate reads it as an open review request and withholds auto-approval
 - Only fix issues that are clearly actionable from the bot's output
 - Do not fix issues marked as "informational" or "suggestion" unless they indicate a real bug
 - Never disposition a CodeRabbit summary `informational` when any section (Security Architecture Review, Actionable comments, Outside diff range, Nitpicks) carries a finding. A rate-limit block covers only its own section (#2008)

@@ -261,6 +261,7 @@ Read every changed line as if you are the reviewer seeing the response:
 
 ## Constraints
 
+- Never post a command to a reviewer bot, such as `@codex review` or `@coderabbitai review`, as a comment or a reply. The bots review a new push by themselves, and a comment that is only a command has no marker, so the maintainer-comment gate reads it as an open review request and withholds auto-approval
 - Address each open thread individually
 - For every thread you fix, post a reply naming the specific change — never reply-less. End the reply with the addressed-marker `<!-- dev-lead:addressed -->` **only** on bot threads and marker-carrying human threads; on a marker-less human (maintainer) thread, reply **without** the marker so it stays open for the maintainer
 - **Never resolve a thread yourself**: do not call the `resolveReviewThread` (or `unresolveReviewThread`) mutation. Resolution is the harness's job — it resolves every bot thread you addressed (via your our-account addressed-marker reply) and every outdated bot thread, and it leaves every marker-less (maintainer) thread open (#1415). Your only lever is the addressed-marker on your reply
