@@ -8,17 +8,22 @@
 #   2. Its job still resolves to the required context string: the ruleset
 #      matches by name, so a rename silently un-requires the check.
 #   3. No concurrency setting can cancel a merge-group run (Factory decision
-#      0206: a merge group's run is never cancelled). The group is keyed per ref
-#      (github.ref, github.ref_name, github.sha or github.run_id, as whole
-#      tokens): each merge group has its own gh-readonly-queue/* ref, while a
-#      shared group cancels a pending run even with cancel-in-progress false.
+#      0206: a merge group's run is never cancelled). The group is keyed per ref:
+#      some `${{ }}` expression in it is exactly github.ref, github.ref_name,
+#      github.sha or github.run_id, optionally after `||` fallbacks that are empty
+#      on merge_group (github.head_ref, github.event.pull_request.number). Each
+#      merge group has its own gh-readonly-queue/* ref, while a shared group
+#      cancels a pending run even with cancel-in-progress false. Any other
+#      expression fails closed.
 #      And cancel-in-progress is absent, false, or exactly
 #      `${{ github.event_name != 'merge_group' }}`. A per-ref key is enough only
 #      because no push trigger fires on a queue branch (rule 4). The concurrency
 #      of the reusables the caller stubs call is not visible here.
-#   4. No `push` trigger can fire on a gh-readonly-queue/* branch: no `branches`
-#      filter (GitHub's glob rules, with `!` negation in order) matches a sample
-#      queue branch name, or the trigger filters tags only.
+#   4. No `push` trigger can fire on a gh-readonly-queue/* branch, decided from
+#      the patterns themselves, not from sample names: no `branches` pattern
+#      (GitHub's glob rules) can match any name starting gh-readonly-queue/,
+#      unless a later `!` pattern matches every such name; or the trigger
+#      filters tags only.
 #
 # INVENTORY is the live required set, read from
 # GET repos/combsmith/.github-private/rules/branches/main on 2026-12-27
@@ -86,21 +91,24 @@ bad = []
 
 SAFE_CANCEL = {"${{ github.event_name != 'merge_group' }}"}
 PER_REF_KEYS = ("github.ref", "github.ref_name", "github.sha", "github.run_id")
-# Whole tokens only: github.ref_type or github.refs-x is not a per-ref key.
-PER_REF_RE = re.compile(r"\bgithub\.(?:ref|ref_name|sha|run_id)(?![\w-])")
+# Contexts that are empty on a merge_group event, so `X || <per-ref key>` falls
+# through to the key there.
+EMPTY_ON_MERGE_GROUP = ("github.head_ref", "github.event.pull_request.number")
+
+def expr_is_per_ref(expr):
+    """True only for `<key>` or `<empty-on-merge_group> || ... || <key>`, with
+    <key> one of PER_REF_KEYS as a whole token. Fail closed on anything else: a
+    literal, a comparison, `&&`, a call, vars/inputs, or a key that is not last
+    (`a && 'shared' || github.ref` is 'shared' whenever a holds)."""
+    operands = [o.strip() for o in expr.split("||")]
+    return (operands[-1] in PER_REF_KEYS
+            and all(o in EMPTY_ON_MERGE_GROUP for o in operands[:-1]))
 
 def group_is_per_ref(group):
-    """True when the group value interpolates a per-ref token as its identity:
-    inside a `${{ }}` expression that holds no comparison, negation, logical-and
-    or call (those yield a shared boolean/constant, e.g. github.ref != ''). Quoted
-    literals are ignored. `a || b` is allowed (github.head_ref || github.ref)."""
-    for expr in re.findall(r"\$\{\{(.*?)\}\}", group, re.S):
-        expr = re.sub(r"'[^']*'", "''", expr)
-        if re.search(r"[=!<>&(]", expr):
-            continue
-        if PER_REF_RE.search(expr):
-            return True
-    return False
+    """True when some `${{ }}` expression in the group is per-ref (above); the
+    rest of the group may be literals or other expressions, since one per-ref
+    part already makes the whole value unique per merge group."""
+    return any(expr_is_per_ref(e) for e in re.findall(r"\$\{\{(.*?)\}\}", group, re.S))
 
 def concurrency_problem(conc, allow_cancel=False):
     """Why this concurrency block could cancel a merge-group run, or None.
@@ -119,60 +127,88 @@ def concurrency_problem(conc, allow_cancel=False):
             return f"cancel-in-progress {cip!r} can be true on merge_group"
     return None
 
-# Branch names a merge queue pushes (gh-readonly-queue/<base>/pr-<n>-<sha>).
-QUEUE_BRANCHES = ("gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567",
-                  "gh-readonly-queue/release/v2/pr-42-fedcba9876543210fedcba9876543210fedcba98")
+# Every branch a merge queue pushes starts with this (gh-readonly-queue/<base>/pr-<n>-<sha>).
+QUEUE_PREFIX = "gh-readonly-queue/"
 
-def glob_to_re(pat):
-    """GitHub's filter-pattern rules: ** any characters, * any but '/', ? zero or
-    one of the preceding character, + one or more of it, [...] a class."""
-    out, i = "", 0
+def ANY(ch):
+    return True
+
+def glob_atoms(pat):
+    """GitHub's filter-pattern rules as atoms (test, min, max): ** any characters,
+    * any but '/', ? zero or one of the preceding character, + one or more of it,
+    [...] a class, \\x a literal x. max None means unbounded."""
+    atoms, i = [], 0
     while i < len(pat):
         c = pat[i]
         if pat.startswith("**", i):
-            out += ".*"; i += 2; continue
+            atoms.append((ANY, 0, None)); i += 2; continue
         if c == "*":
-            out += "[^/]*"
-        elif c in "?+":
-            out += c
-        elif c == "[":
+            atoms.append((lambda ch: ch != "/", 0, None))
+        elif c in "?+" and atoms:
+            t, lo, hi = atoms[-1]
+            atoms[-1] = (t, 0, hi) if c == "?" else (t, lo, None)
+        elif c == "[" and pat.find("]", i + 1) != -1:
             j = pat.find("]", i + 1)
-            if j == -1:
-                out += re.escape(c)
-            else:
-                out += pat[i:j + 1]; i = j + 1; continue
+            rx = re.compile("[" + pat[i + 1:j] + "]")
+            atoms.append((lambda ch, rx=rx: bool(rx.fullmatch(ch)), 1, 1)); i = j + 1; continue
         else:
-            out += re.escape(c)
+            if c == "\\" and i + 1 < len(pat):
+                i += 1; c = pat[i]
+            atoms.append((lambda ch, c=c: ch == c, 1, 1))
         i += 1
-    return re.compile(out + r"\Z")
+    return atoms
 
-# Odd-shaped queue names (a base with slashes, a short form) a negation must also cover.
-EXTRA_QUEUE_BRANCHES = ("gh-readonly-queue/a/b/c/pr-9-abc", "gh-readonly-queue/pr-2-abc")
+def _prefix_states(atoms, prefix):
+    """States (atom index, count matched in it) the pattern can be in after
+    consuming exactly `prefix` from the start of a name."""
+    def close(states):
+        # Skip any atom whose minimum is already met.
+        out, todo = set(), list(states)
+        while todo:
+            i, n = todo.pop()
+            if (i, n) in out:
+                continue
+            out.add((i, n))
+            if i < len(atoms) and n >= atoms[i][1]:
+                todo.append((i + 1, 0))
+        return out
+    states = close({(0, 0)})
+    for ch in prefix:
+        nxt = set()
+        for i, n in states:
+            if i < len(atoms):
+                t, lo, hi = atoms[i]
+                if t(ch) and (hi is None or n < hi):
+                    nxt.add((i, n + 1))
+        states = close(nxt)
+    return states
 
-def can_overlap_queue(p):
-    """Fail closed: could this pattern match some gh-readonly-queue/<base>/pr-<n>-<sha>
-    branch? Only provably disjoint patterns return False: fewer than three
-    slash-separated segments without `**` (a queue branch has at least three), or a
-    first segment that cannot be `gh-readonly-queue`."""
-    segs = p.split("/")
-    if "**" not in p and len(segs) < 3:
-        return False
-    if "**" not in segs[0] and not glob_to_re(segs[0]).match("gh-readonly-queue"):
-        return False
-    return True
+def can_match_queue_branch(pat):
+    """Structural, not sample-based: can this pattern match any name that starts
+    with gh-readonly-queue/? After that prefix every atom can still match some
+    suffix, so any live state means yes (fail closed)."""
+    return bool(_prefix_states(glob_atoms(pat), QUEUE_PREFIX))
 
-def branches_match(patterns, name):
-    """Can a `branches` list include a queue branch? Patterns apply in order. A
-    positive pattern includes when it matches the sample or may overlap the queue
-    namespace; a later `!pattern` excludes only when it covers every sample."""
+def covers_every_queue_branch(pat):
+    """Does this pattern match EVERY name that starts with gh-readonly-queue/?
+    Yes only if, after the prefix, all that is left is `**` (any characters)."""
+    atoms = glob_atoms(pat)
+    for i, _ in _prefix_states(atoms, QUEUE_PREFIX):
+        if i < len(atoms) and all(t is ANY for t, _, _ in atoms[i:]):
+            return True
+    return False
+
+def branches_match(patterns):
+    """Can a `branches` list include a queue branch? Patterns apply in order: a
+    positive pattern includes when it can match some queue branch; a later
+    `!pattern` excludes only when it matches every queue branch."""
     included = False
     for p in patterns:
         p = str(p)
         if p.startswith("!"):
-            rx = glob_to_re(p[1:])
-            if all(rx.match(q) for q in QUEUE_BRANCHES + EXTRA_QUEUE_BRANCHES):
+            if covers_every_queue_branch(p[1:]):
                 included = False
-        elif glob_to_re(p).match(name) or can_overlap_queue(p):
+        elif can_match_queue_branch(p):
             included = True
     return included
 
@@ -186,7 +222,7 @@ def push_can_fire_on_queue(push):
         return not (("tags" in push or "tags-ignore" in push) and "branches-ignore" not in push)
     if isinstance(branches, str):
         branches = [branches]
-    return any(branches_match(branches, q) for q in QUEUE_BRANCHES)
+    return branches_match(branches)
 
 if mode == "merge_group":
     for ctx, wf, job, kind in rows:
@@ -519,4 +555,63 @@ YML
   run _check context
   [ "$status" -ne 0 ]
   [[ "$output" == *"does not start with caller job name 'Renamed'"* ]]
+}
+
+@test "the group key fails closed unless a per-ref token is the only discriminator left on merge_group" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  export WORKFLOWS="$fake" INVENTORY='T|t.yml|t|name' CONCURRENCY_EXEMPT=''
+  # Each of these evaluates to a value shared by every merge group (or may).
+  for key in "github.event_name == 'merge_group' && 'shared' || github.ref" \
+             "'shared' || github.ref" 'vars.GROUP || github.ref' 'inputs.key || github.ref' \
+             'github.head_ref' 'github.ref && github.workflow' 'github.ref || github.workflow'; do
+    printf '%s\n' 'on:' '  merge_group:' 'concurrency:' "  group: \"g-\${{ $key }}\"" '  cancel-in-progress: false' 'jobs:' '  t:' '    name: T' > "$fake/t.yml"
+    run _check concurrency
+    echo "key: $key -> $output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not keyed per ref"* ]]
+  done
+  # Fallbacks that are empty on merge_group leave the per-ref token as the value.
+  for key in 'github.head_ref || github.ref' 'github.event.pull_request.number || github.ref' \
+             ' github.ref_name ' 'github.head_ref || github.run_id'; do
+    printf '%s\n' 'on:' '  merge_group:' 'concurrency:' "  group: \"g-\${{ $key }}\"" '  cancel-in-progress: false' 'jobs:' '  t:' '    name: T' > "$fake/t.yml"
+    run _check concurrency
+    echo "key: $key -> $output"
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "the push check is structural: any pattern that can match a gh-readonly-queue/ branch fails, whatever its base" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  w() { printf '%s\n' 'on:' '  push:' "    branches: $2" 'jobs: {}' > "$fake/$1.yml"; }
+  # Can match some queue branch.
+  w partial "['gh-readonly-queue/main/pr-2-*']"
+  w develop "['gh-readonly-queue/develop/**']"
+  w slashclass "['gh-readonly-queue[/]**']"
+  w optional "['gh-readonly-queuex?/**']"
+  w plus "['gh-readonly-queue/m+ain/*']"
+  w escaped "['gh\\-readonly-queue/**']"
+  w deep "['*/*/*/*/*']"
+  # A negation that covers the samples but not every base.
+  w partialneg "['**', '!gh-readonly-queue/[mrap]**']"
+  w baseneg "['**', '!gh-readonly-queue/main/**']"
+  # Cannot match any queue branch, or every queue branch is negated after.
+  w main "[main, 'releases/*', 'feature/*']"
+  w onelevel "['*']"
+  w prefix "['gh-readonly-queue']"
+  w star "['gh-readonly-queue*']"
+  w fullneg "['**', '!gh-readonly-queue/**']"
+  w gneg "['**', '!g*/**']"
+  w dashneg "['**', '!gh-**']"
+  export WORKFLOWS="$fake" UNFILTERED_PUSH_ALLOWED=''
+  run _check push
+  echo "$output"
+  [ "$status" -ne 0 ]
+  for f in partial develop slashclass optional plus escaped deep partialneg baseneg; do
+    [[ $'\n'"$output" == *$'\n'"$f.yml:"* ]] || { echo "missed $f"; false; }
+  done
+  for f in main onelevel prefix star fullneg gneg dashneg; do
+    [[ $'\n'"$output" != *$'\n'"$f.yml:"* ]] || { echo "flagged $f"; false; }
+  done
 }

@@ -353,9 +353,10 @@ leaving the old context name unsatisfied and the merge queue permanently blocked
   locally owned check that is the job's name; for a caller stub, only the caller's effective name (its `name:`, else its job id) as the context
   prefix and the `uses:` call (the reusable's job name is checked upstream). It fails on any `push` trigger that can
   fire on the `gh-readonly-queue/*` branches the queue creates: no `branches` filter (paths or
-  `branches-ignore` alone), or a `branches` list with a pattern that matches a sample queue branch name under GitHub's
-  glob rules (`**`, `*`, `?`, `+`, `[...]`, and `!` negation in order) or that cannot be shown disjoint
-  from the queue namespace (it fails closed; a `!` negation excludes only when it covers every sample). `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
+  `branches-ignore` alone), or a `branches` list with a pattern that can match any name starting
+  `gh-readonly-queue/` under GitHub's glob rules (`**`, `*`, `?`, `+`, `[...]`, `\` escapes, and `!` negation in
+  order). The check reads the patterns, not sample names; a `!` negation excludes only when it matches every
+  such name (as `!gh-readonly-queue/**` does). `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
   this repo owns. The coverage is **not automatic**: when a ruleset adds a required context here, add
   its row to the inventory test, or a check missing the `merge_group` trigger slips through and wedges
   the queue. Nor can it see a `concurrency` block inside the reusable workflows the caller stubs call
@@ -364,7 +365,10 @@ leaving the old context name unsatisfied and the merge queue permanently blocked
 - **Never cancel a merge-group run.** A required workflow's concurrency may let a newer push cancel a
   PR's or `main`'s run, but never a merge group's (Factory decision 0206; merge-queue ruling 2026-12-27).
   Key the group per ref (`github.ref`, which is unique per merge group; the test accepts `github.ref`,
-  `github.ref_name`, `github.sha` or `github.run_id` as whole tokens, interpolated in a `${{ }}` expression that has no comparison, `!`, `&&` or call): a shared group cancels a pending
+  `github.ref_name`, `github.sha` or `github.run_id` when a `${{ }}` expression is exactly that key, or
+  `github.head_ref || <key>` / `github.event.pull_request.number || <key>`, whose fallbacks are empty on
+  `merge_group`; any other expression fails closed, since `a && 'shared' || github.ref` is the constant
+  `'shared'` whenever `a` holds): a shared group cancels a pending
   run even with `cancel-in-progress: false`. A per-ref key is enough only because no `push` trigger fires
   on `gh-readonly-queue/*`, which the push check below enforces. Set `cancel-in-progress:
   ${{ github.event_name != 'merge_group' }}`. `nosonar-marker-gate.yml` still has
