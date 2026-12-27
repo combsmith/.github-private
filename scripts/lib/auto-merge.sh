@@ -104,8 +104,13 @@ restore_auto_merge() {
   local pr_state
   pr_state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.state' 2>/dev/null || true)
   [[ "$pr_state" != "closed" ]] || return 0   # merged/closed — nothing to restore
-  local pr_json="" gate_rc=0
-  pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null) || pr_json=""
+  # Two tries: one transient failure here would leave the held auto-merge off.
+  local pr_json="" gate_rc=0 _try
+  for _try in 1 2; do
+    pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null) && [[ -n "$pr_json" ]] && break
+    pr_json=""
+    [[ "$_try" -eq 1 ]] && sleep "${AM_READ_RETRY_DELAY_SEC:-2}"
+  done
   auto_merge_base_gate "$pr_json" "$PR_NUMBER" || gate_rc=$?
   if [[ "$gate_rc" -eq 1 ]]; then
     _am_note_not_restored "$(jq -r '.base.ref' <<<"$pr_json")" "$(jq -r '.base.repo.default_branch' <<<"$pr_json")"
@@ -149,7 +154,9 @@ AUTO_MERGE_NOT_RESTORED_MARKER='<!-- dev-lead auto-merge-not-restored -->'
 # posts when it leaves a held auto-merge off (#3012). Skipped when the marker is
 # already on the PR or the comments cannot be read; never fails the run.
 _am_note_not_restored() {
-  local base="$1" default="$2" bodies
+  # Branch names may hold backticks, `<`, `>` or `@`; keep only plain ref characters
+  # so a crafted name cannot leave the code span or mention anyone.
+  local base="${1//[^A-Za-z0-9._\/-]/?}" default="${2//[^A-Za-z0-9._\/-]/?}" bodies
   bodies=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" \
     --jq '.[].body' 2>/dev/null) || return 0
   if [[ "$bodies" == *"$AUTO_MERGE_NOT_RESTORED_MARKER"* ]]; then return 0; fi

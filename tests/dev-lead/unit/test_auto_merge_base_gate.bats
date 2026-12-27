@@ -198,10 +198,42 @@ pr_json() {
 # ── repair-pr-approvals.sh ────────────────────────────────────────────────────
 
 @test "repair-pr-approvals: gates its auto-merge enable on the default-branch check" {
-  run grep -n 'auto_merge_base_gate' "$REPAIR_SCRIPT"
-  [ "$status" -eq 0 ]
-  # The gate is read before the enable, in the same block.
-  gate_line=$(grep -n 'auto_merge_base_gate' "$REPAIR_SCRIPT" | head -1 | cut -d: -f1)
+  # Anchored on the condition itself, not on a comment mentioning the gate.
+  gate_line=$(grep -n '! auto_merge_base_gate "\$pr_json" "\$pr_num"' "$REPAIR_SCRIPT" | head -1 | cut -d: -f1)
   merge_line=$(grep -n 'gh pr merge "\$pr_url" --auto' "$REPAIR_SCRIPT" | head -1 | cut -d: -f1)
+  [ -n "$gate_line" ]
+  [ -n "$merge_line" ]
   [ "$gate_line" -lt "$merge_line" ]
+  # The enable sits in the elif after the gate, so a refused base never reaches it.
+  run sed -n "${gate_line},${merge_line}p" "$REPAIR_SCRIPT"
+  [[ "$output" == *'elif [[ "$automerge" = "false" ]]; then'* ]]
+}
+
+@test "restore_auto_merge: retries one failed PR read before giving up" {
+  source "$AM_LIB"
+  _AM_NEEDS_RESTORE=1
+  export AM_READ_RETRY_DELAY_SEC=0
+  # The first bare PR read fails, the second succeeds.
+  mv "$STUB_BIN_DIR/gh" "$STUB_BIN_DIR/gh-real"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'if [ "$*" = "api repos/owner/repo/pulls/77" ] && [ ! -f "$ONCE" ]; then' \
+    '  : > "$ONCE"; echo "gh $*" >> "$GH_CALLS"; exit 1' \
+    'fi' \
+    'exec "$(dirname "$0")/gh-real" "$@"' > "$STUB_BIN_DIR/gh"
+  chmod +x "$STUB_BIN_DIR/gh"
+  export ONCE="$BATS_TEST_TMPDIR/read-once"
+  run restore_auto_merge
+  [ "$status" -eq 0 ]
+  [ -f "$ONCE" ]
+  grep -q -- 'pr merge 77 --repo owner/repo --auto --squash' "$GH_CALLS"
+}
+
+@test "restore_auto_merge: a crafted base name cannot leave the code span or mention anyone" {
+  source "$AM_LIB"
+  _AM_NEEDS_RESTORE=1
+  PR_BASE='x`@someone<b>'
+  run restore_auto_merge
+  [ "$status" -eq 0 ]
+  run ! grep -qF -- '@someone' "$GH_CALLS"
+  grep -qF -- 'x??someone?b?' "$GH_CALLS"
 }
