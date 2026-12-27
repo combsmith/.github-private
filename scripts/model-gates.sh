@@ -294,6 +294,17 @@ shadow_evaluate() {
     shadow_unsure infra_failure_after_retries "some shadow records could not be read"
     return
   fi
+  # Reprice the final snapshot: records that arrived since advance's first read count
+  # toward spend, from this window's start only so earlier windows are not counted twice.
+  if [[ -n "${open:-}" ]]; then
+    local f
+    rm -rf "$D/window"; mkdir "$D/window"
+    for f in "$D"/shadow/*.jsonl; do
+      [[ -e "$f" ]] || continue
+      jq -c --arg o "$open" 'select(.ts >= $o)' "$f" > "$D/window/${f##*/}" || return 1
+    done
+    LIVE="$(mg_spend "$D/window" "$MODEL")" || { shadow_unsure price_missing_from_source "the final spend could not be priced"; return; }
+  fi
   shadow_summary "$D/shadow" true | jq '.input.complete = true' > "$D/summary.json" || { error "the shadow records could not be read"; return 1; }
   result="$(mg_shadow_result "$P" "$D/summary.json" "$MODEL" "$(jq -r .effort <<<"$1")" "$INCUMBENT")" || return 1
   shadow_end "$(shadow_event "$(jq -r .result <<<"$result")" "$(jq -r .reason <<<"$result")")" "$(jq -c .numbers <<<"$result")"
