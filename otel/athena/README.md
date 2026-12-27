@@ -479,10 +479,14 @@ unless `--include-unsettled`).
 
 1. **Settled rows only.** Rows with `settled = false` are dropped first, unless
    `--include-unsettled`.
-2. **Enough data.** A series with fewer than 14 days, or with any day under 20
-   runs (a missing calendar day counts as 0 runs), is reported as `insufficient
-   data` and is not tested. A day with enough runs but no value also makes it `insufficient
-   data`. A rate series with no value on any day (every persona but dev-lead)
+2. **Enough data.** A day under 20 runs (a missing calendar day counts as 0
+   runs) is left out, and the series is tested over the days that remain
+   (#3030). Before #3030, one thin day blanked the whole series: dev-lead's
+   first day of ingest had 16 runs, so the detector never tested anything. A
+   series is reported as `insufficient data` and is not tested when it has
+   fewer than 14 days, when fewer than 14 days remain, or when more than a
+   quarter of its days are under 20 runs. A day with enough runs but no value
+   also makes it `insufficient data`. A rate series with no value on any day (every persona but dev-lead)
    is not a series and is not reported at all; a cost or turns series with
    none is reported as `insufficient data`.
 3. **Noise.** sigma is the median absolute day-to-day difference / 0.954. A step
@@ -515,8 +519,8 @@ The output is tab-separated, one line per series, or one per change point:
 | `result` | `date` | `before`, `after` | `nearby` |
 |---|---|---|---|
 | `change` | First day of the new level | Mean of the series over the segment before and after the change point (cost in dollars to cents, turns to one decimal, rates as a fraction) | Every `service_version` or `ring` change within 2 days of the date, as `service_version A -> B on DAY`; empty when there is none |
-| `no change` | The series' `first..last` day | empty | empty |
-| `insufficient data` | The affected days: `first..last` when the series is too short, else the days under 20 runs, comma-separated | empty | Why: `N days, fewer than 14` or `day under 20 runs` |
+| `no change` | The series' `first..last` day (days under 20 runs inside it were left out) | empty | empty |
+| `insufficient data` | The affected days: `first..last` when the series is too short, else the days under 20 runs or with no value, comma-separated | empty | Why: `N days, fewer than 14`, `N of M days under 20 runs`, or `no value on DAYS` |
 
 A version change reads as the day-to-day change in `service_versions`: a day
 on which both versions ran shows as `2.1.40 -> 2.1.40;2.1.41`, then
