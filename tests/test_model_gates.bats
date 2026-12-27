@@ -268,6 +268,19 @@ _next() {
   [ "$(_next '.events = ab("a"; "pass") + [start("2027-01-10"), sres("regression"), pause]')" = '"shadow-start"' ]
 }
 
+@test "next: a passing A/B that exhausts the cap pauses instead of finishing" {
+  [ "$(_next '.routing = false | .cap = 25 | .events = ab("a"; "pass") + [{step: "ab-result", request: "x", effort: "", sets: ["a"], result: "pass", spend_usd: 30}] | .events[0].spend_usd = 30' '[.action, .trigger]')" = '["pause","budget_exhausted"]' ]
+}
+
+@test "shadow: invalid JSON answers count against the candidate, failed calls are insufficient" {
+  _shadow '.candidates[0].outcomes = {ok: 50, "invalid-json": 50}'
+  [ "$(_sresult)" = refusal ]
+  _shadow '.candidates[0].outcomes = {ok: 50, timeout: 50}'
+  [ "$(_sresult)" = insufficient ]
+  _shadow '.candidates[0].outcomes = {ok: 100}'
+  [ "$(_sresult)" = pass ]
+}
+
 @test "next: a routing tier needs shadow, another rollout is done after its A/B" {
   [ "$(_next '.events = ab("a"; "pass")' '[.action, .effort]')" = '["shadow-start",""]' ]
   [ "$(_next '.routing = false | .events = ab("a"; "pass")')" = '"done"' ]

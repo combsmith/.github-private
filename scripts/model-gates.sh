@@ -216,7 +216,11 @@ shadow_start() {
   event="$(jq -nc --arg e "$effort" --arg end "$end" --arg at "$NOW" '{step: "shadow-start", effort: $e, end: $end, at: $at}')" || return 1
   printf '**Shadow triage started.** `%s` runs next to the incumbent on pull requests in this repository through %s, effort: %s. It decides nothing.\n\nTo stop it now, delete the variable `TRIAGE_SHADOW_MODEL`.\n' \
     "$MODEL" "$end" "${effort:-CLI default}" > "$D/text.md"
-  post_event "$event" "$D/text.md" || return 1
+  if ! post_event "$event" "$D/text.md"; then
+    # no event means no open window: do not leave paid shadow calls running unjournaled
+    { read_variables && delete_variable TRIAGE_SHADOW_MODEL; } || error "could not roll back the shadow of $MODEL"
+    return 1
+  fi
   say "- \`$MODEL\` (#$ISSUE): shadow started, through $end"
 }
 
@@ -232,7 +236,9 @@ shadow_collect() {
     collect_org_jsonl "$D/raw" >/dev/null || { error "could not collect the shadow records"; return 1; }
   for f in "$D"/raw/*.jsonl; do
     [[ -e "$f" ]] || continue
-    jq -c --arg since "$since" "$_TRUSTED_RECORD_JQ"' select(trusted and (.ts | type) == "string" and .ts >= $since)' "$f" > "$D/shadow/${f##*/}" || return 1
+    # only comparisons against this rollout's incumbent are its evidence
+    jq -c --arg since "$since" --arg inc "$INCUMBENT" "$_TRUSTED_RECORD_JQ"' select(trusted and (.ts | type) == "string" and .ts >= $since)
+      | select(.kind != "triage_shadow" or .incumbent_model == $inc)' "$f" > "$D/shadow/${f##*/}" || return 1
   done
   stats="$(cat "$D/stats" 2>/dev/null || true)"
   COMPLETE="$(awk 'NF == 5 { ok = ($2 + $3 + $4 + $5 == 0) } END { print ok ? "true" : "false" }' <<<"$stats")"

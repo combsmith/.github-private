@@ -107,12 +107,22 @@ mg_shadow_result() {
        unlabelled_approves: $unlabelled,
        refusal_pct: (if $c.refusals.rate == null then null else $c.refusals.rate * 100 end),
        incumbent_refusal_pct: (if $irate == null then null else $irate * 100 end)} as $n
+    | ($c.outcomes // {}) as $o
+    | ([$o[]] | add // 0) as $calls
+    | ($o["invalid-json"] // 0) as $invalid
+    | ($calls - ($o.ok // 0) - ($o.refusal // 0) - $invalid) as $failed
     | def r($result; $reason): {result: $result, reason: $reason, numbers: $n};
       if .input.complete != true then r("insufficient"; "some records could not be read")
       elif ($c.shadow_prs // 0) < $n.min_prs then r("insufficient"; "only \($c.shadow_prs // 0) shadow PRs, \($n.min_prs) are needed")
       elif $n.refusal_pct != null and ($n.refusal_pct > $p.refusal.pause_above_absolute_pct
            or ($irate != null and $c.refusals.rate > $irate * $p.refusal.pause_above_incumbent_multiplier)) then
         r("refusal"; "the refusal rate is above the pause trigger")
+      # unusable answers count against the candidate like refusals do
+      elif $calls > 0 and $invalid * 100 > $calls * $p.refusal.pause_above_absolute_pct then
+        r("refusal"; "\($invalid) of \($calls) calls returned invalid JSON, above the pause trigger")
+      # failed calls (rate limit, timeout, error) say nothing of the model: judge later
+      elif $calls > 0 and $failed * 100 > $calls * $p.refusal.pause_above_absolute_pct then
+        r("insufficient"; "\($failed) of \($calls) calls failed, too many to judge the candidate")
       elif $n.compared_prs < $n.min_prs then r("insufficient"; "only \($n.compared_prs) compared PRs, \($n.min_prs) are needed")
       elif $n.agreement_pct == null then r("insufficient"; "agreement was not measured")
       elif $n.agreement_pct + 1e-9 < $n.min_agreement_pct then r("regression"; "agreement on `escalate` is below the bar")
@@ -167,6 +177,7 @@ mg_next() {
         elif $open then {action: "shadow-wait"}
         else {action: "shadow-start", effort: ([.plan[] | select(.tasks | index("triage"))][0].effort)} end
       elif any(.events[]; .step == "gates-passed") then {action: "none"}
+      elif $broke then budget
       else {action: "done"} end'
 }
 
