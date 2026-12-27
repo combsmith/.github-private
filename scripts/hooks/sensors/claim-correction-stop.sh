@@ -109,7 +109,11 @@ ccs_is_claim() {
   local label='[[:space:]]+[^[:space:]:*()]+([[:space:]]*\([^)]*\))?[[:space:]]*\**[[:space:]]*:[[:space:]]*\**[[:space:]]*'
   local follow='\**([[:space:]]*([—:(.,;[-]|$)|[[:space:]]+(to|by|as|per|until|pending|for|because)([[:space:]]|$))'
   local deferred_re="${lead}(thread${label}(deferred|skipped|outdated)|finding${label}(deferred|skipped|not valid|invalid))${follow}"
-  local header_re='^[[:space:]]*(addressed +[0-9]+|review comments addressed|pr-review fix request:|test verification:|files changed:|dev-lead:addressed|<!--)'
+  # A header is the whole line ("Addressed 2 threads:", "Review comments addressed:"),
+  # so fix text after it on the same line still counts as an entry. The meta lines
+  # ("pr-review fix request:", "Test verification:", "Files changed:") and HTML
+  # comments are headers whatever follows.
+  local header_re='^[[:space:]]*((addressed +[0-9]+ +(review +)?(threads?|findings?)|review comments addressed|dev-lead:addressed)[[:space:]]*:?[[:space:]]*$|pr-review fix request:|test verification:|files changed:|<!--)'
   # Text outside the deferred entries: a deferral's reason may mention an upstream
   # fix ("deferred — has been fixed in #123 upstream") without claiming one here.
   local rest

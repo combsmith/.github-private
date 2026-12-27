@@ -509,6 +509,17 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
   done
 }
 
+@test "#2943: fix text on a summary header line is a fix" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  run ccs_is_claim "Review comments addressed: invalid JSON is now rejected in scripts/run.sh
+- Thread X: deferred to #2820"
+  [ "$status" -eq 0 ]
+  run ccs_is_claim "Addressed 1 thread: invalid JSON is now rejected
+- Thread X: deferred to #2820"
+  [ "$status" -eq 0 ]
+}
+
 @test "#2943: unbulleted fix prose beside deferred entries is a fix" {
   # shellcheck source=/dev/null
   source "$HOOK"
