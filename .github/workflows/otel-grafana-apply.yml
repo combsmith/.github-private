@@ -7,6 +7,10 @@
 #     private workspace from otel/aws/grafana.yaml. Tests:
 #     tests/otel_grafana_apply_workflow.bats (this file) and
 #     tests/otel_aws_grafana.bats (the role).
+#   • After the apply, the same script runs every panel's query once, one at a
+#     time, with the same token, and a query error fails the job (#3003; tests:
+#     tests/otel_grafana_smoke.bats). Its time budget (SMOKE_BUDGET_S) must stay
+#     well inside the token's lifetime and this job's timeout.
 #   • Identity: the job declares its OWN `otel-grafana` Environment (deployment
 #     rule: main only) and assumes otel-grafana-deployer (grafana.yaml
 #     GrafanaDeployerRole) through GitHub OIDC. Its trust requires the subject
