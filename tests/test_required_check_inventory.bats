@@ -8,13 +8,17 @@
 #   2. Its job still resolves to the required context string: the ruleset
 #      matches by name, so a rename silently un-requires the check.
 #   3. No concurrency setting can cancel a merge-group run (Factory decision
-#      0206: a merge group's run is never cancelled). The group is keyed per run
-#      (github.ref, github.sha or github.run_id), since a shared group cancels a
-#      pending run even with cancel-in-progress false; and cancel-in-progress is
-#      absent, false, or exactly `${{ github.event_name != 'merge_group' }}`.
-#   4. No `push` trigger can fire on a gh-readonly-queue/* branch: each has a
-#      `branches` filter with no `**` pattern and no gh-readonly-queue pattern, or
-#      only a tag filter.
+#      0206: a merge group's run is never cancelled). The group is keyed per ref
+#      (github.ref, github.ref_name, github.sha or github.run_id, as whole
+#      tokens): each merge group has its own gh-readonly-queue/* ref, while a
+#      shared group cancels a pending run even with cancel-in-progress false.
+#      And cancel-in-progress is absent, false, or exactly
+#      `${{ github.event_name != 'merge_group' }}`. A per-ref key is enough only
+#      because no push trigger fires on a queue branch (rule 4). The concurrency
+#      of the reusables the caller stubs call is not visible here.
+#   4. No `push` trigger can fire on a gh-readonly-queue/* branch: no `branches`
+#      filter (GitHub's glob rules, with `!` negation in order) matches a sample
+#      queue branch name, or the trigger filters tags only.
 #
 # INVENTORY is the live required set, read from
 # GET repos/combsmith/.github-private/rules/branches/main on 2026-12-27
@@ -35,10 +39,12 @@ agent-shield / AgentShield|agent-shield.yml|agent-shield|stub
 dependency-audit / Audit gate|dependency-audit.yml|dependency-audit|stub
 nosonar-marker-gate / nosonar-marker-gate|nosonar-marker-gate.yml|nosonar-marker-gate|stub'
 
-# Template-managed stubs whose concurrency is owned by combsmith/.github (their
-# SOURCE OF TRUTH header); a local edit would be drift. Each is listed with why
-# its current setting cannot cancel a merge-group run today. A test below fails
-# once an exempt file no longer breaks the rule, so the exemption is removed.
+# Template-managed stubs whose cancel-in-progress is owned by combsmith/.github
+# (their SOURCE OF TRUTH header); a local edit would be drift. Each is listed with
+# why its current setting cannot cancel a merge-group run today. The exemption
+# covers cancel-in-progress only: the group must still be keyed per ref. A test
+# below fails once an exempt file no longer breaks the rule, so the exemption is
+# removed.
 #   nosonar-marker-gate.yml: cancel-in-progress true, but its group is keyed on
 #   github.ref, which is unique per merge group. Not yet tracked upstream; the
 #   fix belongs in combsmith/.github standards/workflows/nosonar-marker-gate.yml.
@@ -59,7 +65,7 @@ setup() {
 # Prints one line per violation; exits non-zero when there is any.
 _check() {
   MODE="$1" python3 - <<'PY'
-import glob, os, sys
+import glob, os, re, sys
 import yaml
 
 wf_dir = os.environ["WORKFLOWS"]
@@ -79,22 +85,66 @@ rows = [l.split("|") for l in os.environ["INVENTORY"].splitlines() if l.strip()]
 bad = []
 
 SAFE_CANCEL = {"${{ github.event_name != 'merge_group' }}"}
-PER_RUN_KEYS = ("github.ref", "github.sha", "github.run_id")
+PER_REF_KEYS = ("github.ref", "github.ref_name", "github.sha", "github.run_id")
+# Whole tokens only: github.ref_type or github.refs-x is not a per-ref key.
+PER_REF_RE = re.compile(r"\bgithub\.(?:ref|ref_name|sha|run_id)(?![\w-])")
 
-def concurrency_problem(conc):
-    """Why this concurrency block could cancel a merge-group run, or None."""
+def concurrency_problem(conc, allow_cancel=False):
+    """Why this concurrency block could cancel a merge-group run, or None.
+    allow_cancel skips the cancel-in-progress rule (an exempt file), never the
+    group rule."""
     if conc is None:
         return None
     group = conc if isinstance(conc, str) else str((conc or {}).get("group", ""))
-    if not any(k in group for k in PER_RUN_KEYS):
+    if not PER_REF_RE.search(group):
         # GitHub keeps one pending run per group and cancels the older pending
         # one, whatever cancel-in-progress says.
-        return f"group {group!r} is not keyed per run ({', '.join(PER_RUN_KEYS)})"
-    if isinstance(conc, dict):
+        return f"group {group!r} is not keyed per ref ({', '.join(PER_REF_KEYS)})"
+    if isinstance(conc, dict) and not allow_cancel:
         cip = conc.get("cancel-in-progress", False)
         if cip not in (False, None) and str(cip).strip() not in SAFE_CANCEL:
             return f"cancel-in-progress {cip!r} can be true on merge_group"
     return None
+
+# Branch names a merge queue pushes (gh-readonly-queue/<base>/pr-<n>-<sha>).
+QUEUE_BRANCHES = ("gh-readonly-queue/main/pr-1-0123456789abcdef0123456789abcdef01234567",
+                  "gh-readonly-queue/release/v2/pr-42-fedcba9876543210fedcba9876543210fedcba98")
+
+def glob_to_re(pat):
+    """GitHub's filter-pattern rules: ** any characters, * any but '/', ? zero or
+    one of the preceding character, + one or more of it, [...] a class."""
+    out, i = "", 0
+    while i < len(pat):
+        c = pat[i]
+        if pat.startswith("**", i):
+            out += ".*"; i += 2; continue
+        if c == "*":
+            out += "[^/]*"
+        elif c in "?+":
+            out += c
+        elif c == "[":
+            j = pat.find("]", i + 1)
+            if j == -1:
+                out += re.escape(c)
+            else:
+                out += pat[i:j + 1]; i = j + 1; continue
+        else:
+            out += re.escape(c)
+        i += 1
+    return re.compile(out + r"\Z")
+
+def branches_match(patterns, name):
+    """Does a `branches` list include <name>? Patterns apply in order; a later
+    `!pattern` excludes what an earlier one included."""
+    included = False
+    for p in patterns:
+        p = str(p)
+        if p.startswith("!"):
+            if glob_to_re(p[1:]).match(name):
+                included = False
+        elif glob_to_re(p).match(name):
+            included = True
+    return included
 
 def push_can_fire_on_queue(push):
     """True when a push trigger can fire on a gh-readonly-queue/* branch."""
@@ -106,7 +156,7 @@ def push_can_fire_on_queue(push):
         return not (("tags" in push or "tags-ignore" in push) and "branches-ignore" not in push)
     if isinstance(branches, str):
         branches = [branches]
-    return any("**" in b or str(b).startswith("gh-readonly-queue") for b in branches)
+    return any(branches_match(branches, q) for q in QUEUE_BRANCHES)
 
 if mode == "merge_group":
     for ctx, wf, job, kind in rows:
@@ -136,13 +186,11 @@ elif mode == "context":
 elif mode == "concurrency":
     exempt = set(os.environ["CONCURRENCY_EXEMPT"].split())
     for ctx, wf, job, kind in rows:
-        if wf in exempt:
-            continue
         doc, _ = load(wf)
         blocks = [("workflow", doc.get("concurrency"))]
         blocks += [(f"job {j}", (b or {}).get("concurrency")) for j, b in (doc.get("jobs") or {}).items()]
         for where, conc in blocks:
-            why = concurrency_problem(conc)
+            why = concurrency_problem(conc, allow_cancel=wf in exempt)
             if why:
                 bad.append(f"{wf} {where}: {why}, so it can cancel a merge-group run")
 
@@ -243,6 +291,7 @@ YML
   [[ "$output" == *"reports 'Something else'"* ]]
   run _check concurrency
   [ "$status" -ne 0 ]
+  [[ "$output" == *"bad.yml workflow: cancel-in-progress True can be true on merge_group"* ]]
   run _check push
   [ "$status" -ne 0 ]
   [[ "$output" == *"bad.yml: push trigger has no branch filter"* ]]
@@ -283,7 +332,7 @@ C|jobconc.yml|c|name'
   [[ "$output" == *"list.yml (A): no merge_group trigger"* ]]
   run _check concurrency
   [ "$status" -ne 0 ]
-  [[ "$output" == *"shared.yml workflow: group 'shared' is not keyed per run"* ]]
+  [[ "$output" == *"shared.yml workflow: group 'shared' is not keyed per ref"* ]]
   [[ "$output" == *"jobconc.yml job c: cancel-in-progress"* ]]
   run _check push
   [ "$status" -ne 0 ]
@@ -339,4 +388,68 @@ YML
   [ "$status" -eq 0 ]
   run _check merge_group
   [ "$status" -eq 0 ]
+}
+
+@test "an exempt file is exempt from the cancel rule only: a shared group still fails" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  cat > "$fake/ex.yml" <<'YML'
+on:
+  pull_request:
+  merge_group:
+concurrency:
+  group: ex-shared
+  cancel-in-progress: true
+jobs:
+  ex:
+    name: Ex
+YML
+  export WORKFLOWS="$fake" INVENTORY='Ex|ex.yml|ex|name' CONCURRENCY_EXEMPT='ex.yml'
+  run _check concurrency
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"ex.yml workflow: group 'ex-shared' is not keyed per ref"* ]]
+  # Keyed per ref, the exempt cancel-in-progress passes.
+  sed -i.bak 's/group: ex-shared/group: ex-${{ github.ref }}/' "$fake/ex.yml"
+  run _check concurrency
+  [ "$status" -eq 0 ]
+}
+
+@test "the group key must be a whole per-ref token (github.ref_type is not github.ref)" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  for key in 'github.ref_type' 'github.refs' 'github.sha_x' 'github.run_idx'; do
+    printf '%s\n' 'on:' '  merge_group:' 'concurrency:' "  group: g-\${{ $key }}" 'jobs:' '  t:' '    name: T' > "$fake/t.yml"
+    export WORKFLOWS="$fake" INVENTORY='T|t.yml|t|name' CONCURRENCY_EXEMPT=''
+    run _check concurrency
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not keyed per ref"* ]]
+  done
+  for key in 'github.ref' 'github.ref_name' 'github.sha' 'github.run_id' 'github.head_ref || github.ref'; do
+    printf '%s\n' 'on:' '  merge_group:' 'concurrency:' "  group: g-\${{ $key }}" 'jobs:' '  t:' '    name: T' > "$fake/t.yml"
+    run _check concurrency
+    [ "$status" -eq 0 ]
+  done
+}
+
+@test "the push check applies GitHub's glob rules: wildcards that reach a queue branch fail, negation excludes" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  printf '%s\n' 'on:' '  push:' "    branches: ['*/*/*']" 'jobs: {}' > "$fake/three.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['g*/**']" 'jobs: {}' > "$fake/gstar.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['gh-readonly-queue/main/*']" 'jobs: {}' > "$fake/q.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['**', '!gh-readonly-queue/**']" 'jobs: {}' > "$fake/negated.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['!gh-readonly-queue/**', '**']" 'jobs: {}' > "$fake/renegated.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['*']" 'jobs: {}' > "$fake/onelevel.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['feature/*', 'main']" 'jobs: {}' > "$fake/feature.yml"
+  export WORKFLOWS="$fake" UNFILTERED_PUSH_ALLOWED=''
+  run _check push
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"three.yml"* ]]
+  [[ "$output" == *"gstar.yml"* ]]
+  [[ "$output" == *"q.yml"* ]]
+  [[ "$output" == *"renegated.yml"* ]]
+  # negated.yml excludes queue branches after including everything.
+  [[ $'\n'"$output" != *$'\n'"negated.yml:"* ]]
+  [[ "$output" != *"onelevel.yml"* ]]
+  [[ "$output" != *"feature.yml"* ]]
 }

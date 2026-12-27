@@ -353,19 +353,24 @@ leaving the old context name unsatisfied and the merge queue permanently blocked
   locally owned check that is the job's name; for a caller stub, only the job-id prefix of the context and the
   `uses:` call (the reusable's job name is checked upstream). It fails on any `push` trigger that can
   fire on the `gh-readonly-queue/*` branches the queue creates: no `branches` filter (paths or
-  `branches-ignore` alone), or a `**` or `gh-readonly-queue` pattern. `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
+  `branches-ignore` alone), or a `branches` list that matches a sample queue branch name under GitHub's
+  glob rules (`**`, `*`, `?`, `+`, `[...]`, and `!` negation in order). `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
   this repo owns. The coverage is **not automatic**: when a ruleset adds a required context here, add
   its row to the inventory test, or a check missing the `merge_group` trigger slips through and wedges
-  the queue.
+  the queue. Nor can it see a `concurrency` block inside the reusable workflows the caller stubs call
+  (`agent-shield`, `dependency-audit`, `nosonar-marker-gate` in `combsmith/.github`): the rule holds
+  there only if the upstream reusables follow it.
 - **Never cancel a merge-group run.** A required workflow's concurrency may let a newer push cancel a
   PR's or `main`'s run, but never a merge group's (Factory decision 0206; merge-queue ruling 2026-12-27).
-  Key the group per run (`github.ref`, which is unique per merge group): a shared group cancels a pending
-  run even with `cancel-in-progress: false`. Set `cancel-in-progress:
+  Key the group per ref (`github.ref`, which is unique per merge group; the test accepts `github.ref`,
+  `github.ref_name`, `github.sha` or `github.run_id` as whole tokens): a shared group cancels a pending
+  run even with `cancel-in-progress: false`. A per-ref key is enough only because no `push` trigger fires
+  on `gh-readonly-queue/*`, which the push check below enforces. Set `cancel-in-progress:
   ${{ github.event_name != 'merge_group' }}`. `nosonar-marker-gate.yml` still has
   `cancel-in-progress: true`; its group is keyed on `github.ref`, so it cannot cancel another group's run
   today. The file is template-managed, so the fix belongs in its source of truth in `combsmith/.github`
-  (not yet tracked there). The test names it as an exception, and fails once the exception is no longer
-  needed.
+  (not yet tracked there). The test names it as an exception to the `cancel-in-progress` rule only (its
+  group must still be keyed per ref), and fails once the exception is no longer needed.
 - **Unfiltered `push` triggers.** Only `copilot-setup-steps.yml`, which is template-managed,
   paths-filtered to its own file and not a required check. Every other `push` trigger is limited to
   `main`, which never matches `gh-readonly-queue/main/...`.
