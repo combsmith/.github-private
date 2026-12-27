@@ -106,7 +106,8 @@ and **Copilot**.
      never approves by default.
    - It never runs under `DRY_RUN` on the cap path, so diagnose mode stays model-free.
    - Mechanical and safety escalations still go straight to a human: a single-review
-     failure after retries, a label-write failure, and the dev-lead guards.
+     failure after retries, a deep review that every model refused, a label-write
+     failure, and the dev-lead guards.
 
    Observability: the run log prints
    `[tier4] adjudicate ran: model=<id> trigger=… outcome=… decision=… overrode=…`.
@@ -115,6 +116,13 @@ and **Copilot**.
    it overrode the escalation. A verdict tier 4 decided records
    `FINAL_TIER=adjudicate`. Token records go to `TOKEN_LOG_FILE` under tier
    `adjudicate`.
+
+   ### When the deep review model refuses
+
+   A refusal (`stop_reason: "refusal"`) by the deep model tries the next model of the
+   Claude deep chain. If the last model tried refuses too, the PR is escalated to a
+   human with risk HIGH. It is never approved, tier 4 does not run, and the engine is
+   not switched (#3000, [ADR-0023](../architecture/adr/0023-deep-review-refusal-next-model-then-a-person.md)).
 
    ### Cross-engine adversarial review (Rubber Duck)
 
