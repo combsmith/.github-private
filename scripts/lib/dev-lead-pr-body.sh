@@ -278,6 +278,34 @@ _dlpb_redact() {
   printf '%s\n' "${1:-}" | redact_secrets
 }
 
+# _dlpb_strip_comments <text> — print <text> with every HTML comment removed in
+# one linear pass (from `<!--` to the first `-->` after it, dashes inside and
+# across lines included), then every remaining `<!` escaped as `&lt;!` (#2965).
+# Nothing in the result can open a comment, so no text the redaction sees can be
+# hidden by GitHub's rendering, and no token split by a comment is joined only
+# when rendered. An unterminated `<!--` stays as visible, escaped text.
+_dlpb_strip_comments() {
+  printf '%s\n' "${1:-}" | awk '
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+      out = ""
+      while ((i = index(s, "<!--")) > 0) {
+        rest = substr(s, i + 4)
+        j = index(rest, "-->")
+        if (j == 0) break
+        out = out substr(s, 1, i - 1)
+        s = substr(rest, j + 3)
+      }
+      s = out s
+      out = ""
+      while ((i = index(s, "<!")) > 0) {
+        out = out substr(s, 1, i - 1) "&lt;!"
+        s = substr(s, i + 2)
+      }
+      printf "%s\n", out s
+    }'
+}
+
 # dlpb_build_body <issue_number> <issue_title> <issue_body> <files-newline> [refs_reason]
 #   The full structured PR body dev-lead posts on `gh pr create`: the five
 #   sections (content derived from the issue + changed files) followed by
@@ -289,19 +317,16 @@ dlpb_build_body() {
   local problem risk test_plan rollback monitoring sections
   # Redaction (#2965). The issue text is redacted before dlpb_problem_line cuts
   # the body at 600 characters (a cut token can fall below its pattern), after
-  # HTML comments are stripped to a fixpoint (stripping one can rejoin a token a
-  # comment split, or form a new comment), and the assembled problem line is
-  # redacted again. The Refs reason is redacted before it is defused. All of it
+  # _dlpb_strip_comments removes every HTML comment from the title and body (a
+  # comment can split a token), and the assembled problem line is redacted
+  # again. The Refs reason is redacted before it is defused. All of it
   # happens before the sections and the Closes/Refs line are added, so a
   # footerless key header can only drop quoted text, never the closing line. A
   # failed redaction withholds the text; a withheld reason still says Refs.
   local quotable=1
   title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
-  local prev=""
-  while [[ "$body" != "$prev" ]]; do
-    prev="$body"
-    body=$(printf '%s\n' "$body" | sed 's/<!--[^-]*-->//g')
-  done
+  title=$(_dlpb_strip_comments "$title")
+  body=$(_dlpb_strip_comments "$body")
   body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
   problem=$(dlpb_problem_line "$title" "$body")
   # Second pass: dlpb_problem_line strips HTML comments, which can rejoin a token

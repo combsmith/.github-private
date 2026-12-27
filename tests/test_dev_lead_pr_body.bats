@@ -559,6 +559,38 @@ FAKE_GH_TOKEN='ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234'
   local pad body
   pad=$(printf 'x%.0s' {1..585})
   body=$(dlpb_build_body "7" "Fix login" "${pad} ghp_FAKEFAKEFA<!-<!--a-->-b-->KEFAKEFAKEFAKEFAKEFAKE1234 tail" "scripts/x.sh")
-  [[ "$body" != *"ghp_"* ]]
+  # The inner comment goes; the re-formed opener is escaped, so the halves stay
+  # visibly apart (as GitHub renders the original) and no live comment joins them.
+  [[ "$body" != *"ghp_FAKEFAKEFAKEFAKE"* ]]
+  [[ "$body" != *"<!--"* ]]
   [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): a comment with a dash inside cannot split a token past redaction" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "Log: ghp_FAKEFAKEFA<!-- a-b -->KEFAKEFAKEFAKEFAKEFAKE1234 end" "scripts/x.sh")
+  [[ "$body" != *"ghp_FAKEFAKEFA"* ]]
+  [[ "$body" == *"From the issue: Log: ***REDACTED-GH-TOKEN*** end"* ]]
+}
+
+@test "build_body (#2965): a comment-split token in the issue title is redacted" {
+  local body
+  body=$(dlpb_build_body "7" "Fix ghp_FAKEFAKEFA<!--x-->KEFAKEFAKEFAKEFAKEFAKE1234" "Body." "scripts/x.sh")
+  [[ "$body" != *"ghp_FAKEFAKEFA"* ]]
+  [[ "$body" == *"Fix ***REDACTED-GH-TOKEN***"* ]]
+}
+
+@test "build_body (#2965): no comment opener survives into the body, so none can hide text when rendered" {
+  local body
+  body=$(dlpb_build_body "7" "T <!-<!--a-->-b--> x" "a <!-<!--a-->-b--> b <!-- open" "scripts/x.sh")
+  [[ "$body" != *"<!--"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): deeply nested comment input is handled in linear time" {
+  local big start
+  big=$(printf '<!-%.0s' {1..3000}; printf 'x'; printf -- '-->%.0s' {1..3000})
+  start=$SECONDS
+  dlpb_build_body "7" "T" "$big" "scripts/x.sh" >/dev/null
+  (( SECONDS - start < 5 ))
 }
