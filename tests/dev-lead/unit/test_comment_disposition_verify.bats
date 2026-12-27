@@ -607,8 +607,9 @@ Also `real_token`.'
 # the rule a review-thread claim already passes.
 #   cdv_finding_paths <body>                    → one named file per line
 #   cdv_touches_named_file <own_files> <paths>  → rc0 when a file is in both
-#   cdv_fixed_verdict … <this_pass> <touches_named>
-#       → this-pass-touches-named-file (rc0) for that case
+#   cdv_fixed_verdict … <this_pass> <touches_named> [from_bot]
+#       → this-pass-touches-named-file (rc0) for that case, and
+#         this-pass-adds-named-token (rc0) when the diff adds a token a BOT named
 
 FIXTURES_2269="$BATS_TEST_DIRNAME/../../fixtures/comment-disposition"
 
@@ -673,12 +674,52 @@ scripts/foo.sh"
   [ "$output" = "this-pass-touches-named-file" ]
 }
 
-@test "fixed verdict(#2269): a diff that ADDS a token the finding names never verifies, even from this pass in a named file" {
+@test "fixed verdict(#2269): a diff that ADDS a token a PERSON names never verifies, even from this pass in a named file" {
   # "Remove `eval` from scripts/x.sh": a commit that adds another `eval` there is
   # the defect again, not a fix.
   _fixed_verdict true false 1 "2026-10-02T12:00:00Z" "2026-10-02T10:00:00Z" content-adds-token true true
   [ "$status" -eq 1 ]
   [ "$output" = "content-adds-token" ]
+  # Anything but "true" is not a bot.
+  local from_bot
+  for from_bot in false "" unknown; do
+    _fixed_verdict true false 1 "2026-10-02T12:00:00Z" "2026-10-02T10:00:00Z" content-adds-token true true "$from_bot"
+    [ "$status" -eq 1 ]
+    [ "$output" = "content-adds-token" ]
+  done
+}
+
+@test "fixed verdict: a BOT's finding verifies on this pass's commit in a named file though the diff adds a named token" {
+  _fixed_verdict true false 1 "2026-10-02T12:00:00Z" "2026-10-02T10:00:00Z" content-adds-token true true true
+  [ "$status" -eq 0 ]
+  [ "$output" = "this-pass-adds-named-token" ]
+}
+
+@test "fixed verdict: a BOT's finding still needs this pass, a named file and every earlier check" {
+  local row on_head in_base files date pass touches want
+  while IFS='|' read -r on_head in_base files date pass touches want; do
+    _fixed_verdict "$on_head" "$in_base" "$files" "$date" "2026-10-02T10:00:00Z" content-adds-token "$pass" "$touches" true
+    [ "$status" -eq 1 ] || { echo "row for $want verified"; return 1; }
+    [ "$output" = "$want" ] || { echo "got <$output>, want <$want>"; return 1; }
+  done <<'ROWS'
+true|false|1|2026-10-02T12:00:00Z|false|true|content-adds-token
+true|false|1|2026-10-02T12:00:00Z|true|false|content-adds-token
+false|false|1|2026-10-02T12:00:00Z|true|true|not-on-head
+true|true|1|2026-10-02T12:00:00Z|true|true|on-base-branch
+true|unknown|1|2026-10-02T12:00:00Z|true|true|base-unknown
+true|false|0|2026-10-02T12:00:00Z|true|true|empty-diff
+true|false|1||true|true|undated
+true|false|1|2026-10-02T09:00:00Z|true|true|predates-finding
+ROWS
+}
+
+@test "fixed verdict: being a bot's finding changes no other verdict" {
+  _fixed_verdict true false 1 "2026-10-02T12:00:00Z" "2026-10-02T10:00:00Z" content-no-token-removed true true true
+  [ "$output" = "this-pass-touches-named-file" ]
+  _fixed_verdict true false 1 "2026-10-02T12:00:00Z" "2026-10-02T10:00:00Z" content-no-token-removed false true true
+  [ "$status" -eq 1 ]; [ "$output" = "content-no-token-removed" ]
+  _fixed_verdict true false 1 "2026-10-02T12:00:00Z" "2026-10-02T10:00:00Z" content-removes-token false false true
+  [ "$status" -eq 0 ]; [ "$output" = "content-removes-token" ]
 }
 
 @test "finding paths(#2269): the forms reviewer bots write a location in" {

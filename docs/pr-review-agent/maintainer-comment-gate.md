@@ -135,9 +135,15 @@ minimized with classifier `RESOLVED`. In practice:
   produced it, its diff changes a file the finding names by its full repo
   path, and it adds no token the finding names
   (`this-pass-touches-named-file`). A commit from an earlier pass, or one
-  outside the files the finding names, still needs a removed token. A diff
-  that adds a named token never verifies (`content-adds-token`): for a
-  finding like "remove `eval` from `x.sh`" that is the defect again. A failure logs
+  outside the files the finding names, still needs a removed token.
+  When a bot wrote the comment, such a commit verifies even if it adds a named
+  token (`this-pass-adds-named-token`), because review bots quote names that the
+  fix itself has to use. In every other case a diff that adds a named token never
+  verifies (`content-adds-token`): for a finding like "remove `eval` from `x.sh`"
+  that is the defect again. The bot rule accepts one risk: a commit from this pass
+  that repeats the defect in the named file can clear a bot's comment. A comment
+  from a person, or from an author that cannot be read, never takes it.
+  A failure logs
   `::warning::… fixed-unverified:<reason>`. The harness then re-answers with the
   branch commit whose diff removes the token, when one exists. Otherwise the next
   pass re-answers the disposition, which is not settled.
