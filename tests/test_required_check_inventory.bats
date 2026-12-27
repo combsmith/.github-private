@@ -89,6 +89,19 @@ PER_REF_KEYS = ("github.ref", "github.ref_name", "github.sha", "github.run_id")
 # Whole tokens only: github.ref_type or github.refs-x is not a per-ref key.
 PER_REF_RE = re.compile(r"\bgithub\.(?:ref|ref_name|sha|run_id)(?![\w-])")
 
+def group_is_per_ref(group):
+    """True when the group value interpolates a per-ref token as its identity:
+    inside a `${{ }}` expression that holds no comparison, negation, logical-and
+    or call (those yield a shared boolean/constant, e.g. github.ref != ''). Quoted
+    literals are ignored. `a || b` is allowed (github.head_ref || github.ref)."""
+    for expr in re.findall(r"\$\{\{(.*?)\}\}", group, re.S):
+        expr = re.sub(r"'[^']*'", "''", expr)
+        if re.search(r"[=!<>&(]", expr):
+            continue
+        if PER_REF_RE.search(expr):
+            return True
+    return False
+
 def concurrency_problem(conc, allow_cancel=False):
     """Why this concurrency block could cancel a merge-group run, or None.
     allow_cancel skips the cancel-in-progress rule (an exempt file), never the
@@ -96,7 +109,7 @@ def concurrency_problem(conc, allow_cancel=False):
     if conc is None:
         return None
     group = conc if isinstance(conc, str) else str((conc or {}).get("group", ""))
-    if not PER_REF_RE.search(group):
+    if not group_is_per_ref(group):
         # GitHub keeps one pending run per group and cancels the older pending
         # one, whatever cancel-in-progress says.
         return f"group {group!r} is not keyed per ref ({', '.join(PER_REF_KEYS)})"
@@ -133,16 +146,33 @@ def glob_to_re(pat):
         i += 1
     return re.compile(out + r"\Z")
 
+# Odd-shaped queue names (a base with slashes, a short form) a negation must also cover.
+EXTRA_QUEUE_BRANCHES = ("gh-readonly-queue/a/b/c/pr-9-abc", "gh-readonly-queue/pr-2-abc")
+
+def can_overlap_queue(p):
+    """Fail closed: could this pattern match some gh-readonly-queue/<base>/pr-<n>-<sha>
+    branch? Only provably disjoint patterns return False: fewer than three
+    slash-separated segments without `**` (a queue branch has at least three), or a
+    first segment that cannot be `gh-readonly-queue`."""
+    segs = p.split("/")
+    if "**" not in p and len(segs) < 3:
+        return False
+    if "**" not in segs[0] and not glob_to_re(segs[0]).match("gh-readonly-queue"):
+        return False
+    return True
+
 def branches_match(patterns, name):
-    """Does a `branches` list include <name>? Patterns apply in order; a later
-    `!pattern` excludes what an earlier one included."""
+    """Can a `branches` list include a queue branch? Patterns apply in order. A
+    positive pattern includes when it matches the sample or may overlap the queue
+    namespace; a later `!pattern` excludes only when it covers every sample."""
     included = False
     for p in patterns:
         p = str(p)
         if p.startswith("!"):
-            if glob_to_re(p[1:]).match(name):
+            rx = glob_to_re(p[1:])
+            if all(rx.match(q) for q in QUEUE_BRANCHES + EXTRA_QUEUE_BRANCHES):
                 included = False
-        elif glob_to_re(p).match(name):
+        elif glob_to_re(p).match(name) or can_overlap_queue(p):
             included = True
     return included
 
@@ -178,8 +208,11 @@ elif mode == "context":
             if name != ctx:
                 bad.append(f"{wf}: job {job!r} reports {name!r}, not {ctx!r}")
         else:
-            if not ctx.startswith(job + " / "):
-                bad.append(f"{wf}: context {ctx!r} does not start with job id {job!r}")
+            # A caller's `name:` replaces its job id as the check-name prefix.
+            prefix = jobs[job].get("name", job)
+            if not ctx.startswith(f"{prefix} / "):
+                what = "caller job name" if "name" in jobs[job] else "job id"
+                bad.append(f"{wf}: context {ctx!r} does not start with {what} {prefix!r}")
             if "uses" not in jobs[job]:
                 bad.append(f"{wf}: job {job!r} is not a caller of a reusable")
 
@@ -452,4 +485,38 @@ YML
   [[ $'\n'"$output" != *$'\n'"negated.yml:"* ]]
   [[ "$output" != *"onelevel.yml"* ]]
   [[ "$output" != *"feature.yml"* ]]
+}
+
+@test "the group key must interpolate a per-ref value: a shared constant or comparison fails" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  export WORKFLOWS="$fake" INVENTORY='T|t.yml|t|name' CONCURRENCY_EXEMPT=''
+  for group in 'shared-github.ref' "g-\${{ github.ref != '' }}" "g-\${{ github.ref == 'x' }}" "g-\${{ 'github.ref' }}" 'github.ref'; do
+    printf '%s\n' 'on:' '  merge_group:' 'concurrency:' "  group: \"$group\"" '  cancel-in-progress: false' 'jobs:' '  t:' '    name: T' > "$fake/t.yml"
+    run _check concurrency
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not keyed per ref"* ]]
+  done
+}
+
+@test "the push check fails closed on a filter that may overlap the queue namespace" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  printf '%s\n' 'on:' '  push:' "    branches: ['gh-readonly-queue/main/pr-2-*']" 'jobs: {}' > "$fake/partial.yml"
+  printf '%s\n' 'on:' '  push:' "    branches: ['**', '!gh-readonly-queue/main/**']" 'jobs: {}' > "$fake/narrowneg.yml"
+  export WORKFLOWS="$fake" UNFILTERED_PUSH_ALLOWED=''
+  run _check push
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"partial.yml"* ]]
+  [[ "$output" == *"narrowneg.yml"* ]]
+}
+
+@test "a stub row compares the context with the caller's effective job name" {
+  fake="$BATS_TEST_TMPDIR/wf"
+  mkdir -p "$fake"
+  printf '%s\n' 'on:' '  merge_group:' 'jobs:' '  gate:' '    name: Renamed' '    uses: o/r/.github/workflows/x.yml@v1' > "$fake/named.yml"
+  export WORKFLOWS="$fake" INVENTORY='gate / Audit|named.yml|gate|stub'
+  run _check context
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"does not start with caller job name 'Renamed'"* ]]
 }
