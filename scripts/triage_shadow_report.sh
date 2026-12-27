@@ -109,7 +109,9 @@ shadow_summary() {
 
     # A deep result belongs to the last shadow run before it in the same workflow run
     # and PR (an engine fallback can review one PR twice in one workflow run).
-    | ([$good[] | . + {join: "\(.run_id) \(.context)"}] | group_by(.join)
+    # A record without an effort key predates the setting: its effort is unknown, not the
+    # CLI default (an explicit null).
+    | ([$good[] | . + {join: "\(.run_id) \(.context)", effort_unknown: (has("effort") | not)}] | group_by(.join)
        | map(sort_by(.ts, (.kind == "triage_shadow_deep"))
              | reduce .[] as $r ([];
                  if $r.kind == "triage_shadow" then . + [$r]
@@ -122,7 +124,7 @@ shadow_summary() {
           untrusted_records_ignored: ([$all[] | select(is_shadow and (trusted | not))] | unique | length),
           malformed_records_ignored: (($audit | length) - ($good | length))
         },
-        candidates: ($runs | group_by([.model, .effort]) | map(
+        candidates: ($runs | group_by([.model, .effort, .effort_unknown]) | map(
           . as $mine
           | [$mine[] | select(.outcome == "ok" and .incumbent_escalate != null)] as $cmp
           | [$cmp[] | select(.incumbent_escalate and .deep != null)] as $deep
@@ -135,6 +137,7 @@ shadow_summary() {
           | {
               model: $mine[0].model,
               effort: $mine[0].effort,
+              effort_unknown: $mine[0].effort_unknown,
               first_run: ([$mine[].ts] | min),
               last_run: ([$mine[].ts] | max),
               shadow_prs: ([$mine[].context] | unique | length),
@@ -212,7 +215,7 @@ render_shadow_report() {
       (if (.candidates | length) == 0 then "No shadow triage records found.", "" else empty end),
       (.candidates[]
         | .confusion_matrix as $m
-        | "## Candidate `\(.model)`\(if .effort then " at effort `\(.effort)`" else "" end)", "",
+        | "## Candidate `\(.model)`\(if .effort then " at effort `\(.effort)`" elif .effort_unknown then " (effort not recorded)" else "" end)", "",
           "Runs from \(.first_run) to \(.last_run).", "",
           "| Measure | Value |", "|---|---|",
           "| Shadow PRs (runs) | \(.shadow_prs) (\(.shadow_runs)) |",

@@ -147,6 +147,10 @@ ab_check() {
         || { error "could not read the token log of A/B run $id"; return 1; }
       # Every arm and the judge: the A/B runs only for this rollout.
       spend="$(mg_spend "$D/tokens")" || { error "the token log of A/B run $id could not be priced"; return 1; }
+    elif [[ -n "$evidence" ]]; then
+      # The two uploads fail independently: evidence does not show the run spent nothing.
+      error "A/B run $id left evidence but no token log; its spend is unknown, so no result is recorded"
+      return 1
     else
       note=" This run left no token log, so its spend is not included."
     fi
@@ -304,11 +308,7 @@ advance() {
     return 1
   fi
   mpp_has_row "$PRICING_TABLE" "$MODEL" "$TODAY" || has=$?
-  if [[ "$has" -ne 0 ]]; then
-    [[ "$has" -eq 1 ]] || { error "could not read the price table"; return 1; }
-    [[ "$paused" = true ]] || say "- \`$MODEL\` (#$ISSUE): waits, it has no merged price yet"
-    return 0
-  fi
+  [[ "$has" -le 1 ]] || { error "could not read the price table"; return 1; }
 
   rm -rf "$D"; mkdir "$D"
   # Only the comments tell a shadow of this pipeline from one set by hand, so without them none is stopped.
@@ -317,7 +317,12 @@ advance() {
     || { error "could not read the steps on #$ISSUE$hint"; return 1; }
   open="$(jq -r '[.[] | select(.step == "shadow-start" or .step == "shadow-result")] | last | select(.step == "shadow-start") | .at' "$D/events.json")" || return 1
   # Stop paying first: nothing that can fail below may keep a paused record's shadow on.
-  if [[ "$paused" = true && -n "$open" ]]; then shadow_off || return 1; fi
+  # A missing price blocks new paid work, not the end of a shadow that is already running.
+  if [[ ( "$paused" = true || "$has" -ne 0 ) && -n "$open" ]]; then shadow_off || return 1; fi
+  if [[ "$has" -ne 0 ]]; then
+    [[ "$paused" = true ]] || say "- \`$MODEL\` (#$ISSUE): waits, it has no merged price yet"
+    return 0
+  fi
   CAP="$(mg_cap "$P" "$tasks")" || return 1
   ROUTING="$(jq --argjson t "$tasks" '.quality_gate.routing_tiers - (.quality_gate.routing_tiers - $t) != []' "$P")" || return 1
   if ! plan="$(mg_plan "$P" "$tasks" 2>/dev/null)"; then
@@ -329,7 +334,14 @@ advance() {
   LIVE=0
   if [[ -n "$open" ]]; then
     shadow_collect "$open" || return 1
-    [[ "$COMPLETE" = true ]] || echo "::warning::model-gates: some records are missing from the spend of $MODEL so far"
+    if [[ "$COMPLETE" != true ]]; then
+      # A partial total could keep a window running past its cap: stop the paid calls and
+      # leave the window open, so a later complete read settles its spend.
+      echo "::warning::model-gates: some records are missing from the spend of $MODEL so far"
+      shadow_off || return 1
+      error "the shadow spend of $MODEL (#$ISSUE) could not be read in full; its shadow is switched off and the window stays open"
+      return 1
+    fi
     LIVE="$(mg_spend "$D/shadow" "$MODEL")" || { error "the shadow records of $MODEL could not be priced"; return 1; }
   fi
 

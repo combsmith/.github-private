@@ -79,10 +79,10 @@ mg_ab_result() {
         | if ([$c.false_approves, $c.no_decision, $i.false_approves, $i.no_decision] | all(count)) | not then
             r("infra"; "the triage false-approve or no-decision counts are missing")
           elif $c.no_decision != 0 then r("infra"; "the candidate gave no decision on \($c.no_decision) triage case(s)")
+          # an incumbent that skipped cases has too low a count to be beaten or matched fairly
+          elif $i.no_decision != 0 then r("infra"; "the incumbent gave no decision on \($i.no_decision) triage case(s)")
           elif $c.false_approves <= $i.false_approves then
             r("pass"; "no regression on any held-out set, and \($c.false_approves) false approve(s) against the incumbent\u0027s \($i.false_approves)")
-          # an incumbent that skipped cases has too low a count to be beaten fairly
-          elif $i.no_decision != 0 then r("infra"; "the incumbent gave no decision on \($i.no_decision) triage case(s)")
           else r("regression"; "\($c.false_approves) false approve(s) against the incumbent\u0027s \($i.false_approves)") end
       end'
 }
@@ -97,7 +97,7 @@ mg_ab_result() {
 mg_shadow_result() {
   jq -c --slurpfile p "$1" --arg m "$3" --arg effort "$4" --arg inc "$5" '
     $p[0] as $p
-    | ([.candidates[] | select(.model == $m and (.effort // "") == $effort)][0]) as $c
+    | ([.candidates[] | select(.model == $m and (.effort // "") == $effort and .effort_unknown != true)][0]) as $c
     | ([$c.incumbents[]? | select(.model == $inc) | .refusals.rate][0]) as $irate
     | ([$c.disagreements[]? | select(.type == "candidate-approve" and .deep == null)] | length) as $unlabelled
     | {compared_prs: ($c.compared_prs // 0), min_prs: $p.shadow.min_prs,
