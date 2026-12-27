@@ -71,7 +71,7 @@ triage_shadow_gate() {
   local model="${TRIAGE_SHADOW_MODEL:-}" cap today_s end_s
   [[ -n "$model" ]] || return 1
   if [[ ! "$model" =~ ^claude-[A-Za-z0-9._-]+$ ]]; then
-    printf 'TRIAGE_SHADOW_MODEL must be one claude-* model id'
+    printf 'TRIAGE_SHADOW_MODEL must be one claude-* model id\n'
     return 1
   fi
   # Running at another effort than the one asked for would test the wrong thing.
@@ -82,27 +82,27 @@ triage_shadow_gate() {
   # The candidate is pinned through CLAUDE_TRIAGE_MODEL_CHAIN, which the other
   # engines ignore: they would run their own model under the candidate's name.
   if [[ "${REVIEW_ENGINE:-}" != "claude" ]]; then
-    printf 'the active engine is not claude'
+    printf 'the active engine is not claude\n'
     return 1
   fi
   if [[ -z "${TOKEN_LOG_FILE:-}" ]]; then
-    printf 'TOKEN_LOG_FILE is unset, so nothing would be recorded'
+    printf 'TOKEN_LOG_FILE is unset, so nothing would be recorded\n'
     return 1
   fi
   if ! end_s="$(_ts_epoch_day "$end")" || ! today_s="$(_ts_epoch_day "$today")"; then
-    printf 'TRIAGE_SHADOW_END_DATE must be set to a valid YYYY-MM-DD date'
+    printf 'TRIAGE_SHADOW_END_DATE must be set to a valid YYYY-MM-DD date\n'
     return 1
   fi
   if [ "$today_s" -gt "$end_s" ]; then
-    printf 'the shadow window ended on %s' "$end"
+    printf 'the shadow window ended on %s\n' "$end"
     return 1
   fi
   if ! cap="$(triage_shadow_window_cap_days)"; then
-    printf 'shadow.window_cap_days is not readable in config/model-rollout-policy.yml'
+    printf 'shadow.window_cap_days is not readable in config/model-rollout-policy.yml\n'
     return 1
   fi
   if [ $(( (end_s - today_s) / 86400 )) -gt "$cap" ]; then
-    printf 'TRIAGE_SHADOW_END_DATE is more than %s days away' "$cap"
+    printf 'TRIAGE_SHADOW_END_DATE is more than %s days away\n' "$cap"
     return 1
   fi
 }
