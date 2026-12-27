@@ -84,11 +84,13 @@ mp_retention_refused() {
   grep -qiE 'data[ -]retention' "$@" 2>/dev/null
 }
 
-# mp_cli_result <rc> <stdout file> <failure class>
+# mp_cli_result <rc> <stdout file> <failure class> [key unusable]
 # Judges one `claude --print --output-format json` call. <failure class> is
-# _claude_hop_failure_class from engine.sh.
+# _claude_hop_failure_class from engine.sh. <key unusable> = 1: the failure names
+# the API key (spend limit, credit), which the API reports as a 400, so it says
+# nothing about the candidate.
 mp_cli_result() {
-  local rc="$1" out="$2" class="$3" fields refused="" http="" answered=""
+  local rc="$1" out="$2" class="$3" key_unusable="${4:-0}" fields refused="" http="" answered=""
   # One line of three words, so an empty field cannot shift the others.
   fields="$(jq -rs '[.[] | select(type == "object")] | last // {}
     | "\(.stop_reason == "refusal") \(if .is_error == true then (.api_error_status // "none") else "none" end) \(.is_error != true and ((.result // "") | tostring | test("\\S")))"' \
@@ -100,7 +102,7 @@ mp_cli_result() {
     printf 'PASS\tok\n'
   elif [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then
     printf 'INCONCLUSIVE\ttimeout\n'
-  elif [[ "$http" = 401 || "$http" = 403 ]]; then
+  elif [[ "$http" = 401 || "$http" = 403 || "$key_unusable" = 1 ]]; then
     printf 'INCONCLUSIVE\tcredential\n'
   elif [[ "$class" = rate_limit || "$class" = server_error ]]; then
     printf 'INCONCLUSIVE\t%s\n' "$class"
@@ -111,7 +113,7 @@ mp_cli_result() {
   fi
 }
 
-# mp_triage_result <outcome> <rc> <stdout file> <failure class>
+# mp_triage_result <outcome> <rc> <stdout file> <failure class> [key unusable]
 # <outcome> is triage_shadow_outcome from triage-shadow.sh, the rest as above. A
 # failed call is judged like the other probes, so a 401 or 403 is not held against
 # the candidate.
@@ -120,7 +122,7 @@ mp_triage_result() {
     ok)                    printf 'PASS\tok\n' ;;
     refusal)               printf 'REFUSAL\trefusal\n' ;;
     rate-limited|timeout)  printf 'INCONCLUSIVE\t%s\n' "$1" ;;
-    error)                 mp_cli_result "$2" "$3" "$4" ;;
+    error)                 mp_cli_result "$2" "$3" "$4" "${5:-0}" ;;
     *)                     printf 'FAIL\t%s\n' "$1" ;;
   esac
 }
@@ -142,12 +144,21 @@ mp_headroom_result() {
   if grep -qiE '^anthropic-ratelimit-tokens-remaining:[[:space:]]*[0-9]+' "$file" 2>/dev/null \
      && grep -qiE '^anthropic-ratelimit-tokens-limit:[[:space:]]*[0-9]+' "$file" 2>/dev/null; then a=true; fi
   reason="http-$http"
+  # A failed request says nothing about the candidate, whatever headers arrived
+  # first (a proxy's "200 Connection established" before a failed handshake).
   case "$http" in
-    2??) if [[ "$x" = true ]]; then status=PASS; reason=ok; else status=NO_HEADERS; reason=no-x-ratelimit-tokens-headers; fi ;;
-    401|402|403|408|429|5??) status=INCONCLUSIVE ;;
-    [0-9]*) if [[ "${3:-0}" = 1 ]]; then status=INCONCLUSIVE; reason=credential; else status=FAIL; fi ;;
-    *) status=INCONCLUSIVE
-       if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then reason="timeout"; else reason="no-response"; fi ;;
+    *) if [[ "$rc" -ne 0 ]]; then
+         status=INCONCLUSIVE
+         if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then reason="timeout"; else reason="request-failed"; fi
+         http=""
+       else
+         case "$http" in
+           2??) if [[ "$x" = true ]]; then status=PASS; reason=ok; else status=NO_HEADERS; reason=no-x-ratelimit-tokens-headers; fi ;;
+           401|402|403|408|429|5??) status=INCONCLUSIVE ;;
+           [0-9]*) if [[ "${3:-0}" = 1 ]]; then status=INCONCLUSIVE; reason=credential; else status=FAIL; fi ;;
+           *) status=INCONCLUSIVE; reason="no-response" ;;
+         esac
+       fi ;;
   esac
   jq -cn --arg s "$status" --arg r "$reason" --arg h "$http" --argjson x "$x" --argjson a "$a" \
     '{status: $s, reason: $r, http_status: ($h | if . == "" then null else tonumber end),

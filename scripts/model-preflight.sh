@@ -47,6 +47,12 @@ export TRIAGE_TIMEOUT_SEC="$PROBE_TIMEOUT" ENGINE_KILL_AFTER="$PROBE_KILL_AFTER"
 unset TOKEN_LOG_FILE CLAUDE_TRIAGE_EFFORT
 # shellcheck source=scripts/engine.sh
 source "$ROOT/scripts/engine.sh"
+# AI_ENGINES can swap the engine; run_triage would then call another model.
+ENGINE_IS_CLAUDE=1
+if [[ "${REVIEW_ENGINE:-}" != claude ]]; then
+  ENGINE_IS_CLAUDE=0
+  echo "::warning::model preflight: Claude is not an enabled engine (REVIEW_ENGINE=${REVIEW_ENGINE:-}), so the triage probe is not run"
+fi
 # shellcheck source=scripts/lib/triage-shadow.sh
 source "$ROOT/scripts/lib/triage-shadow.sh"
 
@@ -75,7 +81,9 @@ cli_probe() {
   shift
   bounded claude --print --model "$CANDIDATE" "$@" --output-format json \
     <<<"Reply with the single word: pong." >"$TMP/$name.out" 2>"$TMP/$name.err" || rc=$?
-  PROBE_RESULT="$(mp_cli_result "$rc" "$TMP/$name.out" "$(_claude_hop_failure_class "$TMP/$name.out" "$TMP/$name.err")")"
+  local unusable=0
+  if _claude_hop_credential_unusable "$TMP/$name.out" "$TMP/$name.err"; then unusable=1; fi
+  PROBE_RESULT="$(mp_cli_result "$rc" "$TMP/$name.out" "$(_claude_hop_failure_class "$TMP/$name.out" "$TMP/$name.err")" "$unusable")"
   log_failure "$name" "$PROBE_RESULT" "$TMP/$name.out" "$TMP/$name.err"
 }
 
@@ -149,12 +157,21 @@ Diff:
 
 Linked issue: none. No unresolved review threads. CI: all green.'
 } >"$TMP/triage.prompt"
-rc=0
-run_triage "$TMP/triage.prompt" >"$TMP/triage.out" 2>"$TMP/triage.err" || rc=$?
-decision="$(triage_shadow_decision "$(cat "$TMP/triage.out")" || true)"
-outcome="$(triage_shadow_outcome "$rc" "$(cat "$TMP/triage.out")" "$(cat "$TMP/triage.err")" "$decision")"
-triage="$(mp_triage_result "$outcome" "$rc" "$TMP/triage.out" "$(_claude_hop_failure_class "$TMP/triage.out" "$TMP/triage.err")")"
-[[ "$triage" = PASS* ]] || decision=""
+if [[ "$ENGINE_IS_CLAUDE" = 1 ]]; then
+  rc=0
+  run_triage "$TMP/triage.prompt" >"$TMP/triage.out" 2>"$TMP/triage.err" || rc=$?
+  decision="$(triage_shadow_decision "$(cat "$TMP/triage.out")" || true)"
+  outcome="$(triage_shadow_outcome "$rc" "$(cat "$TMP/triage.out")" "$(cat "$TMP/triage.err")" "$decision")"
+  unusable=0
+  if _claude_hop_credential_unusable "$TMP/triage.out" "$TMP/triage.err"; then unusable=1; fi
+  triage="$(mp_triage_result "$outcome" "$rc" "$TMP/triage.out" "$(_claude_hop_failure_class "$TMP/triage.out" "$TMP/triage.err")" "$unusable")"
+  [[ "$triage" = PASS* ]] || decision=""
+else
+  : >"$TMP/triage.out"
+  : >"$TMP/triage.err"
+  decision=""
+  triage="$(printf 'NOT_RUN\tengine-not-claude')"
+fi
 log_failure triage "$triage" "$TMP/triage.out" "$TMP/triage.err"
 
 # ── Report ───────────────────────────────────────────────────────────────────

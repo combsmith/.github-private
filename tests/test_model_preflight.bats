@@ -325,3 +325,17 @@ _report() { jq -e "$1" "$T/report.json" >/dev/null || { echo "not true: $1"; cat
   [ "$status" -eq 2 ]
   [ ! -s "$CALLS" ]
 }
+
+@test "headroom result: a curl failure after headers is inconclusive" {
+  printf 'HTTP/1.1 200 Connection established\r\n\r\n' > "$T/h"
+  run mp_headroom_result 35 "$T/h"
+  _is '.status == "INCONCLUSIVE" and .reason == "request-failed"'
+}
+
+@test "cli result: an unusable API key is inconclusive, not a candidate failure" {
+  printf '{"type":"result","is_error":true,"api_error_status":400,"result":"You have reached your specified workspace API usage limits."}' > "$T/o"
+  run mp_cli_result 1 "$T/o" invalid_request 1
+  [ "$output" = $'INCONCLUSIVE\tcredential' ]
+  run mp_triage_result error 1 "$T/o" invalid_request 1
+  [ "$output" = $'INCONCLUSIVE\tcredential' ]
+}
