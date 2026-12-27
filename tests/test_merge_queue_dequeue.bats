@@ -62,7 +62,7 @@ if [ "$1" = "pr" ] && [ "$2" = "comment" ]; then
   body=""; prev=""
   for a in "$@"; do [ "$prev" = "--body" ] && body="$a"; prev="$a"; done
   ts=$(_tick)
-  jq --arg u "$BOT_USER" --arg b "$body" --arg ts "$ts" \
+  jq --arg u "${MOCK_POSTER:-$BOT_USER}" --arg b "$body" --arg ts "$ts" \
     '. + [{id: (5000 + length), user: {login: $u}, body: $b, created_at: $ts}]' \
     "$COMMENTS_FILE" > "$COMMENTS_FILE.tmp" && mv "$COMMENTS_FILE.tmp" "$COMMENTS_FILE"
   exit 0
@@ -308,6 +308,34 @@ fix_request_verdict() {
   [ "$(dequeue_calls)" -eq 2 ]
   [ "$(marker_count)" -eq 1 ]
   [ "$(jq length "$COMMENTS_FILE")" -eq 1 ]
+}
+
+@test "a marker planted by another user does not suppress pr-review's notice" {
+  # Anyone can type the marker. Only a comment pr-review posted (its login, the
+  # marker at the start of the body) proves the notice is already there.
+  jq --arg m "<!-- pr-review-agent dequeued sha=$SHA -->" \
+    '. + [{id: 4001, user: {login: "mallory"}, body: ($m + "\nnot the real notice"), created_at: "2026-10-10T00:01:00Z"}]' \
+    "$COMMENTS_FILE" > "$COMMENTS_FILE.tmp" && mv "$COMMENTS_FILE.tmp" "$COMMENTS_FILE"
+  run_lib
+  [ "$status" -eq 0 ]
+  [ "$(jq --arg u "$BOT_USER" 'map(select(.user.login == $u)) | length' "$COMMENTS_FILE")" -eq 1 ]
+}
+
+@test "pr-review quoting the marker further down a comment does not count as the notice" {
+  jq --arg u "$BOT_USER" --arg m "<!-- pr-review-agent dequeued sha=$SHA -->" \
+    '. + [{id: 4002, user: {login: $u}, body: ("a review that quotes " + $m), created_at: "2026-10-10T00:01:00Z"}]' \
+    "$COMMENTS_FILE" > "$COMMENTS_FILE.tmp" && mv "$COMMENTS_FILE.tmp" "$COMMENTS_FILE"
+  run_lib
+  [ "$status" -eq 0 ]
+  [ "$(jq --arg m "<!-- pr-review-agent dequeued sha=$SHA -->" 'map(select(.body | startswith($m))) | length' "$COMMENTS_FILE")" -eq 1 ]
+}
+
+@test "the notice author falls back to pr-review's resolved login when BOT_USER is unset" {
+  export MOCK_POSTER="$BOT_USER" PR_REVIEW_USER="$BOT_USER"
+  run env -u BOT_USER bash -c 'source "$LIB"; mq_dequeue_if_unapproved "$1"; echo true > "$QUEUED_FILE"; mq_dequeue_if_unapproved "$1"' _ "$PR_URL"
+  [ "$status" -eq 0 ]
+  [ "$(dequeue_calls)" -eq 2 ]
+  [ "$(marker_count)" -eq 1 ]
 }
 
 @test "a failure notice is not masked by an earlier success notice at the same head" {
