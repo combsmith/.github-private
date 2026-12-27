@@ -168,6 +168,12 @@ del node[p[-1]]"
 
 # ── Types and ranges ──────────────────────────────────────────────────────────
 
+@test "the fallback order ADR-0023 replaced is rejected (#2948)" {
+  _mutate "d['default']['fallback_order'] = 'keep_existing_next_hop'"
+  _validate
+  _fails_with "default.fallback_order: must be one of previous_current_then_existing_fallback_then_other_task"
+}
+
 @test "a string where a number belongs fails" {
   _mutate "d['spend_cap_usd']['triage'] = '25'"
   _validate

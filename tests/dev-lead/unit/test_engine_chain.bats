@@ -128,27 +128,26 @@ _source_engine() {
 
 # ── End-to-end: writer uses the chain via CLAUDE_ACTION_MODEL_CHAIN ────────────
 
-@test "writer: sonnet rate-limited → opus-5-5 tried via CLAUDE_ACTION_MODEL_CHAIN" {
+@test "writer: sonnet-5-5 rate-limited → sonnet-5 tried via CLAUDE_ACTION_MODEL_CHAIN" {
   _source_engine "claude"
-  # Defaults from set_engine_config: CLAUDE_ACTION_MODEL_CHAIN=sonnet-5-5,sonnet-5,opus-5-5
-  # (#1978) sonnet-5-5 is the primary; both sonnet hops throttle so the walk
-  # reaches opus-5-5 (#1900). (#1099) guard: per-model RPM/TPM recovery survives equalization.
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=1|claude-opus-5-5=0"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=too many requests (429)|claude-sonnet-5=too many requests (429)|claude-opus-5-5=opus-5-5 did the work"
+  # Defaults from set_engine_config: CLAUDE_ACTION_MODEL_CHAIN=sonnet-5-5,sonnet-5
+  # (#1978, #2948). (#1099) guard: per-model RPM/TPM recovery survives equalization.
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=0"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=too many requests (429)|claude-sonnet-5=sonnet-5 did the work"
 
   run run_writer "$TEST_PROMPT"
 
   [ "$status" -eq 0 ]
-  grep -q "claude-sonnet-5-5" "$MODEL_RECORD"
-  grep -q "claude-opus-5-5" "$MODEL_RECORD"
+  [ "$(paste -sd' ' "$MODEL_RECORD")" = "claude-sonnet-5-5 claude-sonnet-5" ]
+  [[ "$output" == *"sonnet-5 did the work"* ]]
 }
 
-@test "writer: sonnet rate-limited and opus-5-5 rate-limited → exit 2 (cross-provider fallback signal)" {
+@test "writer: sonnet-5-5 and sonnet-5 rate-limited → exit 2 (cross-provider fallback signal)" {
   _source_engine "claude"
   # (#1099) guard: the exit-2 contract for daily-cap exhaustion survives the assessment.
-  # (#1978, #1900) the whole action chain (sonnet-5-5, sonnet-5, opus-5-5) is exhausted.
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=1|claude-opus-5-5=1"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=quota exceeded|claude-sonnet-5=quota exceeded|claude-opus-5-5=quota exceeded"
+  # (#1978, #2948) the whole action chain (sonnet-5-5, sonnet-5) is exhausted.
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=1"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=quota exceeded|claude-sonnet-5=quota exceeded"
 
   run run_writer "$TEST_PROMPT"
 
@@ -183,7 +182,7 @@ _source_engine() {
 
 @test "agentic: audit tier opus-5-6 rate-limited → opus-4-8 tried (CLAUDE_AUDIT_MODEL_CHAIN, #1901)" {
   _source_engine "claude"
-  # Default CLAUDE_AUDIT_MODEL_CHAIN = opus-5-6,opus-4-8,opus-4-7 — opus-5-6 is first
+  # Default CLAUDE_AUDIT_MODEL_CHAIN = opus-5-6,opus-4-8 (#2948) — opus-5-6 is first
   export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"
   export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=usage limit reached|claude-opus-4-8=audit ok"
 
@@ -195,21 +194,20 @@ _source_engine() {
 }
 
 # ── Sonnet 5.5 default wiring (#1978; Sonnet 5 before it: #1100, epic #1095) ──
-# Sonnet 5.5 (claude-sonnet-5-5) is the DEFAULT sonnet across the triage, deep
-# and action chains: the sonnet hop in triage and deep, and the primary in
-# action. Sonnet 5 (bare claude-sonnet-5; #1100 shipped the invalid id
-# claude-sonnet-5-0, corrected by #1957) stays one hop behind it in triage and
-# action as the known-good sonnet. The promotion rides the dev-lead canary rings.
+# Sonnet 5.5 (claude-sonnet-5-5) is the DEFAULT sonnet in the triage and action
+# chains: the fallback in triage and the primary in action. Sonnet 5 (bare claude-sonnet-5; #1100 shipped the invalid id
+# claude-sonnet-5-0, corrected by #1957) is its fallback in
+# action. Every chain is [current, fallback] (#2948). The promotion rides the dev-lead canary rings.
 
-@test "sonnet-5.5 default: triage chain default is haiku → sonnet-5-5 → claude-sonnet-5" {
+@test "sonnet-5.5 default: triage chain default is haiku → sonnet-5-5" {
   _source_engine "claude"
-  [ "$CLAUDE_TRIAGE_MODEL_CHAIN" = "claude-haiku-4-5-20251001,claude-sonnet-5-5,claude-sonnet-5" ]
+  [ "$CLAUDE_TRIAGE_MODEL_CHAIN" = "claude-haiku-4-5-20251001,claude-sonnet-5-5" ]
   [[ "$CLAUDE_TRIAGE_MODEL_CHAIN" != *"claude-sonnet-4-6"* ]]
 }
 
-@test "opus-5-6 deep swap (#1898, #1957, #1978): deep chain default is opus-5-6 → opus-4-8 → claude-sonnet-5-5" {
+@test "opus-5-6 deep swap (#1898, #1957, #2948): deep chain default is opus-5-6 → opus-4-8" {
   _source_engine "claude"
-  [ "$CLAUDE_DEEP_MODEL_CHAIN" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$CLAUDE_DEEP_MODEL_CHAIN" = "claude-opus-5-6,claude-opus-4-8" ]
   # opus-5-6 leads. The next hop is opus-4-8 (#1957), not opus-5-5, which shares its rate limit.
   [ "${CLAUDE_DEEP_MODEL_CHAIN%%,*}" = "claude-opus-5-6" ]
   [[ "$CLAUDE_DEEP_MODEL_CHAIN" != *"claude-sonnet-4-6"* ]]
@@ -227,9 +225,21 @@ _source_engine() {
   [[ "$ENGINE_LABEL" != *"deep: opus 4.8"* ]]
 }
 
-@test "opus-5-6 deep swap (#1898, #1978): deep opus-5-6 and opus-4-8 rate-limited → claude-sonnet-5-5 reached" {
+@test "deep: opus-5-6 and opus-4-8 rate-limited → exit 2, the next provider's turn (#2948)" {
   _source_engine "claude"
-  # Deep primary and safety hop throttle; the walk must reach the sonnet fallback.
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=1"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=429 too many requests|claude-opus-4-8=429 too many requests"
+
+  run run_agentic "$TEST_PROMPT" "claude-opus-5-6" "deep"
+
+  [ "$status" -eq 2 ]
+  [ "$(paste -sd' ' "$MODEL_RECORD")" = "claude-opus-5-6 claude-opus-4-8" ]
+}
+
+@test "deep: an AI_MODELS_CLAUDE override of three models is walked to its end (#2948)" {
+  # The two-model rule is for config/ai-engines.json; an override is not limited.
+  export AI_MODELS_CLAUDE="deep=claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5"
+  _source_engine "claude"
   export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=1|claude-sonnet-5-5=0"
   export STUB_ENGINE_RESPONSE_BY_MODEL="claude-opus-5-6=429 too many requests|claude-opus-4-8=429 too many requests|claude-sonnet-5-5=sonnet 5.5 did the work"
 
@@ -241,30 +251,28 @@ _source_engine() {
   [[ "$output" == *"sonnet 5.5 did the work"* ]]
 }
 
-@test "sonnet-5.5 default: action chain default is sonnet-5-5 → sonnet-5 → opus-5-5 (#1978, #1900)" {
+@test "sonnet-5.5 default: action chain default is sonnet-5-5 → sonnet-5 (#1978, #2948)" {
   _source_engine "claude"
-  # Action tier is now promoted to sonnet-5-5 (#1978); sonnet-5 is the sonnet
-  # safety hop and opus-5-5 the cross-family hop (#1900; opus-4-8 before it).
-  # (#1099) guard: equalization does not remove the sonnet → opus hop.
-  [ "$CLAUDE_ACTION_MODEL_CHAIN" = "claude-sonnet-5-5,claude-sonnet-5,claude-opus-5-5" ]
-  [[ "$CLAUDE_ACTION_MODEL_CHAIN" != *"claude-opus-4-8"* ]]
+  # The opus hop (#1900) went with the two-model rule (#2948).
+  [ "$CLAUDE_ACTION_MODEL_CHAIN" = "claude-sonnet-5-5,claude-sonnet-5" ]
+  [[ "$CLAUDE_ACTION_MODEL_CHAIN" != *"opus"* ]]
   [[ "$CLAUDE_ACTION_MODEL_CHAIN" != *"claude-sonnet-4-6"* ]]
 }
 
-# ── #1099: sonnet->opus in-engine hop retained under rate-limit equalization ──
+# ── #1099: the in-engine hop to another rate-limit group is retained under rate-limit equalization ──
 # Assessment outcome (issue #1099): Sonnet 5's rate-limit equalization makes each
 # model's RPM/TPM bucket the same SIZE, but does NOT merge them into one shared
 # bucket. The "Rate-limit fallback (two layers)" section in engine.sh depends on
 # buckets being SEPARATE, not on differing sizes — a saturated sonnet-4-6 bucket
-# is still relieved by hopping to the opus hop's independent bucket (opus-4-8
-# then; opus-5-5 since #1900). So the hop is
-# NOT redundant for RPM/TPM and is retained (no chain edit). The shared daily
+# is still relieved by hopping to a model with an independent bucket. #2948 makes
+# that a rule: the two models of a chain are in different rate-limit groups
+# (scripts/validate-ai-engines.py). So the hop is NOT redundant for RPM/TPM. The shared daily
 # subscription cap (#206) is a per-account pool that no per-model hop can address;
 # it stays handled by the layer-2 cross-provider fallback via the exit-2 contract.
 # The existing tests below already cover these behaviors and also guard #1099:
 #   • "sonnet-5 candidate: action chain default is NOT touched" — chain unchanged
-#   • "writer: sonnet rate-limited → opus-5-5 tried" — layer-1 RPM/TPM recovery
-#   • "writer: sonnet rate-limited and opus-5-5 rate-limited → exit 2" — layer-2 contract
+#   • "writer: sonnet-5-5 rate-limited → sonnet-5 tried" — layer-1 RPM/TPM recovery
+#   • "writer: sonnet-5-5 and sonnet-5 rate-limited → exit 2" — layer-2 contract
 
 # ── Gemini/Copilot unchanged: no chain applied ────────────────────────────────
 
@@ -348,16 +356,16 @@ _source_engine() {
 }
 
 @test "chain: writer non-RL failure after RL attempt propagates correctly (not remapped to 2)" {
-  # Both sonnet hops rate-limited → warnings emitted → 2>&1 merges into _tmp.
-  # The last model (opus-5-5, #1900) fails with a non-rate-limit error. run_writer must
-  # return opus-5-5's exit code, not 2, even though _tmp holds the throttled warnings.
+  # sonnet-5-5 rate-limited → a warning emitted → 2>&1 merges into _tmp.
+  # The last model (sonnet-5) fails with a non-rate-limit error. run_writer must
+  # return sonnet-5's exit code, not 2, even though _tmp holds the throttled warnings.
   _source_engine "claude"
-  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=1|claude-opus-5-5=1"
-  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=rate limit exceeded|claude-sonnet-5=rate limit exceeded|claude-opus-5-5=segfault in agent runtime"
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=1"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=rate limit exceeded|claude-sonnet-5=segfault in agent runtime"
 
   run run_writer "$TEST_PROMPT"
 
-  # opus-5-5's non-RL failure → exit 1 (NOT 2). If the throttled-warning text
+  # sonnet-5's non-RL failure → exit 1 (NOT 2). If the throttled-warning text
   # matched is_rate_limited, this would incorrectly return 2.
   [ "$status" -eq 1 ]
 }
@@ -371,8 +379,8 @@ _source_engine() {
 
 @test "agentic: explicit model arg differing from tier default is honored (no chain expansion)" {
   _source_engine "claude"
-  # Caller pins haiku for deep tier (overriding default opus-5-6 → sonnet chain).
-  # Chain expansion would record opus-5-6+sonnet; pinning must record ONLY haiku.
+  # Caller pins haiku for deep tier (overriding the default opus-5-6 → opus-4-8 chain).
+  # Chain expansion would record opus-5-6+opus-4-8; pinning must record ONLY haiku.
   export STUB_ENGINE_EXIT=0
 
   run run_agentic "$TEST_PROMPT" "claude-haiku-4-5-20251001" "deep"

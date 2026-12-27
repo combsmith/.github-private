@@ -21,7 +21,10 @@ schema cannot express. It fails when:
     (scripts/lib/model-pricing.sh) matches them, on the id without its vendor
     prefix, which is how engine.sh records it (openai/o4-mini -> o4-mini);
   - `duck`, `fable` or any Copilot chain lists more than one model (the lib
-    keeps only the first, and the GitHub Models client has no chain).
+    keeps only the first, and the GitHub Models client has no chain);
+  - any other chain is not [current, fallback] (#2948, ADR-0023): it lists one
+    model, or more than two (the schema's maxItems), or its two models share a
+    rate_limit_group, or one of them has none.
 
 Every failure is printed as a ::error:: line. Exit 0 when the file is valid,
 1 otherwise.
@@ -121,6 +124,17 @@ def schema_errors(config, schema) -> list:
     return out
 
 
+def pair_errors(chain, models) -> list:
+    """What is wrong with a chain that must be [current, fallback]; the schema caps it at two."""
+    if len(chain) < 2:
+        return [f"needs a current and a fallback model, got only {','.join(chain)}"]
+    groups = {m: models[m].get("rate_limit_group") for m in chain if m in models}
+    out = [f"{m} has no rate_limit_group, so it cannot be paired" for m, group in groups.items() if group is None]
+    if not out and len(groups) == 2 and len(set(groups.values())) == 1:
+        out.append(f"{' and '.join(chain)} share the rate-limit group {groups[chain[0]]}")
+    return out
+
+
 def rule_errors(config, price_rows, today: str) -> list:
     models = config["models"]
     providers = config["providers"]
@@ -155,6 +169,8 @@ def rule_errors(config, price_rows, today: str) -> list:
                     out.append(f"{where}: {model_id} belongs to provider {entry['provider']}, not {provider}")
             if len(chain) > 1 and (task in SINGLE_MODEL_TASKS or provider in SINGLE_MODEL_PROVIDERS):
                 out.append(f"{where}: takes one model, got {len(chain)} ({','.join(chain)})")
+            elif task not in SINGLE_MODEL_TASKS and provider not in SINGLE_MODEL_PROVIDERS:
+                out.extend(f"{where}: {msg}" for msg in pair_errors(chain, models))
 
     for model_id, entry in models.items():
         if not providers[entry["provider"]]["enabled"]:
