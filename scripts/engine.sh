@@ -1277,6 +1277,15 @@ _claude_hop_failure_class() {
   printf '%s' "$cls"
 }
 
+# claude_result_refused — reads a claude `--output-format json` payload on stdin and
+# returns 0 when its result envelope reports `stop_reason: "refusal"` (the model's
+# safety classifier declined, #2117). The CLI exits 1 on a refusal with
+# api_error_status null, so the exit code alone cannot tell it from other errors.
+claude_result_refused() {
+  jq -es '.[-1] | type == "object" and .type == "result" and .stop_reason == "refusal"' \
+    >/dev/null 2>&1
+}
+
 # ── Claude credentials: the API key first, the OAuth token when it is spent ──
 # A job may hold both ANTHROPIC_API_KEY (an Anthropic API key, billed to its
 # Console credit) and CLAUDE_CODE_OAUTH_TOKEN (the subscription). Each claude hop
@@ -1450,7 +1459,10 @@ _claude_hooks_settings_file() {
 # Sets _CLAUDE_CHAIN_MODEL_USED to the model that produced the final output
 # (success or last attempt) so callers can log which model actually ran, and
 # _CLAUDE_CHAIN_CREDENTIAL_USED to the credential it ran on (api_key, oauth or
-# inherit). Each hop holds one credential; a hop the API key could not pay for is
+# inherit). Sets _CLAUDE_CHAIN_REFUSED to 1 when that output is a refusal
+# (claude_result_refused; JSON-usage mode only, else 0): a refusal ends the chain
+# and its raw envelope is emitted, whatever the hop's exit code (#2117).
+# Each hop holds one credential; a hop the API key could not pay for is
 # retried on the OAuth token before the chain moves on (_claude_credentials).
 # Every hop runs with --setting-sources user: the working directory is often a PR
 # checkout, and settings stored in a repository (.claude/settings*.json, .mcp.json)
@@ -1482,7 +1494,10 @@ _claude_chain_invoke() {
   # change. Falls back to raw output if extraction yields nothing.
   declare -f reset_engine_usage >/dev/null 2>&1 && reset_engine_usage
   local _usage_json=0 fmt_args=()
-  if [[ -n "${TOKEN_LOG_FILE:-}" ]] && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
+  # CLAUDE_DETECT_REFUSAL=1 (set by run_triage, #2117) also needs the envelope so a
+  # refusal is detectable when token logging is off.
+  if { [[ -n "${TOKEN_LOG_FILE:-}" ]] || [[ "${CLAUDE_DETECT_REFUSAL:-0}" = "1" ]]; } \
+     && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
      && declare -f parse_engine_usage >/dev/null 2>&1; then
     _usage_json=1
     fmt_args=(--output-format json)
@@ -1504,6 +1519,7 @@ _claude_chain_invoke() {
   # Exported for this function's children only; the caller's value is untouched.
   local -x ENGINE_STOPFAILURE_LOG=""
   local sf_err="" rl_source=""
+  _CLAUDE_CHAIN_REFUSED=0
 
   for model in "${models[@]}"; do
     # Trim whitespace
@@ -1590,21 +1606,32 @@ _claude_chain_invoke() {
     final_stderr="$stderr_tmp"
     final_model="$model"
 
+    if [[ "$_usage_json" -eq 1 ]] && claude_result_refused < "$stdout_tmp"; then
+      _CLAUDE_CHAIN_REFUSED=1
+      # A refusal is a failure whatever the exit code: never hand a non-triage
+      # caller (deep, writer) the raw refusal envelope as a success.
+      [[ "$rc" -eq 0 ]] && rc=1
+    fi
+
     if [[ "$rc" -eq 0 ]]; then
       final_rc=0
       succeeded=1
       break
     fi
     final_rc="$rc"
-    # File-based classification — avoids loading large agent output into a
-    # shell variable via $(cat ...) (OOM risk on big captures).
-    last_cls="$(_claude_hop_failure_class "$stdout_tmp" "$stderr_tmp")"
     rl_source=""
-    [[ "$last_cls" = "rate_limit" ]] && rl_source="regex"
-    if _stopfailure_counts "$sf_err" "$rc" "$last_cls"; then
-      rl_source="${rl_source:+both}"
-      rl_source="${rl_source:-structured}"
-      last_cls="rate_limit"
+    if [[ "$_CLAUDE_CHAIN_REFUSED" -eq 1 ]]; then
+      last_cls="refusal"
+    else
+      # File-based classification — avoids loading large agent output into a
+      # shell variable via $(cat ...) (OOM risk on big captures).
+      last_cls="$(_claude_hop_failure_class "$stdout_tmp" "$stderr_tmp")"
+      [[ "$last_cls" = "rate_limit" ]] && rl_source="regex"
+      if _stopfailure_counts "$sf_err" "$rc" "$last_cls"; then
+        rl_source="${rl_source:+both}"
+        rl_source="${rl_source:-structured}"
+        last_cls="rate_limit"
+      fi
     fi
     _claude_log_hop "$model" "$rc" "$last_cls" "$stdout_tmp" "$stderr_tmp" "$rl_source"
     # Warning phrasing intentionally avoids "rate-limit"/"429"/"quota" etc. —
@@ -1621,7 +1648,8 @@ _claude_chain_invoke() {
       server_error)
         echo "::warning::[claude] model $model hit an API server error (HTTP 5xx) — trying next in chain" >&2 ;;
       *)
-        # Any other failure — propagate immediately, do not try the next model.
+        # Any other failure, a refusal included — propagate immediately, do not
+        # try the next model.
         break ;;
     esac
   done
@@ -1657,8 +1685,11 @@ _claude_chain_invoke() {
   if [[ -n "$final_stdout" ]]; then
     if [[ "$_usage_json" -eq 1 ]] && [[ "$final_rc" -eq 0 ]]; then
       parse_engine_usage claude "$final_stdout" || true
-      local _txt
-      _txt="$(extract_engine_text claude "$final_stdout")"
+      local _txt=""
+      # A refusal keeps its envelope: .result alone does not say it was refused.
+      if [[ "$_CLAUDE_CHAIN_REFUSED" -ne 1 ]]; then
+        _txt="$(extract_engine_text claude "$final_stdout")"
+      fi
       if [[ -n "$_txt" ]]; then
         printf '%s\n' "$_txt"
       else
@@ -1716,17 +1747,19 @@ _elapsed_ms() {
   printf '%s' "$(( $2 - $1 ))"
 }
 
-# _record_engine_tokens <tier> <engine> <model> <prompt_file> [output_file] [duration_ms]
+# _record_engine_tokens <tier> <engine> <model> <prompt_file> [output_file] [duration_ms] [outcome]
 # Writes one token record to TOKEN_LOG_FILE using estimate_tokens_from_file.
 # No-op when TOKEN_LOG_FILE is unset or the token-metrics library is not loaded.
 # Always succeeds (non-fatal): token logging must never abort a real workflow.
 # duration_ms (#1949) is the caller-measured wall-clock latency of the engine
 # call; when empty it is forwarded as such so emit_token_record writes null.
+# outcome (#2117) is "ok" or "refusal"; only the triage tier passes it.
 _record_engine_tokens() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
   declare -f emit_token_record >/dev/null 2>&1 || return 0
 
   local tier="$1" engine="$2" model="$3" prompt_file="$4" output_file="${5:-}" duration_ms="${6:-}"
+  local outcome="${7:-}"
   local workflow="${TOKEN_WORKFLOW:-unknown}" context="${PR_URL:-}"
   local input_tokens cache_read_tokens cache_write_tokens output_tokens
   local _have_usage=0
@@ -1770,7 +1803,7 @@ _record_engine_tokens() {
 
   emit_token_record "$workflow" "$tier" "$engine" "$model" \
     "$input_tokens" "$cache_read_tokens" "$output_tokens" "$context" "$cache_write_tokens" "$duration_ms" \
-    "$key_index" || true
+    "$key_index" "$outcome" || true
 }
 
 # _record_model_used <model>
@@ -1830,6 +1863,11 @@ _mcp_review_flags() {
 # Wrapped in a transient-retry loop because the caller captures stdout via
 # $(...), so re-running on a timeout/kill is safe — the variable receives only
 # the last attempt's output. Per-tier timeout from TRIAGE_TIMEOUT_SEC.
+#
+# A refusal (#2117) returns 1 with the raw claude result envelope on stdout, so the
+# caller can tell it from other failures (claude_result_refused). It needs the JSON
+# envelope: run_triage requests it even with TOKEN_LOG_FILE unset; only
+# ENGINE_USAGE_JSON=0 makes a refusal a plain failure.
 run_triage() {
   local prompt_file="$1"
   local attempt=1 rc=0
@@ -1878,7 +1916,9 @@ run_triage() {
           # un-retried failure (#1952, cubic P2).
           _tok_emit_pending=1
         else
-          _claude_chain_invoke "$_triage_chain" "$prompt_file" "$TRIAGE_TIMEOUT_SEC" \
+          # No token sidecar: still ask for the JSON envelope so a refusal is
+          # detectable; the chain emits plain .result text on success.
+          CLAUDE_DETECT_REFUSAL=1 _claude_chain_invoke "$_triage_chain" "$prompt_file" "$TRIAGE_TIMEOUT_SEC" \
             --disallowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit" \
             || rc=$?
         fi
@@ -1914,6 +1954,19 @@ run_triage() {
     esac
     _t_end="$(_now_ms)"
     _dur="$(_elapsed_ms "$_t_start" "$_t_end")"
+    if [[ "$REVIEW_ENGINE" = "claude" ]] && [[ "${_CLAUDE_CHAIN_REFUSED:-0}" = "1" ]]; then
+      if [[ -n "$_tok_tmp" ]]; then
+        cat "$_tok_tmp"
+        # The chain parses usage on exit 0 only; a refused call is billed too.
+        parse_engine_usage claude "$_tok_tmp" || true
+      fi
+      # No output file: the buffer holds the envelope, not text the model wrote.
+      _record_engine_tokens "${TRIAGE_TOKEN_TIER:-triage}" "$REVIEW_ENGINE" \
+        "${_CLAUDE_CHAIN_MODEL_USED:-$ENGINE_TRIAGE_MODEL}" "$prompt_file" "" "$_dur" "refusal"
+      _record_model_used "${_CLAUDE_CHAIN_MODEL_USED:-$ENGINE_TRIAGE_MODEL}"
+      [[ -n "$_tok_tmp" ]] && rm -f "$_tok_tmp"
+      return 1
+    fi
     if [[ "$rc" -eq 0 ]]; then
       # Success: hand the buffered output to the caller now (claude redirect path).
       [ "$_tok_emit_pending" -eq 1 ] && cat "$_tok_tmp"
@@ -1932,7 +1985,7 @@ run_triage() {
       fi
       # TRIAGE_TOKEN_TIER labels a shadow call (lib/triage-shadow.sh, #2121) so its
       # tokens never mix with the incumbent's `triage` rows.
-      _record_engine_tokens "${TRIAGE_TOKEN_TIER:-triage}" "$REVIEW_ENGINE" "$_triage_used" "$prompt_file" "$_tok_tmp" "$_dur"
+      _record_engine_tokens "${TRIAGE_TOKEN_TIER:-triage}" "$REVIEW_ENGINE" "$_triage_used" "$prompt_file" "$_tok_tmp" "$_dur" "ok"
       _record_model_used "$_triage_used"
       [[ -n "$_tok_tmp" ]] && rm -f "$_tok_tmp"
       return 0

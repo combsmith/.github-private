@@ -13,7 +13,7 @@
 #
 # Each run appends to TOKEN_LOG_FILE:
 #   - a priced token record under tier "triage-shadow" with the candidate's model
-#     id (written by run_triage, successful calls only, like every other tier);
+#     id (written by run_triage for answered and refused calls);
 #   - one kind:"triage_shadow" record: the candidate's outcome and decision next to
 #     the incumbent's, with a `comparison` from shadow-compare.sh (sc_classify);
 #   - when the PR went on to deep review, one kind:"triage_shadow_deep" record with
@@ -142,7 +142,8 @@ _ts_incumbent_model() {
 }
 
 # triage_shadow_run <prompt_file> <incumbent_triage_json>
-#   Run the candidate on the incumbent's prompt and record the result. Call it as
+#   Run the candidate on the incumbent's prompt and record the result. An empty
+#   <incumbent_triage_json> means the incumbent refused (#2117). Call it as
 #   `( triage_shadow_run … ) || true`: the subshell keeps every variable below,
 #   and any failure, away from the review.
 triage_shadow_run() {
@@ -153,7 +154,8 @@ triage_shadow_run() {
   fi
 
   local tmp out err decision outcome conclusion=failure comparison incumbent_model
-  local rc=0 start duration
+  local rc=0 start duration incumbent_conclusion=success
+  [[ -n "${2:-}" ]] || incumbent_conclusion=failure
   tmp="$(mktemp -d)" || return 0
   # The caller runs this in a subshell, so the trap stays out of the review.
   trap 'rm -rf "$tmp"' EXIT
@@ -188,7 +190,7 @@ triage_shadow_run() {
   decision="$(triage_shadow_decision "$out" || true)"
   outcome="$(triage_shadow_outcome "$rc" "$out" "$err" "$decision")"
   if [[ "$outcome" = "ok" ]]; then conclusion=success; else decision=""; fi
-  comparison="$(sc_classify success "$conclusion" "$incumbent" "$decision")"
+  comparison="$(sc_classify "$incumbent_conclusion" "$conclusion" "$incumbent" "$decision")"
 
   emit_triage_shadow_record "${TOKEN_WORKFLOW:-pr-review}" "$REVIEW_ENGINE" \
     "$TRIAGE_SHADOW_MODEL" "$outcome" "$decision" "$incumbent_model" "$incumbent" \
