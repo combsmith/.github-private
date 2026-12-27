@@ -43,8 +43,10 @@
 #                       so their login reads as a human. Such an event is an
 #                       agent event whatever its login: it counts, and it never
 #                       resets. So is a commit whose message has a line starting
-#                       `Dev-Lead-Stamp:` (git-identity.sh), because dev-lead
-#                       commits under the owner's login too (#2967).
+#                       `Dev-Lead-Stamp:` (git-identity.sh): the commits the
+#                       dev-lead harness makes under the owner's login (#2967).
+#                       Commits the engine makes with its own `git commit` carry
+#                       no stamp and still read as the owner's (known limit).
 #   future_dated: true  An event dated after the gather (or whose date does not
 #                       parse). A commit's date is set by its author. Its `when`
 #                       is capped at the gather's time; it counts like any other
@@ -87,7 +89,14 @@
 # the first login with write access: that login's latest event is then the
 # reset point. At most _PR_BUDGET_MAX_PERMISSION_LOOKUPS are made per gather;
 # a login past the limit, or that is not a valid GitHub login, is not looked up
-# and cannot reset.
+# and cannot reset. So up to five read-level members or collaborators acting
+# after a maintainer can keep the maintainer's event from being checked (a
+# refused reset, never a granted one). The login test accepts alphanumerics and
+# single inner hyphens, at most 39 characters; a legacy login with doubled or
+# trailing hyphens, or an enterprise-managed `_shortcode` login, cannot reset.
+# A lookup that fails (rate limit, server error, a token that cannot read the
+# endpoint) refuses that login's reset; it does not fail the gather, so a PR at
+# the cap can then be escalated even though a maintainer acted last.
 
 # Space-separated bot logins beyond any `*[bot]` GitHub App identity. Includes
 # the agent identity (donpetry-bot) and repair-pr-approvals, whose machine
@@ -550,7 +559,7 @@ _pr_budget_verify_write() {
       continue
     fi
     n=$((n + 1))
-    if ! perm=$(gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission // ""' 2>/dev/null); then
+    if ! perm=$(gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission // ""' 2>/dev/null </dev/null); then
       echo "  [budget] PR #${pr} in ${repo}: write-permission lookup for ${login} failed; their events cannot reset the budget (#2967)" >&2
       continue
     fi
