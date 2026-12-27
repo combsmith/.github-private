@@ -34,13 +34,14 @@ setup() {
   }
 }
 JSON
-  # What the API lists when nothing is new: every chain head, plus older active
+  # What the API lists when nothing is new: every configured model, plus older active
   # models that are not in the catalog (Opus 4.5, Sonnet 4.6).
   : > "$T/rows"
   _model claude-fable-5-2 fable 2026-11-20T00:00:00Z
   _model claude-sonnet-5-5 sonnet 2026-09-28T00:00:00Z
   _model claude-opus-5-5 opus 2026-09-21T00:00:00Z
   _model claude-opus-4-8 opus 2026-05-01T00:00:00Z
+  _model claude-sonnet-5 sonnet 2026-06-01T00:00:00Z
   _model claude-sonnet-4-6 sonnet 2026-02-01T00:00:00Z
   _model claude-opus-4-5-20251101 opus 2025-11-24T00:00:00Z
   _model claude-haiku-4-5-20251001 haiku 2025-10-15T00:00:00Z
