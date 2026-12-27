@@ -493,6 +493,43 @@ PY
   run ! grep -q 'issue close 42' "$GH_LOG"
 }
 
+@test "no success: a legacy roll-up linking two flagged items is taken over by one; the other files its own (#3041)" {
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 61 cost_usd 6.00
+  link=$'| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |\n| [combsmith/markets PR #61](https://github.com/combsmith/markets/pull/61) | 1 |'
+  issue_json 40 'nosuccess:2026-W51' 2026-12-14 | jq --arg l "$link" '.body |= sub("OLD EVIDENCE"; $l)' | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # one item takes #40 over; the other lost it to that rewrite and is filed now, not a week later
+  taker="$(sed -n 's/^<!-- otel-anomaly key=\(nosuccess:[^ ]*\) -->$/\1/p' "${GH_BODIES}/edit-40.md")"
+  case "$taker" in
+    nosuccess:combsmith/broodly:pr-51) other=nosuccess:combsmith/markets:pr-61 ;;
+    nosuccess:combsmith/markets:pr-61) other=nosuccess:combsmith/broodly:pr-51 ;;
+    *) echo "edit-40 key: '$taker'"; false ;;
+  esac
+  grep -q "key=${other} -->" "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: a legacy roll-up stays open while one of its items is flagged, and closes once when all are quiet (#3041)" {
+  reports_between
+  rollup() {
+    issue_json 40 'nosuccess:2026-W48' 2026-11-30 | jq --arg l "$1" '.body |= sub("OLD EVIDENCE"; $l)' | jq -s . > "$GH_ANOMALY"
+  }
+  # PR 51 is flagged this week, PR 52 has been quiet since 2026-11-30
+  rollup $'| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |\n| [combsmith/broodly PR #52](https://github.com/combsmith/broodly/pull/52) | 1 |'
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/edit-40.md"
+  run ! grep -q 'issue close 40' "$GH_LOG"
+  # PRs 52 and 53, both quiet for three weeks: closed, once
+  : > "$GH_LOG"
+  rollup $'| [combsmith/broodly PR #52](https://github.com/combsmith/broodly/pull/52) | 2 |\n| [combsmith/broodly PR #53](https://github.com/combsmith/broodly/pull/53) | 1 |'
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'issue close 40' "$GH_LOG")" -eq 1 ]
+}
+
 @test "precision: an issue closed as a duplicate is filed but not decided (#3041)" {
   issue_json 50 'nosuccess:2026-W51' 2026-12-14 CLOSED "" '[{"name":"otel-anomaly"},{"name":"otel-anomaly:duplicate"}]' | jq -s . > "$GH_ANOMALY"
   run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21

@@ -950,13 +950,14 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         if need > 1:
             streaks[k] = n
         mine = by_key.get(k, [])
-        open_ = sorted((i for i in mine if (i.get("state") or "").upper() == "OPEN"), key=lambda i: i["number"])
+        # A pre-#3041 roll-up that links several flagged items is taken over by the first of them:
+        # its body is rewritten to that item's key and evidence. The others no longer have it as
+        # their issue and are filed on their own below, like any item with no open issue.
+        taken = {u["number"] for u in updates}
+        open_ = sorted((i for i in mine if (i.get("state") or "").upper() == "OPEN"
+                        and i["number"] not in taken), key=lambda i: i["number"])
         if open_:
             target = open_[0]
-            if any(u["number"] == target["number"] for u in updates):
-                # a pre-#3041 roll-up that lists several flagged items is updated once
-                rows.append((k, f"covered by #{target['number']}", c["impact_usd"]))
-                continue
             updates.append({"number": target["number"], "key": k,
                             "body": updated_body(target.get("body") or "", c, week, repo)})
             rows.append((k, f"evidence updated in #{target['number']}", c["impact_usd"]))
@@ -1006,6 +1007,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     unevaluated_prefixes = tuple(doc.get("unevaluated_prefixes") or [])
     evaluated = set(doc["evaluated_keys"]) if "evaluated_keys" in doc else None
     quiet_n = cfg["auto_close_after_quiet_weeks"]
+    updated = {u["number"] for u in updates}
+    # issue number -> (issue, {key: quiet weeks}) for the keys that would close it
+    votes = {}
     for k, mine in sorted(by_key.items()):
         if k in flagged:
             continue
@@ -1047,12 +1051,27 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             if linked_open_pr(i["number"], prs, repo):
                 rows.append((k, f"quiet {quiet} weeks; #{i['number']} kept open: an open PR references it", None))
                 continue
-            if any(x["number"] == i["number"] for x in closes):
-                continue  # a roll-up issue listed under several item keys closes once
-            closes.append({"number": i["number"], "key": k, "outcome": "not-seen-again",
-                           "reason": f"Closed by the weekly OTel anomaly report: `{k}` was not flagged again "
-                                     f"for {quiet} weekly runs (threshold {quiet_n}) and no open PR references it."})
-            rows.append((k, f"closed #{i['number']} (otel-anomaly:not-seen-again)", None))
+            if i["number"] in updated:
+                # a roll-up another of its items took over this run: it is that item's issue now
+                continue
+            votes.setdefault(i["number"], (i, {}))[1][k] = quiet
+    # An issue closes only when every key it stands for is quiet: a pre-#3041 roll-up stays open
+    # while any item it links is still flagged, unevaluated or not yet quiet long enough.
+    for num, (i, quiet_keys) in sorted(votes.items()):
+        if any(x["number"] == num for x in closes):
+            continue
+        rest = [x for x in keys_for(i.get("body")) if x not in quiet_keys]
+        k = sorted(quiet_keys)[0]
+        if rest:
+            rows.append((k, f"quiet {quiet_keys[k]} weeks; #{num} kept open: it also stands for `{rest[0]}`", None))
+            continue
+        closes.append({"number": num, "key": k, "outcome": "not-seen-again",
+                       "reason": f"Closed by the weekly OTel anomaly report: `{k}` was not flagged again "
+                                 f"for {quiet_keys[k]} weekly runs (threshold {quiet_n}) and no open PR references it."
+                                 if len(quiet_keys) == 1 else
+                                 f"Closed by the weekly OTel anomaly report: none of the {len(quiet_keys)} work items "
+                                 f"it links was flagged again for {quiet_n} weekly runs, and no open PR references it."})
+        rows.append((k, f"closed #{num} (otel-anomaly:not-seen-again)", None))
 
     section = report_section(doc, rows, over, streaks, issues, week, cfg, max_chars, quiet_counts)
     return {"parent_issue": cfg["parent_issue"], "create": filed, "update": updates, "close": closes,
