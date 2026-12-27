@@ -647,6 +647,8 @@ jobs:
         # NOT have a canary block, while dedicated-reusable personas MUST have one.
         env:
           PERSONA_SCHEMA_FILE: standards/personas/persona.schema.json
+          # Second way to read the canary registry when the raw host refuses this runner.
+          GITHUB_TOKEN: ${{ github.token }}
         run: python3 personas/validate-personas.py personas
 
   validate-eval-cases:
