@@ -350,7 +350,7 @@ leaving the old context name unsatisfied and the merge queue permanently blocked
 - **CI enforcement.** `tests/test_required_check_inventory.bats` (in `lint.yml`'s bats list) holds the
   table above. It fails when a listed workflow loses its bare `merge_group:` trigger, or could cancel a
   merge-group run. It also fails when the workflow's job stops resolving to the context string: for a
-  locally owned check that is the job's name; for a caller stub, only the `<job id> / ` half and the
+  locally owned check that is the job's name; for a caller stub, only the job-id prefix of the context and the
   `uses:` call (the reusable's job name is checked upstream). It fails on any `push` trigger that can
   fire on the `gh-readonly-queue/*` branches the queue creates: no `branches` filter (paths or
   `branches-ignore` alone), or a `**` or `gh-readonly-queue` pattern. `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
