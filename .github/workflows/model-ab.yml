@@ -111,9 +111,9 @@ jobs:
     # MUST count the per-call kill grace (the earlier 280-min figure omitted it, which
     # CodeRabbit flagged): a SIGTERM-ignoring call runs TRIAGE_TIMEOUT_SEC +
     # ENGINE_KILL_AFTER (180s + 30s) before `timeout` SIGKILLs it, so the retried
-    # matrix is 3 x 30 x 210s = 315 min; the two probes at PROBE_TIMEOUT_SECS +
-    # PROBE_KILL_AFTER (300s + 30s) run once = 11 min; plus a few min of checkout/
-    # install/validate setup ~= 330 min. timeout-minutes is pinned at 345 so the job
+    # matrix is 3 x 30 x 210s = 315 min; the seven preflight calls at
+    # PROBE_TIMEOUT_SECS + PROBE_KILL_AFTER (150s + 30s) run once = 21 min; plus a few
+    # min of checkout/install/validate setup ~= 340 min. timeout-minutes is pinned at 345 so the job
     # can always return its verdict on the clamped-max runs=3 retry path, while still
     # staying under GitHub's 360-min job ceiling (#1952 CodeRabbit).
     timeout-minutes: 345
@@ -239,78 +239,34 @@ jobs:
 
       - name: Liveness & effort probe
         id: probe
-        # AC #4: prove the candidate model actually ANSWERS in CI (closing #1897's
-        # AC-3), and record whether `--effort high` is accepted (AC-4). This is a
-        # LIVENESS probe, so it fails OPEN (continue-on-error) with a loud finding
-        # in the summary — it must never mask the A/B verdict, which is the run's
-        # exit status (AC #2). Per AGENTS.md #1776: liveness probes warn, gates fail.
+        # Candidate preflight (AC #4, #2119): is the candidate's model record
+        # compatible with what engine.sh sends, does it answer in CI, does it accept
+        # each effort level and the headroom request, and does a real run_triage
+        # call parse? The logic is in scripts/model-preflight.sh. It fails OPEN
+        # (continue-on-error) with a loud finding in the summary and must never mask
+        # the A/B verdict, which is the run's exit status (AC #2). Per AGENTS.md
+        # #1776: liveness probes warn, gates fail.
         continue-on-error: true
-        run: |
-          set -uo pipefail
-          # shellcheck source=scripts/lib/token-metrics.sh
-          source scripts/lib/token-metrics.sh
-          prompt="Reply with the single word: pong."
+        env:
+          # Reads the model record and sends the raw headroom request. The CLI
+          # probes stay on CLAUDE_CODE_OAUTH_TOKEN, like the A/B.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Bounds EACH of the seven calls, so a stalled one cannot consume the job
+          # timeout and starve the A/B step (#1952). Counted in timeout-minutes above.
+          PROBE_TIMEOUT_SECS: "150"
+          PROBE_KILL_AFTER: "30s"
+        run: bash scripts/model-preflight.sh "$CANDIDATE" model-preflight.json
 
-          # Bound EACH probe so a stalled `claude` call cannot consume the whole
-          # job timeout and starve the A/B step: on job cancellation the A/B
-          # never runs, and continue-on-error (which applies only AFTER a step
-          # finishes) would NOT save it (#1952, codex P1). `timeout` exits 124 on
-          # expiry — a nonzero rc the liveness/effort checks below already treat as
-          # FAIL / rejected-or-unsupported, so the probe fails OPEN and the A/B
-          # still produces its verdict. --kill-after sends SIGKILL if the CLI
-          # ignores the initial SIGTERM, so a wedged process can't outlive the
-          # bound and keep starving the job (#1952).
-          probe_timeout="${PROBE_TIMEOUT_SECS:-300}"
-          probe_kill_after="${PROBE_KILL_AFTER:-30s}"
-
-          # 1) Liveness: does the candidate answer at all?
-          live_rc=0
-          timeout --kill-after="$probe_kill_after" "$probe_timeout" claude --print --model "$CANDIDATE" --output-format json <<<"$prompt" > probe.json 2>probe.err || live_rc=$?
-          # extract_engine_text returns nonzero when jq cannot parse the probe file;
-          # sourcing token-metrics.sh enabled errexit, so an unguarded assignment
-          # would abort the step before it records the result or writes the summary.
-          # Capture the status and leave the text empty so the check records FAIL.
-          if ! result_txt="$(extract_engine_text claude probe.json)"; then
-            result_txt=""
-          fi
-          if [ "$live_rc" -eq 0 ] && [ -n "$result_txt" ]; then
-            liveness="PASS"
-          else
-            liveness="FAIL"
-          fi
-          echo "liveness=$liveness" >> "$GITHUB_OUTPUT"
-
-          # 2) Effort probe: is `--effort high` accepted by this model/CLI?
-          effort_rc=0
-          timeout --kill-after="$probe_kill_after" "$probe_timeout" claude --print --model "$CANDIDATE" --effort high --output-format json <<<"$prompt" > effort.json 2>effort.err || effort_rc=$?
-          # Same errexit guard as the liveness assignment above (#1952 CodeRabbit).
-          if ! effort_txt="$(extract_engine_text claude effort.json)"; then
-            effort_txt=""
-          fi
-          if [ "$effort_rc" -eq 0 ] && [ -n "$effort_txt" ]; then
-            effort="accepted"
-          else
-            effort="rejected-or-unsupported"
-          fi
-          echo "effort=$effort" >> "$GITHUB_OUTPUT"
-
-          {
-            echo "## Candidate liveness & effort probe — \`$CANDIDATE\`"
-            echo ""
-            echo "| check | result |"
-            echo "|-------|--------|"
-            echo "| liveness (\`--print\`, \`.result\` non-empty via extract_engine_text) | **$liveness** |"
-            echo "| \`--effort high\` accepted | **$effort** |"
-            echo ""
-            if [ "$liveness" != "PASS" ]; then
-              echo "> :warning: Liveness probe did NOT pass — the candidate produced no parseable \`.result\`. The A/B below will likely classify \`infra\`."
-              echo ""
-            fi
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ "$liveness" != "PASS" ]; then
-            echo "::warning::model-ab probe: candidate '$CANDIDATE' liveness FAIL (rc=$live_rc, empty .result) — recorded, non-blocking"
-          fi
+      - name: Upload preflight JSON
+        # The step summary cannot be read through the API; this artifact can (#2119).
+        # Fails open like the probe: a failed upload must not skip the A/B below.
+        continue-on-error: true
+        if: always() && hashFiles('model-preflight.json') != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: model-preflight-${{ github.run_id }}
+          path: model-preflight.json
+          if-no-files-found: warn
 
       - name: Run model A/B (retry infra only)
         id: ab

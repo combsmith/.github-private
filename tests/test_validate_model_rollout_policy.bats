@@ -385,3 +385,18 @@ PY
   grep -qx '  min_prs: 50' "$POLICY"
   grep -qx '  min_escalate_agreement_pct: 90' "$POLICY"
 }
+
+@test "required_days_by_model is optional, and its values are checked" {
+  _mutate "d['data_retention'].pop('required_days_by_model', None)"
+  _validate
+  [ "$status" -eq 0 ]
+  _mutate "d['data_retention']['required_days_by_model'] = {'claude-x': 90}"
+  _validate
+  [ "$status" -eq 0 ]
+  _mutate "d['data_retention']['required_days_by_model'] = {'claude-x': 'long'}"
+  _validate
+  _fails_with "data_retention.required_days_by_model.claude-x: must be a number"
+  _mutate "d['data_retention']['required_days_by_model'] = 30"
+  _validate
+  _fails_with "data_retention.required_days_by_model: must be a mapping"
+}

@@ -751,8 +751,11 @@ PY
   for m in longest_same_tool_run longest_failure_streak retries_after_failure; do
     # the persona's p99 of the measure over every session in the window
     grep -Fq "approx_percentile(x.${m}, 0.99) AS ${m}_p99" "$q" || { echo "no p99: $m"; false; }
-    # NULL, so floor only, for a persona under min_persona_sessions sessions
-    grep -Fq "CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.${m}_p99 END AS ${m}_p99" "$q" \
+    # the run kind's p99, else the persona's, else NULL (floor only) under
+    # min_persona_sessions substantive sessions (#3026)
+    grep -Fq "CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.${m}_p99" "$q" \
+      || { echo "no kind baseline: $m"; false; }
+    grep -Fq "WHEN b.persona_sessions >= p.min_persona_sessions THEN b.${m}_p99 END AS ${m}_p99" "$q" \
       || { echo "no 20-session rule: $m"; false; }
     # flagged at or above both the floor and the persona p99
     grep -Fq "(x.${m} >= p.min_${m#longest_}" "$q" || { echo "no floor: $m"; false; }
@@ -760,6 +763,10 @@ PY
   done
   # the baseline is per persona and ingest source, joined null-safe (a laptop session can have no persona)
   grep -Fq "GROUP BY x.raw_source, x.persona" "$q"
+  grep -Fq "GROUP BY x.raw_source, x.persona, x.run_kind" "$q"
+  grep -Fq "k.raw_source IS NOT DISTINCT FROM x.raw_source" "$q"
+  # only substantive sessions make the baseline: both groupings filter on it (#3026)
+  [ "$(grep -Fc "WHERE x.tool_results >= p.min_same_tool_run" "$q")" -eq 2 ]
   grep -Fq "b.raw_source IS NOT DISTINCT FROM x.raw_source" "$q"
   grep -Fq "b.persona IS NOT DISTINCT FROM x.persona" "$q"
   # each p99 is output next to its measure, then the persona's session count
@@ -772,6 +779,7 @@ for m in ("longest_same_tool_run", "longest_failure_streak", "retries_after_fail
     i = cols.index(m)
     assert cols[i + 1] == m + "_p99", (m, cols)
 assert "persona_sessions" in cols, cols
+assert "run_kind" in cols and "tool_results" in cols, cols
 PY2
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run bash "$SCRIPT" render "$q"
@@ -785,7 +793,7 @@ PY2
   grep -q "p99" <<< "$section"
   grep -q "20 sessions" <<< "$section"
   for c in longest_same_tool_run longest_same_tool_run_p99 longest_failure_streak longest_failure_streak_p99 \
-    retries_after_failure retries_after_failure_p99 persona_sessions; do
+    retries_after_failure retries_after_failure_p99 persona_sessions run_kind tool_results; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" <<< "$section" || { echo "no definition: $c"; false; }
   done
 }

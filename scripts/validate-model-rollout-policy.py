@@ -70,6 +70,11 @@ def listof(item, unique=False):
     return {"type": "list", "item": item, "unique": unique}
 
 
+def mapof(item, optional=False):
+    """A mapping with free string keys (model ids) and one leaf spec for the values."""
+    return {"type": "map", "item": item, "optional": optional}
+
+
 PCT = number(0, 100)
 NONEMPTY = string(pattern=r"\S")
 
@@ -127,6 +132,7 @@ SCHEMA = {
     },
     "data_retention": {
         "max_required_days": integer(0),
+        "required_days_by_model": mapof(integer(0), optional=True),
     },
     "kill_switch": {
         "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*\Z"),
@@ -258,6 +264,19 @@ def _check_leaf(value, spec, path, problems):
                     problems.append(f"{path}: duplicate entry {item!r}")
                 seen.add(item)
         return
+    if kind == "map":
+        if not isinstance(value, dict):
+            problems.append(f"{path}: must be a mapping")
+            return
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                problems.append(f"{path}: key {key!r} must be a non-empty string")
+            child = _join(path, key)
+            if isinstance(spec["item"], dict) and "type" not in spec["item"]:
+                _check_node(item, spec["item"], child, problems)
+            else:
+                _check_leaf(item, spec["item"], child, problems)
+        return
     raise ValueError(f"unknown spec type {kind}")  # a bug in SCHEMA
 
 
@@ -268,6 +287,8 @@ def _check_node(node, schema, path, problems):
     for key, spec in schema.items():
         child = _join(path, key)
         if key not in node:
+            if spec.get("optional") is True:
+                continue
             problems.append(f"{child}: missing")
         elif isinstance(spec, dict) and "type" not in spec:
             _check_node(node[key], spec, child, problems)
