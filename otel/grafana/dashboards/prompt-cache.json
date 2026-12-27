@@ -349,8 +349,8 @@
     {
       "id": 6,
       "type": "barchart",
-      "title": "Cache hit ratio by turn in the thread",
-      "description": "Each API request's position in its thread (the main thread and each subagent counted separately). Turn 1 has nothing cached, so it mostly writes. Later turns should read almost everything; a dip means the cached prefix changed or expired.",
+      "title": "Cache hit ratio by turn in the main thread",
+      "description": "Each main-thread API request's turn in its session, numbered from up to 7 days before the range so a session that started earlier keeps its real turn numbers. Turn 1 has nothing cached, so it mostly writes. Later turns should read almost everything; a dip means the cached prefix changed or expired. Subagents are left out: the events carry the subagent type but no invocation ID.",
       "gridPos": {
         "x": 12,
         "y": 4,
@@ -549,7 +549,7 @@
       "id": 8,
       "type": "table",
       "title": "Sessions that rebuilt their cache the most",
-      "description": "The 50 sessions (5+ model turns) with the most cache-write tokens after their first request (rewrite_tokens). cold_restarts: later requests that read nothing from cache but wrote to it. gaps_over_5m: pauses of more than 5 minutes between requests in one thread; the default cache lifetime is 5 minutes, so the next request pays to write the prefix again. A session_id opens the session drill-down for its span in range. Costs are list-price estimates.",
+      "description": "The 50 sessions (5+ model turns in range) whose main thread wrote the most cache tokens after turn 1 (rewrite_tokens). cold_restarts: later main-thread requests that read nothing from cache but wrote to it. gaps_over_5m: main-thread pauses of more than 5 minutes; the default cache lifetime is 5 minutes, so the next request pays to write the prefix again. subagent_write_tokens: what the subagents wrote; each subagent run starts cold by design. A session_id opens the session drill-down for its span in range. Costs are list-price estimates.",
       "gridPos": {
         "x": 0,
         "y": 23,
@@ -704,6 +704,18 @@
               {
                 "id": "custom.hidden",
                 "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "subagent_write_tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
               }
             ]
           }
