@@ -40,6 +40,11 @@ source "$SCRIPT_DIR/lib/git-identity.sh"
 source "$SCRIPT_DIR/lib/engine-models.sh"
 CLAUDE_MODEL="${CLAUDE_MODEL:-$(ai_model_for_family sonnet)}"
 
+# redact_secrets (#2965): the generated README content is model-written and is
+# committed to public repos, so it is scrubbed before it is written.
+# shellcheck source=scripts/lib/redact.sh
+source "$SCRIPT_DIR/lib/redact.sh"
+
 log()    { echo "[readme-refresh] $*" >&2; }
 notice() { echo "::notice::readme-refresh: $*"; }
 warn()   { echo "::warning::readme-refresh: $*"; }
@@ -226,6 +231,14 @@ overlong_lines() {
     length > max        { printf "%s%d", (c++ ? "," : ""), NR }'
 }
 
+# redact_content <content> — <content> through redact_secrets (#2965). Fails
+# closed: when redact_secrets is not defined it prints nothing and returns 1, and
+# process_repo then treats the output as invalid and leaves the target unchanged.
+redact_content() {
+  declare -F redact_secrets >/dev/null 2>&1 || return 1
+  printf '%s\n' "$1" | redact_secrets
+}
+
 # Reject obviously-malformed output before writing (protects lint + prevents junk PRs).
 valid_content() {
   local content="$1" target_type="$2"
@@ -324,6 +337,12 @@ process_repo() {
         fi
       fi
       content="$(trim_blank_edges "$(extract_readme "$raw")")"
+      # Scrub credential-shaped text before the content is validated, written
+      # and committed (#2965). A failed redaction never writes raw content.
+      if ! content="$(redact_content "$content")"; then
+        warn "  → could not redact the generated content for $repo/$rel_path — leaving unchanged"
+        content="__INVALID__"; break
+      fi
       if ! valid_content "$content" "$target_type"; then content="__INVALID__"; break; fi
       violations="$(overlong_lines "$content" "$maxlen")"
       if [[ -z "$violations" ]] || [ "$attempt" -ge 2 ]; then break; fi

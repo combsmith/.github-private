@@ -23,6 +23,10 @@
 # re-implementing the regex here and drifting from it.
 # shellcheck source=/dev/null
 source "$(dirname "${BASH_SOURCE[0]}")/safety-checks.sh"
+# redact_secrets (#2965): the PR body quotes the issue title and body and
+# dev-lead's own notes (the Refs reason), and the repository is public.
+# shellcheck source=redact.sh
+source "$(dirname "${BASH_SOURCE[0]}")/redact.sh"
 
 # Marker keying the backfilled block so a re-run does not churn the PR body.
 DLPB_BACKFILL_MARKER="<!-- dev-lead-pr-body-backfill -->"
@@ -266,6 +270,14 @@ dlpb_run_notes() {
     ] | join("\n\n")' 2>/dev/null
 }
 
+# _dlpb_redact <text> — print <text> through redact_secrets (#2965). Fails
+# closed: when redact_secrets is not defined it prints nothing and returns 1, so
+# the caller withholds the text rather than posting it raw.
+_dlpb_redact() {
+  declare -F redact_secrets >/dev/null 2>&1 || return 1
+  printf '%s\n' "${1:-}" | redact_secrets
+}
+
 # dlpb_build_body <issue_number> <issue_title> <issue_body> <files-newline> [refs_reason]
 #   The full structured PR body dev-lead posts on `gh pr create`: the five
 #   sections (content derived from the issue + changed files) followed by
@@ -276,6 +288,18 @@ dlpb_build_body() {
   local issue="${1:-}" title="${2:-}" body="${3:-}" files="${4:-}" refs_reason="${5:-}"
   local problem risk test_plan rollback monitoring sections
   problem=$(dlpb_problem_line "$title" "$body")
+  # Redact the issue text and the model-written Refs reason before the sections
+  # and the Closes/Refs line are added (#2965), so a footerless key header can
+  # only drop quoted text, never the closing line. A failed redaction withholds
+  # the text; a withheld reason still says Refs, never Closes.
+  problem=$(_dlpb_redact "$problem") || problem=""
+  [[ -n "$(printf '%s' "$problem" | tr -d '[:space:]')" ]] \
+    || problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
+  if [[ -n "$refs_reason" ]]; then
+    refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
+    [[ -n "$(printf '%s' "$refs_reason" | tr -d '[:space:]')" ]] \
+      || refs_reason="the reason is withheld because it could not be quoted safely"
+  fi
   risk=$(dlpb_risk_line "$files")
   test_plan=$(dlpb_test_plan_line "$files")
   rollback=$(dlpb_rollback_line "$files")

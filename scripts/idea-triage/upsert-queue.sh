@@ -22,6 +22,16 @@ QUEUE_LABEL="${QUEUE_LABEL:-idea-triage}"
 
 [[ -s "$QUEUE_BODY_PATH" ]] || { echo "::error::queue body '$QUEUE_BODY_PATH' missing or empty" >&2; exit 1; }
 
+# redact_secrets (#2965): Claude writes the queue body and it lands in a public
+# issue, so the script posts a redacted copy. Fail closed: if redact.sh cannot
+# be loaded or redaction fails, `set -e` stops the script before any gh write.
+# shellcheck source=../lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
+REDACTED_BODY="$(mktemp)"
+trap 'rm -f "$REDACTED_BODY"' EXIT
+redact_secrets < "$QUEUE_BODY_PATH" > "$REDACTED_BODY"
+[[ -s "$REDACTED_BODY" ]] || { echo "::error::queue body is empty after redaction; not posting" >&2; exit 1; }
+
 _is_dry_run() { [[ "${DRY_RUN:-0}" = "1" ]]; }
 _dry_log() { printf '%s\n' "$1" >>"${DRY_RUN_LOG:-./dry-run.jsonl}"; }
 
@@ -38,20 +48,20 @@ fi
 
 if _is_dry_run; then
   _dry_log "$(jq -nc --arg op upsert_queue --arg title "$QUEUE_TITLE" \
-    --arg label "$QUEUE_LABEL" --rawfile body "$QUEUE_BODY_PATH" \
+    --arg label "$QUEUE_LABEL" --rawfile body "$REDACTED_BODY" \
     '{op:$op, title:$title, label:$label, body_len:($body|length)}')"
   echo "[dry-run] would upsert queue issue '${QUEUE_TITLE}'"
   exit 0
 fi
 
 if [[ -n "$existing" ]]; then
-  gh issue edit "$existing" --repo "$REPO" --body-file "$QUEUE_BODY_PATH" >/dev/null
+  gh issue edit "$existing" --repo "$REPO" --body-file "$REDACTED_BODY" >/dev/null
   echo "updated queue issue #${existing}"
 else
   # Ensure the label exists (ignore failure if it already does).
   gh label create "$QUEUE_LABEL" --repo "$REPO" \
     --description "Idea-triage tracking issue" --color ededed 2>/dev/null || true
   url="$(gh issue create --repo "$REPO" --title "$QUEUE_TITLE" \
-    --label "$QUEUE_LABEL" --body-file "$QUEUE_BODY_PATH")"
+    --label "$QUEUE_LABEL" --body-file "$REDACTED_BODY")"
   echo "created queue issue ${url}"
 fi

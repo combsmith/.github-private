@@ -475,3 +475,64 @@ _chars() { local LC_ALL=C.UTF-8 s="$1"; echo "${#s}"; }
   units=$(( $(_chars "$header") + $(printf '%s' "$header" | LC_ALL=C tr -cd '\360-\364' | wc -c) ))
   [ "$units" -le 100 ]
 }
+
+# ---------------------------------------------------------------------------
+# Redaction of model and issue text in the PR body (#2965)
+# ---------------------------------------------------------------------------
+# The PR body quotes the issue title and body (problem section) and dev-lead's
+# own notes (the Refs reason). Both are scrubbed with redact_secrets before the
+# body is built, so `gh pr create` never posts a credential-shaped value, and
+# the `Closes`/`Refs` line appended after them survives a footerless key header.
+
+FAKE_GH_TOKEN='ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234'
+
+@test "build_body (#2965): a token in the issue body is redacted in the problem section" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "The log shows ${FAKE_GH_TOKEN} in the header." "scripts/x.sh")
+  [[ "$body" == *"***REDACTED-GH-TOKEN***"* ]]
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): a token in the issue title is redacted" {
+  local body
+  body=$(dlpb_build_body "7" "Leaked ${FAKE_GH_TOKEN}" "Body." "scripts/x.sh")
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"***REDACTED-GH-TOKEN***"* ]]
+}
+
+@test "build_body (#2965): a token in the model-written Refs reason is redacted" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "Body." "scripts/x.sh" "the run printed ${FAKE_GH_TOKEN} and needs a rotate")
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"***REDACTED-GH-TOKEN***"* ]]
+  [[ "$body" == *"Refs #7"* ]]
+}
+
+@test "build_body (#2965): a footerless key header in the issue body cannot drop the Closes line" {
+  local hdr body
+  hdr="-----BEGIN RSA PRIVATE"" KEY-----"
+  body=$(dlpb_build_body "7" "Fix login" "Pasted: ${hdr} FAKEKEYBODY1" "scripts/x.sh")
+  [[ "$body" != *FAKEKEYBODY1* ]]
+  [[ "$body" == *"Closes #7"* ]]
+  run _missing "$body"
+  [ "$output" = "0|" ]
+}
+
+@test "build_body (#2965): without redact_secrets the issue text and reason are withheld, not posted raw" {
+  unset -f redact_secrets
+  local body
+  body=$(dlpb_build_body "7" "Leaked ${FAKE_GH_TOKEN}" "Body ${FAKE_GH_TOKEN}." "scripts/x.sh" "reason ${FAKE_GH_TOKEN}")
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"withheld"* ]]
+  [[ "$body" == *"Refs #7"* ]]
+  run _missing "$body"
+  [ "$output" = "0|" ]
+}
+
+@test "build_body (#2965): text with no secret passes through unchanged" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "The login page is slow." "scripts/x.sh")
+  [[ "$body" == *"From the issue: The login page is slow."* ]]
+  [[ "$body" != *REDACTED* ]]
+}

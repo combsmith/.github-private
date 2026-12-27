@@ -19,6 +19,12 @@
 # REDACTS file passes once it sources redact.sh and calls redact_secrets
 # anywhere; a new unredacted post inside an already-listed file is not caught.
 # The per-path tests named on #2830 cover the posts that exist today.
+#
+# OTHER_ROUTE_REDACTS (#2965) lists scripts that put model-written text on
+# GitHub by a route the four commands do not cover (a PR or issue body, or
+# committed file content). Each must source redact.sh and call redact_secrets,
+# and each has its own bats test. The list is hand-kept: nothing here finds a
+# new script of that kind.
 
 ROOT="$(cd "$BATS_TEST_DIRNAME/.." && pwd)"
 
@@ -33,6 +39,19 @@ REDACTS=(
   scripts/initiative-planner/lib/mutations.sh
   scripts/lib/persona-runner.sh
   scripts/post-pr-review.sh
+)
+
+# #2965: model text posted outside the four commands.
+#   scripts/lib/dev-lead-pr-body.sh      PR body (gh pr create), issue text and Refs reason
+#   scripts/aw-readme-refresh.sh         README content committed and pushed
+#   scripts/idea-triage/upsert-queue.sh  queue issue body (gh issue create/edit)
+# scripts/lib/rebase-integrity-gate.sh redacts RIG_DETAIL, which
+# dev-lead-fix-reviews.sh (in REDACTS) posts; its own suite covers it.
+OTHER_ROUTE_REDACTS=(
+  scripts/aw-readme-refresh.sh
+  scripts/idea-triage/upsert-queue.sh
+  scripts/lib/dev-lead-pr-body.sh
+  scripts/lib/rebase-integrity-gate.sh
 )
 
 EXEMPT=(
@@ -102,6 +121,25 @@ posting_scripts() {
   done
   if (( ${#bad[@]} )); then
     printf 'REDACTS script does not source redact.sh or pipe through redact_secrets: %s\n' "${bad[@]}" >&2
+    return 1
+  fi
+}
+
+@test "#2965: every OTHER_ROUTE_REDACTS script calls redact_secrets (and sources redact.sh unless it is a lib its caller loads)" {
+  local f bad=()
+  for f in "${OTHER_ROUTE_REDACTS[@]}"; do
+    if [[ ! -f "$ROOT/$f" ]] \
+       || ! grep -vE '^[[:space:]]*#' "$ROOT/$f" \
+            | grep -qE '(^|[|;&]|\$\()[[:space:]]*redact_secrets([[:space:]<|)]|$)'; then
+      bad+=("$f")
+    fi
+  done
+  # A standalone script loads the helper itself.
+  for f in scripts/aw-readme-refresh.sh scripts/idea-triage/upsert-queue.sh scripts/lib/dev-lead-pr-body.sh; do
+    grep -qE '^[[:space:]]*(source|\.) .*/redact\.sh"' "$ROOT/$f" || bad+=("$f (no source of redact.sh)")
+  done
+  if (( ${#bad[@]} )); then
+    printf 'OTHER_ROUTE_REDACTS script does not redact: %s\n' "${bad[@]}" >&2
     return 1
   fi
 }
