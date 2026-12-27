@@ -64,7 +64,8 @@ latency:
 
 # Spend cap per model, evaluation plus shadow runs, by tier. A rollout has one cap: the
 # smallest value among its target tasks. A task without a value (duck) adds none; a
-# rollout whose tasks all lack one pauses (#2127).
+# rollout whose tasks all lack one pauses (#2127). What counts: every call in the
+# rollout's A/B token logs (both models and the judge), plus the candidate's shadow calls.
 spend_cap_usd:
   triage: 25
   action: 25

@@ -187,7 +187,8 @@ The `gate` job of `model-detection.yml` (`scripts/model-gates.sh`, #2127) does t
 every open record, so first put the label `model-onboarding:paused` on any record you are handling by hand.
 
 Switching it off, or setting the rollout kill switch, starts nothing more. The next run also ends a shadow window
-the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`.
+the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`. If the issue's comments
+cannot be read, the run fails and the shadow stays on until a later run succeeds or its end date passes.
 
 | Step | What happens |
 |---|---|
@@ -196,7 +197,7 @@ the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MO
 | Triage counts | For triage, the candidate also needs no more false approves than the incumbent. A `no_decision` that is not 0, or missing counts, is "no verdict", never a pass. |
 | Shadow (triage only) | Sets the `TRIAGE_SHADOW_*` variables for `shadow.window_cap_days`, at the effort the A/B passed at. The day after the window ends it judges the report. |
 | Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs opens another window. |
-| Spend cap | Counts the candidate's own priced token records: A/B runs plus shadow. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
+| Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow records. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
 
 What to know when reading a result:
 
@@ -207,7 +208,7 @@ What to know when reading a result:
 - **A confirmed false approve** is a run where the candidate approved while the incumbent and the deep review
   both escalated. The incumbent has none on those PRs, so the bar is 0. A candidate approve with no deep result
   on record cannot be judged, and makes the window INSUFFICIENT.
-- **The cap excludes** the incumbent's and the judge's calls, the two liveness probes, and an A/B that left no
+- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that left no
   token log. It is checked before each run and once a day during a shadow, so spend can pass it by one run
   or one day.
 - **To resume a paused rollout,** remove the label `model-onboarding:paused`. The step that failed runs again.

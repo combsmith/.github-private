@@ -340,13 +340,17 @@ _tokens() {
     '{ts: $ts, workflow: "x", tier: "triage-shadow", model: $m, input_tokens: $i, output_tokens: 0, provenance: {trusted: true, run_id: 1}}' >> "$1"
 }
 
-@test "spend: sums the candidate's priced records only, and fails on one with no price" {
+@test "spend: sums one model's priced records, or all of them, and fails on one with no price" {
   # shellcheck source=scripts/token_report.sh
   source "$ROOT/scripts/token_report.sh"
   mkdir "$T/j"
   _tokens "$T/j/a.jsonl" claude-haiku-5-5; _tokens "$T/j/a.jsonl" claude-haiku-5-5; _tokens "$T/j/a.jsonl" claude-opus-5-5
   [ "$(mg_spend "$T/j" claude-haiku-5-5)" = 0.020000 ]
+  [ "$(mg_spend "$T/j")" = 0.420000 ]
   _tokens "$T/j/a.jsonl" nobody-1
+  [ "$(mg_spend "$T/j" claude-haiku-5-5)" = 0.020000 ]
+  run mg_spend "$T/j"
+  [ "$status" -ne 0 ]
   run mg_spend "$T/j" nobody-1
   [ "$status" -ne 0 ]
   echo '{broken' >> "$T/j/a.jsonl"
@@ -370,7 +374,7 @@ echo "$*" >> "$GH_LOG"
 arg() { local k="$1"; shift; while [ $# -gt 0 ]; do [ "$1" != "$k" ] || { echo "$2"; return; }; shift; done; }
 case "$*" in
   *"/issues?labels="*) jq -c '[.]' "$T/issues.json" ;;
-  *"/issues/41/comments"*) jq -c '[.]' "$T/comments.json" ;;
+  *"/issues/41/comments"*) [ ! -e "$T/read-fails" ] || exit 1; jq -c '[.]' "$T/comments.json" ;;
   *"/workflows/model-ab.yml/runs"*) jq -c '{workflow_runs: .}' "$T/runs.json" ;;
   *"/runs/"*"/artifacts"*) (cd "$T/art" && ls) | jq -Rn '{artifacts: [inputs | {name: ., expired: false}]}' ;;
   "run download"*) cp "$T/art/$(arg -n "$@")"/* "$(arg -D "$@")/" ;;
@@ -439,6 +443,30 @@ _steps() { jq -c '[.[].body | capture("model-onboarding-step: (?<j>\\{.*?\\}) --
   # and a finished record is left alone
   run bash "$SCRIPT"
   [ "$(jq length "$T/comments.json")" -eq 3 ]
+}
+
+@test "script: the spend of an A/B counts the incumbent and the judge too" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish failure regression
+  _tokens "$T/art/model-ab-tokens-900/model-ab-tokens.jsonl" "$INC"
+  _tokens "$T/art/model-ab-tokens-900/model-ab-tokens.jsonl" claude-sonnet-4-6
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  # 0.20 + 0.20 + 0.30
+  jq -r '.[1].body' "$T/comments.json" | grep -q '\$0.70 of \$25.00'
+}
+
+@test "script: an A/B with a call that has no price is not recorded, and nothing more is started" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish failure infra
+  _tokens "$T/art/model-ab-tokens-900/model-ab-tokens.jsonl" nobody-1
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not be priced"* ]]
+  [ "$(_steps)" = '["ab-dispatch"]' ]
+  [ "$(_dispatches)" -eq 1 ]
 }
 
 @test "script: a result is recorded even when a set's cases are gone by then" {
@@ -628,6 +656,33 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   [ "$status" -eq 0 ]
   [ "$(cat "$T/vars/TRIAGE_SHADOW_MODEL")" = claude-other-9 ]
   [ "$(_dispatches)" -eq 0 ]
+}
+
+@test "script: a shadow set by hand for the record's own model survives a pause and the switch" {
+  _haiku
+  mkdir -p "$T/vars"; echo "$MODEL" > "$T/vars/TRIAGE_SHADOW_MODEL"
+  GATES_SWITCH_VALUE=false SHADOW_MODEL_VALUE="$MODEL" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/vars/TRIAGE_SHADOW_MODEL")" = "$MODEL" ]
+  jq '.[0].labels += [{name: "model-onboarding:paused"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  SHADOW_MODEL_VALUE="$MODEL" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/vars/TRIAGE_SHADOW_MODEL")" = "$MODEL" ]
+  [ "$(_dispatches)" -eq 0 ]
+}
+
+@test "script: when a paused record's comments cannot be read, the error says how to stop its shadow" {
+  _to_shadow
+  jq '.[0].labels += [{name: "model-onboarding:paused"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  touch "$T/read-fails"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"delete the variable TRIAGE_SHADOW_MODEL"* ]]
+  [ -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  rm "$T/read-fails"
+  MODEL_GATES_NOW=2027-01-10T09:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
 }
 
 @test "script: a pause whose comment fails keeps no label, so the reason is written next time" {

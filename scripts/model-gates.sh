@@ -145,7 +145,8 @@ ab_check() {
     if grep -qxF "model-ab-tokens-$id" <<<"$names"; then
       gh run download "$id" -R "$REPO" -n "model-ab-tokens-$id" -D "$D/tokens" >/dev/null \
         || { error "could not read the token log of A/B run $id"; return 1; }
-      spend="$(mg_spend "$D/tokens" "$MODEL")" || { error "the token log of A/B run $id could not be priced"; return 1; }
+      # Every arm and the judge: the A/B runs only for this rollout.
+      spend="$(mg_spend "$D/tokens")" || { error "the token log of A/B run $id could not be priced"; return 1; }
     else
       note=" This run left no token log, so its spend is not included."
     fi
@@ -295,7 +296,7 @@ pause() {
 
 # advance <record json> <paused: true|false> — take one record as far as it can go.
 advance() {
-  local record="$1" paused="$2" tasks plan open action kind rc step has=0
+  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint=""
   ISSUE="$(jq -r .number <<<"$record")"; MODEL="$(jq -r .model <<<"$record")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$record")"
   tasks="$(jq -c '.tasks // []' <<<"$record")"
   if [[ "$(jq -r .provider <<<"$record")" != claude ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
@@ -310,8 +311,10 @@ advance() {
   fi
 
   rm -rf "$D"; mkdir "$D"
+  # Only the comments tell a shadow of this pipeline from one set by hand, so without them none is stopped.
+  [[ "$paused" != true ]] || hint="; if its shadow is running, delete the variable TRIAGE_SHADOW_MODEL to stop it now"
   gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events > "$D/events.json" \
-    || { error "could not read the steps on #$ISSUE"; return 1; }
+    || { error "could not read the steps on #$ISSUE$hint"; return 1; }
   open="$(jq -r '[.[] | select(.step == "shadow-start" or .step == "shadow-result")] | last | select(.step == "shadow-start") | .at' "$D/events.json")" || return 1
   # Stop paying first: nothing that can fail below may keep a paused record's shadow on.
   if [[ "$paused" = true && -n "$open" ]]; then shadow_off || return 1; fi
