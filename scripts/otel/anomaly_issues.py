@@ -45,6 +45,9 @@ CONFIG = os.path.join(HERE, "..", "..", "otel", "anomaly-thresholds.json")
 
 LABEL = "otel-anomaly"
 OUTCOMES = ["fixed", "wont-fix", "false-positive", "not-seen-again"]
+# The label on an issue closed as a duplicate of another open issue for the same key (#3041).
+# Not an outcome: it says nothing about the anomaly, so precision() does not count it.
+DUPLICATE = "duplicate"
 TITLE_PREFIX = "OTel anomaly: "
 
 CHANGEPOINT, MAD, LOOP, CPO, NOSUCCESS = "changepoint", "mad", "loop", "cpo", "nosuccess"
@@ -962,7 +965,8 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             # other items stays open for them.
             for extra in open_[1:]:
                 if keys_for(extra.get("body")) == [k] and not any(x["number"] == extra["number"] for x in closes):
-                    closes.append({"number": extra["number"], "key": k,
+                    # not an outcome of the investigation: kept out of precision()
+                    closes.append({"number": extra["number"], "key": k, "outcome": DUPLICATE,
                                    "reason": f"Closed by the weekly OTel anomaly report: duplicate of "
                                              f"#{target['number']}, the open issue for `{k}`."})
                     rows.append((k, f"closed duplicate #{extra['number']} (kept #{target['number']})", None))
@@ -1045,7 +1049,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
                 continue
             if any(x["number"] == i["number"] for x in closes):
                 continue  # a roll-up issue listed under several item keys closes once
-            closes.append({"number": i["number"], "key": k,
+            closes.append({"number": i["number"], "key": k, "outcome": "not-seen-again",
                            "reason": f"Closed by the weekly OTel anomaly report: `{k}` was not flagged again "
                                      f"for {quiet} weekly runs (threshold {quiet_n}) and no open PR references it."})
             rows.append((k, f"closed #{i['number']} (otel-anomaly:not-seen-again)", None))

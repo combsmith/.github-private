@@ -818,6 +818,7 @@ outcome label.
 | `otel-anomaly:wont-fix` | Real, but not worth a change. |
 | `otel-anomaly:false-positive` | Not a real anomaly. |
 | `otel-anomaly:not-seen-again` | Closed by the job after the quiet weeks. |
+| `otel-anomaly:duplicate` | Closed by the job as a second open issue for the same key (#3041). Not an outcome: the precision table does not count it. |
 
 The weekly report gains a precision table per detection type over the last
 `precision_weeks` weeks: issues filed, how many are open, and how many carry

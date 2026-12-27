@@ -487,7 +487,17 @@ PY
   run ! grep -q "key=nosuccess:" "${GH_BODIES}"/create-*.md
   # 41 linked only this item: a duplicate, closed. 42 also links PR 61: kept open.
   grep -q 'issue close 41' "$GH_LOG"
+  # a duplicate is not an outcome: labelled duplicate, never not-seen-again
+  grep -q 'issue edit 41 -R combsmith/.github-private --add-label otel-anomaly:duplicate' "$GH_LOG"
+  ! grep -q 'issue edit 41 .*otel-anomaly:not-seen-again' "$GH_LOG" || false
   run ! grep -q 'issue close 42' "$GH_LOG"
+}
+
+@test "precision: an issue closed as a duplicate is filed but not decided (#3041)" {
+  issue_json 50 'nosuccess:2026-W51' 2026-12-14 CLOSED "" '[{"name":"otel-anomaly"},{"name":"otel-anomaly:duplicate"}]' | jq -s . > "$GH_ANOMALY"
+  run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'| Work items with no success | 1 | 0 | 0 | 0 | 0 | 0 | n/a |'* ]] || { echo "$output"; false; }
 }
 
 @test "MAD: a key under mad.min_impact_usd a week files nothing; at it, it files (#3026)" {
