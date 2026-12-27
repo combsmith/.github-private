@@ -1142,6 +1142,10 @@ gh1116_fixture() {
   jq '. + [{commit:{author:{date:"2026-10-09T06:00:00Z", name:"../../../orgs/x"}}, author:null},
            {commit:{author:{date:"2026-10-09T06:10:00Z", name:"Don Petry"}}, author:null}]' \
     "$FIXD/commits.json" > "$tmp" && mv "$tmp" "$FIXD/commits.json"
+  # Also test a comment with an invalid GitHub login format (underscores not allowed).
+  # This exercises the GitHub login validation at _pr_budget_verify_write line 562.
+  jq '. + [{created_at:"2026-10-09T06:15:00Z",user:{login:"invalid___login"},author_association:"OWNER",body:""}]' \
+    "$FIXD/comments.json" > "$tmp" && mv "$tmp" "$FIXD/comments.json"
   j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
   [ "$(compute_pr_automation_cycles "$j")" = "12" ]
   [ ! -s "$FIXD/perm_calls" ]
