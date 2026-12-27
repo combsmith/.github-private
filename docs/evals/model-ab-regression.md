@@ -77,6 +77,24 @@ Each `sets[]` entry carries `candidate_score`, `incumbent_score`, both arms'
 `*_rc` / `*_scored`, the `non_regression` flag, and the per-set `outcome`
 (`pass` / `regression` / `infra`).
 
+## Candidate preflight
+
+Before the A/B, `model-ab.yml` runs
+[`scripts/model-preflight.sh`](../../scripts/model-preflight.sh) on the candidate. It
+never changes the A/B verdict. The results are in the step summary and in the
+`model-preflight-<run id>` artifact, whose `overall` is `pass`, `fail` or `inconclusive`.
+
+| Check | What it shows |
+|-------|---------------|
+| `compatibility` | The model record supports what `engine.sh` sends for each tier. `MISMATCH` names the parameter and the tiers. The record does not report sampling parameters or prefill, so sending either is a mismatch; it does not report data retention either, and that is not one unless `config/model-rollout-policy.yml` lists a longer requirement or the liveness call is refused for it. |
+| `liveness` | The candidate answers a short prompt. |
+| `headroom` | The engine's `max_tokens: 1` request returns 2xx with `x-ratelimit-*-tokens` headers. `NO_HEADERS` is a 2xx without them; it does not hold a `pass` back. |
+| `effort` | `low`, `medium` and `high` are each accepted. |
+| `triage` | One prompt through `run_triage` parses as a triage decision, or is a `REFUSAL`. |
+
+`INCONCLUSIVE` (throttle, timeout, 5xx, credential) and `NOT_RUN` say nothing about the
+candidate: run it again. They are never a pass.
+
 ## Evidence for the go/no-go
 
 Capture the per-set scores for **both** models and the `>=` verdict, alongside the
