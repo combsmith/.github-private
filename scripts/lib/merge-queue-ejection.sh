@@ -219,6 +219,7 @@ mqe_decide() {
 
 # mqe_reenqueue_allowed_pure <pr_json> <dev_lead_login> <head>
 #   Pure. 0 when the one post-timeout re-enqueue at <head> is authorised:
+#     - the PR is open and not queued;
 #     - the latest queue event is a removal at <head>, classified timeout;
 #     - dev-lead's action=reenqueue marker for that removal and head exists
 #       (its login, unedited, not minimized, at the start of the body), created
@@ -238,7 +239,8 @@ mqe_reenqueue_allowed_pure() {
     | ($pr.events | last) as $ev
     | ($pr | last_human($bots; $re)) as $since
     | [$pr | trusted_markers($login)[] | select(.sha == $head and .action == "reenqueue")] as $re_marks
-    | $pr.comments_truncated != true and ($pr | events_complete($since))
+    | $pr.state == "OPEN" and $pr.queued == false
+      and $pr.comments_truncated != true and ($pr | events_complete($since))
       and $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
       and ($ev.reason | mqe_class) == "timeout"
       and ($re_marks | length) == 1

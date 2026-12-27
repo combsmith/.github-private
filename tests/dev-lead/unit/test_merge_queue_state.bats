@@ -218,8 +218,8 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
 }
 
 # The one re-enqueue after a timeout (merge-queue-ejection.sh mqe_reenqueue_allowed).
-reenqueue_marker() {  # [login] [head]
-  jq -cn --arg l "${1:-don-petry}" --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${2:-$HEAD1} class=timeout action=reenqueue -->" \
+reenqueue_marker() {  # [login] [head] [removal]
+  jq -cn --arg l "${1:-don-petry}" --arg b "<!-- dev-lead-mq-ejection removal=${3:-2026-12-27T10:00:00Z} sha=${2:-$HEAD1} class=timeout action=reenqueue -->" \
     '[{author: {login: $l}, authorAssociation: "OWNER", createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]'
 }
 
@@ -243,6 +243,12 @@ reenqueue_marker() {  # [login] [head]
   MQE_COMMENTS=$(reenqueue_marker) EVENT_REASON="CI_FAILURE" run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
   MQE_COMMENTS=$(reenqueue_marker don-petry "$HEAD2") run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  # A marker for an earlier removal, or a second marker at this head: at most once.
+  MQE_COMMENTS=$(reenqueue_marker don-petry "$HEAD1" 2026-12-27T09:00:00Z) run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  MQE_COMMENTS=$(jq -cn --argjson a "$(reenqueue_marker)" --argjson b "$(reenqueue_marker don-petry "$HEAD1" 2026-12-27T09:00:00Z)" '$a + $b') \
+    run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
   # No dev-lead login resolvable: the stop stands (fail closed).
   MQE_COMMENTS=$(reenqueue_marker) DEV_LEAD_USER="" _MQS_PERSONAS_DIR=/nonexistent run mq_auto_merge_gate owner/repo 77 "$HEAD1"

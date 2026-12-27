@@ -230,7 +230,11 @@ mq_pr_review_dequeue_exempt() {
 #   3  no: the queue removed the PR at <head> (the re-enqueue stop) — ::notice::
 #      Lifted (0) for the one re-enqueue after a timeout: mqe_reenqueue_allowed_pure
 #      on the same read (dev-lead's own action=reenqueue marker for that removal,
-#      the only one at <head>, under the bound, no hold label).
+#      the only one at <head>, under the bound, no hold label). The lift holds
+#      while that removal is the latest queue event, so a maintainer who turns
+#      auto-merge off to hold the PR is re-armed by the next pass: a hold label
+#      (needs-human-review, dev-lead:needs-human, dev-lead:hands-off) is what
+#      stops it.
 mq_auto_merge_gate() {
   local repo="$1" pr="$2" head="${3:-}" st="" ev reason
   if ! st=$(mq_pr_state "$repo" "$pr"); then

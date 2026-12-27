@@ -26,10 +26,11 @@ case "$args" in
   *"api graphql"*"latestOpinionatedReviews"*)
     printf '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","headRefOid":"%s","mergeQueueEntry":null,"latestOpinionatedReviews":{"nodes":[]}}}}}' "$HEAD_SHA" ;;
   *"api graphql"*"REMOVED_FROM_MERGE_QUEUE_EVENT"*)
-    jq -cn --arg h "$HEAD_SHA" --argjson ev "$QUEUE_EVENTS" \
+    [ "${TIMELINE_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
+    jq -cn --arg h "$HEAD_SHA" --argjson ev "$QUEUE_EVENTS" --argjson c "$QUEUE_COMMENTS" \
       '{data: {repository: {pullRequest: {number: 7, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
         labels: {nodes: []}, timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: $ev},
-        comments: {totalCount: 0, nodes: []}, reviews: {nodes: []}}}}}' ;;
+        comments: {totalCount: ($c | length), nodes: $c}, reviews: {nodes: []}}}}}' ;;
   "pr merge"*) ;;
   *"-X POST repos/combsmith/example/pulls/7/reviews"*) cat > "$POST_INPUT" ;;
   "pr review"*) echo "unexpected: approval must use the reviews API" >&2; exit 99 ;;
@@ -38,7 +39,7 @@ exit 0
 STUB
   chmod +x "$TEST_DIR/bin/gh"
   export PATH="$TEST_DIR/bin:$PATH" TARGET_ORG=combsmith BOT_USER=somebot
-  export AUTO_MERGE=null QUEUE_EVENTS='[]' DEV_LEAD_USER=don-petry PR_REVIEW_USER=somebot
+  export AUTO_MERGE=null QUEUE_EVENTS='[]' QUEUE_COMMENTS='[]' DEV_LEAD_USER=don-petry PR_REVIEW_USER=somebot
   export MQ_READ_ATTEMPTS=1 MQ_READ_RETRY_DELAY_SEC=0
 }
 
@@ -78,4 +79,20 @@ STUB
   echo "$output" >&2
   [[ "$output" == *"removed from the merge queue"* ]]
   run ! grep -q "^pr merge" "$CALLS"
+}
+
+@test "does not arm auto-merge when the merge-queue timeline cannot be read (fail closed)" {
+  export TIMELINE_FAIL=1
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  run ! grep -q "^pr merge" "$CALLS"
+}
+
+@test "arms auto-merge once for dev-lead's authorised re-enqueue after a queue timeout" {
+  export QUEUE_EVENTS=$(jq -cn --arg h "$SHA" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}, actor: null}]')
+  export QUEUE_COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=$SHA class=timeout action=reenqueue -->" \
+    '[{author: {login: "don-petry"}, authorAssociation: "OWNER", createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  [ "$(grep -c "^pr merge https://github.com/combsmith/example/pull/7 --auto --squash --match-head-commit $SHA" "$CALLS")" -eq 1 ]
 }
