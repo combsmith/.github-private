@@ -223,7 +223,7 @@ decision record is the
 `combsmith/.github` ("Recommended"). This record is amended, not superseded.
 
 **Why the 2026-07 reading no longer holds.** §5 measured merge-time serialization, found it negligible and
-leaned no-go. [#2998](https://github.com/combsmith/.github-private/issues/2998) measured a cost §5 did not:
+leaned no-go. [#2998](https://github.com/combsmith/.github-private/issues/2998) measured a cost that §5 did not weigh:
 the root cause
 ([issuecomment-8112158861](https://github.com/combsmith/.github-private/issues/2998#issuecomment-8112158861),
 on #2872, 2026-12-26/27):
@@ -243,14 +243,14 @@ An unchanged PR could be approved only in the gap between a fresh disposition wi
 - **G1** still holds: `.github-private` and the rest of the fleet are public.
 - **G2** holds: `main` takes a merge about every 45 minutes.
 - **G3** no longer applies as written. The ADR keeps auto-rebase as a conflict notifier: with strict off,
-  its update gate still attempts a conflicting PR, so the `<!-- auto-rebase-conflict:` sentinel and
+  its update gate still attempts to update a conflicting PR, so the `<!-- auto-rebase-conflict:` sentinel and
   dev-lead's agentic rebase path stay. The "accept manual conflict resolution" cost in §4 is not incurred.
 - **G4** is closed as "go" by the maintainer's decision.
 
 **What "go" means operationally** replaces the §4 sketch: see the ADR's configuration (§3), behaviour
 changes (§4), rollout and trials (§6) and rollback (§8). This repo is ring 0: the `merge-queue` org
 ruleset is applied here first, narrowed to this repo, and the trials T1–T5 run here before any other repo
-joins. The earlier queue on this repo (from 2026-10-09, `merge_group` runs until 2026-11-06) stopped for a
+joins. The earlier queue on this repo (from 2026-10-09, with `merge_group` runs until 2026-11-06) stopped for a
 reason no record gives; the ADR lists it as an open question.
 
 ---
