@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 # merge-queue-state.sh — dev-lead and the merge queue: a queued PR is handled.
 #
 # Merge-queue ruling (sf-architect, 2026-12-27; Factory decision 0085). A PR with
@@ -108,9 +109,9 @@ mq_last_queue_event() {
       printf '%s' "$ev"
       return 0
     fi
-    if [ "$i" -lt "$attempts" ]; then
+    if [[ "$i" -lt "$attempts" ]]; then
       echo "  merge-queue: PR #${pr} queue-timeline read failed (attempt $i of $attempts) — retrying" >&2
-      [ "$delay" -gt 0 ] && sleep "$delay"
+      [[ "$delay" -gt 0 ]] && sleep "$delay"
     fi
   done
   return 1
@@ -156,7 +157,7 @@ mq_pr_review_dequeue_exempt() {
                      and ((.body // "") | startswith($m))
                      and (.createdAt // "") >= $at))
         | length' 2>/dev/null) || return 1
-  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ]
+  [[ "$n" =~ ^[0-9]+$ ]] && [[ "$n" -gt 0 ]]
 }
 
 # mq_auto_merge_gate <owner/repo> <pr> <head>

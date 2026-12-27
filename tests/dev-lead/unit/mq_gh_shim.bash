@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 # mq_gh_shim.bash — answer dev-lead's merge-queue reads in tests that stub gh.
 #
 # hold_auto_merge, the push guards and try_enable_auto_merge read the PR's
@@ -30,7 +31,7 @@ mq_gh_shim_install() {
     case "$*" in
       *"api graphql"*"mergeQueueEntry"*"latestOpinionatedReviews"*)
         local mqe=null
-        [ "${MQ_SHIM_QUEUED:-false}" = "true" ] && mqe='{"id":"MQE_SHIM"}'
+        [[ "${MQ_SHIM_QUEUED:-false}" = "true" ]] && mqe='{"id":"MQE_SHIM"}'
         printf '{"data":{"repository":{"pullRequest":{"id":"PR_SHIM","state":"OPEN","headRefOid":"%s","mergeQueueEntry":%s,"latestOpinionatedReviews":{"nodes":[]}}}}}' \
           "${MQ_SHIM_HEAD:-0000000000000000000000000000000000000000}" "$mqe"
         return 0 ;;
