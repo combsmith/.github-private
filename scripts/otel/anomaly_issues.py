@@ -64,6 +64,12 @@ LOOP_PATTERN = {
     "longest_failure_streak": "failure-streak",
     "retries_after_failure": "retries",
 }
+# changepoints.py series that are shares of runs, 0 to 1: their impact is the absolute change.
+RATE_SERIES = {"hold_rate", "failure_rate", "fallback_rate"}
+# The no-success roll-up's one key. It names no week, because the items span 30 days: next
+# week's run must find the open issue. Issues from before #3041 carry nosuccess:<YYYY-Www>.
+NOSUCCESS_KEY = "nosuccess:all"
+OLD_NOSUCCESS_RE = re.compile(r"nosuccess:\d{4}-W\d{2}")
 # cost-per-outcome.sql's window, in days: its figures are 30-day sums.
 CPO_WINDOW_DAYS = 30
 # Rows listed per evidence table before "and N more".
@@ -131,8 +137,12 @@ def load_config(path=CONFIG):
     series = cp.get("series")
     if not isinstance(series, list) or not series or not all(isinstance(x, str) and x for x in series):
         die("config: detections.changepoint.series must be a list of series names")
+    floors = cp.get("min_absolute_increase")
+    if not isinstance(floors, dict) or not set(floors) <= set(series):
+        die("config: detections.changepoint.min_absolute_increase must be an object keyed by names in series")
     out[CHANGEPOINT] = {
         "series": series,
+        "min_absolute_increase": {k: _num(v, f"changepoint.min_absolute_increase.{k}") for k, v in floors.items()},
         "min_relative_increase": _num(cp.get("min_relative_increase"), "changepoint.min_relative_increase"),
         "min_sustained_days": _num(cp.get("min_sustained_days"), "changepoint.min_sustained_days", 1, True),
     }
@@ -201,11 +211,6 @@ def persona_of(row):
     return ar.clean(row.get("persona")) or "(no persona)"
 
 
-def iso_week(week):
-    y, w, _ = to_date(week).isocalendar()
-    return f"{y}-W{w:02d}"
-
-
 def densest(items, within_days, ok):
     """items: [(day, payload)]. The window of `within_days` calendar days that
     passes ok(payloads) and holds the most items (then the most recent). None
@@ -232,7 +237,9 @@ class Ctx:
         for row in ar.read_csv(path):
             if ar.in_window(row, start, end):
                 self.runs[ar.run_key(row)] = row
-        self.flagged = {}  # detection -> set of run keys it flagged, before any threshold
+        # detection -> run keys it flagged on a key worth at least the detection's impact floor,
+        # before any other threshold: what the flag-rate guard counts
+        self.flagged = {}
         self.iforest = self._iforest()
         self.insufficient = set()
         self.insufficient_prefixes = set()
@@ -387,6 +394,8 @@ def det_changepoint(ctx, cfg):
         rel = (a - b) / b if b > 0 else float("inf")
         if rel + 1e-9 < c["min_relative_increase"]:
             continue
+        if a - b + 1e-9 < c["min_absolute_increase"].get(series, 0):
+            continue
         later = sorted(d for p, s, d, *_ in ctx.changes if p == persona and s == series and date < d <= ctx.end)
         # changepoints.analyse() reads a persona only through its own last observed day, so the
         # level cannot be called sustained past it, however long the window runs on.
@@ -403,7 +412,13 @@ def det_changepoint(ctx, cfg):
         keys = [k for k, r in ctx.runs.items() if ctx.persona(k) == persona and day_of(r) >= date]
         keys.sort(key=lambda k: fnum(ctx.runs[k].get("cost_usd")) or 0, reverse=True)
         pct = "new" if rel == float("inf") else f"{rel * 100:.0f}%"
-        impact = min(rel, 10) * ctx.weekly_spend(persona)
+        if series in RATE_SERIES:
+            # A relative change overstates a rate: 1% to 3%, or any rise from 0, is not
+            # several times the persona's spend (#3041).
+            impact = (a - b) * ctx.weekly_spend(persona)
+            pct = f"{(a - b) * 100:g} points ({'from 0' if b == 0 else pct})"
+        else:
+            impact = min(rel, 10) * ctx.weekly_spend(persona)
         numbers = [
             "| Persona | Series | First day of the new level | Level before | Level after | Change | Days sustained |",
             "|---|---|---|---|---|---|---|",
@@ -414,7 +429,8 @@ def det_changepoint(ctx, cfg):
         ]
         what = {"p90_cost_usd": "the costliest tenth of runs got costlier",
                 "hold_rate": "more runs end held for a human",
-                "failure_rate": "more runs fail"}.get(series, f"{series} rose")
+                "failure_rate": "more runs fail",
+                "fallback_rate": "more runs pass over an engine"}.get(series, f"{series} rose")
         hyp = (f"From {date}, {what} for {persona} and stayed there for {sustained} days. "
                + (f"It lines up with {nearby}: compare a run from each side of that change. " if nearby else
                   "No Claude Code version or ring change lines up with it, so look for a change to this "
@@ -424,6 +440,8 @@ def det_changepoint(ctx, cfg):
             ctx, CHANGEPOINT, f"changepoint:{key_part(persona)}:{key_part(series)}",
             f"{persona} {series} up {pct} from {date}", impact,
             f"upward shift of at least {c['min_relative_increase'] * 100:g}% in {series}, "
+            + (f"and of at least {c['min_absolute_increase'][series] * 100:g} points, "
+               if series in RATE_SERIES and series in c["min_absolute_increase"] else "") +
             f"sustained at least {c['min_sustained_days']} days (here +{pct} over {sustained} days)",
             numbers, keys[:MAX_ROWS * 2], persona, hyp))
     return out
@@ -480,7 +498,19 @@ def det_mad(ctx, cfg):
                 ctx.evaluated.add(full_key)
             else:
                 ctx.insufficient.add(full_key)
-    ctx.flagged[MAD] = {k for g in groups.values() for k in g}
+
+    def weekly_impact(g, metric, keys):
+        if metric == "cost_usd":
+            total = sum(max(0.0, (g[k]["value"] or 0) - (g[k]["median"] or 0)) for k in keys)
+        else:
+            total = sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
+        # the runs span the whole window: report a weekly figure, like the other detections
+        return total * 7 / ((to_date(ctx.end) - to_date(ctx.start)).days + 1)
+
+    # All of a key's flags are weighed here, a superset of the runs it would file on, so a key
+    # that files is always counted.
+    ctx.flagged[MAD] = {k for (_, metric), g in groups.items()
+                        if weekly_impact(g, metric, g) + 1e-9 >= c["min_impact_usd"] for k in g}
     out = []
     for (persona, metric), g in sorted(groups.items()):
         span = densest([(day_of(ctx.runs[k]), k) for k in g], c["within_days"],
@@ -489,12 +519,7 @@ def det_mad(ctx, cfg):
         if not span and not big:
             continue
         keys = sorted(set(span) | set(big), key=lambda k: g[k]["z"], reverse=True)
-        if metric == "cost_usd":
-            impact = sum(max(0.0, (g[k]["value"] or 0) - (g[k]["median"] or 0)) for k in keys)
-        else:
-            impact = sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
-        # the runs span the whole window: report a weekly figure, like the other detections
-        impact *= 7 / ((to_date(ctx.end) - to_date(ctx.start)).days + 1)
+        impact = weekly_impact(g, metric, keys)
         # Outliers that cost little are not worth an investigation (#3026): a
         # dev-lead run that waits 10 minutes for CI at $0.24 is a duration
         # outlier, not a problem.
@@ -555,7 +580,8 @@ def det_loop(ctx, cfg):
                 if session not in g or value > g[session]["value"]:
                     g[session] = {"key": key, "value": value, "threshold": threshold, "measure": measure,
                                   "cost": cost, "day": day_of(ctx.runs[key])}
-    ctx.flagged[LOOP] = {v["key"] for g in groups.values() for v in g.values()}
+    ctx.flagged[LOOP] = {v["key"] for g in groups.values()
+                         if sum(v["cost"] for v in g.values()) + 1e-9 >= c["min_cost_usd"] for v in g.values()}
     out = []
     for (persona, tool, pattern), g in sorted(groups.items()):
         def ok(sessions):
@@ -704,9 +730,8 @@ def det_nosuccess(ctx, cfg, rows):
     hyp = ("Spend that never turned into a successful attempt: each item was attempted, failed or was held, "
            "and was not completed. Look for a shared cause across the items (an issue too large for one run, "
            "a check that cannot pass, a hold that is never cleared) before treating them one by one.")
-    week = iso_week(ctx.week)
-    return [candidate(ctx, NOSUCCESS, f"nosuccess:{week}",
-                      f"{len(items)} work items with no success, {week}", total * 7 / CPO_WINDOW_DAYS,
+    return [candidate(ctx, NOSUCCESS, NOSUCCESS_KEY,
+                      f"{len(items)} work items with no success", total * 7 / CPO_WINDOW_DAYS,
                       f"work item spend at least {usd(c['min_cost_usd'])} with no successful attempt "
                       f"({len(items)} items)", numbers, keys, personas[0], hyp)]
 
@@ -729,7 +754,8 @@ def detect(d, start, end, week, cfg, public):
         cands += det_cpo(ctx, cfg, rows)
         cands += det_nosuccess(ctx, cfg, rows)
     # Flag-rate guard (#2910 AC12): a detection that flags more than
-    # max_flag_share of the window's settled runs is noise, so it files nothing.
+    # max_flag_share of the window's settled runs is noise, so it files nothing. Flags
+    # under the impact floor would not file anyway, so they do not count (#3041).
     tuning = []
     for det, flagged in sorted(ctx.flagged.items()):
         share = len(flagged) / len(ctx.runs) if ctx.runs else 0.0
@@ -749,7 +775,9 @@ def detect(d, start, end, week, cfg, public):
 
 def key_of(body):
     m = KEY_RE.search(body or "")
-    return m.group(1) if m else None
+    if not m:
+        return None
+    return NOSUCCESS_KEY if OLD_NOSUCCESS_RE.fullmatch(m.group(1)) else m.group(1)
 
 
 def labels_of(issue):
@@ -818,6 +846,9 @@ def updated_body(body, c, week, repo):
     if EV_START not in body or EV_END not in body or HI_START not in body or HI_END not in body:
         # hand-edited past recognition: rebuild, keeping the key
         return new_body(c, week, None, repo)
+    old = KEY_RE.search(body)
+    if old and OLD_NOSUCCESS_RE.fullmatch(old.group(1)):
+        body = body.replace(old.group(1), c["key"])
     head, rest = body.split(EV_START, 1)
     _, tail = rest.split(EV_END, 1)
     body = head + EV_START + f"\n## Evidence (week of {week})\n\n" + c["evidence"] + "\n" + EV_END + tail
@@ -1057,7 +1088,8 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
     tuning = doc.get("needs_tuning") or []
     if tuning:
         out.append(f"These detections flagged more than {cfg['max_flag_share']:.1%} of the window's settled runs "
-                   "(`max_flag_share`), so they filed no issues this week:")
+                   "(`max_flag_share`), counting only flags that reach the detection's impact floor, so they "
+                   "filed no issues this week:")
         out.append("")
         for t in tuning:
             out.append(f"- {DET_NAME[t['detection']]}: {t['share']:.1%} ({t['flagged']} of {t['runs']} runs)")

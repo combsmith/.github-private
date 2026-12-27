@@ -198,7 +198,7 @@ OLD EVIDENCE
   [ "$(jq '.closed_cooldown_days' "$CONFIG")" -eq 14 ]
   [ "$(jq '.precision_weeks' "$CONFIG")" -eq 8 ]
   [ "$(jq '.parent_issue' "$CONFIG")" -eq 2882 ]
-  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate"],"min_relative_increase":0.25,"min_sustained_days":5}' ]
+  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate","fallback_rate"],"min_relative_increase":0.25,"min_absolute_increase":{"fallback_rate":0.05},"min_sustained_days":5}' ]
   [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6,"min_impact_usd":5}' ]
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
@@ -231,7 +231,7 @@ OLD EVIDENCE
 }
 
 @test "flag-rate guard: a detection over max_flag_share files nothing and is listed under Needs tuning" {
-  # 13 runs; MAD flags 3 of them (23%), over 5%
+  # 13 runs; MAD flags 1 of them (8%) above mad.min_impact_usd, over 5%
   built "$REAL_CONFIG"
   run ! has_key 'mad:dev-lead:tool_failures'
   [ "$(jq -r '.needs_tuning[] | select(.detection == "mad") | .flagged' "${OUT}/candidates.json")" -gt 0 ]
@@ -245,6 +245,24 @@ OLD EVIDENCE
   [ "$(jq '.needs_tuning | length' <<< "$output")" -eq 0 ]
 }
 
+@test "flag-rate guard: flags under the impact floor do not count towards the share (#3041)" {
+  # MAD flags 5 of the 13 runs (38%), but only cost_usd's one run (8%) is on a key worth \$5 a week
+  detect "$IN" "$(config_with '.max_flag_share = 0.1 | .detections.mad.min_impact_usd = 5')"
+  [ "$(jq '[.needs_tuning[] | select(.detection == "mad")] | length' <<< "$output")" -eq 0 ]
+  has_key 'mad:dev-lead:cost_usd'
+  # with no floor every flag counts, and the same share silences it
+  detect "$IN" "$(config_with '.max_flag_share = 0.1')"
+  [ "$(jq '.needs_tuning[] | select(.detection == "mad") | .flagged' <<< "$output")" -eq 5 ]
+  run ! has_key 'mad:dev-lead:cost_usd'
+}
+
+@test "flag-rate guard: loop sessions under loop.min_cost_usd do not count towards the share (#3041)" {
+  detect "$IN" "$(config_with '.max_flag_share = 0.1')"
+  jq -e '.needs_tuning | any(.detection == "loop")' <<< "$output"
+  detect "$IN" "$(config_with '.max_flag_share = 0.1 | .detections.loop.min_cost_usd = 1000')"
+  jq -e '.needs_tuning | any(.detection == "loop") | not' <<< "$output"
+}
+
 # ---------------------------------------------------------------------------
 # detections: at the threshold and just below it
 # ---------------------------------------------------------------------------
@@ -256,7 +274,7 @@ loop:dev-lead:Bash:failure-streak
 changepoint:dev-lead:p90_cost_usd
 cpo:dev-lead:combsmith/markets
 mad:dev-lead:tool_failures
-nosuccess:2026-W52" ]
+nosuccess:all" ]
   jq -e '.candidates | all(.title | startswith("OTel anomaly: "))' <<< "$output"
 }
 
@@ -272,6 +290,44 @@ nosuccess:2026-W52" ]
   sed -i 's/p90_cost_usd\t2026-12-09/p90_cost_usd\t2026-12-10/' "${IN}/changepoints.tsv"
   detect
   run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+}
+
+# cp_impact <key>: the candidate's impact, from the last detect.
+cp_impact() { jq --arg k "$1" '.candidates[] | select(.key == $k) | .impact_usd' <<< "$output"; }
+
+@test "change point: a rate series' impact is its absolute change times the weekly spend (#3041)" {
+  # dev-lead spends \$21.83 over the two weeks: \$10.915 a week
+  printf 'change\tdev-lead\tfailure_rate\t2026-12-05\t0.010\t0.030\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  [ "$(cp_impact changepoint:dev-lead:failure_rate)" = 0.22 ]   # not +200% = \$21.83
+  # a cost series keeps the relative change: +25%
+  [ "$(cp_impact changepoint:dev-lead:p90_cost_usd)" = 2.73 ]
+}
+
+@test "change point: a rate rising from 0 has a finite impact, its absolute change (#3041)" {
+  printf 'change\tdev-lead\tfailure_rate\t2026-12-05\t0.000\t0.100\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  [ "$(cp_impact changepoint:dev-lead:failure_rate)" = 1.09 ]   # not 10x = \$109.15
+  jq -e '.candidates[] | select(.key == "changepoint:dev-lead:failure_rate") | .title | contains("up new") | not' <<< "$output"
+}
+
+@test "change point: fallback_rate files at its minimum absolute change, not below it (#3041)" {
+  printf 'change\tdev-lead\tfallback_rate\t2026-12-05\t0.010\t0.060\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  has_key 'changepoint:dev-lead:fallback_rate'
+  sed -i 's/\t0\.010\t0\.060\t/\t0.010\t0.059\t/' "${IN}/changepoints.tsv"
+  detect
+  run ! has_key 'changepoint:dev-lead:fallback_rate'
+  # the minimum is per series: the same change on failure_rate files
+  sed -i 's/fallback_rate/failure_rate/' "${IN}/changepoints.tsv"
+  detect
+  has_key 'changepoint:dev-lead:failure_rate'
+}
+
+@test "config: a minimum absolute change for a series that cannot file exits 2 (#3041)" {
+  run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "$(config_with '.detections.changepoint.min_absolute_increase = {"fallbck_rate": 0.05}')"
+  [ "$status" -eq 2 ]
 }
 
 @test "change point: a later change point ends the new level" {
@@ -353,23 +409,48 @@ PY
 
 @test "no success: \$5 with no successful attempt makes the weekly roll-up; \$4.99 does not" {
   detect
-  has_key 'nosuccess:2026-W52'
-  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:2026-W52") | .evidence' <<< "$output")"
+  has_key 'nosuccess:all'
+  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:all") | .evidence' <<< "$output")"
   [[ "$ev" == *"https://github.com/combsmith/broodly/pull/51"* ]]
   [[ "$ev" != *"pull/61"* ]]   # $1.00
   set_cell "${IN}/cost-per-outcome.csv" cost_usd 5.00 cost_usd 4.99
   detect
-  run ! has_key 'nosuccess:2026-W52'
+  run ! has_key 'nosuccess:all'
 }
 
 @test "no success: held-only attempts file; zero failed and zero held does not" {
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 failed_attempts 0
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 2
   detect
-  has_key 'nosuccess:2026-W52'
+  has_key 'nosuccess:all'
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 0
   detect
-  run ! has_key 'nosuccess:2026-W52'
+  run ! has_key 'nosuccess:all'
+}
+
+@test "no success: next week's run updates the open issue instead of filing again (#3041)" {
+  issue_json 40 'nosuccess:all' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'broodly/pull/51' "${GH_BODIES}/edit-40.md"
+  grep -q '^- 2026-12-21: re-flagged' "${GH_BODIES}/edit-40.md"
+  run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: an issue filed under an old weekly key is the same key (#3041)" {
+  issue_json 40 'nosuccess:2026-W51' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:all -->' "${GH_BODIES}/edit-40.md"
+  run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
+  # closed under 14 days ago: the cooldown holds across the rename
+  issue_json 40 'nosuccess:2026-W51' 2026-12-14 CLOSED 2026-12-15T10:00:00Z | jq -s . > "$GH_ANOMALY"
+  rm -f "${GH_BODIES}"/*
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
 }
 
 @test "MAD: a key under mad.min_impact_usd a week files nothing; at it, it files (#3026)" {
@@ -490,7 +571,7 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -q 'key=mad:dev-lead:cost_usd -->' "${GH_BODIES}/create-101.md"
   grep -q 'key=loop:dev-lead:Bash:failure-streak -->' "${GH_BODIES}/create-102.md"
-  grep -q 'key=nosuccess:2026-W52 -->' "${GH_BODIES}/create-105.md"
+  grep -q 'key=nosuccess:all -->' "${GH_BODIES}/create-105.md"
   r="${GH_BODIES}/edit-17.md"
   [ ! -e "$r" ]
   grep -q '^## Investigation issues (#2910)' "${OUT}/report-full.md"
@@ -618,11 +699,11 @@ PY
     --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private --config "${T}/cap.json"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '[.create[].key] | join(" ")' <<< "$output")" = "mad:dev-lead:cost_usd loop:dev-lead:Bash:failure-streak" ]
-  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:2026-W52" ]
+  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:all" ]
   sec="$(jq -r '.report_section' <<< "$output")"
   over="$(awk '/^### Over the cap/{p=1; next} /^### /{p=0} p' <<< "$sec")"
   [[ "$over" == *'- `mad:dev-lead:tool_failures` ($1.90 a week)'* ]]
-  [[ "$over" == *'- `nosuccess:2026-W52`'* ]]
+  [[ "$over" == *'- `nosuccess:all`'* ]]
   [[ "$over" != *'mad:dev-lead:cost_usd'* ]]
 }
 
