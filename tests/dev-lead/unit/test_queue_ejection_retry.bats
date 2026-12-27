@@ -33,6 +33,7 @@ setup() {
   export REQUIRED='["unit","lint"]'
   # Failure knobs (exported so the stub sees them).
   export DISPATCH_FAILS="" POST_FAILS="" RUNS_FAIL="" RULES_FAIL="" ISSUES_FAIL="" LABEL_FAILS="" READ_FAILS=""
+  unset COMMENTS_TOTAL
   export MARKER_LOGIN="don-petry" OPEN_ISSUES="[]" LIVE_HEAD="$H1" STATUS_FAILS="" ISSUE_POST_FAILS="" RL_COMMENTS="[]"
   cat > "$MOCK_BIN/gh" <<'GHEOF'
 #!/usr/bin/env bash
@@ -46,8 +47,9 @@ case "$*" in
       ev=$(jq -cn --arg r "$REASON" --arg b "$BEFORE" '[{__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:45:00Z"}, {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: $r, beforeCommit: (if $b == "" then null else {oid: $b} end)}]')
     fi
     jq -cn --arg h "${LIVE_HEAD:-1111111111111111111111111111111111111111}" --argjson ev "$ev" --argjson c "$COMMENTS" --argjson q "$QUEUED" \
-      '{data: {repository: {pullRequest: {state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: $q,
-        labels: {nodes: []}, timelineItems: {nodes: $ev}, comments: {nodes: $c}, reviews: {nodes: []}}}}}' ;;
+      --argjson tc "${COMMENTS_TOTAL:-0}" \
+      '{data: {repository: {pullRequest: {number: 7, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: $q,
+        labels: {nodes: []}, timelineItems: {nodes: $ev}, comments: {totalCount: $tc, nodes: $c}, reviews: {nodes: []}}}}}' ;;
   *"--method POST"*"/issues/7/comments"*|*"-X POST"*"/issues/7/comments"*)
     [ -n "${POST_FAILS:-}" ] && exit 1
     echo "888 ${MARKER_LOGIN:-don-petry}" ;;
@@ -389,6 +391,39 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   [ "$(jq -c '[.client_payload.checks[].id]' <<<"$(payload)")" = '[13,11]' ]
   grep -q "commits/${MG}/check-runs" "$GH_LOG"
   run ! grep -q "commits/${H1}/check-runs" "$GH_LOG"
+}
+
+@test "fix-ci rate-limit retry: with the ejection marker possibly out of view (truncated comments), nothing is dispatched" {
+  export COMMENTS_TOTAL=500
+  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  [ "$status" -ne 0 ]
+  run ! grep -q "/dispatches" "$GH_LOG"
+}
+
+@test "the merge-group lookup is bounded to the enqueue..removal window and paginated" {
+  scan
+  grep -q -- "--paginate repos/owner/repo/actions/runs?event=merge_group&created=2026-12-27T09:45:00Z..2026-12-27T10:00:00Z" "$GH_LOG"
+}
+
+@test "sweep: another PR's fix-ci exhaustion notice quoted here does not count" {
+  COMMENTS=$(jq -cn '[{author: {login: "someone"}, createdAt: "2026-12-27T09:00:00Z", lastEditedAt: null, isMinimized: false, body: "see <!-- dev-lead-fix-ci pr=8 status=exhausted -->"}]')
+  scan
+  [ "${lines[-1]}" = "1" ]
+  grep -q "class=failed action=fix-ci" "$GH_LOG"
+}
+
+@test "sweep: once the hold-failed note is up, a retry tries the label before posting the notice again" {
+  REASON=ROLL_BACK LABEL_FAILS=1
+  COMMENTS=$(jq -cn '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:02:00Z", lastEditedAt: null, isMinimized: false, body: "<!-- dev-lead:hold-failed -->\n## Dev-Lead — hold failed"}]')
+  scan
+  [ "${lines[-1]}" = "0" ]
+  grep -q "/labels" "$GH_LOG"
+  run ! grep -q "action=escalate" "$GH_LOG"
+  # The label lands: then the notice.
+  : > "$GH_LOG"; LABEL_FAILS=""
+  scan
+  grep -q "class=unknown action=escalate" "$GH_LOG"
+  [ "$(grep -n '/labels' "$GH_LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n 'action=escalate' "$GH_LOG" | head -1 | cut -d: -f1)" ]
 }
 
 @test "fix-ci rate-limit retry: no ejection marker keeps the head lookup; an unreadable group dispatches nothing" {

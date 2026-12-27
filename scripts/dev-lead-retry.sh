@@ -1820,6 +1820,10 @@ _mqe_ci_retry_checks() {
   fi
   at=$(mqe_fixci_removal "$pr_json" "$(dev_lead_identity)" "$head")
   [[ -n "$at" ]] || return 1
+  if [[ "$at" = "?" ]]; then
+    echo "  [warn] fix-ci retry: PR ${pr} in ${repo} was ejected by a failed merge group, and it has more comments than dev-lead reads, so whether dev-lead acted on that removal is out of view — not dispatching (fail closed)" >&2
+    return 2
+  fi
   if ! checks=$(_mqe_group_failed_checks "$repo" "$pr" "$pr_json" "$at") || [[ "$checks" = "[]" || -z "$checks" ]]; then
     echo "  [warn] fix-ci retry: PR ${pr} in ${repo} was ejected by a failed merge group, whose failed checks cannot be read now — not dispatching (the next sweep tries again)" >&2
     return 2
@@ -1976,11 +1980,13 @@ Filed by dev-lead's merge-queue ejection handling (scripts/lib/merge-queue-eject
 #      held and the removal stays unmarked, so the next sweep tries it all again.
 #   2. needs-human-review. Not applied: the notice is withdrawn (the removal is
 #      unmarked again, and the next sweep retries), and the not-held note is
-#      posted once (post_hold_failure_note).
+#      posted once (post_hold_failure_note). Once that note is up, later
+#      retries try the label first and post the notice only after it lands.
 #   3. auto-merge off. Not done while the PR is held: a later sweep tries again
 #      (_mqe_reconcile_held), and the run fails (hold_label_exit_guard).
 _mqe_escalate() {
-  local repo="$1" pr="$2" head="$3" at="$4" class="$5" why="$6" detail="$7" marker body id
+  local repo="$1" pr="$2" head="$3" at="$4" class="$5" why="$6" detail="$7" pr_json="${8:-}" marker body id
+  local label_first=0
   marker=$(mqe_marker "$at" "$head" "$class" escalate)
   echo "  [escalate] queue-ejection: PR ${pr} in ${repo} (${class}, ${why}) → ${NEEDS_HUMAN_REVIEW_LABEL}" >&2
   if [[ "$DRY_RUN" = "true" ]]; then
@@ -1993,11 +1999,23 @@ _mqe_escalate() {
 The merge queue removed this PR at \`${head:0:12}\` (${class}). ${detail}
 
 dev-lead has stopped acting on this PR's ejections. Ejection ${MQE_MAX_EJECTIONS} since the last comment or review by a maintainer or collaborator comes to a human, and so do a reason dev-lead does not recognise, a timeout, and a merge group whose failed checks it cannot find. A comment or review by a maintainer or collaborator resets the count. Remove \`${NEEDS_HUMAN_REVIEW_LABEL}\` once the cause is dealt with; a maintainer can also re-add the PR to the queue by hand."
+  # A label that failed before (dev-lead's hold-failed note is up) is tried
+  # first, so a label that keeps failing does not post and withdraw the notice
+  # on every sweep.
+  if [[ -n "$pr_json" ]] && jq -e --arg l "$(dev_lead_identity)" \
+       'any(.comments[]?; .login == $l and (.body | startswith("<!-- dev-lead:hold-failed -->")))' \
+       <<<"$pr_json" >/dev/null 2>&1; then
+    label_first=1
+    if ! apply_hold_label "$repo" "$pr" "$NEEDS_HUMAN_REVIEW_LABEL" >&2; then
+      disable_auto_merge_for_hold "$repo" "$pr" >&2 || true
+      return 0
+    fi
+  fi
   if ! id=$(_mqe_post_marker "$repo" "$pr" "$body"); then
     echo "  ::warning::queue-ejection: could not post the escalation notice on PR ${pr} in ${repo} — not holding it yet; the next sweep tries again" >&2
     return 0
   fi
-  if ! apply_hold_label "$repo" "$pr" "$NEEDS_HUMAN_REVIEW_LABEL" >&2; then
+  if [[ "$label_first" -eq 0 ]] && ! apply_hold_label "$repo" "$pr" "$NEEDS_HUMAN_REVIEW_LABEL" >&2; then
     _mqe_withdraw "$repo" "$pr" "$id" || true
     post_hold_failure_note "$repo" "$pr" >&2 || true
     disable_auto_merge_for_hold "$repo" "$pr" >&2 || true
@@ -2105,14 +2123,14 @@ scan_pr_for_queue_ejections() {
         fix-ci-spent)   detail="The merge group failed, but fix-ci has already finished at this head (or is exhausted on this PR), so a new fix-ci run would skip it." ;;
         *)              detail="" ;;
       esac
-      _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "$why" "$detail"
+      _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "$why" "$detail" "$pr_json"
       echo "0"; return 0 ;;
     fix-ci)
       local failed
       failed=$(_mqe_group_failed_checks "$repo" "$pr_number" "$pr_json" "$at") || failed=""
       if [[ -z "$failed" || "$failed" = "[]" ]]; then
         _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "no-failed-check" \
-          "The queue says the merge group failed, but dev-lead could not identify a failed check run on that group, so it does not guess what to fix."
+          "The queue says the merge group failed, but dev-lead could not identify a failed check run on that group, so it does not guess what to fix." "$pr_json"
         echo "0"; return 0
       fi
       _mqe_act "$repo" "$pr_number" "$(mqe_marker "$at" "$head" "$class" fix-ci)" fix-ci "$head" "$failed"
@@ -2151,11 +2169,11 @@ scan_pr_for_queue_ejections() {
         [[ -z "$filed" ]] || detail="${detail} Filed as an issue in this repository: ${filed}."
         [[ -z "$known" ]] || detail="${detail} Already reported in an issue: ${known}."
         [[ -z "$failed_list" ]] || detail="${detail} The issue could not be filed for ${failed_list}: a maintainer should file it."
-        _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "config-defect" "$detail"
+        _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "config-defect" "$detail" "$pr_json"
       else
         detail="The merge group timed out. dev-lead does not re-add a timed-out PR to the queue yet (that lands once every dev-lead channel can read the re-enqueue dispatch), so a person decides whether to re-add it."
         [[ "$readable" -eq 1 ]] || detail="${detail} dev-lead could not read the group's checks or the branch's required checks, so a required check that never reports on merge groups is possible."
-        _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "timeout" "$detail"
+        _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "timeout" "$detail" "$pr_json"
       fi
       echo "0"; return 0 ;;
   esac

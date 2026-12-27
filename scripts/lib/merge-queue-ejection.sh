@@ -85,7 +85,7 @@ mqe_read_pr() {
     query($owner:String!, $name:String!, $number:Int!) {
       repository(owner:$owner, name:$name) {
         pullRequest(number:$number) {
-          state headRefOid baseRefName
+          number state headRefOid baseRefName
           mergeQueueEntry { id }
           labels(first: 100) { nodes { name } }
           timelineItems(last: 50, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
@@ -105,7 +105,7 @@ mqe_read_pr() {
     | select(. != null and (.headRefOid // "") != "" and (.state // "") != ""
              and (.timelineItems.nodes | type) == "array"
              and (.comments.nodes | type) == "array" and (.reviews.nodes | type) == "array")
-    | {state, head: .headRefOid, base: (.baseRefName // ""),
+    | {number: (.number // null), state, head: .headRefOid, base: (.baseRefName // ""),
        queued: (.mergeQueueEntry != null),
        labels: [(.labels.nodes // [])[]?.name],
        events: [.timelineItems.nodes[]
@@ -189,7 +189,7 @@ mqe_decide() {
            elif $count >= $max then out("escalate"; "exhausted")
            elif $class == "failed" and ([$pr.comments[] | .body
                   | select(test("<!-- dev-lead-fix-ci sha=" + $pr.head + " status=(applied|failed|no-changes|declined|refused)")
-                           or test("<!-- dev-lead-fix-ci pr=[0-9]+ status=exhausted -->"))] | length) > 0
+                           or contains("<!-- dev-lead-fix-ci pr=" + ($pr.number | tostring) + " status=exhausted -->"))] | length) > 0
              then out("escalate"; "fix-ci-spent")
            elif $class == "failed" then out("fix-ci"; "")
            elif $class == "conflict" then out("rebase"; "")
@@ -243,7 +243,9 @@ mqe_reenqueue_allowed() {
 #   failed-group removal at <head> that dev-lead acted on with fix-ci (its
 #   trusted action=fix-ci marker for that removal and head). Nothing otherwise.
 #   A rate-limited fix-ci retry uses it to re-send the group's failed checks,
-#   which a lookup on the (green) PR head cannot find.
+#   which a lookup on the (green) PR head cannot find. Prints "?" when the latest
+#   event is a failed-group removal at <head> but the PR has more comments than
+#   the read sees, so the marker may be out of view (the caller fails closed).
 mqe_fixci_removal() {
   local pr_json="$1" login="$2" head="$3"
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
@@ -251,9 +253,10 @@ mqe_fixci_removal() {
     . as $pr | ($pr.events | last) as $ev
     | select($ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
              and ($ev.reason | mqe_class) == "failed")
-    | select([$pr | trusted_markers($login)[]
-              | select(.removal == $ev.at and .sha == $head and .action == "fix-ci")] | length > 0)
-    | $ev.at' <<<"$pr_json" 2>/dev/null || true
+    | if ([$pr | trusted_markers($login)[]
+           | select(.removal == $ev.at and .sha == $head and .action == "fix-ci")] | length > 0) then $ev.at
+      elif $pr.comments_truncated == true then "?"
+      else empty end' <<<"$pr_json" 2>/dev/null || true
 }
 
 # mqe_added_before <pr_json> <removal_at> — the last enqueue before the removal
@@ -278,9 +281,12 @@ mqe_marker() {
 mqe_merge_group_checks() {
   local repo="$1" pr="$2" base="$3" at="$4" since="${5:-}" runs sha checks statuses
   [[ -n "$since" ]] || return 1
-  runs=$(gh api "repos/${repo}/actions/runs?event=merge_group&created=%3E%3D${since}&per_page=100" 2>/dev/null) || return 1
-  sha=$(jq -r --arg p "gh-readonly-queue/${base}/pr-${pr}-" --arg at "$at" --arg since "$since" '
-          [.workflow_runs[]? | select((.head_branch // "") | startswith($p))
+  [[ "$since" =~ ^[0-9T:.Z-]+$ && "$at" =~ ^[0-9T:.Z-]+$ ]] || return 1
+  # Only the window between the enqueue and the removal, every page: a retry can
+  # run days later, when the group's run is far down the newest-first list.
+  runs=$(gh api --paginate "repos/${repo}/actions/runs?event=merge_group&created=${since}..${at}&per_page=100" 2>/dev/null) || return 1
+  sha=$(jq -rs --arg p "gh-readonly-queue/${base}/pr-${pr}-" --arg at "$at" --arg since "$since" '
+          [.[].workflow_runs[]? | select((.head_branch // "") | startswith($p))
            | select((.created_at // "") <= $at and (.created_at // "") >= $since)]
           | sort_by(.created_at) | last | .head_sha // empty' <<<"$runs" 2>/dev/null) || return 1
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
