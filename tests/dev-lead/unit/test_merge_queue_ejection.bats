@@ -16,6 +16,7 @@ DL="don-petry"
 setup() {
   export AUTOMATION_BOT_LOGINS="donpetry-bot"
   unset MQE_MAX_EJECTIONS
+  export MQE_NOW_EPOCH=1798372800   # 2026-12-27T12:00:00Z
   # shellcheck source=/dev/null
   source "$MQE_LIB"
 }
@@ -24,15 +25,15 @@ setup() {
 pr_json() {
   jq -cn --argjson ev "${1:-[]}" --argjson c "${2:-[]}" --argjson r "${3:-[]}" \
     --argjson l "${4:-[]}" --arg h "${5:-$H1}" --argjson q "${6:-false}" \
-    '{state: "OPEN", head: $h, base: "main", queued: $q, labels: $l, events: $ev, comments: $c, reviews: $r}'
+    '{state: "OPEN", head: $h, base: "main", queued: $q, labels: $l, events: $ev, comments_truncated: false, comments: $c, reviews: $r}'
 }
 removed() {  # <at> <reason> [before]
   printf '{"type":"removed","at":"%s","reason":"%s","before":"%s"}' "$1" "$2" "${3-$H1}"
 }
 added() { printf '{"type":"added","at":"%s"}' "$1"; }
-comment() {  # <login> <at> <body> [edited] [minimized]
-  jq -cn --arg l "$1" --arg a "$2" --arg b "$3" --argjson e "${4:-false}" --argjson m "${5:-false}" \
-    '{login: $l, at: $a, edited: $e, minimized: $m, body: $b}'
+comment() {  # <login> <at> <body> [edited] [minimized] [association]
+  jq -cn --arg l "$1" --arg a "$2" --arg b "$3" --argjson e "${4:-false}" --argjson m "${5:-false}" --arg as "${6:-COLLABORATOR}" \
+    '{login: $l, assoc: $as, at: $a, edited: $e, minimized: $m, body: $b}'
 }
 decide() { mqe_decide "$1" "$DL"; }
 action() { decide "$1" | jq -r '.action'; }
@@ -91,7 +92,10 @@ action() { decide "$1" | jq -r '.action'; }
 @test "decide: a human comment or review resets the count; bot, agent-marked and backticked-marker comments do not" {
   local ev; ev="[$(removed 2026-12-27T09:00:00Z CI_TIMEOUT),$(added 2026-12-27T09:10:00Z),$(removed 2026-12-27T10:00:00Z CI_FAILURE)]"
   [ "$(action "$(pr_json "$ev" "[$(comment maintainer 2026-12-27T09:30:00Z 'please retry')]")")" = fix-ci ]
-  [ "$(action "$(pr_json "$ev" '[]' '[{"login":"maintainer","at":"2026-12-27T09:30:00Z","body":"LGTM"}]')")" = fix-ci ]
+  [ "$(action "$(pr_json "$ev" '[]' '[{"login":"maintainer","assoc":"MEMBER","at":"2026-12-27T09:30:00Z","body":"LGTM"}]')")" = fix-ci ]
+  # A drive-by commenter on a public PR (no write association) does not reset it.
+  [ "$(action "$(pr_json "$ev" "[$(comment passerby 2026-12-27T09:30:00Z '+1' false false NONE)]")")" = escalate ]
+  [ "$(action "$(pr_json "$ev" "[$(comment passerby 2026-12-27T09:30:00Z '+1' false false CONTRIBUTOR)]")")" = escalate ]
   [ "$(action "$(pr_json "$ev" "[$(comment donpetry-bot 2026-12-27T09:30:00Z 'review')]")")" = escalate ]
   [ "$(action "$(pr_json "$ev" "[$(comment some-app[bot] 2026-12-27T09:30:00Z 'hello')]")")" = escalate ]
   [ "$(action "$(pr_json "$ev" "[$(comment "$DL" 2026-12-27T09:30:00Z '<!-- dev-lead-fix-reviews pr=1 -->')]")")" = escalate ]
@@ -123,6 +127,21 @@ action() { decide "$1" | jq -r '.action'; }
   local ev; ev="[$(removed 2026-12-27T09:00:00Z CI_TIMEOUT),$(added 2026-12-27T09:05:00Z),$(removed 2026-12-27T10:00:00Z CI_TIMEOUT)]"
   MQE_MAX_EJECTIONS=5
   [ "$(decide "$(pr_json "$ev" "[$(comment "$DL" 2026-12-27T09:01:00Z "$m0")]")" | jq -r '.action + " " + .why')" = "escalate timeout-again" ]
+}
+
+@test "decide: more comments than the read sees escalates (markers may be out of view); a stale removal is history" {
+  local ev; ev="[$(removed 2026-12-27T10:00:00Z CI_FAILURE)]"
+  [ "$(decide "$(pr_json "$ev" | jq -c '.comments_truncated = true')" | jq -r '.action + " " + .why')" = "escalate history-truncated" ]
+  MQE_NOW_EPOCH=$(( 1798372800 + 8 * 86400 ))
+  [ "$(decide "$(pr_json "$ev")" | jq -r .why)" = stale-removal ]
+  MQE_NOW_EPOCH=$(( 1798372800 + 6 * 86400 ))
+  [ "$(action "$(pr_json "$ev")")" = fix-ci ]
+}
+
+@test "added_before: the last enqueue at or before the removal" {
+  local pj; pj=$(pr_json "[$(added 2026-12-27T08:00:00Z),$(added 2026-12-27T09:00:00Z),$(removed 2026-12-27T10:00:00Z CI_FAILURE),$(added 2026-12-27T11:00:00Z)]")
+  [ "$(mqe_added_before "$pj" 2026-12-27T10:00:00Z)" = 2026-12-27T09:00:00Z ]
+  [ -z "$(mqe_added_before "$(pr_json "[$(removed 2026-12-27T10:00:00Z CI_FAILURE)]")" 2026-12-27T10:00:00Z)" ]
 }
 
 # ── the one post-timeout re-enqueue ──────────────────────────────────────────
@@ -167,6 +186,10 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
   run ! mqe_reenqueue_allowed_pure "$(reenq_pr '[]' '["dev-lead:hands-off"]')" "$DL" "$H1"
 }
 
+@test "reenqueue_allowed: refused when the comments were not all read" {
+  run ! mqe_reenqueue_allowed_pure "$(reenq_pr | jq -c '.comments_truncated = true')" "$DL" "$H1"
+}
+
 @test "reenqueue_allowed: unreadable input fails closed" {
   run ! mqe_reenqueue_allowed_pure 'not json' "$DL" "$H1"
   run ! mqe_reenqueue_allowed_pure '{}' "$DL" "$H1"
@@ -184,13 +207,16 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
     labels: {nodes: [{name: "dev-lead"}]},
     timelineItems: {nodes: [{__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:00:00Z"},
                             {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}}]},
-    comments: {nodes: [{author: {login: "x"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: "b"}]},
+    comments: {totalCount: 1, nodes: [{author: {login: "x"}, authorAssociation: "NONE", createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: "b"}]},
     reviews: {nodes: []}}}}}')
   run mqe_read_pr owner/repo 5
   [ "$status" -eq 0 ]
   [ "$(jq -r '.events[1].type + " " + .events[1].reason + " " + .events[1].before' <<<"$output")" = "removed CI_TIMEOUT $H1" ]
   [ "$(jq -r '.labels[0]' <<<"$output")" = dev-lead ]
   [ "$(jq -r '.comments[0].edited' <<<"$output")" = false ]
+  [ "$(jq -r '.comments[0].assoc + " " + (.comments_truncated | tostring)' <<<"$output")" = "NONE false" ]
+  GH_OUT=$(jq -c '.data.repository.pullRequest.comments.totalCount = 250' <<<"$GH_OUT") run mqe_read_pr owner/repo 5
+  [ "$(jq -r '.comments_truncated' <<<"$output")" = true ]
   GH_FAIL=1 run mqe_read_pr owner/repo 5
   [ "$status" -ne 0 ]
   GH_OUT='{"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"x"}}}}' run mqe_read_pr owner/repo 5

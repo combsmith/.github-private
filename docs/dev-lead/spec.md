@@ -777,8 +777,11 @@ The real `reason` values are unverified until trial T5. An unexpected value esca
 **Stop conditions, under the per-PR automation budget.**
 - **Once per removal.** dev-lead posts `<!-- dev-lead-mq-ejection removal=<ISO> sha=<head> class=<c> action=<a> -->` before it dispatches, and withdraws it if the dispatch fails. Only a marker authored by dev-lead's login, unedited, not minimized and at the start of the body counts.
 - **Bound.** At most `MQE_MAX_EJECTIONS` (2) ejections since the last human interaction. The ejection that reaches the bound escalates instead of acting.
-- **Human interaction** uses the budget's definition: a comment or review by a login that is neither a bot nor agent-marked. Commits and enqueues do not reset it, because dev-lead acts as the owner account (ADR-0008).
-- **Escalation.** `needs-human-review`, one notice carrying the removal's `action=escalate` marker, and auto-merge off.
+- **Human interaction** uses the budget's definition: a comment or review by a login that is neither a bot nor agent-marked. It is narrowed to an `OWNER`, `MEMBER` or `COLLABORATOR` author, so a drive-by comment on a public PR cannot reset it. Commits and enqueues do not reset it either, because dev-lead acts as the owner account (ADR-0008).
+- **Fail closed on a partial read.** If the PR has more comments than the read sees (the last 100), the markers may be out of view, so the sweep escalates rather than act again.
+- **History.** Removals older than `MQE_MAX_AGE_DAYS` (7) are ignored, so a first deploy does not act on old ejections.
+- **The group.** The merge group used is the newest `merge_group` run that was created after the enqueue the removal ended and before the removal itself. With no such run, nothing is guessed.
+- **Escalation.** `needs-human-review`, one notice carrying the removal's `action=escalate` marker, and auto-merge off. If the label cannot be applied, the removal stays unmarked so the next sweep tries again, and one hold-failed note is posted.
 - The sweep skips a PR that `pr_resume_suppressed` holds.
 
 **The one re-enqueue after a timeout (follow-up).**

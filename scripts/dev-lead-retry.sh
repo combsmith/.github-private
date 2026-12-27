@@ -1783,6 +1783,19 @@ scan_pr_for_qa_advisories() {
 
 # ── merge-queue ejections (merge-queue-ejection.sh) ──────────────────────────
 
+# _mqe_withdraw <repo> <pr> <comment_id> — withdraw a marker this step posted.
+# If the delete fails the marker stays and would read as "acted on", so the PR
+# is held with $NEEDS_HUMAN_LABEL instead (later scans skip it).
+_mqe_withdraw() {
+  local repo="$1" pr="$2" id="$3"
+  [[ -n "$id" ]] || return 0
+  gh api -X DELETE "repos/${repo}/issues/comments/${id}" >/dev/null 2>&1 && return 0
+  echo "  ::warning::queue-ejection: could not withdraw marker comment ${id} on PR ${pr} in ${repo} — adding ${NEEDS_HUMAN_LABEL} so later scans stop on this PR" >&2
+  gh api -X POST "repos/${repo}/issues/${pr}/labels" -f "labels[]=${NEEDS_HUMAN_LABEL}" >/dev/null 2>&1 \
+    || echo "  ::warning::queue-ejection: could not add ${NEEDS_HUMAN_LABEL} to PR ${pr} in ${repo}" >&2
+  return 1
+}
+
 # _mqe_post_marker <repo> <pr> <body> — post a marker comment as dev-lead and
 # print its id. Non-zero (nothing to act on) when the post fails, or when it came
 # back under another login (withdrawn: the next scan would not trust it, so the
@@ -1796,7 +1809,7 @@ _mqe_post_marker() {
   [[ "$id" =~ ^[0-9]+$ ]] || return 1
   if [[ "$login" != "$(dev_lead_identity)" ]]; then
     echo "  ::warning::queue-ejection: the marker on PR ${pr} was posted as '${login}', not dev-lead's login — withdrawing it, acting on nothing" >&2
-    qa_withdraw_comment "$repo" "$pr" "$id" || true
+    _mqe_withdraw "$repo" "$pr" "$id" || true
     return 1
   fi
   printf '%s' "$id"
@@ -1850,7 +1863,7 @@ _mqe_act() {
   fi
   if [ "$ok" -ne 0 ]; then
     echo "  [warn] queue-ejection: dispatch failed for PR ${pr} in ${repo} — withdrawing the marker" >&2
-    qa_withdraw_comment "$repo" "$pr" "$id" || true
+    _mqe_withdraw "$repo" "$pr" "$id" || true
     echo "0"; return 0
   fi
   echo "1"
@@ -1858,14 +1871,16 @@ _mqe_act() {
 
 # _mqe_file_config_defect <repo> <context> — one open issue per required context
 # that never reported on a merge group, deduplicated by a marker keyed to the
-# context (not the PR), authored by dev-lead. No dev-lead label: no agent works
-# on it. An unreadable issue list files nothing (no duplicate).
+# context (not the PR), authored by dev-lead, open or closed. No dev-lead label:
+# no agent works on it. An unreadable issue list files nothing (no duplicate).
 _mqe_file_config_defect() {
   local repo="$1" ctx="$2" safe marker issues n
   safe=$(printf '%s' "$ctx" | tr -c 'A-Za-z0-9 ._/()-' '?' | cut -c1-100)
   marker="${MQE_DEFECT_MARKER_PREFIX}${safe} -->"
-  if ! issues=$(gh api --paginate "repos/${repo}/issues?state=open&per_page=100" 2>/dev/null); then
-    echo "  ::warning::queue-ejection: could not list open issues in ${repo} — config-defect issue for '${safe}' not filed" >&2
+  # Open AND closed: a defect a maintainer closed (fixed, or won't fix) is not
+  # filed again by the next timeout.
+  if ! issues=$(gh api --paginate "repos/${repo}/issues?state=all&creator=$(dev_lead_identity)&per_page=100" 2>/dev/null); then
+    echo "  ::warning::queue-ejection: could not list dev-lead's issues in ${repo} — config-defect issue for '${safe}' not filed" >&2
     return 0
   fi
   n=$(jq -s --arg m "$marker" --arg l "$(dev_lead_identity)" \
@@ -1895,13 +1910,19 @@ _mqe_escalate() {
     echo "  [dry-run] would add ${NEEDS_HUMAN_REVIEW_LABEL} to PR ${pr} and post ${marker}" >&2
     return 0
   fi
-  apply_hold_label "$repo" "$pr" "$NEEDS_HUMAN_REVIEW_LABEL" >&2 || true
+  if ! apply_hold_label "$repo" "$pr" "$NEEDS_HUMAN_REVIEW_LABEL" >&2; then
+    # Not held: leave the removal unmarked, so the next sweep tries the label
+    # again, and say so once (post_hold_failure_note dedups).
+    post_hold_failure_note "$repo" "$pr" >&2 || true
+    disable_auto_merge_for_hold "$repo" "$pr" >&2 || true
+    return 0
+  fi
   body="${marker}
 ## Dev-Lead — merge queue: needs a human
 
 The merge queue removed this PR at \`${head:0:12}\` (${class}). ${detail}
 
-dev-lead has stopped acting on this PR's ejections: it acts on at most ${MQE_MAX_EJECTIONS} ejection(s) since the last human comment or review, and a reason it does not recognise, a timeout, or a merge group whose failed checks it cannot find always comes to a human. A comment or review from a person resets the count. Remove \`${NEEDS_HUMAN_REVIEW_LABEL}\` once the cause is dealt with; a maintainer can also re-add the PR to the queue by hand.${HOLD_LABEL_NOTE}"
+dev-lead has stopped acting on this PR's ejections. Ejection ${MQE_MAX_EJECTIONS} since the last comment or review by a maintainer or collaborator comes to a human, and so do a reason dev-lead does not recognise, a timeout, and a merge group whose failed checks it cannot find. A comment or review by a maintainer or collaborator resets the count. Remove \`${NEEDS_HUMAN_REVIEW_LABEL}\` once the cause is dealt with; a maintainer can also re-add the PR to the queue by hand.${HOLD_LABEL_NOTE}"
   if ! _mqe_post_marker "$repo" "$pr" "$body" >/dev/null; then
     echo "  ::warning::queue-ejection: could not post the escalation notice on PR ${pr} in ${repo}" >&2
   fi
@@ -1970,6 +1991,7 @@ scan_pr_for_queue_ejections() {
         unknown-reason) detail="The queue gave a removal reason dev-lead does not recognise (\`${reason}\`), so it does not guess." ;;
         no-commit)      detail="The removal names no commit, so it cannot be tied to the current head." ;;
         timeout-again)  detail="The queue timed out again at a head dev-lead already re-added once. A required check that never reports on merge groups would do this." ;;
+        history-truncated) detail="This PR has more comments than dev-lead reads, so its own ejection markers may be out of view; it does not act blind." ;;
         *)              detail="" ;;
       esac
       _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "$why" "$detail"
@@ -1977,7 +1999,7 @@ scan_pr_for_queue_ejections() {
     fix-ci)
       local failed
       failed=""
-      if mg=$(mqe_merge_group_checks "$repo" "$pr_number" "$base" "$at"); then
+      if mg=$(mqe_merge_group_checks "$repo" "$pr_number" "$base" "$at" "$(mqe_added_before "$pr_json" "$at")"); then
         failed=$(jq -c '[.runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure"))
                          | {name, conclusion: "failure", details_url, app_slug: (if .app_slug == "" then "github-actions" else .app_slug end), id}]' <<<"$mg" 2>/dev/null || true)
       fi
@@ -1995,7 +2017,7 @@ scan_pr_for_queue_ejections() {
       # A required context with no check run or status on the timed-out group is
       # a config defect: file it. Unreadable → not proven; say so.
       local required missing="" detail
-      if mg=$(mqe_merge_group_checks "$repo" "$pr_number" "$base" "$at") \
+      if mg=$(mqe_merge_group_checks "$repo" "$pr_number" "$base" "$at" "$(mqe_added_before "$pr_json" "$at")") \
          && required=$(mqe_required_contexts "$repo" "$base"); then
         missing=$(jq -r --argjson have "$(jq -c '.contexts' <<<"$mg")" '.[] | select(. as $c | $have | index($c) | not)' <<<"$required" 2>/dev/null || true)
       fi

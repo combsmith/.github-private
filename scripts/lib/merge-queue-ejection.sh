@@ -7,18 +7,24 @@
 # the PR's queue timeline and acts once per removal:
 #   failed group  -> fix-ci (dev-lead-ci-failure) with the merge group's failed
 #                    check runs; none found -> escalate (fail closed)
-#   timeout       -> ONE re-enqueue at the head: the enable-auto-merge intent
-#                    (dev-lead-reviews-retry), authorised by the marker below;
-#                    a required context with no check run on the merge group is a
-#                    config defect -> escalate and file one issue per context
+#   timeout       -> escalate for now; a required context with no check run on
+#                    the merge group is a config defect -> also file one issue
+#                    per context. PLANNED (follow-up C2): ONE re-enqueue at the
+#                    head through the enable-auto-merge intent
+#                    (dev-lead-reviews-retry), authorised by the marker below
 #   conflict      -> rebase (dev-lead-reviews-retry intent_type=rebase)
 #   manual        -> not an ejection (a person, or pr-review's approval-withdrawn
 #                    dequeue): nothing
 #   unknown       -> escalate (fail closed)
 # The bound: MQE_MAX_EJECTIONS (2) ejections since the last human interaction.
-# The ejection that reaches it escalates (needs-human-review) instead of acting.
-# "Human interaction" is the per-PR budget's definition: a comment or review by
-# a login that is not a bot and not agent-marked (pr-automation-budget.sh).
+# The ejection that reaches it escalates (needs-human-review) instead of acting,
+# so dev-lead acts on MQE_MAX_EJECTIONS - 1 of them. "Human interaction" is the
+# per-PR budget's definition (a comment or review by a login that is not a bot
+# and not agent-marked, pr-automation-budget.sh), narrowed to an OWNER, MEMBER
+# or COLLABORATOR author: on a public PR a drive-by comment must not reset it.
+# Removals older than MQE_MAX_AGE_DAYS (7) are ignored, so a first deploy does
+# not act on old history. If the PR has more comments than the read sees, the
+# markers may be out of view: escalate (fail closed).
 # Commits and enqueues do not reset it: dev-lead acts as the owner account
 # (ADR-0008), so they cannot be told apart from a person's.
 #
@@ -50,6 +56,8 @@ fi
 
 MQE_MAX_EJECTIONS="${MQE_MAX_EJECTIONS:-2}"
 [[ "$MQE_MAX_EJECTIONS" =~ ^[1-9][0-9]*$ ]] || MQE_MAX_EJECTIONS=2
+MQE_MAX_AGE_DAYS="${MQE_MAX_AGE_DAYS:-7}"
+[[ "$MQE_MAX_AGE_DAYS" =~ ^[1-9][0-9]*$ ]] || MQE_MAX_AGE_DAYS=7
 MQE_MARKER_PREFIX='<!-- dev-lead-mq-ejection '
 # shellcheck disable=SC2034 # read by dev-lead-retry.sh
 MQE_DEFECT_MARKER_PREFIX='<!-- dev-lead-mq-config-defect context='
@@ -86,8 +94,8 @@ mqe_read_pr() {
               ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
             }
           }
-          comments(last: 100) { nodes { author { login } createdAt lastEditedAt isMinimized body } }
-          reviews(last: 100) { nodes { author { login } submittedAt body } }
+          comments(last: 100) { totalCount nodes { author { login } authorAssociation createdAt lastEditedAt isMinimized body } }
+          reviews(last: 100) { nodes { author { login } authorAssociation submittedAt body } }
         }
       }
     }' 2>/dev/null) || return 1
@@ -105,9 +113,11 @@ mqe_read_pr() {
                   then {type: "removed", at: (.createdAt // ""), reason: (.reason // ""),
                         before: (.beforeCommit.oid // "")}
                   else empty end],
-       comments: [.comments.nodes[] | {login: (.author.login // ""), at: (.createdAt // ""),
+       comments_truncated: ((.comments.totalCount // 0) > (.comments.nodes | length)),
+       comments: [.comments.nodes[] | {login: (.author.login // ""), assoc: (.authorAssociation // ""), at: (.createdAt // ""),
                   edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
-       reviews: [.reviews.nodes[] | {login: (.author.login // ""), at: (.submittedAt // ""), body: (.body // "")}]}
+       reviews: [.reviews.nodes[] | {login: (.author.login // ""), assoc: (.authorAssociation // ""),
+                 at: (.submittedAt // ""), body: (.body // "")}]}
   ' 2>/dev/null
 }
 
@@ -128,7 +138,8 @@ _mqe_jq_defs() {
        | (.body | capture("^<!-- dev-lead-mq-ejection removal=(?<removal>[0-9T:.Z-]+) sha=(?<sha>[0-9a-f]{40}) class=(?<class>[a-z]+) action=(?<action>[a-z-]+) -->")) + {at}];
     def last_human($bots; $re):
       ([.comments[], .reviews[]
-        | select(((.login | is_bot($bots)) | not) and ((.body | agent_marked($re)) | not))
+        | select(((.login | is_bot($bots)) | not) and ((.body | agent_marked($re)) | not)
+                 and ((.assoc // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
         | .at] | max // "");
   '
 }
@@ -140,14 +151,17 @@ _mqe_jq_defs() {
 #     done      this removal already has dev-lead's marker
 #     fix-ci | rebase | reenqueue   act (class failed | conflict | timeout)
 #     escalate  needs a human (why: exhausted | unknown-reason | no-commit |
+#               history-truncated: more comments than the read sees |
 #               timeout-again: a timeout at a head dev-lead already re-enqueued)
 #   count = ejections (non-manual removals) since the last human interaction,
 #   this one included. Non-zero on unreadable input.
 mqe_decide() {
   local pr_json="$1" login="$2" bots_json
   bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS:-}" | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
+  local now="${MQE_NOW_EPOCH:-$(date -u +%s)}"
+  [[ "$now" =~ ^[0-9]+$ ]] || return 1
   jq -ce --arg login "$login" --argjson bots "$bots_json" --arg re "$PR_BUDGET_AGENT_MARKER_RE" \
-     --argjson max "$MQE_MAX_EJECTIONS" "$(_mqe_jq_defs)"'
+     --argjson max "$MQE_MAX_EJECTIONS" --argjson cutoff "$(( now - MQE_MAX_AGE_DAYS * 86400 ))" "$(_mqe_jq_defs)"'
     def out($a; $why): {action: $a, why: $why};
     . as $pr
     | ($pr.events | last) as $ev
@@ -163,7 +177,9 @@ mqe_decide() {
            reason: ($ev.reason | tostring | gsub("[^A-Za-z0-9_ -]"; "?") | .[0:60]), count: $count}
         + (if $class == "manual" then out("none"; "manual-dequeue")
            elif ($ev.before // "") != "" and $ev.before != $pr.head then out("none"; "new-commit-since")
+           elif (($ev.at | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) < $cutoff) then out("none"; "stale-removal")
            elif ([$pr | trusted_markers($login)[] | select(.removal == $ev.at)] | length) > 0 then out("done"; "marked")
+           elif $pr.comments_truncated == true then out("escalate"; "history-truncated")
            elif ($ev.before // "") == "" then out("escalate"; "no-commit")
            elif $class == "unknown" then out("escalate"; "unknown-reason")
            elif $count >= $max then out("escalate"; "exhausted")
@@ -183,7 +199,8 @@ mqe_decide() {
 #       (its login, unedited, not minimized, at the start of the body), created
 #       at or after the removal, and it is the ONLY reenqueue marker at <head>;
 #     - the ejection count since the last human interaction is below the bound;
-#     - no hold label (needs-human-review, dev-lead:needs-human, dev-lead:hands-off).
+#     - no hold label (needs-human-review, dev-lead:needs-human, dev-lead:hands-off);
+#     - every comment was read (the markers cannot be out of view).
 #   1 otherwise, and on unreadable input.
 mqe_reenqueue_allowed_pure() {
   local pr_json="$1" login="$2" head="$3" bots_json
@@ -195,7 +212,8 @@ mqe_reenqueue_allowed_pure() {
     | ($pr.events | last) as $ev
     | ($pr | last_human($bots; $re)) as $since
     | [$pr | trusted_markers($login)[] | select(.sha == $head and .action == "reenqueue")] as $re_marks
-    | $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
+    | $pr.comments_truncated != true
+      and $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
       and ($ev.reason | mqe_class) == "timeout"
       and ($re_marks | length) == 1
       and $re_marks[0].removal == $ev.at and $re_marks[0].at >= $ev.at
@@ -212,23 +230,32 @@ mqe_reenqueue_allowed() {
   mqe_reenqueue_allowed_pure "$pr_json" "$4" "$3"
 }
 
+# mqe_added_before <pr_json> <removal_at> — the last enqueue before the removal
+#   (empty when the timeline has none). Pure.
+mqe_added_before() {
+  jq -r --arg at "$2" '[.events[] | select(.type == "added" and .at <= $at) | .at] | max // empty' <<<"$1" 2>/dev/null
+}
+
 # mqe_marker <removal_at> <head> <class> <action>
 mqe_marker() {
   printf '%sremoval=%s sha=%s class=%s action=%s -->' "$MQE_MARKER_PREFIX" "$1" "$2" "$3" "$4"
 }
 
-# mqe_merge_group_checks <owner/repo> <pr> <base> <removal_at>
+# mqe_merge_group_checks <owner/repo> <pr> <base> <removal_at> [added_at]
 #   The check runs of the PR's last merge group before <removal_at>: the newest
 #   merge_group workflow run on gh-readonly-queue/<base>/pr-<pr>-* created at or
-#   before the removal names the merge-group commit. Prints
+#   before the removal, and at or after <added_at> (the enqueue that removal
+#   ended), names the merge-group commit. Without <added_at> no group is trusted. Prints
 #   {sha, runs: [{name, conclusion, details_url, id, app_slug}], contexts: [..]}
 #   where contexts are the names of every check run and commit status on it.
 #   Non-zero when nothing can be read or no such run exists.
 mqe_merge_group_checks() {
-  local repo="$1" pr="$2" base="$3" at="$4" runs sha checks statuses
-  runs=$(gh api "repos/${repo}/actions/runs?event=merge_group&per_page=100" 2>/dev/null) || return 1
-  sha=$(jq -r --arg p "gh-readonly-queue/${base}/pr-${pr}-" --arg at "$at" '
-          [.workflow_runs[]? | select((.head_branch // "") | startswith($p)) | select((.created_at // "") <= $at)]
+  local repo="$1" pr="$2" base="$3" at="$4" since="${5:-}" runs sha checks statuses
+  [[ -n "$since" ]] || return 1
+  runs=$(gh api "repos/${repo}/actions/runs?event=merge_group&created=%3E%3D${since}&per_page=100" 2>/dev/null) || return 1
+  sha=$(jq -r --arg p "gh-readonly-queue/${base}/pr-${pr}-" --arg at "$at" --arg since "$since" '
+          [.workflow_runs[]? | select((.head_branch // "") | startswith($p))
+           | select((.created_at // "") <= $at and (.created_at // "") >= $since)]
           | sort_by(.created_at) | last | .head_sha // empty' <<<"$runs" 2>/dev/null) || return 1
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
   checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null \
