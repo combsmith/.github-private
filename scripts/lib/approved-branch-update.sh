@@ -26,10 +26,21 @@
 #   0 the branch's live rules include a merge_queue rule
 #   1 they do not
 #   2 the rules could not be read
+#   An empty 200 response reads as no rules (as auto_rebase_health.sh does). The
+#   read is tried PR_UPDATE_RULES_ATTEMPTS times (default 2), since a failure skips
+#   the update and nothing else on this repo brings the branch up to date.
 base_has_merge_queue() {
-  local repo="$1" branch="$2" raw has
+  local repo="$1" branch="$2" raw="" has i attempts="${PR_UPDATE_RULES_ATTEMPTS:-2}"
   [[ -n "$repo" && -n "$branch" ]] || return 2
-  raw=$(gh api --paginate "repos/${repo}/rules/branches/${branch}?per_page=100" 2>/dev/null) || return 2
+  [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=2
+  for ((i = 1; i <= attempts; i++)); do
+    if raw=$(gh api --paginate "repos/${repo}/rules/branches/${branch}?per_page=100" 2>/dev/null); then
+      break
+    fi
+    raw=""
+    [ "$i" -lt "$attempts" ] || return 2
+    sleep "${PR_UPDATE_RETRY_DELAY_SEC:-5}"
+  done
   has=$(printf '%s' "$raw" | jq -s 'add // [] | if type == "array" then any(.[]; .type == "merge_queue") else error("not an array") end' 2>/dev/null) || return 2
   [[ "$has" = "true" ]]
 }
@@ -55,7 +66,7 @@ update_behind_branch_after_approval() {
     echo "::notice::$pr_url is BEHIND, but its base \`$base\` has a merge queue — not updating the branch: the queue tests it on the latest base, and an update would cost the approval just posted"
     return 0
   elif [[ "$rc" -ne 1 ]]; then
-    echo "::warning::$pr_url is BEHIND, and the rules of its base \`${base:-<unreadable>}\` could not be read (GET repos/$owner_repo/rules/branches/<base>) — not updating the branch, since under a merge queue the update is not needed and would cost the approval just posted; a later sweep or the auto-rebase gate can update it"
+    echo "::warning::$pr_url is BEHIND, and the rules of its base \`${base:-<unreadable>}\` could not be read (GET repos/$owner_repo/rules/branches/<base>) — not updating the branch, since under a merge queue the update is not needed and would cost the approval just posted. It stays BEHIND until it is updated by hand or by a new push"
     return 0
   fi
 

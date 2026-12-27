@@ -25,6 +25,7 @@ setup() {
   #   RULES         — the rules/branches/<base> response; RULES_RC its exit code
   #   UPDATE_RC     — exit code of PUT update-branch
   export MERGE_STATE="BEHIND" PR_BASE="main" RULES='[]' RULES_RC=0 UPDATE_RC=0
+  export UPDATE_RCS="" UPDATE_BODY="" RULES_FAIL_ONCE=0
   cat > "$STUB_BIN_DIR/gh" <<'EOF'
 #!/usr/bin/env bash
 echo "gh $*" >> "${GH_CALLS:-/dev/null}"
@@ -34,9 +35,21 @@ case "$*" in
   "pr view "*"--json mergeStateStatus --jq"*)
     if grep -q 'update-branch' "$GH_CALLS"; then echo CLEAN; else echo "$MERGE_STATE"; fi ;;
   *"rules/branches/"*)
+    # RULES_FAIL_ONCE=1: only the first rules read fails.
+    if [ "${RULES_FAIL_ONCE:-0}" = 1 ] && [ "$(grep -c 'rules/branches' "$GH_CALLS")" -eq 1 ]; then
+      echo "gh: HTTP 502" >&2; exit 1
+    fi
     [ "${RULES_RC:-0}" = "0" ] || { echo "gh: HTTP 502" >&2; exit "$RULES_RC"; }
     printf '%s' "$RULES" ;;
-  *"-X PUT"*"update-branch"*) exit "${UPDATE_RC:-0}" ;;
+  *"-X PUT"*"update-branch"*)
+    # UPDATE_RCS: space-separated exit codes for successive PUTs (last repeats);
+    # UPDATE_BODY: what a failed PUT prints.
+    n=$(grep -c 'update-branch' "$GH_CALLS")
+    read -r -a rcs <<< "${UPDATE_RCS:-${UPDATE_RC:-0}}"
+    [ "$n" -gt "${#rcs[@]}" ] && n=${#rcs[@]}
+    rc=${rcs[$((n - 1))]}
+    [ "$rc" = 0 ] || printf '%s' "${UPDATE_BODY:-}"
+    exit "$rc" ;;
   *) echo "{}" ;;
 esac
 EOF
@@ -129,6 +142,42 @@ EOF
   run update_behind_branch_after_approval "$PR_URL" "$SHA"
   [ "$status" -eq 0 ]
   grep -q -- 'rules/branches/release/v2' "$GH_CALLS"
+}
+
+@test "a client error (4xx) on the update stops after one attempt" {
+  source "$LIB"
+  UPDATE_RC=1 UPDATE_BODY='{"message":"merge conflict","status":"422"}'
+  run update_behind_branch_after_approval "$PR_URL" "$SHA"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"rejected (client error)"* ]]
+  [ "$(grep -c 'update-branch' "$GH_CALLS")" -eq 1 ]
+}
+
+@test "a server error on the update is retried, and a later success is used" {
+  source "$LIB"
+  UPDATE_RCS="1 0"
+  run update_behind_branch_after_approval "$PR_URL" "$SHA"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'update-branch' "$GH_CALLS")" -eq 2 ]
+  [[ "$output" != *"still BEHIND"* ]]
+}
+
+@test "one failed rules read is retried before the update is skipped" {
+  source "$LIB"
+  RULES_FAIL_ONCE=1
+  run update_behind_branch_after_approval "$PR_URL" "$SHA"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'rules/branches' "$GH_CALLS")" -eq 2 ]
+  grep -q 'update-branch' "$GH_CALLS"
+}
+
+@test "a caller under set -euo pipefail survives every outcome" {
+  for rules in '[{"type":"merge_queue"}]' '[]' 'garbled'; do
+    : > "$GH_CALLS"
+    RULES="$rules" run bash -c 'set -euo pipefail; source "$1"; update_behind_branch_after_approval "$2" "$3"; echo survived' _ "$LIB" "$PR_URL" "$SHA"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"survived"* ]]
+  done
 }
 
 # ── post-pr-review.sh wiring ──────────────────────────────────────────────────

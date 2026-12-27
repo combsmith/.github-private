@@ -143,8 +143,10 @@ gh pr edit "$PR_URL" --remove-label needs-human-review
 (A sketch from the first version. Today the approval goes through the reviews API and is read
 back, dev-lead arms auto-merge, and the branch update after approval runs only when the PR is
 `BEHIND` and its base has **no** merge queue: `update_behind_branch_after_approval` in
-`scripts/lib/approved-branch-update.sh`. Under a queue the queue tests the PR on the latest base,
-and the update, a push by the approving account, would cost the approval just posted.)
+`scripts/lib/approved-branch-update.sh`. Under a queue the update is not needed, since the queue
+tests the PR on the latest base. The update is a push by the approving account, so with or without a
+queue it can cost the approval just posted; whether it does is the open empirical half of
+`docs/initiatives/auto-rebase-approval-survival-spike.md`.)
 
 Benefits:
 - ✅ Deterministic — no AI decision-making on edge cases

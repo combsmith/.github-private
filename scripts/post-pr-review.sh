@@ -46,7 +46,7 @@ source "$POST_PR_SCRIPT_DIR/lib/verify-approval-review.sh"
 source "$POST_PR_SCRIPT_DIR/lib/merge-queue-dequeue.sh"
 # update_behind_branch_after_approval: the post-approval branch update, skipped
 # when the base has a merge queue.
-# shellcheck source=scripts/lib/approved-branch-update.sh
+# shellcheck source=lib/approved-branch-update.sh
 source "$POST_PR_SCRIPT_DIR/lib/approved-branch-update.sh"
 # Tier 4 "adjudicate" (#2495): the human-escalation predicate shared with
 # review-one-pr.sh and the tier-4 note/marker builder.
@@ -792,8 +792,9 @@ if [[ "$DECISION" = "approve" ]]; then
   fi
 
   # Bring a BEHIND branch up to date, unless its base has a merge queue (or its
-  # rules cannot be read): under a queue the update is not needed and would
-  # dismiss the approval just posted. Best-effort; never fails the run.
+  # rules cannot be read): under a queue the update is not needed, and as a push
+  # by the approving account it can cost the approval just posted. Best-effort;
+  # never fails the run.
   update_behind_branch_after_approval "$PR_URL" "$PR_HEAD_SHA" || true
 
   # Clean up an automation-set hold label, confirming the removal (a stale label

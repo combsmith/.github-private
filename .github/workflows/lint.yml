@@ -304,6 +304,7 @@ jobs:
             tests/test_adjudicate.bats \
             tests/test_review_one_pr_adjudicate.bats \
             tests/test_merge_queue_dequeue.bats \
+            tests/test_approved_branch_update.bats \
             tests/test_post_pr_review_gate4.bats \
             tests/test_release_registry.bats \
             tests/test_readme_refresh_helpers.bats \
