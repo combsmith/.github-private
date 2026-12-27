@@ -123,6 +123,11 @@ _verdict() {
   [ "$(_verdict)" = infra ]
 }
 
+@test "A/B: matching an incumbent that skipped cases is not a pass" {
+  _ab accept '.sets[0].incumbent_confusion = {false_approves: 0, false_escalates: 0, no_decision: 1}'
+  [ "$(_verdict)" = infra ]
+}
+
 @test "A/B: evidence for another model, effort or set list never passes" {
   local edit
   for edit in '.candidate_model = "claude-x"' '.incumbent_model = "claude-x"' '.candidate_effort = "high"' \
@@ -174,6 +179,11 @@ _sresult() { mg_shadow_result "$T/policy.json" "$T/shadow.json" claude-new "${1:
 
 @test "shadow: an incomplete collection is INSUFFICIENT" {
   _shadow '.input.complete = false'
+  [ "$(_sresult)" = insufficient ]
+}
+
+@test "shadow: runs whose effort was not recorded do not count" {
+  _shadow '.candidates[0].effort_unknown = true'
   [ "$(_sresult)" = insufficient ]
 }
 
@@ -255,6 +265,12 @@ _next() {
   [ "$(_next '.events = ab("a"; "regression")' '[.action, .trigger]')" = '["pause","holdout_regression"]' ]
   [ "$(_next '.events = ab("a"; "pass") + [start("2027-01-10"), sres("regression")]' '[.action, .trigger]')" = '["pause","shadow_regression"]' ]
   [ "$(_next '.events = ab("a"; "pass") + [start("2027-01-10"), sres("refusal")]' '[.action, .trigger]')" = '["pause","refusal_or_error_rate_spike"]' ]
+}
+
+@test "next: a result whose spend is unknown pauses once, whatever it says" {
+  [ "$(_next '.routing = false | .events = ab("a"; "pass") | .events[1].pause = "infra_failure_after_retries"' '[.action, .trigger]')" = '["pause","infra_failure_after_retries"]' ]
+  [ "$(_next '.routing = false | .events = ab("a"; "pass") + [pause] | .events[1].pause = "infra_failure_after_retries"')" = '"done"' ]
+  [ "$(_next '.events = ab("a"; "regression") | .events[1].pause = "infra_failure_after_retries"' .trigger)" = '"holdout_regression"' ]
 }
 
 @test "next: a paused record dispatches nothing, and an open shadow is stopped" {
@@ -394,12 +410,15 @@ case "$*" in
   "variable set"*)  printf '%s' "$(arg --body "$@")" > "$T/vars/$3" ;;
   "variable delete"*) rm "$T/vars/$3" ;;
   *"/actions/artifacts --paginate"*) if [ -e "$T/art-list.json" ]; then cat "$T/art-list.json"; else echo '{"artifacts":[]}'; fi ;;
-  *"/actions/artifacts/"*"/zip"*) cat "$T/shadow.zip" ;;
+  *"/actions/artifacts/"*"/zip"*)
+    # one line in zip-fails is one download that fails
+    if [ -s "$T/zip-fails" ]; then tail -n +2 "$T/zip-fails" > "$T/z"; mv "$T/z" "$T/zip-fails"; exit 1; fi
+    cat "$T/shadow.zip" ;;
 esac
 SH
   chmod +x "$T/bin/gh"
   export PATH="$T/bin:$PATH" GITHUB_REPOSITORY=o/r GITHUB_STEP_SUMMARY="$T/summary.md" GH_TOKEN=x MODEL_GATES_PAT=pat \
-    GATES_SWITCH_VALUE=true KILL_SWITCH_VALUE="" AGENTS_PAUSED="" MODEL_GATES_NOW=2027-01-06T08:30:00Z
+    GATES_SWITCH_VALUE=true KILL_SWITCH_VALUE="" AGENTS_PAUSED="" COLLECT_RETRY_DELAY=0 MODEL_GATES_NOW=2027-01-06T08:30:00Z
 }
 
 # _finish <conclusion> <verdict> [jq edit] — the dispatched run ends with that evidence.
@@ -457,16 +476,72 @@ _steps() { jq -c '[.[].body | capture("model-onboarding-step: (?<j>\\{.*?\\}) --
   jq -r '.[1].body' "$T/comments.json" | grep -q '\$0.70 of \$25.00'
 }
 
-@test "script: an A/B with a call that has no price is not recorded, and nothing more is started" {
+@test "script: an A/B with a call that has no price is recorded with its spend unknown, and pauses" {
   _sonnet
   run bash "$SCRIPT"
   _finish failure infra
   _tokens "$T/art/model-ab-tokens-900/model-ab-tokens.jsonl" nobody-1
   run bash "$SCRIPT"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"could not be priced"* ]]
-  [ "$(_steps)" = '["ab-dispatch"]' ]
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:infra","pause"]' ]
+  jq -r '.[1].body' "$T/comments.json" | grep -q 'could not be priced.*unknown and is not counted'
+  jq -r '.[2].body' "$T/comments.json" | grep -q 'trigger `price_missing_from_source`'
   [ "$(_dispatches)" -eq 1 ]
+}
+
+# _lift — a person removes the pause label.
+_lift() { jq '.[0].labels |= map(select(.name != "model-onboarding:paused"))' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"; }
+_scored='.sets = [{skill: "dev-lead", candidate_score: 1, incumbent_score: 1, candidate_scored: true, incumbent_scored: true}, {skill: "deep-review", candidate_score: 1, incumbent_score: 1, candidate_scored: true, incumbent_scored: true}]'
+
+@test "script: a pass that left no token log pauses, and is not paid for again when the pause is lifted" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish success accept "$_scored"
+  rm -r "$T/art/model-ab-tokens-900"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","pause"]' ]
+  jq -r '.[2].body' "$T/comments.json" | grep -q 'left no token log.*unknown'
+  _lift
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","pause","gates-passed"]' ]
+  [ "$(_dispatches)" -eq 1 ]
+}
+
+@test "script: a regression that left no token log pauses as a regression" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish failure regression "$_scored"
+  rm -r "$T/art/model-ab-tokens-900"
+  run bash "$SCRIPT"
+  [ "$(_steps)" = '["ab-dispatch","ab-result:regression","pause"]' ]
+  jq -r '.[2].body' "$T/comments.json" | grep -q 'trigger `holdout_regression`'
+}
+
+@test "script: an A/B that scored nothing and left no token log is dispatched again" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish failure infra "$_scored"' | .sets[] |= (.candidate_scored = false | .incumbent_scored = false)'
+  rm -r "$T/art/model-ab-tokens-900"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:infra","ab-dispatch"]' ]
+}
+
+@test "script: runs that leave nothing at all are retried within the limit, then pause" {
+  _haiku
+  local n
+  for n in 1 2 3; do
+    run bash "$SCRIPT"
+    jq 'map(if .status == "queued" then .status = "completed" | .conclusion = "failure" else . end)' "$T/runs.json" > "$T/r" && mv "$T/r" "$T/runs.json"
+  done
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_dispatches)" -eq 3 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:infra","ab-dispatch","ab-result:infra","ab-dispatch","ab-result:infra","pause"]' ]
+  jq -r '.[1].body' "$T/comments.json" | grep -q 'no token log, so its spend is not included'
+  jq -r '.[6].body' "$T/comments.json" | grep -q 'trigger `infra_failure_after_retries`'
 }
 
 @test "script: a result is recorded even when a set's cases are gone by then" {
@@ -591,13 +666,85 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   [ "$(cat "$T/vars/TRIAGE_SHADOW_END_DATE")" = 2027-02-04 ]
 }
 
-@test "script: a collection with a failed read is not judged; it is tried again" {
+@test "script: a download that fails twice is read on the third try, and the shadow runs on" {
+  _to_shadow
+  _shadow_artifact 3
+  printf 'x\nx\n' > "$T/zip-fails"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -s "$T/zip-fails" ]
+  [ -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start"]' ]
+  # 0.01 for the A/B and 0.01 for the shadow so far
+  grep -q 'in shadow. Spent so far: \$0.02' "$T/summary.md"
+}
+
+@test "script: shadow records that cannot be read end the window and pause; lifting it starts a new one" {
+  _to_shadow
+  _shadow_artifact 50
+  echo 'not a zip' > "$T/shadow.zip"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","pause"]' ]
+  jq -r '.[3].body' "$T/comments.json" | grep -q 'could not be read.*is a minimum'
+  jq -r '.[4].body' "$T/comments.json" | grep -q 'trigger `infra_failure_after_retries`'
+  _lift
+  MODEL_GATES_NOW=2027-01-11T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/vars/TRIAGE_SHADOW_MODEL")" = "$MODEL" ]
+  [ "$(cat "$T/vars/TRIAGE_SHADOW_END_DATE")" = 2027-01-25 ]
+}
+
+@test "script: a finished window with an unreadable record is never judged" {
   _to_shadow
   _shadow_artifact 50
   echo 'not a zip' > "$T/shadow.zip"
   MODEL_GATES_NOW=2027-01-21T08:30:00Z run bash "$SCRIPT"
-  [ "$status" -eq 1 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","pause"]' ]
+}
+
+@test "script: unreadable records of a paused rollout do not pause it again once it is lifted" {
+  _to_shadow
+  _shadow_artifact 3
+  echo 'not a zip' > "$T/shadow.zip"
+  jq '.[0].labels += [{name: "model-onboarding:paused"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  _lift
+  MODEL_GATES_NOW=2027-01-11T08:30:00Z run bash "$SCRIPT"
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","shadow-start"]' ]
+}
+
+@test "script: a model that loses its price during the window has its shadow ended and pauses" {
+  _to_shadow
+  _shadow_artifact 3
+  grep -v "$MODEL" "$ROOT/scripts/lib/model-pricing.tsv" > "$T/prices.tsv"
+  PRICING_TABLE="$T/prices.tsv" MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","pause"]' ]
+  jq -r '.[4].body' "$T/comments.json" | grep -q 'trigger `price_missing_from_source`'
+}
+
+@test "script: a shadow a person stopped by hand is not switched on again during its window" {
+  _to_shadow
+  _shadow_artifact 3
+  rm "$T/vars/TRIAGE_SHADOW_MODEL"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
   [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start"]' ]
+}
+
+@test "collection: an explicit repository with an unsafe branch name is still listed" {
+  _haiku
+  # shellcheck source=scripts/token_report.sh
+  source "$ROOT/scripts/token_report.sh"
+  COLLECT_REPOS="o/r:release'next" COLLECT_STATS_FILE="$T/stats" run collect_org_jsonl "$T/raw"
+  [ "$status" -eq 0 ]
+  grep -q 'repos/o/r/actions/artifacts' "$GH_LOG"
 }
 
 @test "script: reaching the cap during the window switches the shadow off and pauses" {

@@ -15,6 +15,8 @@
 #   {step: "shadow-start", effort, end, at}
 #   {step: "shadow-result", result, reason, spend_usd}
 #        result: pass | insufficient | regression | refusal | stopped
+#   Either result can also hold pause: "<trigger>": its spend is not known in full, so
+#   the rollout pauses with that trigger whatever the result is.
 #   {step: "pause", trigger}
 #   {step: "gates-passed"}
 # An effort of "" is the CLI default.
@@ -156,6 +158,7 @@ mg_next() {
         | select(any($s.events[]; .step == "ab-result" and .result == "pass" and .effort == $g.effort and ($g.sets - .sets) == []) | not)]
        | first) as $todo
     | ([$new[] | select(.result == "regression" or .result == "refusal")] | last) as $bad
+    | ([$new[] | select(.pause)] | last) as $unsure
     | def budget: {action: "pause", trigger: "budget_exhausted",
         reason: (if $s.cap == null then "none of the target tasks has a spend cap in the policy" else "the spend cap is reached" end)};
       if .paused then {action: (if $open then "shadow-stop" else "none" end)}
@@ -164,6 +167,7 @@ mg_next() {
         {action: "pause", reason: $bad.reason,
          trigger: (if $bad.result == "refusal" then "refusal_or_error_rate_spike"
                    elif $bad.step == "ab-result" then "holdout_regression" else "shadow_regression" end)}
+      elif $unsure != null then {action: "pause", trigger: $unsure.pause, reason: $unsure.reason}
       elif $todo != null then
         if ([$new[] | select(.step == "ab-result" and .result == "infra" and .effort == $todo.effort)] | length) > .max_infra_retries then
           {action: "pause", trigger: "infra_failure_after_retries", reason: "the A/B still has no verdict after \(.max_infra_retries) retries"}

@@ -40,6 +40,8 @@
 #                      built on missing data.
 #   COLLECT_REPOS  — optional "<owner/repo>[:<default_branch>]" list, one per line: read
 #                      only these instead of discovering every repository (#2127).
+#   COLLECT_ATTEMPTS — tries per listing, download and run look-up (default 1), with
+#                      COLLECT_RETRY_DELAY seconds between them (default 5).
 #   COLLECT_CONCURRENCY — max concurrent artifact listings/downloads (default 8). The
 #                      bulk of collection wall-clock is serial network I/O, so bounded
 #                      parallelism is what keeps the run inside the job timeout.
@@ -610,6 +612,10 @@ render_token_report() {
 
 # Per-gh-call timeout (seconds) and collection concurrency. See the header.
 ARTIFACT_OP_TIMEOUT="${ARTIFACT_OP_TIMEOUT:-60}"
+# Tries per read of the collection, and seconds between them. A caller that needs a
+# complete collection raises the first (model-gates.sh, #2127).
+COLLECT_ATTEMPTS="${COLLECT_ATTEMPTS:-1}"
+COLLECT_RETRY_DELAY="${COLLECT_RETRY_DELAY:-5}"
 COLLECT_CONCURRENCY="${COLLECT_CONCURRENCY:-8}"
 
 # _gh_timeout <gh-args...>
@@ -664,9 +670,9 @@ PY
 #            it may hold real usage
 # <run_id> is `workflow_run.id`, or `-`.
 _list_repo_artifacts() {
-  local repo="${1%%:*}" default_branch="" arts out
+  local repo="${1%%:*}" default_branch="" arts out try=1
   [[ "$1" == *:* ]] && default_branch="${1#*:}"
-  arts="$(_gh_timeout api "repos/${repo}/actions/artifacts" --paginate 2>/dev/null \
+  until arts="$(_gh_timeout api "repos/${repo}/actions/artifacts" --paginate 2>/dev/null \
     | jq -r --arg cutoff "$CUTOFF" --arg def "$default_branch" \
     '.artifacts[] | select(.name | startswith("token-usage-")) | select(.expired == false) | select(.created_at >= $cutoff)
      | (.workflow_run // {}) as $w
@@ -679,11 +685,12 @@ _list_repo_artifacts() {
           elif $def != "" and $w.head_branch == $def then "default"
           else "branch" end),
          (if ($w.id | type) == "number" then ($w.id | tostring) else "-" end) ]
-     | join(" ")')" || {
+     | join(" ")')"; do
+    if [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]]; then sleep "${COLLECT_RETRY_DELAY:-5}"; continue; fi
     echo "WARN: could not fetch artifacts for ${repo} — skipping (check actions:read permission or timed out)" >&2
     [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/list.${repo//\//_}" 2>/dev/null
     return 0
-  }
+  done
   [[ -n "$arts" ]] || return 0
   out="$(mktemp "${COLLECT_LIST_DIR}/list.XXXXXX")" || {
     echo "WARN: failed to create temporary file in ${COLLECT_LIST_DIR} — skipping ${repo}" >&2
@@ -711,9 +718,12 @@ _list_repo_artifacts() {
 #      that is not a run object. Nothing is known about the run
 # Neither 1 nor 2 is trusted; only 2 means usage may have been lost.
 _artifact_run_trusted() {
-  local repo="$1" run_id="$2" run
+  local repo="$1" run_id="$2" run try=1
   [[ "$run_id" =~ ^[0-9]+$ ]] || return 1
-  run="$(_gh_timeout api "repos/${repo}/actions/runs/${run_id}" 2>/dev/null)" || return 2
+  until run="$(_gh_timeout api "repos/${repo}/actions/runs/${run_id}" 2>/dev/null)"; do
+    [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]] || return 2
+    sleep "${COLLECT_RETRY_DELAY:-5}"
+  done
   jq -e 'type == "object" and (.id | type) == "number"' <<< "$run" >/dev/null 2>&1 || return 2
   jq -e --arg id "$run_id" '
     type == "object"
@@ -757,14 +767,15 @@ _lookup_run() {
 # that only wants the records, such as canary_report.sh) the stamp says untrusted.
 _collect_one_artifact() {
   local repo="$1" id="$2" origin="${3:-foreign}" run_id="${4:--}"
-  local zip="$COLLECT_WORKDIR/a-$id.zip" ex="$COLLECT_WORKDIR/x-$id"
+  local zip="$COLLECT_WORKDIR/a-$id.zip" ex="$COLLECT_WORKDIR/x-$id" try=1
   mkdir -p "$ex"
-  if ! _gh_timeout api "repos/${repo}/actions/artifacts/${id}/zip" > "$zip" 2>/dev/null; then
+  until _gh_timeout api "repos/${repo}/actions/artifacts/${id}/zip" > "$zip" 2>/dev/null; do
+    if [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]]; then sleep "${COLLECT_RETRY_DELAY:-5}"; continue; fi
     echo "WARN: artifact ${id} from ${repo} — download failed or timed out; skipping (report may be incomplete)" >&2
     [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/artifact.${id}" 2>/dev/null
     rm -rf "$zip" "$ex"
     return 0
-  fi
+  done
   if ! _extract_zip "$zip" "$ex" 2>/dev/null; then
     echo "WARN: artifact ${id} from ${repo} — extraction failed; skipping (report may be incomplete)" >&2
     [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/artifact.${id}" 2>/dev/null
@@ -876,7 +887,7 @@ collect_org_jsonl() {
     || date -u -v-"${LOOKBACK_DAYS}"d +%Y-%m-%dT%H:%M:%SZ)"
   # ARTIFACT_OP_TIMEOUT is read by _gh_timeout *inside* the xargs workers, so it
   # must be exported or the per-download timeout silently disables in the fan-out.
-  export ARTIFACT_OP_TIMEOUT
+  export ARTIFACT_OP_TIMEOUT COLLECT_ATTEMPTS COLLECT_RETRY_DELAY
   export CUTOFF COLLECT_JSONL_DIR="$jsonl_dir" COLLECT_WORKDIR="$workdir"
   export COLLECT_LIST_DIR="$workdir/list" COLLECT_MARKER_DIR="$workdir/markers"
   export COLLECT_FAILED_DIR="$workdir/failed" COLLECT_LOOKUP_DIR="$workdir/lookups"

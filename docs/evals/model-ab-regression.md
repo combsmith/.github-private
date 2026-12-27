@@ -198,6 +198,7 @@ cannot be read, the run fails and the shadow stays on until a later run succeeds
 | Shadow (triage only) | Sets the `TRIAGE_SHADOW_*` variables for `shadow.window_cap_days`, at the effort the A/B passed at. The day after the window ends it judges the report. |
 | Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs opens another window. |
 | Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow records. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
+| Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read after three tries or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
 
 What to know when reading a result:
 
@@ -208,9 +209,9 @@ What to know when reading a result:
 - **A confirmed false approve** is a run where the candidate approved while the incumbent and the deep review
   both escalated. The incumbent has none on those PRs, so the bar is 0. A candidate approve with no deep result
   on record cannot be judged, and makes the window INSUFFICIENT.
-- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that left no
-  token log. It is checked before each run and once a day during a shadow, so spend can pass it by one run
-  or one day.
+- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that failed before it
+  scored a set and left no token log. Those are limited by `max_infra_retries`. The cap is
+  checked before each run and once a day during a shadow, so spend can pass it by one run or one day.
 - **To resume a paused rollout,** remove the label `model-onboarding:paused`. The step that failed runs again.
   Earlier passes and all spend still count.
 - **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.

@@ -119,7 +119,7 @@ ab_dispatch() {
 
 # ab_check <action json> — reads the dispatched run. Returns 0 done, 1 failed, 2 wait.
 ab_check() {
-  local a="$1" request run id="" conclusion=missing url="" names result spend=0 evidence="" event counts note=""
+  local a="$1" request run id="" conclusion=missing url="" names result spend=0 evidence="" event counts note="" why="" trigger=infra_failure_after_retries
   request="$(jq -r .request <<<"$a")"
   ab_runs || return 1
   run="$(jq -c --arg r " [$request]" '[.workflow_runs[] | select((.display_title // "") | endswith($r))][0] // empty' "$D/runs.json")" || return 1
@@ -146,11 +146,14 @@ ab_check() {
       gh run download "$id" -R "$REPO" -n "model-ab-tokens-$id" -D "$D/tokens" >/dev/null \
         || { error "could not read the token log of A/B run $id"; return 1; }
       # Every arm and the judge: the A/B runs only for this rollout.
-      spend="$(mg_spend "$D/tokens")" || { error "the token log of A/B run $id could not be priced"; return 1; }
-    elif [[ -n "$evidence" ]]; then
-      # The two uploads fail independently: evidence does not show the run spent nothing.
-      error "A/B run $id left evidence but no token log; its spend is unknown, so no result is recorded"
-      return 1
+      if ! spend="$(mg_spend "$D/tokens")"; then
+        spend=0; why="its token log could not be priced"
+        ! cat "$D"/tokens/*.jsonl | jq empty 2>/dev/null || trigger=price_missing_from_source
+      fi
+    elif [[ -n "$evidence" ]] && ! jq -e 'any(.sets[]?; .candidate_scored or .incumbent_scored) | not' "$evidence" >/dev/null 2>&1; then
+      # The two uploads fail independently, and a scored arm did make paid calls. Waiting
+      # would not help: the log will not appear later.
+      why="it left no token log"
     else
       note=" This run left no token log, so its spend is not included."
     fi
@@ -161,6 +164,10 @@ ab_check() {
   result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
   event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
     '{step: "ab-result", request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
+  if [[ -n "$why" ]]; then
+    # The verdict stands, so a pass is not paid for twice, but nothing more is started.
+    event="$(jq -c --arg why "$why" --arg t "$trigger" '. + {pause: $t, reason: "\(.reason); \($why), so what it spent is unknown and is not counted"}' <<<"$event")" || return 1
+  fi
   # For the text only: a set that is gone must not keep a paid result from being recorded.
   counts="$(jq -r '.sets[]' <<<"$a" | while IFS= read -r s; do
     n="$(grep -c '[^[:space:]]' "$ROOT/evals/$s/holdout/cases.jsonl" 2>/dev/null)" || true
@@ -224,8 +231,8 @@ shadow_start() {
   set_variable TRIAGE_SHADOW_END_DATE "$end" || return 1
   set_variable TRIAGE_SHADOW_MODEL "$MODEL" || return 1
   event="$(jq -nc --arg e "$effort" --arg end "$end" --arg at "$NOW" '{step: "shadow-start", effort: $e, end: $end, at: $at}')" || return 1
-  printf '**Shadow triage started.** `%s` runs next to the incumbent on pull requests in this repository through %s, effort: %s. It decides nothing.\n\nTo stop it now, delete the variable `TRIAGE_SHADOW_MODEL`.\n' \
-    "$MODEL" "$end" "${effort:-CLI default}" > "$D/text.md"
+  printf '**Shadow triage started.** `%s` runs next to the incumbent on pull requests in this repository through %s, effort: %s. It decides nothing.\n\nTo stop it now, delete the variable `TRIAGE_SHADOW_MODEL`. To stop it for good, also add the label `%s` to this issue.\n' \
+    "$MODEL" "$end" "${effort:-CLI default}" "$MPP_PAUSED_LABEL" > "$D/text.md"
   if ! post_event "$event" "$D/text.md"; then
     # no event means no open window: do not leave paid shadow calls running unjournaled
     { read_variables && delete_variable TRIAGE_SHADOW_MODEL; } || error "could not roll back the shadow of $MODEL"
@@ -242,7 +249,7 @@ shadow_collect() {
   days=$(( ($(epoch "$TODAY") - $(epoch "${since:0:10}")) / 86400 + 1 ))
   [[ "$days" -le "$RETENTION_DAYS" ]] || days="$RETENTION_DAYS"
   # shadow triage runs only where its variables are set, which is here
-  GH_TOKEN="$MODEL_GATES_PAT" LOOKBACK_DAYS="$days" COLLECT_REPOS="$REPO:$BRANCH" COLLECT_STATS_FILE="$D/stats" \
+  GH_TOKEN="$MODEL_GATES_PAT" COLLECT_ATTEMPTS=3 LOOKBACK_DAYS="$days" COLLECT_REPOS="$REPO:$BRANCH" COLLECT_STATS_FILE="$D/stats" \
     collect_org_jsonl "$D/raw" >/dev/null || { error "could not collect the shadow records"; return 1; }
   for f in "$D"/raw/*.jsonl; do
     [[ -e "$f" ]] || continue
@@ -268,14 +275,24 @@ shadow_event() { # <result> <reason>
     '{step: "shadow-result", result: $r, reason: $why, spend_usd: $s, run_url: (if $url == "" then null else $url end)}'
 }
 
+# shadow_unsure <trigger> <why> — end a window whose spend is not known in full. An
+# unknown spend must not let the shadow run on, and a switched-off shadow must not wait
+# for its end date: the event pauses the rollout, and lifting the pause starts a new window.
+shadow_unsure() {
+  local event
+  event="$(shadow_event stopped "$2, so the spend below is a minimum")" || return 1
+  # A person already paused this record: lifting that is enough.
+  [[ "$PAUSED" = true && -z "$OFF" ]] || event="$(jq -c --arg t "$1" '. + {pause: $t}' <<<"$event")" || return 1
+  shadow_end "$event" null
+}
+
 # shadow_evaluate <action json>
 shadow_evaluate() {
   local result
   # The window's evidence can start before its last restart; its spend cannot.
-  shadow_collect "$(jq -r .since <<<"$1")" || return 1
-  if [[ "$COMPLETE" != true ]]; then
-    error "some shadow records of $MODEL could not be read; the window is judged on a later run"
-    return 1
+  if ! shadow_collect "$(jq -r .since <<<"$1")" || [[ "$COMPLETE" != true ]]; then
+    shadow_unsure infra_failure_after_retries "some shadow records could not be read"
+    return
   fi
   shadow_summary "$D/shadow" true | jq '.input.complete = true' > "$D/summary.json" || { error "the shadow records could not be read"; return 1; }
   result="$(mg_shadow_result "$P" "$D/summary.json" "$MODEL" "$(jq -r .effort <<<"$1")" "$INCUMBENT")" || return 1
@@ -301,6 +318,7 @@ pause() {
 # advance <record json> <paused: true|false> — take one record as far as it can go.
 advance() {
   local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint=""
+  PAUSED="$paused"
   ISSUE="$(jq -r .number <<<"$record")"; MODEL="$(jq -r .model <<<"$record")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$record")"
   tasks="$(jq -c '.tasks // []' <<<"$record")"
   if [[ "$(jq -r .provider <<<"$record")" != claude ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
@@ -319,7 +337,7 @@ advance() {
   # Stop paying first: nothing that can fail below may keep a paused record's shadow on.
   # A missing price blocks new paid work, not the end of a shadow that is already running.
   if [[ ( "$paused" = true || "$has" -ne 0 ) && -n "$open" ]]; then shadow_off || return 1; fi
-  if [[ "$has" -ne 0 ]]; then
+  if [[ "$has" -ne 0 && -z "$open" ]]; then
     [[ "$paused" = true ]] || say "- \`$MODEL\` (#$ISSUE): waits, it has no merged price yet"
     return 0
   fi
@@ -333,16 +351,14 @@ advance() {
 
   LIVE=0
   if [[ -n "$open" ]]; then
-    shadow_collect "$open" || return 1
-    if [[ "$COMPLETE" != true ]]; then
-      # A partial total could keep a window running past its cap: stop the paid calls and
-      # leave the window open, so a later complete read settles its spend.
-      echo "::warning::model-gates: some records are missing from the spend of $MODEL so far"
-      shadow_off || return 1
-      error "the shadow spend of $MODEL (#$ISSUE) could not be read in full; its shadow is switched off and the window stays open"
-      return 1
+    COMPLETE=false
+    shadow_collect "$open" || COMPLETE=false
+    if ! LIVE="$(mg_spend "$D/shadow" "$MODEL")"; then LIVE=0; COMPLETE=false; fi
+    if [[ "$has" -ne 0 ]]; then
+      shadow_unsure price_missing_from_source "the model no longer has a merged price" || return 1
+    elif [[ "$COMPLETE" != true ]]; then
+      shadow_unsure infra_failure_after_retries "some shadow records could not be read or priced" || return 1
     fi
-    LIVE="$(mg_spend "$D/shadow" "$MODEL")" || { error "the shadow records of $MODEL could not be priced"; return 1; }
   fi
 
   for ((step = 0; step < MAX_STEPS; step++)); do
