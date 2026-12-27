@@ -434,6 +434,17 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   [ "$(grep -n '/labels' "$GH_LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n 'action=escalate' "$GH_LOG" | head -1 | cut -d: -f1)" ]
 }
 
+@test "sweep: a label-first retry whose notice then fails turns auto-merge off and takes the label back off" {
+  REASON=ROLL_BACK POST_FAILS=1
+  COMMENTS=$(jq -cn '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:02:00Z", lastEditedAt: null, isMinimized: false, body: "<!-- dev-lead:hold-failed -->\n## Dev-Lead — hold failed"}]')
+  scan
+  [ "${lines[-1]}" = "0" ]
+  grep -q "pr merge 7 --repo owner/repo --disable-auto" "$GH_LOG"
+  # No notice: nothing stays held, so pr_resume_suppressed does not stop the next sweep.
+  grep -q -- "-X DELETE repos/owner/repo/issues/7/labels/needs-human-review" "$GH_LOG"
+  [ "$(grep -n '/labels' "$GH_LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n -- '-X DELETE' "$GH_LOG" | head -1 | cut -d: -f1)" ]
+}
+
 @test "fix-ci rate-limit retry: no ejection marker keeps the head lookup; an unreadable group dispatches nothing" {
   run dispatch_ci_retry owner/repo 7 "$H1" unit
   [ "$status" -eq 0 ]

@@ -2034,7 +2034,8 @@ Filed by dev-lead's merge-queue ejection handling (scripts/lib/merge-queue-eject
 # _mqe_escalate <repo> <pr> <head> <removal_at> <class> <why> <detail> — hold the
 # PR for a human. In this order, so that each failure is retried:
 #   1. one notice carrying the removal's escalate marker. Not posted: nothing is
-#      held and the removal stays unmarked, so the next sweep tries it all again.
+#      held and the removal stays unmarked, so the next sweep tries it all again
+#      (a label applied first is taken back off, and auto-merge goes off).
 #   2. needs-human-review. Not applied: the notice is withdrawn (the removal is
 #      unmarked again, and the next sweep retries), and the not-held note is
 #      posted once (post_hold_failure_note). Once that note is up, later
@@ -2070,6 +2071,15 @@ dev-lead has stopped acting on this PR's ejections. Ejection ${MQE_MAX_EJECTIONS
   fi
   if ! id=$(_mqe_post_marker "$repo" "$pr" "$body"); then
     echo "  ::warning::queue-ejection: could not post the escalation notice on PR ${pr} in ${repo} — not holding it yet; the next sweep tries again" >&2
+    if [[ "$label_first" -eq 1 ]]; then
+      # The label landed first. Auto-merge goes off anyway (the PR comes to a
+      # human), and the label comes back off: with no notice nothing is held, and
+      # a label left on would stop every later sweep (pr_resume_suppressed) with
+      # no escalate marker for _mqe_reconcile_held to act on.
+      disable_auto_merge_for_hold "$repo" "$pr" >&2 || true
+      gh api -X DELETE "repos/${repo}/issues/${pr}/labels/$(jq -rn --arg l "$NEEDS_HUMAN_REVIEW_LABEL" '$l|@uri')" >/dev/null 2>&1 \
+        || echo "  ::warning::queue-ejection: could not remove ${NEEDS_HUMAN_REVIEW_LABEL} from PR ${pr} in ${repo} after the notice failed — a maintainer removes it, or the PR stays held with no notice" >&2
+    fi
     return 0
   fi
   if [[ "$label_first" -eq 0 ]] && ! apply_hold_label "$repo" "$pr" "$NEEDS_HUMAN_REVIEW_LABEL" >&2; then
