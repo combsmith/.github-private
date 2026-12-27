@@ -58,7 +58,7 @@ mp_compatibility() {
             | select(($caps.effort.supported == true and $caps.effort[.].supported == true) | not)
             | {name: "effort", detail: "effort \(.) is not reported as supported"} ),
           ( ($t.thinking // empty)
-            | select(($caps.thinking.types[.].supported == true) | not)
+            | select(($caps.thinking.supported == true and $caps.thinking.types[.].supported == true) | not)
             | {name: "thinking", detail: "thinking type \(.) is not reported as supported"} ),
           ( select($t.structured_output == true)
             | select(($caps.structured_outputs.supported == true) | not)

@@ -261,7 +261,11 @@ def _check_leaf(value, spec, path, problems):
         for key, item in value.items():
             if not isinstance(key, str) or not key.strip():
                 problems.append(f"{path}: key {key!r} must be a non-empty string")
-            _check_leaf(item, spec["item"], _join(path, key), problems)
+            child = _join(path, key)
+            if isinstance(spec["item"], dict) and "type" not in spec["item"]:
+                _check_node(item, spec["item"], child, problems)
+            else:
+                _check_leaf(item, spec["item"], child, problems)
         return
     raise ValueError(f"unknown spec type {kind}")  # a bug in SCHEMA
 
