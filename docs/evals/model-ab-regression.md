@@ -209,9 +209,10 @@ What to know when reading a result:
 - **A confirmed false approve** is a run where the candidate approved while the incumbent and the deep review
   both escalated. The incumbent has none on those PRs, so the bar is 0. A candidate approve with no deep result
   on record cannot be judged, and makes the window INSUFFICIENT.
-- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that failed before it
-  scored a set and left no token log. Those are limited by `max_infra_retries`. The cap is
-  checked before each run and once a day during a shadow, so spend can pass it by one run or one day.
+- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that left neither a scored
+  set nor a token log. Such an A/B may still have made paid calls. `max_infra_retries` limits how many of them
+  can run, not what they cost. The cap is checked before each run and once a day during a shadow, so spend can
+  pass it by one run or one day.
 - **To resume a paused rollout,** remove the label `model-onboarding:paused`. The step that failed runs again.
   Earlier passes and all spend still count.
 - **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.

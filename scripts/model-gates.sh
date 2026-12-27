@@ -153,6 +153,7 @@ ab_check() {
     elif [[ -n "$evidence" ]] && ! jq -e 'any(.sets[]?; .candidate_scored or .incumbent_scored) | not' "$evidence" >/dev/null 2>&1; then
       # The two uploads fail independently, and a scored arm did make paid calls. Waiting
       # would not help: the log will not appear later.
+      # Evidence that cannot be read counts as scored: nothing shows that it was free.
       why="it left no token log"
     else
       note=" This run left no token log, so its spend is not included."
@@ -297,13 +298,18 @@ shadow_evaluate() {
   # Reprice the final snapshot: records that arrived since advance's first read count
   # toward spend, from this window's start only so earlier windows are not counted twice.
   if [[ -n "${open:-}" ]]; then
-    local f
+    local f spend
     rm -rf "$D/window"; mkdir "$D/window"
     for f in "$D"/shadow/*.jsonl; do
       [[ -e "$f" ]] || continue
       jq -c --arg o "$open" 'select(.ts >= $o)' "$f" > "$D/window/${f##*/}" || return 1
     done
-    LIVE="$(mg_spend "$D/window" "$MODEL")" || { shadow_unsure price_missing_from_source "the final spend could not be priced"; return; }
+    # LIVE keeps the first read's amount when this fails: the event needs a number.
+    if ! spend="$(mg_spend "$D/window" "$MODEL")"; then
+      shadow_unsure price_missing_from_source "the final shadow records could not all be priced"
+      return
+    fi
+    LIVE="$spend"
   fi
   shadow_summary "$D/shadow" true | jq '.input.complete = true' > "$D/summary.json" || { error "the shadow records could not be read"; return 1; }
   result="$(mg_shadow_result "$P" "$D/summary.json" "$MODEL" "$(jq -r .effort <<<"$1")" "$INCUMBENT")" || return 1

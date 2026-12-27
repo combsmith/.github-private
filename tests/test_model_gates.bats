@@ -413,7 +413,9 @@ case "$*" in
   *"/actions/artifacts/"*"/zip"*)
     # one line in zip-fails is one download that fails
     if [ -s "$T/zip-fails" ]; then tail -n +2 "$T/zip-fails" > "$T/z"; mv "$T/z" "$T/zip-fails"; exit 1; fi
-    cat "$T/shadow.zip" ;;
+    cat "$T/shadow.zip"
+    # zip-next is what the download after this one gets
+    if [ -e "$T/zip-next" ]; then mv "$T/zip-next" "$T/shadow.zip"; fi ;;
 esac
 SH
   chmod +x "$T/bin/gh"
@@ -655,6 +657,32 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   jq -r '.[3].body' "$T/comments.json" | grep -q '| Compared PRs | 50 | at least 50 |'
   # 0.01 for the A/B and 0.01 for the window
   jq -r '.[3].body' "$T/comments.json" | grep -q '\$0.02 of \$25.00'
+}
+
+@test "script: records that arrive between the two reads of a finished window count toward its spend" {
+  _to_shadow
+  _shadow_artifact 50 60000000; mv "$T/shadow.zip" "$T/zip-next"   # 30 USD, read second
+  _shadow_artifact 50                                              # 0.01 USD, read first
+  MODEL_GATES_NOW=2027-01-21T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/zip-next" ]
+  jq -r '.[3].body' "$T/comments.json" | grep -q '\$30.01 of \$25.00'
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:pass","pause"]' ]
+}
+
+@test "script: a late record that cannot be priced ends the window and pauses" {
+  _to_shadow
+  # The model's price starts on the day of the evaluation: the late records are older.
+  awk -F'\t' -v OFS='\t' -v m="$MODEL" 'index($1, m) == 1 { $2 = "2027-01-21" } { print }' "$ROOT/scripts/lib/model-pricing.tsv" > "$T/prices.tsv"
+  _shadow_artifact 50; mv "$T/shadow.zip" "$T/zip-next"
+  : > "$T/s.jsonl"
+  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "s.jsonl")' "$T/shadow.zip" "$T/s.jsonl"
+  PRICING_TABLE="$T/prices.tsv" MODEL_GATES_NOW=2027-01-21T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/zip-next" ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","pause"]' ]
+  jq -r '.[4].body' "$T/comments.json" | grep -q 'trigger `price_missing_from_source`'
 }
 
 @test "script: too few PRs opens another window" {
