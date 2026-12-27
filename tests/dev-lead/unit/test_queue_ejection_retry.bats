@@ -471,6 +471,52 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   run ! grep -q "commits/${H1}/check-runs" "$GH_LOG"
 }
 
+@test "rate-limit step: a fix-ci retry whose group removal is no longer current posts no guard, so the ejection step still acts" {
+  # fix-ci was rate-limited on the failed group; the PR was re-added, then
+  # removed again at the same head for a conflict.
+  EVENTS=$(jq -cn --arg h "$H1" '[{__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:45:00Z"},
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_FAILURE", beforeCommit: {oid: "0000000000000000000000000000000000000000"}},
+    {__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T10:30:00Z"},
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T11:00:00Z", reason: "MERGE_CONFLICT", beforeCommit: {oid: $h}}]')
+  local mq="<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->"
+  COMMENTS=$(jq -cn --arg b "$mq" '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  RL_COMMENTS=$(jq -cn --arg b "$mq" --arg r "<!-- dev-lead-fix-ci sha=${H1} status=rate-limited reset=2026-12-27T10:05:00Z -->" \
+    '[$b, $r]')   # the stub ignores --jq: our automation's bodies, as the read yields them
+  export NOW_ISO="2026-12-27T12:00:00Z"
+  run scan_pr_for_rate_limits owner/repo 7
+  [ "${lines[-1]}" = "0" ]
+  run ! grep -q "dev-lead-dispatch-guard" "$GH_LOG"
+  run ! grep -q "/dispatches" "$GH_LOG"
+  # The ejection step then dispatches the rebase the new removal needs (a bound
+  # of 3, so the earlier failed group does not exhaust it).
+  MQE_MAX_EJECTIONS=3
+  : > "$GH_LOG"
+  scan
+  [ "${lines[-1]}" = "1" ]
+  [ "$(jq -r '.client_payload.intent_type' <<<"$(payload)")" = rebase ]
+}
+
+@test "rate-limit step: a fix-ci retry whose group removal is current posts the guard and re-sends the group's checks" {
+  local mq="<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->"
+  COMMENTS=$(jq -cn --arg b "$mq" '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  RL_COMMENTS=$(jq -cn --arg b "$mq" --arg r "<!-- dev-lead-fix-ci sha=${H1} status=rate-limited reset=2026-12-27T10:05:00Z -->" '[$b, $r]')
+  export NOW_ISO="2026-12-27T12:00:00Z"
+  run scan_pr_for_rate_limits owner/repo 7
+  [ "${lines[-1]}" = "1" ]
+  grep -q "dev-lead-dispatch-guard sha=${H1}" "$GH_LOG"
+  [ "$(jq -c '[.client_payload.checks[].name]' <<<"$(payload)")" = '["unit"]' ]
+}
+
+@test "the merge group's check runs must all read: a page without the list is unreadable (no false config defect)" {
+  REASON=CI_TIMEOUT
+  REQUIRED='["unit","lint"]'
+  MG_CHECKS='{"check_runs":[{"name":"unit","conclusion":"success","details_url":"https://x/1","id":11,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}}]}{"message":"Server Error"}'
+  scan
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  run ! grep -q "dev-lead-mq-config-defect" "$GH_LOG"
+  notice | grep -q "could not read"
+}
+
 @test "fix-ci rate-limit retry: with the ejection marker possibly out of view (truncated comments), nothing is dispatched" {
   export COMMENTS_TOTAL=500
   run dispatch_ci_retry owner/repo 7 "$H1" unit "$(fixci_bodies)"

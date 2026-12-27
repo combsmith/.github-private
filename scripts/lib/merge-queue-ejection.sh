@@ -305,8 +305,11 @@ mqe_merge_group_checks() {
            | select((.created_at // "") <= $at and (.created_at // "") >= $since)]
           | sort_by(.created_at) | last | .head_sha // empty' <<<"$runs" 2>/dev/null) || return 1
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  # Every page must be a check-runs object: a page without the list would make a
+  # check that ran look missing (a false config defect).
   checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null \
-    | jq -cs '[.[].check_runs[]?] | group_by(.name) | map(sort_by(.started_at // "") | last)
+    | jq -cse 'if length > 0 and all(.[]; type == "object" and (.check_runs | type) == "array") then . else error("unreadable") end
+              | [.[].check_runs[]] | group_by(.name) | map(sort_by(.started_at // "") | last)
               | map({name, conclusion: (.conclusion // ""), details_url: (.details_url // ""),
                      id, app_slug: (.app?.slug // "")})' 2>/dev/null) || return 1
   # Unreadable statuses must not read as "no statuses": a required context

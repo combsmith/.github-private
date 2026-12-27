@@ -467,8 +467,7 @@ dispatch_ci_retry() {
   # group's failed checks. The PR head is usually green, so the lookup below
   # would find nothing, or a same-named failure from another run.
   local group_checks="" grc=1 group_path=0
-  if jq -e --arg p "${MQE_MARKER_PREFIX}removal=" --arg s " sha=${head_sha} class=failed action=fix-ci -->" \
-       'any(.[]?; type == "string" and startswith($p) and contains($s))' <<<"${5:-[]}" >/dev/null 2>&1; then
+  if _mqe_fixci_marker_at_head "${5:-[]}" "$head_sha"; then
     grc=0 group_path=1
     group_checks=$(_mqe_ci_retry_checks "$repo" "$pr_number" "$head_sha") || grc=$?
   fi
@@ -751,15 +750,25 @@ scan_pr_for_rate_limits() {
           --arg pat "$ci_pattern" \
           '[.[] | select(. | test($pat))] | .[0] | capture("check=(?<c>[^\\s\"<>]+)") | .c // "CI failure"' \
           2>/dev/null || echo "CI failure")
-        if [ "$guard_posted" -eq 0 ]; then
-          post_dispatch_guard "$repo" "$pr_number" "$head_sha"
-          guard_posted=1
-        fi
-        # Count only a dispatch that was accepted: the caller gives a PR with no
-        # dispatch this scan to the bot-comment retry (#2017), so a failed call must
-        # not read as "this PR's one dispatch is used".
-        if dispatch_ci_retry "$repo" "$pr_number" "$head_sha" "$check_name" "$comments_json"; then
-          dispatched=$(( dispatched + 1 ))
+        # A retry the ejection marker sends to the merge group: settle whether
+        # it can go before posting the guard. A removal that is no longer the
+        # latest queue event, or that cannot be read, dispatches nothing, and a
+        # guard posted for it would hold off the ejection step's own dispatch
+        # (_mqe_has_guard) on every sweep.
+        if _mqe_fixci_marker_at_head "$comments_json" "$head_sha" \
+           && ! _mqe_ci_retry_checks "$repo" "$pr_number" "$head_sha" >/dev/null; then
+          echo "  [skip] fix-ci retry for PR ${pr_number}: its failed-group removal is not current or cannot be read — no dispatch, no guard" >&2
+        else
+          if [ "$guard_posted" -eq 0 ]; then
+            post_dispatch_guard "$repo" "$pr_number" "$head_sha"
+            guard_posted=1
+          fi
+          # Count only a dispatch that was accepted: the caller gives a PR with no
+          # dispatch this scan to the bot-comment retry (#2017), so a failed call must
+          # not read as "this PR's one dispatch is used".
+          if dispatch_ci_retry "$repo" "$pr_number" "$head_sha" "$check_name" "$comments_json"; then
+            dispatched=$(( dispatched + 1 ))
+          fi
         fi
       fi
     fi
@@ -1870,6 +1879,15 @@ _mqe_group_failed_checks() {
              app_slug: (if .app_slug == "" then "github-actions" else .app_slug end), id}]' <<<"$mg" 2>/dev/null
 }
 
+# _mqe_fixci_marker_at_head <comment_bodies_json> <head> — 0 when one of the
+# bodies is dev-lead's action=fix-ci ejection marker at <head>: a rate-limited
+# fix-ci retry then goes to the merge group (_mqe_ci_retry_checks), never to a
+# lookup on the head.
+_mqe_fixci_marker_at_head() {
+  jq -e --arg p "${MQE_MARKER_PREFIX}removal=" --arg s " sha=${2} class=failed action=fix-ci -->" \
+    'any(.[]?; type == "string" and startswith($p) and contains($s))' <<<"${1:-[]}" >/dev/null 2>&1
+}
+
 # _mqe_ci_retry_checks <repo> <pr> <head> — for dispatch_ci_retry. 0 and the
 # group's failed checks when the head's latest queue removal is a failed group
 # dev-lead sent to fix-ci (mqe_fixci_removal); 1 when it is not (the caller
@@ -2050,7 +2068,7 @@ _mqe_timeout_defects() {
      || [[ "$(jq -r 'type' <<<"$required" 2>/dev/null)" != "array" ]]; then
     return 2
   fi
-  missing=$(jq -r --argjson have "$(jq -c '.contexts' <<<"$mg")" '.[] | select(. as $c | $have | index($c) | not)' <<<"$required" 2>/dev/null || true)
+  missing=$(jq -r --argjson have "$(jq -c '.contexts' <<<"$mg")" '.[] | select(. as $c | $have | index($c) | not)' <<<"$required" 2>/dev/null) || return 2
   [[ -n "$missing" ]] || return 1
   local ctx name list="" issues="" frc filed="" known="" failed_list="" detail
   issues=$(_mqe_list_defect_issues "$repo") || issues=""
@@ -2122,6 +2140,8 @@ dev-lead has stopped acting on this PR's ejections. Ejection ${MQE_MAX_EJECTIONS
       # a label left on would stop every later sweep (pr_resume_suppressed) with
       # no escalate marker for _mqe_reconcile_held to act on.
       disable_auto_merge_for_hold "$repo" "$pr" >&2 || true
+      # (A maintainer who added the label in the seconds since this sweep read
+      # the PR loses it here; the window is one sweep step.)
       gh api -X DELETE "repos/${repo}/issues/${pr}/labels/$(jq -rn --arg l "$NEEDS_HUMAN_REVIEW_LABEL" '$l|@uri')" >/dev/null 2>&1 \
         || echo "  ::warning::queue-ejection: could not remove ${NEEDS_HUMAN_REVIEW_LABEL} from PR ${pr} in ${repo} after the notice failed — a maintainer removes it, or the PR stays held with no notice" >&2
     fi
