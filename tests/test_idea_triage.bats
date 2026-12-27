@@ -323,3 +323,42 @@ _key_header_body() {
   [ "$status" -eq 0 ]
   grep -qF 'Ripe: #600' "$POSTED"
 }
+
+@test "upsert-queue (#2965): a queue body that cannot be scanned fails and makes no gh call" {
+  _upsert_mock_gh
+  mkdir -p "$TMP/body-dir"
+  : >"$TMP/body-dir/x"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$TMP/body-dir" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not scan queue body"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}
+
+@test "upsert-queue (#2965): a body path of '-' is scanned as the file redaction reads" {
+  _upsert_mock_gh
+  _key_header_body no-footer
+  mkdir -p "$TMP/cwd"
+  cp "$BODY" "$TMP/cwd/-"
+  cd "$TMP/cwd"
+  REPO="acme/widgets" QUEUE_BODY_PATH="-" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh" </dev/null
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private-key header"* ]]
+  [ ! -e "$POSTED" ]
+}
+
+@test "upsert-queue (#2965): an unreadable queue body fails at the scan and makes no gh call" {
+  [ "$(id -u)" -ne 0 ] || skip "root can read a mode-000 file"
+  _upsert_mock_gh
+  _key_header_body no-footer
+  chmod 000 "$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  chmod 600 "$BODY"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not scan queue body"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}
