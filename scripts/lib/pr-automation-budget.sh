@@ -28,7 +28,7 @@
 # bot when it ends in `[bot]` or is listed in AUTOMATION_BOT_LOGINS; an empty /
 # unattributed login is treated as a machine (conservative — it must not reset).
 #
-# Login alone misreads two kinds of event, so gather_pr_automation_events flags
+# Login alone misreads three kinds of event, so gather_pr_automation_events flags
 # them (#2224) and compute_pr_automation_cycles honours the flags:
 #   mechanical: true    On a PR authored by dependabot[bot], an event by a login
 #                       in PR_BUDGET_MECHANICAL_LOGINS — Dependabot's own commit,
