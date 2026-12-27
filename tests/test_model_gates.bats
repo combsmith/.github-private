@@ -441,6 +441,19 @@ _steps() { jq -c '[.[].body | capture("model-onboarding-step: (?<j>\\{.*?\\}) --
   [ "$(jq length "$T/comments.json")" -eq 3 ]
 }
 
+@test "script: a result is recorded even when a set's cases are gone by then" {
+  _sonnet
+  run bash "$SCRIPT"
+  # as if the set was renamed after the dispatch
+  jq '.[0].body |= sub("deep-review\"\\]"; "gone-set\"]")' "$T/comments.json" > "$T/c"
+  grep -q 'gone-set' "$T/c"
+  mv "$T/c" "$T/comments.json"
+  _finish failure regression
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" = '["ab-dispatch","ab-result:'* ]]
+}
+
 @test "script: a regression pauses the record, which then dispatches nothing" {
   _haiku
   run bash "$SCRIPT"
@@ -591,6 +604,21 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
     [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
     jq -r '.[3].body' "$T/comments.json" | grep -qE 'switched off|kill switch is set'
   done
+}
+
+@test "script: a paused record's shadow is switched off even when a later step fails" {
+  _to_shadow
+  jq '.[0].labels += [{name: "model-onboarding:paused"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  # as if the policy lost the set of this task while the window was open
+  yq 'del(.quality_gate.sets_by_task.triage)' "$ROOT/config/model-rollout-policy.yml" > "$T/policy.yml"
+  MODEL_ROLLOUT_POLICY="$T/policy.yml" MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"names no held-out set"* ]]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  # the stop itself is recorded once the step works again
+  MODEL_GATES_NOW=2027-01-10T09:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
 }
 
 @test "script: a shadow someone set by hand survives the switches, and nothing is started" {

@@ -156,8 +156,10 @@ ab_check() {
   result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
   event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
     '{step: "ab-result", request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
+  # For the text only: a set that is gone must not keep a paid result from being recorded.
   counts="$(jq -r '.sets[]' <<<"$a" | while IFS= read -r s; do
-    jq -n --arg s "$s" --argjson n "$(grep -c '[^[:space:]]' "$ROOT/evals/$s/holdout/cases.jsonl")" '{($s): $n}'
+    n="$(grep -c '[^[:space:]]' "$ROOT/evals/$s/holdout/cases.jsonl" 2>/dev/null)" || true
+    jq -n --arg s "$s" --argjson n "${n:-null}" '{($s): $n}'
   done | jq -sc add)" || return 1
   mg_ab_text "$event" "$evidence" "$counts" "$(jq .quality_gate.holdout_cases_per_set "$P")" "$(spend_line "$spend")$note" > "$D/text.md" || return 1
   post_event "$event" "$D/text.md" || return 1
@@ -310,6 +312,9 @@ advance() {
   rm -rf "$D"; mkdir "$D"
   gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events > "$D/events.json" \
     || { error "could not read the steps on #$ISSUE"; return 1; }
+  open="$(jq -r '[.[] | select(.step == "shadow-start" or .step == "shadow-result")] | last | select(.step == "shadow-start") | .at' "$D/events.json")" || return 1
+  # Stop paying first: nothing that can fail below may keep a paused record's shadow on.
+  if [[ "$paused" = true && -n "$open" ]]; then shadow_off || return 1; fi
   CAP="$(mg_cap "$P" "$tasks")" || return 1
   ROUTING="$(jq --argjson t "$tasks" '.quality_gate.routing_tiers - (.quality_gate.routing_tiers - $t) != []' "$P")" || return 1
   if ! plan="$(mg_plan "$P" "$tasks" 2>/dev/null)"; then
@@ -319,7 +324,6 @@ advance() {
   fi
 
   LIVE=0
-  open="$(jq -r '[.[] | select(.step == "shadow-start" or .step == "shadow-result")] | last | select(.step == "shadow-start") | .at' "$D/events.json")" || return 1
   if [[ -n "$open" ]]; then
     shadow_collect "$open" || return 1
     [[ "$COMPLETE" = true ]] || echo "::warning::model-gates: some records are missing from the spend of $MODEL so far"
