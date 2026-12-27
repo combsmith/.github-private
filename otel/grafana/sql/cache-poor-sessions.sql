@@ -5,7 +5,8 @@
 -- starting cold by design.
 -- cold_restarts: main-thread requests after turn 1 that read nothing from cache but wrote to it
 -- (the prefix changed, or the cache expired). gaps_over_5m: main-thread pauses of more than 5
--- minutes between consecutive requests (the default cache lifetime is 5 minutes).
+-- minutes between consecutive requests (the default cache lifetime is 5 minutes). hit_ratio and
+-- reuse are the main thread's too; model_turns and cost_usd count the whole session.
 -- Dashboard query (#2703, prompt cache). ${source} and ${persona} are dashboard variables; the
 -- time range prunes partitions on event_date. Token counts per API request from session_events.
 -- hit_ratio = cache read / (input + cache read + cache write): the share of the prompt served
@@ -30,8 +31,8 @@ s AS (
     min(event_ts) AS first_ts, max(event_ts) AS last_ts,
     count(*) AS model_turns,
     round(sum(cost_usd), 2) AS cost_usd,
-    round(100.0 * sum(rd) / nullif(sum(inp + rd + wr), 0), 1) AS hit_ratio,
-    round(1.0 * sum(rd) / nullif(sum(wr), 0), 1) AS reuse,
+    round(100.0 * sum(CASE WHEN main THEN rd ELSE 0 END) / nullif(sum(CASE WHEN main THEN inp + rd + wr ELSE 0 END), 0), 1) AS hit_ratio,
+    round(1.0 * sum(CASE WHEN main THEN rd ELSE 0 END) / nullif(sum(CASE WHEN main THEN wr ELSE 0 END), 0), 1) AS reuse,
     sum(CASE WHEN main AND turn > 1 THEN wr ELSE 0 END) AS rewrite_tokens,
     count_if(main AND turn > 1 AND rd = 0 AND wr > 0) AS cold_restarts,
     count_if(main AND gap_s > 300) AS gaps_over_5m,
