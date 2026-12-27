@@ -299,6 +299,20 @@ SH
   _report '.overall == "inconclusive" and .checks.liveness == {status: "INCONCLUSIVE", reason: "credential"}'
 }
 
+@test "end to end: with no credential at all, a failed call is not held against the candidate" {
+  _stub_clis
+  unset CLAUDE_CODE_OAUTH_TOKEN ANTHROPIC_API_KEY
+  cat > "$T/bin/claude" <<'SH'
+#!/usr/bin/env bash
+cat > /dev/null
+echo '{"type":"result","is_error":true,"api_error_status":null,"result":"Not logged in"}'
+exit 1
+SH
+  _preflight
+  _report '.overall == "inconclusive" and .checks.liveness == {status: "INCONCLUSIVE", reason: "credential"}'
+  _report '([.checks.effort[].reason] | unique) == ["credential"] and .checks.triage.reason == "credential"'
+}
+
 @test "end to end: a liveness call refused for data retention is a mismatch" {
   _stub_clis
   export LIVE_ERROR="In order to access this model, your organization or workspace must have data retention enabled."

@@ -75,15 +75,24 @@ log_failure() {
   echo
 }
 
+# credential_unusable <stdout file> <stderr file> — 1 when a failed CLI call says
+# nothing about the candidate: the error names the key, or no credential was set.
+credential_unusable() {
+  if [[ -z "${CLAUDE_CODE_OAUTH_TOKEN:-}$API_KEY" ]] || _claude_hop_credential_unusable "$1" "$2"; then
+    echo 1
+  else
+    echo 0
+  fi
+}
+
 # cli_probe <name> [claude flags...] — one short call; sets PROBE_RESULT.
 cli_probe() {
   local name="$1" rc=0
   shift
   bounded claude --print --model "$CANDIDATE" "$@" --output-format json \
     <<<"Reply with the single word: pong." >"$TMP/$name.out" 2>"$TMP/$name.err" || rc=$?
-  local unusable=0
-  if _claude_hop_credential_unusable "$TMP/$name.out" "$TMP/$name.err"; then unusable=1; fi
-  PROBE_RESULT="$(mp_cli_result "$rc" "$TMP/$name.out" "$(_claude_hop_failure_class "$TMP/$name.out" "$TMP/$name.err")" "$unusable")"
+  PROBE_RESULT="$(mp_cli_result "$rc" "$TMP/$name.out" "$(_claude_hop_failure_class "$TMP/$name.out" "$TMP/$name.err")" \
+    "$(credential_unusable "$TMP/$name.out" "$TMP/$name.err")")"
   log_failure "$name" "$PROBE_RESULT" "$TMP/$name.out" "$TMP/$name.err"
 }
 
@@ -162,9 +171,8 @@ if [[ "$ENGINE_IS_CLAUDE" = 1 ]]; then
   run_triage "$TMP/triage.prompt" >"$TMP/triage.out" 2>"$TMP/triage.err" || rc=$?
   decision="$(triage_shadow_decision "$(cat "$TMP/triage.out")" || true)"
   outcome="$(triage_shadow_outcome "$rc" "$(cat "$TMP/triage.out")" "$(cat "$TMP/triage.err")" "$decision")"
-  unusable=0
-  if _claude_hop_credential_unusable "$TMP/triage.out" "$TMP/triage.err"; then unusable=1; fi
-  triage="$(mp_triage_result "$outcome" "$rc" "$TMP/triage.out" "$(_claude_hop_failure_class "$TMP/triage.out" "$TMP/triage.err")" "$unusable")"
+  triage="$(mp_triage_result "$outcome" "$rc" "$TMP/triage.out" "$(_claude_hop_failure_class "$TMP/triage.out" "$TMP/triage.err")" \
+    "$(credential_unusable "$TMP/triage.out" "$TMP/triage.err")")"
   [[ "$triage" = PASS* ]] || decision=""
 else
   : >"$TMP/triage.out"
