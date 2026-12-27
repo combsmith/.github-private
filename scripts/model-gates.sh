@@ -77,9 +77,9 @@ spend_line() {
   local total
   total="$(jq -r --argjson more "${1:-0}" '([.[].spend_usd // 0] | add // 0) + $more' "$D/events.json")" || return 1
   if [[ "$CAP" = null ]]; then
-    printf 'Spent so far: %s; no cap applies.' "$(_fmt_usd "$total")"
+    printf 'Spent so far: %s; no cap applies.\n' "$(_fmt_usd "$total")"
   else
-    printf 'Spent so far: %s of %s.' "$(_fmt_usd "$total")" "$(_fmt_usd "$CAP")"
+    printf 'Spent so far: %s of %s.\n' "$(_fmt_usd "$total")" "$(_fmt_usd "$CAP")"
   fi
 }
 
