@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+set -euo pipefail
 # merge-queue-ejection.sh — dev-lead's response when the merge queue ejects one of
 # its PRs (merge-queue ruling, 2026-12-27; sf-architect MQ2f consult).
 #
@@ -111,12 +112,12 @@ mqe_read_pr() {
                 | if .__typename == "AddedToMergeQueueEvent" then {type: "added", at: (.createdAt // "")}
                   elif .__typename == "RemovedFromMergeQueueEvent"
                   then {type: "removed", at: (.createdAt // ""), reason: (.reason // ""),
-                        before: (.beforeCommit.oid // "")}
+                        before: (.beforeCommit?.oid // "")}
                   else empty end],
        comments_truncated: ((.comments.totalCount // 0) > (.comments.nodes | length)),
-       comments: [.comments.nodes[] | {login: (.author.login // ""), assoc: (.authorAssociation // ""), at: (.createdAt // ""),
+       comments: [.comments.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""), at: (.createdAt // ""),
                   edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
-       reviews: [.reviews.nodes[] | {login: (.author.login // ""), assoc: (.authorAssociation // ""),
+       reviews: [.reviews.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""),
                  at: (.submittedAt // ""), body: (.body // "")}]}
   ' 2>/dev/null
 }

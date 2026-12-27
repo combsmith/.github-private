@@ -1861,7 +1861,7 @@ _mqe_act() {
   elif ! dispatch_reviews_retry "$repo" "$pr" "$head" rebase; then
     ok=1
   fi
-  if [ "$ok" -ne 0 ]; then
+  if [[ "$ok" -ne 0 ]]; then
     echo "  [warn] queue-ejection: dispatch failed for PR ${pr} in ${repo} — withdrawing the marker" >&2
     _mqe_withdraw "$repo" "$pr" "$id" || true
     echo "0"; return 0
@@ -1887,7 +1887,7 @@ _mqe_file_config_defect() {
         '[.[][]? | select(.pull_request == null and (.user.login // "") == $l and ((.body // "") | startswith($m)))] | length' \
         <<<"$issues" 2>/dev/null) || n=""
   [[ "$n" =~ ^[0-9]+$ ]] || { echo "  ::warning::queue-ejection: unreadable issue list in ${repo} — not filing" >&2; return 0; }
-  [ "$n" -eq 0 ] || return 0
+  [[ "$n" -eq 0 ]] || return 0
   gh api -X POST "repos/${repo}/issues" -f title="Merge queue: required check '${safe}' does not report on merge groups" \
     -f body="${marker}
 The required status check \`${safe}\` had no check run or status on a merge-group commit before the merge queue timed the group out, so every pull request in the queue waits for the full timeout and is then removed.
