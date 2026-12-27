@@ -134,9 +134,18 @@ disable_auto_merge_for_hold() {
   # A queued PR is handled: --disable-auto on it is untested (merge-queue ruling,
   # 2026-12-27), and the label alone holds dev-lead. Only when the lib is loaded
   # (dev-lead's scripts load it through git-push-guard.sh).
-  if declare -F mq_pr_is_queued >/dev/null 2>&1 && mq_pr_is_queued "$repo" "$number"; then
-    echo "::notice::PR #${number} is in the merge queue — auto-merge left as it is (no --disable-auto on a queued PR)"
-    return 0
+  if declare -F mq_pr_is_queued >/dev/null 2>&1; then
+    local qrc=0
+    mq_pr_is_queued "$repo" "$number" || qrc=$?
+    if [[ "$qrc" -eq 0 ]]; then
+      echo "::notice::PR #${number} is in the merge queue — auto-merge left as it is (no --disable-auto on a queued PR)"
+      return 0
+    elif [[ "$qrc" -eq 2 ]]; then
+      # Unreadable: the PR may be queued, so do not run the untested --disable-auto.
+      echo "::error::could not read the merge-queue state of PR #${number} — not running --disable-auto on a PR that may be queued; unable to confirm hold (#2142)"
+      _hold_label_mark_failed
+      return 1
+    fi
   fi
   if out=$(gh pr merge "$number" --repo "$repo" --disable-auto 2>&1); then
     return 0

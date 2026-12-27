@@ -23,6 +23,8 @@ set -euo pipefail
 # MQ_SHIM_QUEUED=true makes the shim report the PR as queued.
 
 mq_gh_shim_install() {
+  # The function's gate reads it, so child shells must inherit it.
+  export BATS_TEST_FILENAME
   gh() {
     # Only inside a tests/dev-lead/unit test: a combined bats run that also runs
     # other suites (e.g. tests/test_merge_queue_dequeue.bats, which stubs these

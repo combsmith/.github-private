@@ -1065,3 +1065,9 @@ _qu_marker() { printf '<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=%s statu
   _scan_with_markers "$(jq -cn --arg b "$body" '[$b]')"
   [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
 }
+
+@test "retry(queue-unreadable): the reset comes from the newest marker, not the oldest" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker fix-reviews 2020-01-01T00:00:00Z)\",\"$(_qu_marker fix-reviews 2099-01-01T00:00:00Z)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+}

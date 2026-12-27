@@ -308,6 +308,8 @@ mq_push_gate() {
 }
 
 _mqs_summary() {
-  [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+  fi
   return 0
 }

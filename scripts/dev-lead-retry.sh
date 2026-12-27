@@ -749,7 +749,7 @@ scan_pr_for_rate_limits() {
       local reset_time
       reset_time=$(echo "$comments_json" | jq -r \
         --arg pat "$reviews_pattern" \
-        '[.[] | select(. | test($pat))] | .[0] | capture("reset=(?<r>[0-9T:Z-]+)") | .r // ""' \
+        '[.[] | select(. | test($pat))] | last | capture("reset=(?<r>[0-9T:Z-]+)") | .r // ""' \
         2>/dev/null || true)
 
       if is_reset_in_future "$reset_time"; then
@@ -845,6 +845,7 @@ scan_pr_for_rate_limits() {
           '[.[] | select(test($qpat))] | length' 2>/dev/null || echo 0)
         if [[ "$qu_count" =~ ^[0-9]+$ ]] && [ "$qu_count" -ge "$QUEUE_UNREADABLE_MAX_RETRIES" ]; then
           echo "::warning::${intent_type} queue-unreadable ${qu_count}x for PR ${pr_number} SHA ${head_sha:0:8} — holding (merge-queue state unreadable, retry limit ${QUEUE_UNREADABLE_MAX_RETRIES}); a new commit or a re-dispatch runs it again" >&2
+          held=1
           continue
         fi
         mq_pr_is_queued "$repo" "$pr_number" || qu_rc=$?

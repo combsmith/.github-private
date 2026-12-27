@@ -538,3 +538,14 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   run disable_auto_merge_for_hold owner/repo 77
   grep -q -- '--disable-auto' "$GH_CALLS"
 }
+
+@test "disable_auto_merge_for_hold: an unreadable queue state does not run --disable-auto and fails the hold" {
+  source "$AM_LIB"
+  source "$SCRIPT_DIR/scripts/lib/hold-label.sh"
+  mq_pr_is_queued() { return 2; }
+  : > "$GH_CALLS"
+  run disable_auto_merge_for_hold owner/repo 77
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read the merge-queue state"* ]]
+  run ! grep -q -- '--disable-auto' "$GH_CALLS"
+}
