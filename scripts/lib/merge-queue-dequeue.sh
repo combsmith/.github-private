@@ -110,7 +110,7 @@ _mq_post_notice() {
   found=$(gh api --paginate "repos/$owner/$name/issues/$number/comments" 2>/dev/null \
       | jq -s -r --arg m "$marker" --arg a "$author" '
           flatten
-          | map(select((.user.login // "") == $a and ((.body // "") | startswith($m))))
+          | map(select((.user?.login // "") == $a and ((.body // "") | startswith($m))))
           | length' 2>/dev/null) || status_found=$?
   if [ "$status_found" -eq 0 ] && [[ -n "$found" ]]; then
     if [ "$found" -gt 0 ]; then

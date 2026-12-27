@@ -261,7 +261,7 @@ mqe_merge_group_checks() {
   checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null \
     | jq -cs '[.[].check_runs[]?] | group_by(.name) | map(sort_by(.started_at // "") | last)
               | map({name, conclusion: (.conclusion // ""), details_url: (.details_url // ""),
-                     id, app_slug: (.app.slug // "")})' 2>/dev/null) || return 1
+                     id, app_slug: (.app?.slug // "")})' 2>/dev/null) || return 1
   statuses=$(gh api "repos/${repo}/commits/${sha}/status" --jq '[.statuses[]?.context]' 2>/dev/null) || statuses='[]'
   jq -cn --arg sha "$sha" --argjson runs "$checks" --argjson st "$statuses" \
     '{sha: $sha, runs: $runs, contexts: (([$runs[].name] + $st) | unique)}'
