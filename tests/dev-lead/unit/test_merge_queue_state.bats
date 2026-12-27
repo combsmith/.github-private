@@ -40,15 +40,19 @@ setup() {
   #   LIVE_HEAD                         headRefOid
   #   STATE_FAIL      0|1|N             1: every state read fails; N>1: the first N-1 fail
   #   EVENT           none|added|removed   the latest queue timeline event
-  #   EVENT_BEFORE / EVENT_AT / EVENT_REASON   the removal's fields
+  #   EVENT_BEFORE / EVENT_AT / EVENT_REASON / EVENT_ACTOR   the removal's fields
+  #                                     (EVENT_ACTOR empty: a null actor)
   #   EVENT_FAIL      0|1               every timeline read fails
   #   COMMENTS_JSON                     GraphQL comment nodes (array)
+  #   COMMENTS_FAIL   0|1|N             1: every comment read fails; N>1: the first N-1 fail
   export PR_QUEUED=false PR_APPROVED=true LIVE_HEAD="$HEAD1" STATE_FAIL=0
-  export EVENT=none EVENT_BEFORE="$HEAD1" EVENT_AT="2026-12-27T10:00:00Z" EVENT_REASON="" EVENT_FAIL=0
+  export EVENT=none EVENT_BEFORE="$HEAD1" EVENT_AT="2026-12-27T10:00:00Z" EVENT_REASON="" EVENT_ACTOR="" EVENT_FAIL=0
   export COMMENTS_JSON='[]' COMMENTS_FAIL=0
   export AM_STATE="" PR_STATE="open" HEAD_SHA_API="$HEAD1" GH_MERGE_RC=0
   export STATE_COUNT="$BATS_TEST_TMPDIR/state-count"
   : > "$STATE_COUNT"
+  export COMMENTS_COUNT="$BATS_TEST_TMPDIR/comments-count"
+  : > "$COMMENTS_COUNT"
 
   cat > "$STUB_BIN_DIR/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -73,12 +77,17 @@ case "$*" in
       added)   nodes='[{"__typename":"AddedToMergeQueueEvent"}]' ;;
       removed)
         if [ -n "$EVENT_BEFORE" ]; then bc=$(printf '{"oid":"%s"}' "$EVENT_BEFORE"); else bc=null; fi
-        nodes=$(printf '[{"__typename":"RemovedFromMergeQueueEvent","createdAt":"%s","reason":"%s","beforeCommit":%s}]' \
-          "$EVENT_AT" "$EVENT_REASON" "$bc") ;;
+        if [ -n "${EVENT_ACTOR:-}" ]; then ac=$(printf '{"login":"%s"}' "$EVENT_ACTOR"); else ac=null; fi
+        nodes=$(printf '[{"__typename":"RemovedFromMergeQueueEvent","createdAt":"%s","reason":"%s","beforeCommit":%s,"actor":%s}]' \
+          "$EVENT_AT" "$EVENT_REASON" "$bc" "$ac") ;;
     esac
     printf '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":%s}}}}}' "$nodes" ;;
   *"api graphql"*"lastEditedAt"*)
-    [ "${COMMENTS_FAIL:-0}" = "1" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    echo x >> "$COMMENTS_COUNT"
+    n=$(wc -l < "$COMMENTS_COUNT" | tr -d ' ')
+    if [ "${COMMENTS_FAIL:-0}" = "1" ] || { [ "${COMMENTS_FAIL:-0}" -gt 1 ] && [ "$n" -lt "$COMMENTS_FAIL" ]; }; then
+      echo "gh: HTTP 502" >&2; exit 1
+    fi
     printf '{"data":{"repository":{"pullRequest":{"comments":{"nodes":%s}}}}}' "$COMMENTS_JSON" ;;
   *"pr merge"*)            exit "${GH_MERGE_RC:-0}" ;;
   *"commit_title"*)        printf '' ;;
@@ -197,22 +206,18 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
 
 @test "mq_auto_merge_gate: pr-review's approval-withdrawn dequeue, cured by a standing approval, re-arms (#2174)" {
   source "$MQS_LIB"
-  EVENT=removed
+  EVENT=removed EVENT_ACTOR=donpetry-bot
   COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 0 ]
   [[ "$output" == *"#2174"* ]]
 }
 
-@test "mq_auto_merge_gate: the pr-review exemption needs pr-review's login, a marker at or after the removal, and a standing approval" {
+@test "mq_auto_merge_gate: the pr-review exemption needs pr-review's removal, its marker for the head, and a standing approval" {
   source "$MQS_LIB"
-  EVENT=removed
+  EVENT=removed EVENT_ACTOR=donpetry-bot
   # Anyone can type the marker: another author does not count.
   COMMENTS_JSON=$(pr_review_marker_comment someone-else "2026-12-27T10:00:05Z" "$HEAD1")
-  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
-  [ "$status" -eq 3 ]
-  # A marker from an earlier dequeue, before this removal, does not count.
-  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T09:00:00Z" "$HEAD1")
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
   # A marker for another head does not count.
@@ -233,11 +238,61 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1" null true)
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
-  # Comments unreadable: fail closed.
+  # pr-review's marker, but the removal was not pr-review's (an ejection, or a person).
   COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
-  COMMENTS_FAIL=1
+  for actor in "" don-petry github-merge-queue; do
+    EVENT_ACTOR="$actor"
+    run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+    [ "$status" -eq 3 ]
+  done
+}
+
+@test "mq_auto_merge_gate: a person's dequeue after pr-review's, with pr-review's notice posted late, is not re-armed" {
+  source "$MQS_LIB"
+  # pr-review dequeued at 09:00; a person re-added and removed it at 10:00; the
+  # notice for pr-review's dequeue landed at 10:00:05, after the person's removal.
+  EVENT=removed EVENT_AT="2026-12-27T10:00:00Z" EVENT_ACTOR=don-petry
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
+  [[ "$output" == *"does not rejoin the queue at the same head"* ]]
+}
+
+@test "mq_auto_merge_gate: a repeated pr-review dequeue at one head re-arms on the head's single notice" {
+  source "$MQS_LIB"
+  # _mq_post_notice posts one notice per head, so the notice predates the second
+  # removal; the removal is still pr-review's own.
+  EVENT=removed EVENT_AT="2026-12-27T12:00:00Z" EVENT_ACTOR=donpetry-bot
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#2174"* ]]
+}
+
+@test "mq_auto_merge_gate: an unreadable read on the pr-review exemption path reports unreadable (2), not the stop" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_ACTOR=donpetry-bot
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
+  # Comments unreadable after the bounded retry.
+  COMMENTS_FAIL=1
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"::warning::"* ]]
+  [[ "$output" != *"A new commit lifts this"* ]]
+  [ "$(grep -c 'lastEditedAt' "$GH_CALLS")" -eq 3 ]
+  # The live state unreadable.
+  COMMENTS_FAIL=0 STATE_FAIL=1
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"A new commit lifts this"* ]]
+}
+
+@test "mq_auto_merge_gate: one transient comment-read failure on the exemption path is retried" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_ACTOR=donpetry-bot COMMENTS_FAIL=2
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 0 ]
 }
 
 @test "mq_auto_merge_gate: an unreadable queue timeline fails closed (2)" {

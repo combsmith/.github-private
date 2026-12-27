@@ -17,9 +17,13 @@ set -euo pipefail
 # ejection, or a person's dequeue). The one exception is pr-review's own
 # approval-withdrawn dequeue (merge-queue-dequeue.sh, #2174), whose notice says
 # dev-lead re-arms once an approval stands again. It applies only when ALL hold:
+#   - the removal's actor is pr-review's login: GitHub records who removed the
+#     PR, so a person's dequeue or a queue ejection never qualifies, even when a
+#     notice for an earlier pr-review dequeue at the same head is posted late;
 #   - pr-review's dequeued marker for that exact head is on the PR, in a comment
 #     authored by pr-review's login (the marker alone proves nothing: anyone can
-#     type it), created at or after the removal;
+#     type it). It may predate the removal: _mq_post_notice posts one notice per
+#     head, so a second pr-review dequeue at the same head has no notice of its own;
 #   - an approval stands on the current head (_mq_read_state's `approved`).
 # Classifying an ejection and acting on it is a separate change.
 #
@@ -31,8 +35,10 @@ set -euo pipefail
 #     without holding auto-merge.
 #   - the queued state, before a push: warn and push. GitHub itself refuses a
 #     push to a queued branch, and push_with_merge_guard treats that as benign.
-#   - the removal (re-enqueue stop): bounded retry, then do not arm (fail
-#     closed). In strict mode (the enable-auto-merge intent) that is an error.
+#   - the removal (re-enqueue stop), and on the pr-review exemption path the
+#     live approval and the marker comments: bounded retry, then do not arm
+#     (fail closed, rc 2). In strict mode (the enable-auto-merge intent) that is
+#     an error.
 #
 # Sourced by scripts/lib/git-push-guard.sh.
 
@@ -67,7 +73,7 @@ mq_pr_is_queued() {
 }
 
 # _mqs_read_last_queue_event <owner/repo> <pr>
-#   Prints {removal: null | {at, before, reason}}: removal is set only when the
+#   Prints {removal: null | {at, before, reason, actor}}: removal is set only when the
 #   PR's LATEST merge-queue timeline event is a RemovedFromMergeQueueEvent.
 #   Non-zero when the read fails or is not a readable PR timeline.
 _mqs_read_last_queue_event() {
@@ -80,7 +86,7 @@ _mqs_read_last_queue_event() {
           timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
             nodes {
               __typename
-              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
+              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } actor { login } }
             }
           }
         }
@@ -92,7 +98,7 @@ _mqs_read_last_queue_event() {
     | (.nodes | last) as $ev
     | {removal: (if ($ev.__typename // "") == "RemovedFromMergeQueueEvent"
                  then {at: ($ev.createdAt // ""), before: ($ev.beforeCommit.oid // ""),
-                       reason: ($ev.reason // "")}
+                       reason: ($ev.reason // ""), actor: ($ev.actor.login // "")}
                  else null end)}
   ' 2>/dev/null
 }
@@ -127,19 +133,14 @@ mq_removed_at_head() {
     <<<"$1" >/dev/null 2>&1
 }
 
-# mq_pr_review_dequeue_exempt <owner/repo> <pr> <head> <removal-at>
-#   0 when pr-review's dequeued marker for <head> starts a comment authored by
-#   pr-review's login, created at or after <removal-at>, never edited and not
+# _mqs_read_dequeue_marker <owner/repo> <pr> <head> <login>
+#   One read of the PR's last 100 comments. 0 when pr-review's dequeued marker
+#   for <head> starts a comment authored by <login>, never edited and not
 #   minimized (another writer's edit keeps the bot's login, as in
-#   prfr_select_fix_request). Only the PR's last 100 comments are read: the
-#   marker is posted right after the removal. 1 otherwise, and when the comments
-#   cannot be read (fail closed).
-mq_pr_review_dequeue_exempt() {
-  local repo="$1" pr="$2" head="$3" at="$4" login raw n
-  [[ "$head" =~ ^[0-9a-f]{40}$ && -n "$at" ]] || return 1
-  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
-  login=$(prfr_pr_review_login "$_MQS_LIB_DIR/..")
-  [[ -n "$login" ]] || return 1
+#   prfr_select_fix_request); 1 when there is none; 2 when the comments cannot
+#   be read. The marker is posted right after the first removal at the head.
+_mqs_read_dequeue_marker() {
+  local repo="$1" pr="$2" head="$3" login="$4" raw n
   raw=$(gh api graphql -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$pr" -f query='
     query($owner:String!, $name:String!, $number:Int!) {
       repository(owner:$owner, name:$name) {
@@ -147,17 +148,46 @@ mq_pr_review_dequeue_exempt() {
           comments(last: 100) { nodes { author { login } createdAt lastEditedAt isMinimized body } }
         }
       }
-    }' 2>/dev/null) || return 1
-  n=$(printf '%s' "$raw" | jq -er --arg m "${MQ_DEQUEUE_MARKER_PREFIX}${head} -->" --arg l "$login" --arg at "$at" '
+    }' 2>/dev/null) || return 2
+  n=$(printf '%s' "$raw" | jq -er --arg m "${MQ_DEQUEUE_MARKER_PREFIX}${head} -->" --arg l "$login" '
         .data.repository.pullRequest.comments.nodes
         | select(type == "array")
         | map(select((.author.login // "") == $l
                      and .lastEditedAt == null
                      and .isMinimized == false
-                     and ((.body // "") | startswith($m))
-                     and (.createdAt // "") >= $at))
-        | length' 2>/dev/null) || return 1
-  [[ "$n" =~ ^[0-9]+$ ]] && [[ "$n" -gt 0 ]]
+                     and ((.body // "") | startswith($m))))
+        | length' 2>/dev/null) || return 2
+  [[ "$n" =~ ^[0-9]+$ ]] || return 2
+  [[ "$n" -gt 0 ]] || return 1
+  return 0
+}
+
+# mq_pr_review_dequeue_exempt <owner/repo> <pr> <head> <removal-actor>
+#   Is the removal at <head> pr-review's own approval-withdrawn dequeue (#2174)?
+#   0 yes: <removal-actor> is pr-review's login and its dequeued marker for
+#     <head> is on the PR (_mqs_read_dequeue_marker).
+#   1 no (any other actor, no marker, malformed input).
+#   2 the comments could not be read after the bounded retry (MQ_READ_ATTEMPTS,
+#     MQ_READ_RETRY_DELAY_SEC); the caller fails closed and says so.
+mq_pr_review_dequeue_exempt() {
+  local repo="$1" pr="$2" head="$3" actor="$4" login i rc
+  local attempts="${MQ_READ_ATTEMPTS:-3}" delay="${MQ_READ_RETRY_DELAY_SEC:-2}"
+  [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
+  [[ "$delay" =~ ^[0-9]+$ ]] || delay=2
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
+  login=$(prfr_pr_review_login "$_MQS_LIB_DIR/..")
+  [[ -n "$login" && "$actor" = "$login" ]] || return 1
+  for ((i = 1; i <= attempts; i++)); do
+    rc=0
+    _mqs_read_dequeue_marker "$repo" "$pr" "$head" "$login" || rc=$?
+    [[ "$rc" -ne 2 ]] && return "$rc"
+    if [[ "$i" -lt "$attempts" ]]; then
+      echo "  merge-queue: PR #${pr} comment read failed (attempt $i of $attempts) — retrying" >&2
+      [[ "$delay" -gt 0 ]] && sleep "$delay"
+    fi
+  done
+  return 2
 }
 
 # mq_auto_merge_gate <owner/repo> <pr> <head>
@@ -165,7 +195,9 @@ mq_pr_review_dequeue_exempt() {
 #   0  yes. Also when only the queued state is unreadable (warns): arming a PR
 #      that turns out to be queued is redundant, not harmful.
 #   1  no: the PR is in the merge queue (handled) — ::notice::
-#   2  no: the latest queue event could not be read (fail closed) — ::warning::
+#   2  no: the latest queue event could not be read, or, on the pr-review
+#      exemption path, the live approval or the marker comments (fail closed)
+#      — ::warning::
 #   3  no: the queue removed the PR at <head> (the re-enqueue stop) — ::notice::
 mq_auto_merge_gate() {
   local repo="$1" pr="$2" head="${3:-}" st="" ev reason
@@ -186,13 +218,27 @@ mq_auto_merge_gate() {
     return 2
   fi
   mq_removed_at_head "$ev" "$head" || return 0
-  local live
-  live=$(mq_pr_state "$repo" "$pr" 2>/dev/null) || live=""
-  if [[ -n "$live" ]] && [[ "$(jq -r '.approved' <<<"$live")" = "true" ]] \
-     && [[ "$(jq -r '.head' <<<"$live")" = "$head" ]] \
-     && mq_pr_review_dequeue_exempt "$repo" "$pr" "$head" "$(jq -r '.removal.at' <<<"$ev")"; then
-    echo "::notice::PR #${pr}: pr-review removed it from the merge queue when its approval was withdrawn, and an approval stands again on ${head:0:12} — arming auto-merge so it rejoins (#2174)"
-    return 0
+  local live actor exempt_rc
+  actor=$(jq -r '.removal.actor // ""' <<<"$ev")
+  if [[ -n "$actor" && "$actor" = "$(prfr_pr_review_login "$_MQS_LIB_DIR/..")" ]] \
+     && [[ -n "$(jq -r '.removal.before // ""' <<<"$ev")" ]]; then
+    # pr-review's own dequeue: re-arm once an approval stands again (#2174).
+    if ! live=$(mq_pr_state "$repo" "$pr" 2>/dev/null); then
+      echo "::warning::PR #${pr}: pr-review removed it from the merge queue, and its approval state could not be read after ${MQ_READ_ATTEMPTS:-3} attempts — auto-merge not armed (fail closed)"
+      return 2
+    fi
+    if [[ "$(jq -r '.approved' <<<"$live")" = "true" ]] \
+       && [[ "$(jq -r '.head' <<<"$live")" = "$head" ]]; then
+      exempt_rc=0
+      mq_pr_review_dequeue_exempt "$repo" "$pr" "$head" "$actor" || exempt_rc=$?
+      if [[ "$exempt_rc" -eq 0 ]]; then
+        echo "::notice::PR #${pr}: pr-review removed it from the merge queue when its approval was withdrawn, and an approval stands again on ${head:0:12} — arming auto-merge so it rejoins (#2174)"
+        return 0
+      elif [[ "$exempt_rc" -eq 2 ]]; then
+        echo "::warning::PR #${pr}: pr-review removed it from the merge queue, and its comments could not be read after ${MQ_READ_ATTEMPTS:-3} attempts to confirm the dequeue notice — auto-merge not armed (fail closed)"
+        return 2
+      fi
+    fi
   fi
   reason=$(jq -r '.removal.reason // ""' <<<"$ev")
   reason="${reason//[^A-Za-z0-9_ -]/?}"
