@@ -78,7 +78,7 @@ PY
   run python3 - "$REPO" <<'PY'
 import json, pathlib, sys
 root = pathlib.Path(sys.argv[1])
-for name in ("agent-kpis", "tools-flows", "outcomes"):
+for name in ("agent-kpis", "tools-flows", "outcomes", "prompt-cache"):
     d = json.loads((root / f"otel/grafana/dashboards/{name}.json").read_text())
     for panel in d["panels"]:
         for t in panel["targets"]:
@@ -253,4 +253,26 @@ print("ok")
 PY
   [ "$status" -eq 0 ]
   [ "$output" = "ok" ]
+}
+
+@test "the prompt-cache dashboard reads API requests only, links sessions, and states its estimate" {
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+d = json.loads((root / "otel/grafana/dashboards/prompt-cache.json").read_text())
+assert d["uid"] == "otel-prompt-cache"
+for panel in d["panels"]:
+    for t in panel["targets"]:
+        sql = (root / t["sqlFile"]).read_text()
+        assert "event_name = 'claude_code.api_request'" in sql, t["sqlFile"]
+        assert "${source:singlequote}" in sql and "${persona:singlequote}" in sql, t["sqlFile"]
+sessions = next(p for p in d["panels"] if p["targets"][0]["sqlFile"].endswith("cache-poor-sessions.sql"))
+links = [pr for o in sessions["fieldConfig"]["overrides"] if o["matcher"]["options"] == "session_id"
+         for pr in o["properties"] if pr["id"] == "links"]
+assert links and "/d/otel-session?var-session=" in links[0]["value"][0]["url"]
+kpis = (root / "otel/grafana/sql/cache-kpis.sql").read_text()
+assert "0.9 * sum(rd) - 0.25 * sum(wr)" in kpis and "estimate" in kpis
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
