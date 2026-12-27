@@ -513,6 +513,9 @@ jobs:
           # Claude model list (scripts/lib/engine-models.sh): the persona runs the
           # deep tier's primary, the same model run-eval.sh scores it on.
           AI_MODELS_CLAUDE: ${{ vars.AI_MODELS_CLAUDE || '' }}
+          # Prompt-cache TTL (#3036, docs/prompt-cache-ttl.md): 5m for qa-lead. Claude
+          # Code ignores an empty value, so other personas keep its default.
+          CLAUDE_CODE_PROMPT_CACHE_TTL: ${{ inputs.persona == 'qa-lead' && '5m' || '' }}
           # github.token: reads the PUBLIC source repo, cannot post to it (scoped
           # to THIS repo). The agent deliberately never receives a posting PAT.
           GH_TOKEN: ${{ github.token }}
