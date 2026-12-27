@@ -126,11 +126,12 @@ on against a longer window, not to read off one 6-day sample.
 
 ---
 
-## 4. Merge Queue go/no-go gate (AC #3) — conditions only, decision deferred (2026-07-03 reading)
+## 4. Merge Queue go/no-go gate (AC #3) — conditions only, decision deferred (pre-2026-12-27 reading)
 
-> **Superseded by §6.** This section is the 2026-07-03 reading, kept for the record. G4 was closed as
-> "go" on 2026-12-27 (§6). That records the decision to adopt Merge Queue; it does not authorize the
-> rollout, which stays gated on the ring-0 trials T1–T5 and the ADR's rollout steps (§6).
+> **This section is superseded by §6** (the record as a whole is amended, not superseded). It is the
+> reading before 2026-12-27, kept for the record. G4 was closed as "go" on 2026-12-27 (§6). That records
+> the decision to adopt Merge Queue and to start on this repo (ring 0); fleet rollout stays gated on the
+> ring-0 trials T1–T5 run here and on the ADR's rollout steps (ADR §6).
 
 GitHub Merge Queue is the plan-gated follow-on. This record defines **when** it would be worth adopting
 as explicit, checkable conditions. It does **not** make the call: the actual go/no-go is a human
@@ -143,7 +144,7 @@ that trade?"), and is **not asserted resolved here**.
 |---|---|---|---|
 | G1 | **Plan eligibility** — Merge Queue is available on this repo's plan | Repo plan / settings expose Merge Queue | **Satisfied** — per the epic #736 owner resolution (open question #1), Merge Queue **is** available here: `.github-private` is a public repository, and the merge queue is available to public repositories on this plan; the discussion #735 "private repo → Team/Enterprise required" concern does **not** apply here. Eligibility uncertainty is removed; the *adoption* decision stays open. |
 | G2 | **Throughput sustained above the "consider Merge Queue" threshold** (≥10 merges/day) | #735 / #737 throughput | **Satisfied** — ~12.3 merges/day, peaks 16–21. |
-| G3 | **Agentic-conflict-resolution value below an agreed threshold** — because Merge Queue **drops** the sentinel → dev-lead rebase path and proactive background branch updates | #737 report `status=applied` rate over a ≥4-week window vs. an agreed ceiling (e.g. applied-rebases/week the team is willing to convert to manual resolution) | **Superseded: §6 records that G3 no longer applies as written** (auto-rebase stays as a conflict notifier). The 2026-07-03 reading follows. **Threshold not yet agreed.** Current signal is *favourable* to a switch (applied rate 0%→15%, most rebases `no-changes`), but it is small-sample; needs a longer window and a human-set ceiling before it counts as met. |
+| G3 | **Agentic-conflict-resolution value below an agreed threshold** — because Merge Queue **drops** the sentinel → dev-lead rebase path and proactive background branch updates | #737 report `status=applied` rate over a ≥4-week window vs. an agreed ceiling (e.g. applied-rebases/week the team is willing to convert to manual resolution) | **Superseded: §6 records that G3 no longer applies as written** (auto-rebase stays as a conflict notifier). The earlier reading follows. **Threshold not yet agreed.** Current signal is *favourable* to a switch (applied rate 0%→15%, most rebases `no-changes`), but it is small-sample; needs a longer window and a human-set ceiling before it counts as met. |
 | G4 | **The documented trade-offs are accepted by a human** | Sign-off referencing the #735 comparison table | **Closed as "go" on 2026-12-27 (§6).** The reading that follows is the 2026-07-03 one, kept for the record. **Open — but the case for a switch has weakened.** The §5 delay measurement (2026-07-03) shows Merge Queue would relieve a serialization bottleneck that **does not exist** (approval→merge ~7 min median, serialization <0.5% of capacity), while still costing the agentic conflict path + background updates and leaving the real latency driver (review cadence) untouched. Accepting the trade-offs remains an explicit human decision, but the data now points **no-go**. |
 
 **Net (2026-07-03; see §6 for the current decision).** G1 and G2 were satisfied; G3 is *trending* toward met but needs an agreed threshold over a
