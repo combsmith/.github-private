@@ -336,6 +336,7 @@ dlpb_build_body() {
     problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
   fi
   if [[ -n "$refs_reason" ]]; then
+    refs_reason=$(_dlpb_strip_comments "$refs_reason")
     refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
     [[ -n "$(printf '%s' "$refs_reason" | tr -d '[:space:]')" ]] \
       || refs_reason="the reason is withheld because it could not be quoted safely"
