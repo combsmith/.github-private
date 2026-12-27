@@ -170,6 +170,7 @@ bad() { jq -cn --argjson s "$1" --arg r "$2" '{type: "result", is_error: true, a
 case "$* " in
   *--disallowed-tools*)
     [[ "$prompt" == *"## Pre-fetched PR context"* ]] || bad 400 "no context"
+    [ -z "${LIVE_ERROR:-}" ] || bad 400 "$LIVE_ERROR"
     case "${TRIAGE:-}" in
       refusal) echo '{"type":"result","is_error":true,"api_error_status":null,"stop_reason":"refusal","result":"no"}'; exit 1 ;;
       prose)   ok "Looks good." ;;
@@ -177,7 +178,7 @@ case "$* " in
       *)       ok $'```json\n{"escalate":false,"risk":"LOW","signals":[],"summary":"typo"}\n```' ;;
     esac ;;
   *"--effort ${REJECT_EFFORT:-none} "*) bad 400 "effort level not supported" ;;
-  *--effort*) ok pong ;;
+  *--effort*) [ -z "${LIVE_ERROR:-}" ] || bad 400 "$LIVE_ERROR"; ok pong ;;
   *) [ -z "${LIVE_ERROR:-}" ] || bad 400 "$LIVE_ERROR"; [ -z "${HANG:-}" ] || exec sleep 30; ok pong ;;
 esac
 SH
