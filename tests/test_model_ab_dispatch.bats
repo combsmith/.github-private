@@ -602,12 +602,16 @@ SH
   mkdir -p "$TMP/evals/persona-set/holdout" "$TMP/evals/weird-set/holdout" "$TMP/prompts"
   printf '{"mode":"deterministic","engine":"persona"}\n' >"$TMP/evals/persona-set/scorer.json"
   printf '{"mode":"deterministic","engine":"nope"}\n' >"$TMP/evals/weird-set/scorer.json"
-  echo '{}' >"$TMP/evals/persona-set/holdout/cases.jsonl"
-  echo p >"$TMP/prompts/persona-set.md"
+  # Both sets are complete, so only the engine can be the reason for a rejection.
+  for set in persona-set weird-set; do
+    echo '{}' >"$TMP/evals/$set/holdout/cases.jsonl"
+    echo p >"$TMP/prompts/$set.md"
+  done
   EVAL_PROMPTS_DIR="$TMP/prompts" run bash "$DISPATCH" --candidate c --incumbent i --validate-only \
     --toolless-persona-sets --sets "persona-set" --evals-dir "$TMP/evals"
   [ "$status" -eq 0 ]
   EVAL_PROMPTS_DIR="$TMP/prompts" run bash "$DISPATCH" --candidate c --incumbent i --validate-only \
     --toolless-persona-sets --sets "weird-set" --evals-dir "$TMP/evals"
   [ "$status" -eq 2 ]
+  [[ "$output" == *"incompatible set 'weird-set'"* ]]
 }
