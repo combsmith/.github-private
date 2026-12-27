@@ -2992,6 +2992,11 @@ has_tier1_blockers() {
 # Under a merge queue (mq_auto_merge_gate): never on a queued PR, and not at the
 # head the queue just removed the PR at; an unreadable queue timeline is not
 # armed, and fails the run in strict mode.
+# Only into the default branch (#3012): a PR whose base is any other branch (a
+# stacked PR) has no review rules to wait for, so GitHub would merge it at once.
+# auto_merge_base_gate (lib/pr-merge-gate.sh) refuses it with a ::notice::, in
+# strict mode too; an unreadable base or default branch is never armed, and fails
+# the run in strict mode.
 try_enable_auto_merge() {
   local strict="${1:-false}"
   if [[ "${DEV_LEAD_DRY_RUN:-false}" == "true" ]]; then
@@ -3015,13 +3020,24 @@ try_enable_auto_merge() {
     return 0
   fi
 
-  local auto_merge_state
+  # One read serves the base gate and the already-enabled check.
+  local pr_json="" auto_merge_state gate_rc=0
   if [[ "$strict" == "true" ]]; then
-    auto_merge_state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.auto_merge // empty')
+    pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}") || {
+      echo "::error::could not read PR #${PR_NUMBER} (GET repos/${REPO}/pulls/${PR_NUMBER}) — auto-merge not enabled" >&2
+      return 1
+    }
   else
-    auto_merge_state=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" \
-      --jq '.auto_merge // empty' 2>/dev/null || true)
+    pr_json=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" 2>/dev/null) || pr_json=""
   fi
+  auto_merge_base_gate "$pr_json" "$PR_NUMBER" || gate_rc=$?
+  if [[ "$gate_rc" -eq 1 ]]; then
+    return 0
+  elif [[ "$gate_rc" -ne 0 ]]; then
+    [[ "$strict" == "true" ]] && return 1
+    return 0
+  fi
+  auto_merge_state=$(jq -c '.auto_merge // empty' <<<"$pr_json" 2>/dev/null || true)
   if [[ -n "$auto_merge_state" ]]; then
     echo "::notice::PR #${PR_NUMBER} auto-merge already enabled"
     return 0

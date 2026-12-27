@@ -105,6 +105,11 @@ case "$*" in
   *"head.sha"*)            printf '%s' "${HEAD_SHA_API:-}" ;;
   *auto_merge*)            printf '%s' "${AM_STATE:-}" ;;
   *".state"*)              printf '%s' "${PR_STATE:-open}" ;;
+  # The whole-PR read the auto-merge base gate (#3012) takes: base is the default branch.
+  "api repos/owner/repo/pulls/77")
+    if [ -n "${AM_STATE:-}" ]; then am=$(printf '{"merge_method":"%s"}' "$AM_STATE"); else am=null; fi
+    printf '{"state":"%s","base":{"ref":"main","repo":{"default_branch":"main"}},"auto_merge":%s}' \
+      "${PR_STATE:-open}" "$am" ;;
   *)                       echo "{}" ;;
 esac
 EOF
