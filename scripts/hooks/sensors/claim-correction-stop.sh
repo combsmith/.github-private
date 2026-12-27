@@ -107,17 +107,13 @@ ccs_is_claim() {
   # PR #2950).
   local lead='^[[:space:]]*([-*]|[0-9]+[.)])[[:space:]]+\**'
   local label='[[:space:]]+[^[:space:]:*()]+([[:space:]]*\([^)]*\))?[[:space:]]*\**[[:space:]]*:[[:space:]]*\**[[:space:]]*'
-  local follow='\**([[:space:]]*([—:(.,;[-]|$)|[[:space:]]+(to|by|as|per|until|pending|for|because)([[:space:]]|$))'
+  local follow='\**([[:space:]]*([—:(,;[]|[.-]([[:space:]]|$)|$)|[[:space:]]+(to|by|as|per|until|pending|for|because)([[:space:]]|$))'
   local deferred_re="${lead}(thread${label}(deferred|skipped|outdated)|finding${label}(deferred|skipped|not valid|invalid))${follow}"
   # A header is the whole line ("Addressed 2 threads:", "Review comments addressed:"),
   # so fix text after it on the same line still counts as an entry. The meta lines
   # ("pr-review fix request:", "Test verification:", "Files changed:") and HTML
   # comments are headers whatever follows.
   local header_re='^[[:space:]]*((addressed +[0-9]+ +(review +)?(threads?|findings?)|review comments addressed|dev-lead:addressed)[[:space:]]*:?[[:space:]]*$|pr-review fix request:|test verification:|files changed:|<!--)'
-  # Text outside the deferred entries: a deferral's reason may mention an upstream
-  # fix ("deferred — has been fixed in #123 upstream") without claiming one here.
-  local rest
-  rest="$(grep -vE "$deferred_re" <<< "$text" || true)"
   # A first-person fix claim ("I have fixed", "fixed in", ...) is a claim whatever
   # the list below it says. Only the summary forms ("Review comments addressed",
   # "dev-lead:addressed", "Addressed N threads") go on to the deferral count.
@@ -127,7 +123,11 @@ ccs_is_claim() {
   for p in "${CCS_CLAIM_PHRASES[@]}"; do
     case "$p" in "review comments addressed"|"dev-lead:addressed") ;; *) direct+=(-e "$p") ;; esac
   done
-  if grep -qF "${direct[@]}" <<< "$rest"; then return 0; fi
+  # Checked over the whole text, deferred entries included: a fix phrase on a
+  # deferred line ("- Thread X: deferred; I have fixed it in run.sh") is a claim.
+  # A deferral reason that cites an upstream fix in those words then blocks once,
+  # which is the fail-closed direction.
+  if grep -qF "${direct[@]}" <<< "$text"; then return 0; fi
   if ! grep -qF "${args[@]}" <<< "$text"; then
     grep -qE '(^|[^0-9a-z])addressed +[1-9][0-9]* +(review +)?(thread|finding)' <<< "$text" || return 1
   fi

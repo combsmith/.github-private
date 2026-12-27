@@ -468,8 +468,7 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 - **Thread 1:** deferred to #2950
 - **Thread 2**: skipped (nit)" "Addressed 1 thread
 - Thread X: **skipped** (duplicate)" "Addressed 1 thread
-- Thread X: deferred by the maintainer" "Addressed 1 thread
-- Thread X: deferred — has been fixed in #123 upstream" "Review comments addressed:
+- Thread X: deferred by the maintainer" "Review comments addressed:
 - Thread changed.sh: deferred — out of scope" "Addressed 1 finding
 - Finding 2: not valid — the guard already exists"; do
     run ccs_is_claim "$m"
@@ -506,6 +505,29 @@ _hb_last() { tail -n 1 "$CLAIM_CORRECTION_HEARTBEAT" | jq -r ".$1"; }
 - Thread X: invalid JSON handling fixed in scripts/run.sh"; do
     run ccs_is_claim "$m"
     [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
+  done
+}
+
+@test "#2943: a fix phrase or a hyphenated word on a deferred-looking line is a fix" {
+  # shellcheck source=/dev/null
+  source "$HOOK"
+  local m
+  for m in "Addressed 1 thread
+- Thread X: deferred; I have fixed it in scripts/run.sh" "Addressed 1 finding:
+- Finding 1: invalid-input bug fixed in scripts/parse.sh" "Addressed 1 finding:
+- Finding 1: invalid.json fixture fixed in tests/fixtures/invalid.json" "Addressed 1 review thread:
+- Thread 1: deferred-cleanup race is now resolved" "Addressed 1 thread
+- Thread X: deferred — has been fixed in #123 upstream"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 0 ] || { echo "not a claim: $m"; return 1; }
+  done
+  for m in "Addressed 1 thread
+- Thread 1: deferred - tracked in #12" "Addressed 1 finding
+- Finding 1: invalid - not reproducible" "Addressed 1 thread
+- Thread 1: deferred." "Addressed 1 thread
+- Thread 1: skipped, nit"; do
+    run ccs_is_claim "$m"
+    [ "$status" -eq 1 ] || { echo "claim: $m"; return 1; }
   done
 }
 
