@@ -13,6 +13,9 @@ H1="1111111111111111111111111111111111111111"
 MG="9999999999999999999999999999999999999999"
 
 setup() {
+  # These tests stub the queue reads themselves: drop the suite's merge-queue
+  # read shim (mq_gh_shim.bash), which would answer them first.
+  unset -f gh
   MOCK_BIN="$BATS_TEST_TMPDIR/bin"
   mkdir -p "$MOCK_BIN"
   export PATH="$MOCK_BIN:$PATH"
@@ -40,6 +43,10 @@ setup() {
 printf '%s\n' "$*" >> "$GH_LOG"
 case "$*" in
   *"/dispatches"*) cat > "$GH_LOG.payload"; [ -n "${DISPATCH_FAILS:-}" ] && exit 1; exit 0 ;;
+  *"api graphql"*"mergeQueueEntry"*"latestOpinionatedReviews"*)
+    # merge-queue-state.sh's queue read (mq_pr_is_queued), e.g. before --disable-auto.
+    jq -cn --arg h "${LIVE_HEAD:-1111111111111111111111111111111111111111}" --argjson q "$QUEUED" \
+      '{data: {repository: {pullRequest: {id: "PR_7", state: "OPEN", headRefOid: $h, mergeQueueEntry: $q, latestOpinionatedReviews: {nodes: []}}}}}' ;;
   *"api graphql"*"timelineItems"*)
     [ -n "${READ_FAILS:-}" ] && exit 1
     ev="${EVENTS:-}"

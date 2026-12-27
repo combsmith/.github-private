@@ -13,6 +13,9 @@ H1="1111111111111111111111111111111111111111"
 AT="2026-12-27T10:00:00Z"
 
 setup() {
+  # These tests stub the queue reads themselves: drop the suite's merge-queue
+  # read shim (mq_gh_shim.bash), which would answer them first.
+  unset -f gh
   export GITHUB_ENV="$BATS_TEST_TMPDIR/env" GITHUB_OUTPUT="$BATS_TEST_TMPDIR/out"
   : > "$GITHUB_ENV"; : > "$GITHUB_OUTPUT"
   export BOT_USER="don-petry"
