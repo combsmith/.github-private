@@ -7370,6 +7370,98 @@ RACE
   grep -q "dev-lead:retracted" "$T2013_PATCH"
 }
 
+# _race_push [file] — just before the first real push, auto-rebase merges one more commit
+# of main into `pr`, through T2799_REWIND. [file] names what main changed. Without an
+# earlier _auto_rebase_2799 the branch has not moved until then.
+_race_push() {
+  local m="$BATS_TEST_TMPDIR/race-mover"
+  export T2143_UPSTREAM=origin/pr T2799_PUSH_TO=pr T2799_REWIND="$BATS_TEST_TMPDIR/race-push.sh"
+  if ! /usr/bin/git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse -q --verify refs/heads/pr >/dev/null; then
+    /usr/bin/git -C "$T2013_DIR" push -q origin "$T2013_BASE:refs/heads/pr"
+  fi
+  cat > "$T2799_REWIND" <<RACE
+set -e
+rm -rf '$m'; /usr/bin/git clone -q -b main 'file://$BATS_TEST_TMPDIR/origin.git' '$m'; cd '$m'
+/usr/bin/git config user.email t@t; /usr/bin/git config user.name T
+echo late > '${1:-late.txt}'; /usr/bin/git add -A; /usr/bin/git commit -q -m late; /usr/bin/git push -q origin main
+/usr/bin/git checkout -q pr; /usr/bin/git merge -q --no-ff -m "Merge branch 'main' into pr" main; /usr/bin/git push -q origin pr
+RACE
+}
+
+@test "push race: main is merged in while the pass is pushed — checked again and pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  local result pushed tip
+  result=$(tar -xOf "$T2143_HANDOFF/handoff.tar" ./state.json | jq -r .result_sha)
+  _test_job
+  _auto_rebase_2799 other.txt
+  _race_push
+  export T2013_CLAIM_SHA="$result" T2143_UNPUSHED="$result"
+
+  _run_2143 push fix-reviews
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"while the pass was being pushed"* ]]
+  [[ "$output" == *"push verified: "* ]]
+  tip=$(git -C "$BATS_TEST_TMPDIR/race-mover" rev-parse pr)
+  pushed=$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse "$pushed^")" = "$tip" ]
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" show "$pushed:fix.txt")" = "fixed" ]
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" show "$pushed:late.txt")" = "late" ]
+  # The reply follows its commit through both rebases; it is not withdrawn.
+  grep -q "$pushed" "$T2013_PATCH"
+  ! grep -q "dev-lead:retracted" "$T2013_PATCH" || false
+}
+
+@test "push race: the branch first moves during the push itself — checked and pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _race_push
+
+  _run_2143 push fix-reviews
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"while the pass was being pushed"* ]]
+  local origin="$BATS_TEST_TMPDIR/origin.git"
+  [ "$(git --git-dir="$origin" rev-parse refs/heads/pr^)" = "$(git -C "$BATS_TEST_TMPDIR/race-mover" rev-parse pr)" ]
+  [ "$(git --git-dir="$origin" show refs/heads/pr:fix.txt)" = "fixed" ]
+}
+
+@test "push race: the late merge touches the pass's file — nothing is pushed" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  _race_push fix.txt
+
+  _run_2143 push fix-reviews
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"touch files this pass also changed: fix.txt"* ]]
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)" = "$(git -C "$BATS_TEST_TMPDIR/race-mover" rev-parse pr)" ]
+  grep -q "dev-lead:retracted" "$T2013_PATCH"
+}
+
+@test "push race: a push refused without a moved branch is not tried again" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  export T2799_PUSH_TO=pr
+  printf '#!/bin/sh\nexit 1\n' > "$BATS_TEST_TMPDIR/origin.git/hooks/pre-receive"
+  chmod +x "$BATS_TEST_TMPDIR/origin.git/hooks/pre-receive"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ "$(grep -c '^push ' "$T2013_PUSH")" -eq 1 ]
+  grep -q "dev-lead:retracted" "$T2013_PATCH"
+}
+
 @test "#2799: the branch is rewound just before the push — the removed commits are not restored" {
   T2013_PR_SETUP="echo pr > pr.txt" \
     _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
