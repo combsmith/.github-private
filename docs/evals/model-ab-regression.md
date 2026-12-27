@@ -186,6 +186,9 @@ The `gate` job of `model-detection.yml` (`scripts/model-gates.sh`, #2127) does t
 **It is off until the repository variable `MODEL_ONBOARDING_GATES` is `true`.** Once on, it spends money on
 every open record, so first put the label `model-onboarding:paused` on any record you are handling by hand.
 
+Switching it off, or setting the rollout kill switch, starts nothing more. The next run also ends a shadow window
+the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`.
+
 | Step | What happens |
 |---|---|
 | A/B | Dispatches `model-ab.yml` with the union of the target tasks' sets (`quality_gate.sets_by_task`), both arms at the tasks' own effort: `high` for deep, audit and single, the CLI default for the rest. Tasks at different efforts get one A/B each. |

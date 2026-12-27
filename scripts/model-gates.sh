@@ -13,6 +13,8 @@ set -euo pipefail
 #
 # Off unless the repository variable MODEL_ONBOARDING_GATES is `true`: once on, it spends
 # money on each open record. Label a record model-onboarding:paused to leave it out.
+# Switching it off, or setting the kill switch, also ends a shadow window it started: the
+# next run does that, and starts nothing.
 #
 # Environment:
 #   GH_TOKEN             issues: write and actions: write. The Actions token: only its
@@ -22,6 +24,7 @@ set -euo pipefail
 #   GITHUB_REPOSITORY    owner/repo
 #   GATES_SWITCH_VALUE   value of MODEL_ONBOARDING_GATES
 #   KILL_SWITCH_VALUE    value of the kill-switch variable; `true` stops everything here
+#   SHADOW_MODEL_VALUE   value of TRIAGE_SHADOW_MODEL: is there a shadow to end when off?
 #   AGENTS_PAUSED        `true`: the fleet is paused, and model-ab.yml would not run
 #   DEFAULT_BRANCH       default: main
 #   MODEL_ROLLOUT_POLICY, MODEL_GATES_NOW   overrides, for tests
@@ -337,7 +340,7 @@ advance() {
       ab-check) ab_check "$action" || rc=$? ;;
       shadow-start) shadow_start "$(jq -r .effort <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
       shadow-evaluate) shadow_evaluate "$action" || rc=$? ;;
-      shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "the rollout is paused" || echo "the spend cap is reached")")" null || rc=$? ;;
+      shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "${OFF:-the rollout is paused}" || echo "the spend cap is reached")")" null || rc=$? ;;
       pause) pause "$(jq -r .trigger <<<"$action")" "$(jq -r .reason <<<"$action")" || return 1; return 0 ;;
       done)
         printf '**Quality gates passed.** %s\n\nThe next stage is promotion.\n' "$(spend_line)" > "$D/text.md"
@@ -353,17 +356,19 @@ advance() {
 }
 
 run_gates() {
-  local record rc=0 n=0 kind
+  local record rc=0 n=0 kind OFF=""
   say "## Model quality gates"
   if [[ "${GATES_SWITCH_VALUE:-}" != true ]]; then
-    say "Off: the repository variable \`MODEL_ONBOARDING_GATES\` is not \`true\`. Nothing was started."
-    return 0
+    OFF="the quality gates are switched off"
+    say "Off: the repository variable \`MODEL_ONBOARDING_GATES\` is not \`true\`. Nothing is started."
+  elif md_switch_on "${KILL_SWITCH_VALUE:-}"; then
+    OFF="the rollout kill switch is set"
+    say "Stopped: the rollout kill switch is set. Nothing is started."
   fi
-  if md_switch_on "${KILL_SWITCH_VALUE:-}"; then
-    say "Stopped: the rollout kill switch is set. Nothing was started."
-    return 0
-  fi
-  if [[ "${AGENTS_PAUSED:-}" = true ]]; then
+  # pr-review reads neither switch, so a shadow left on would keep spending with no cap.
+  if [[ -n "$OFF" ]]; then
+    [[ -n "${SHADOW_MODEL_VALUE:-}" ]] || return 0
+  elif [[ "${AGENTS_PAUSED:-}" = true ]]; then
     say "Stopped: the agent fleet is paused. Nothing was started."
     return 0
   fi
@@ -382,7 +387,8 @@ run_gates() {
     mg_records "$kind" < "$WORK/issues.json" > "$WORK/records.json" || die "could not read the onboarding issues"
     while IFS= read -r record; do
       n=$((n + 1))
-      advance "$record" "$([[ "$kind" = paused ]] && echo true || echo false)" || rc=1
+      # off: every record is handled as a paused one, which only ends its open shadow
+      advance "$record" "$([[ "$kind" = paused || -n "$OFF" ]] && echo true || echo false)" || rc=1
     done < <(jq -c 'sort_by(.number)[]' "$WORK/records.json")
   done
   [[ "$n" -gt 0 ]] || say "No started rollout."

@@ -578,6 +578,30 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   [ "$(_dispatches)" -eq 1 ]
 }
 
+@test "script: switching the gates off, or the kill switch, ends the shadow this pipeline started" {
+  local switch
+  for switch in GATES_SWITCH_VALUE=false KILL_SWITCH_VALUE=true; do
+    rm -rf "$T/vars"
+    _to_shadow
+    [ -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+    SHADOW_MODEL_VALUE="$(cat "$T/vars/TRIAGE_SHADOW_MODEL")" MODEL_GATES_NOW=2027-01-10T08:30:00Z \
+      run env "$switch" bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+    [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+    jq -r '.[3].body' "$T/comments.json" | grep -qE 'switched off|kill switch is set'
+  done
+}
+
+@test "script: a shadow someone set by hand survives the switches, and nothing is started" {
+  _haiku
+  mkdir -p "$T/vars"; echo claude-other-9 > "$T/vars/TRIAGE_SHADOW_MODEL"
+  GATES_SWITCH_VALUE=false SHADOW_MODEL_VALUE=claude-other-9 run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/vars/TRIAGE_SHADOW_MODEL")" = claude-other-9 ]
+  [ "$(_dispatches)" -eq 0 ]
+}
+
 @test "script: a pause whose comment fails keeps no label, so the reason is written next time" {
   _haiku
   run bash "$SCRIPT"
@@ -638,7 +662,7 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   yq -o=json . "$ROOT/.github/workflows/model-detection.yml" > "$T/wf.json" 2>/dev/null || yq . "$ROOT/.github/workflows/model-detection.yml" > "$T/wf.json"
   jq -e '.jobs.gate | (.needs == "price") and .permissions == {contents: "read", issues: "write", actions: "write"}' "$T/wf.json"
   jq -e '.jobs.gate.steps[-1] | .run == "bash scripts/model-gates.sh"
-    and (.env | has("KILL_SWITCH_VALUE") and has("GATES_SWITCH_VALUE") and has("AGENTS_PAUSED"))
+    and (.env | has("KILL_SWITCH_VALUE") and has("GATES_SWITCH_VALUE") and has("AGENTS_PAUSED") and has("SHADOW_MODEL_VALUE"))
     and (.env.GH_TOKEN == "${{ github.token }}")' "$T/wf.json"
   ! jq -c .jobs.gate "$T/wf.json" | grep -qE 'ANTHROPIC|CLAUDE_CODE' || false
 }
