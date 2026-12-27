@@ -145,7 +145,7 @@ The file has three sections:
 |---|---|
 | `models` | One entry per model id: `provider` (`claude`, `gemini` or `copilot`), `status` (`active`, `preview` or `retired`), and optional `rate_limit_group`, `retirement_date` and `notes`. |
 | `providers` | `enabled` for each of `claude`, `gemini` and `copilot`, plus `fallback_order`, the default order across providers (today's `AI_ENGINES` default). |
-| `tasks` | `triage`, `deep`, `audit`, `action`, `single` and `duck`, plus Claude's `fable` family key. Each gives a chain per provider: `[current, fallback]`. A provider left out has no default for that task. For `duck`, a provider left out uses its first `triage` model. |
+| `tasks` | `triage`, `deep`, `audit`, `action`, `single` and `duck`, plus Claude's `fable` family key. Each gives a chain per provider: `[current, fallback]`, except Copilot chains, `duck` and `fable`, which hold one model. A provider left out has no default for that task. For `duck`, a provider left out uses its first `triage` model. |
 
 A task may also carry `prefer`, a list of providers. The schema accepts it so
 that per-task provider preference can be added later, but nothing reads it.

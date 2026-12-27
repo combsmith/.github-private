@@ -197,7 +197,7 @@ _source_engine() {
 # Sonnet 5.5 (claude-sonnet-5-5) is the DEFAULT sonnet in the triage and action
 # chains: the fallback in triage and the primary in action. Sonnet 5 (bare claude-sonnet-5; #1100 shipped the invalid id
 # claude-sonnet-5-0, corrected by #1957) is its fallback in
-# action. Every chain is [current, fallback] (#2948). The promotion rides the dev-lead canary rings.
+# action. Chains are [current, fallback] (#2948), except the single-model Copilot, duck and fable chains. The promotion rides the dev-lead canary rings.
 
 @test "sonnet-5.5 default: triage chain default is haiku → sonnet-5-5" {
   _source_engine "claude"
