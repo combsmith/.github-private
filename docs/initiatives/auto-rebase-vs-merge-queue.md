@@ -1,8 +1,18 @@
 # Initiative: Auto-rebase Fan-out Reduction — Decision Record & Merge Queue Go/No-Go Gate
 
 **Status:** Decision record — free mitigation validated (≥50% metric met) **and deployed org-wide &
-verified live 2026-06-26** (see §2 update); Merge Queue go/no-go **deferred to a human** (epic
-[#736](https://github.com/combsmith/.github-private/issues/736) open question).
+verified live 2026-06-26** (see §2 update); Merge Queue go/no-go was **deferred to a human** (epic
+[#736](https://github.com/combsmith/.github-private/issues/736) open question) and is **closed as "go"
+on 2026-12-27** (§6).
+
+**2026-12-27 update — G4 closed as "go":** the maintainer decided on 2026-12-27 to adopt GitHub Merge
+Queue, stop keeping PRs up to date by update-branch, and turn off "require branches to be up to date". The
+root cause in [#2998](https://github.com/combsmith/.github-private/issues/2998)
+([comment](https://github.com/combsmith/.github-private/issues/2998#issuecomment-8112158861)) is a cost this
+record did not weigh: under strict, every main merge makes the review bots re-edit their summaries, which
+re-blocks approval of an unchanged PR. The pattern, its configuration and its rollout are in the
+[merge-queue ADR](https://github.com/combsmith/.github/blob/main/docs/initiatives/merge-queue-adr.md) in
+`combsmith/.github` (status "Recommended"; fleet rollout gated on its ring-0 trials T1–T5). See §6.
 
 **2026-07-03 update:** the developer-facing *delay* was measured directly (not just fan-out volume) — approval→merge
 latency is **~7 min median**, per-cycle CI is **~50 s**, and serialization uses **<0.5%** of capacity, so
@@ -130,7 +140,7 @@ that trade?"), and is **not asserted resolved here**.
 | G1 | **Plan eligibility** — Merge Queue is available on this repo's plan | Repo plan / settings expose Merge Queue | **Satisfied** — per the epic #736 owner resolution (open question #1), Merge Queue **is** available here: `.github-private` is a public repository, and the merge queue is available to public repositories on this plan; the discussion #735 "private repo → Team/Enterprise required" concern does **not** apply here. Eligibility uncertainty is removed; the *adoption* decision stays open. |
 | G2 | **Throughput sustained above the "consider Merge Queue" threshold** (≥10 merges/day) | #735 / #737 throughput | **Satisfied** — ~12.3 merges/day, peaks 16–21. |
 | G3 | **Agentic-conflict-resolution value below an agreed threshold** — because Merge Queue **drops** the sentinel → dev-lead rebase path and proactive background branch updates | #737 report `status=applied` rate over a ≥4-week window vs. an agreed ceiling (e.g. applied-rebases/week the team is willing to convert to manual resolution) | **Threshold not yet agreed.** Current signal is *favourable* to a switch (applied rate 0%→15%, most rebases `no-changes`), but it is small-sample; needs a longer window and a human-set ceiling before it counts as met. |
-| G4 | **The documented trade-offs are accepted by a human** | Sign-off referencing the #735 comparison table | **Open — but the case for a switch has weakened.** The §5 delay measurement (2026-07-03) shows Merge Queue would relieve a serialization bottleneck that **does not exist** (approval→merge ~7 min median, serialization <0.5% of capacity), while still costing the agentic conflict path + background updates and leaving the real latency driver (review cadence) untouched. Accepting the trade-offs remains an explicit human decision, but the data now points **no-go**. |
+| G4 | **The documented trade-offs are accepted by a human** | Sign-off referencing the #735 comparison table | **Closed as "go" on 2026-12-27 (§6).** The reading that follows is the 2026-07-03 one, kept for the record. **Open — but the case for a switch has weakened.** The §5 delay measurement (2026-07-03) shows Merge Queue would relieve a serialization bottleneck that **does not exist** (approval→merge ~7 min median, serialization <0.5% of capacity), while still costing the agentic conflict path + background updates and leaving the real latency driver (review cadence) untouched. Accepting the trade-offs remains an explicit human decision, but the data now points **no-go**. |
 
 **Net.** G1 and G2 are satisfied; G3 is *trending* toward met but needs an agreed threshold over a
 longer window; G4 is an explicit human sign-off. **No go/no-go is recorded here.** When the team is
@@ -204,7 +214,48 @@ counts are not logged in this repo).
 
 ---
 
-## 6. References
+## 6. Update (2026-12-27): G4 closed as "go"
+
+The maintainer made the G4 call on 2026-12-27: **go**. Adopt GitHub Merge Queue, stop the update-branch
+automation from keeping PRs up to date, and turn off "require branches to be up to date" (`strict`). The
+decision record is the
+[merge-queue ADR](https://github.com/combsmith/.github/blob/main/docs/initiatives/merge-queue-adr.md) in
+`combsmith/.github` ("Recommended"). This record is amended, not superseded.
+
+**Why the 2026-07 reading no longer holds.** §5 measured merge-time serialization, found it negligible and
+leaned no-go. [#2998](https://github.com/combsmith/.github-private/issues/2998) measured a cost §5 did not:
+the root cause
+([issuecomment-8112158861](https://github.com/combsmith/.github-private/issues/2998#issuecomment-8112158861),
+on #2872, 2026-12-26/27):
+
+- `main` moved about every 45 minutes, and auto-rebase (`eligibility: all`, no longer the review-ready
+  predicate of §1) merged it into every behind PR because strict requires it: 7 `Merge branch 'main'`
+  commits on #2872 in under five hours.
+- The PR's net diff stayed the same, yet each new head made CodeRabbit and CodeAnt re-edit their summaries
+  (52 and 27 edits), and the comment gate (#2008) treated every edit as undispositioned.
+- CI took about 45 minutes under the runner backlog, so the PR was often behind again before it went green.
+
+An unchanged PR could be approved only in the gap between a fresh disposition with green CI and the next
+`main` merge, and that gap was often zero.
+
+**How the conditions read now.**
+
+- **G1** still holds: `.github-private` and the rest of the fleet are public.
+- **G2** holds: `main` takes a merge about every 45 minutes.
+- **G3** no longer applies as written. The ADR keeps auto-rebase as a conflict notifier: with strict off,
+  its update gate still attempts a conflicting PR, so the `<!-- auto-rebase-conflict:` sentinel and
+  dev-lead's agentic rebase path stay. The "accept manual conflict resolution" cost in §4 is not incurred.
+- **G4** is closed as "go" by the maintainer's decision.
+
+**What "go" means operationally** replaces the §4 sketch: see the ADR's configuration (§3), behaviour
+changes (§4), rollout and trials (§6) and rollback (§8). This repo is ring 0: the `merge-queue` org
+ruleset is applied here first, narrowed to this repo, and the trials T1–T5 run here before any other repo
+joins. The earlier queue on this repo (from 2026-10-09, `merge_group` runs until 2026-11-06) stopped for a
+reason no record gives; the ADR lists it as an open question.
+
+---
+
+## 7. References
 
 - Epic [#736](https://github.com/combsmith/.github-private/issues/736) — fan-out reduction +
   conflict-rate instrumentation; success metric (≥50% fan-out reduction) and the Merge Queue open
@@ -221,3 +272,7 @@ counts are not logged in this repo).
   Merge Queue comparison table.
 - `docs/initiatives/agentic-release-strategy.md`, `docs/initiatives/mcp-powered-review.md` —
   initiative-doc header shape.
+- Issue [#2998](https://github.com/combsmith/.github-private/issues/2998) — the root cause behind the G4
+  "go" (§6).
+- [`combsmith/.github` `docs/initiatives/merge-queue-adr.md`](https://github.com/combsmith/.github/blob/main/docs/initiatives/merge-queue-adr.md)
+  — the merge-queue decision record.
