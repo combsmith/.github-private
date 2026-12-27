@@ -144,6 +144,7 @@ def load_config(path=CONFIG):
         "within_days": _num(m.get("within_days"), "mad.within_days", 1, True),
         "single_run_metric": m["single_run_metric"],
         "single_run_min_z": _num(m.get("single_run_min_z"), "mad.single_run_min_z"),
+        "min_impact_usd": _num(m.get("min_impact_usd"), "mad.min_impact_usd"),
     }
     lp = sect(LOOP)
     out[LOOP] = {
@@ -494,6 +495,11 @@ def det_mad(ctx, cfg):
             impact = sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
         # the runs span the whole window: report a weekly figure, like the other detections
         impact *= 7 / ((to_date(ctx.end) - to_date(ctx.start)).days + 1)
+        # Outliers that cost little are not worth an investigation (#3026): a
+        # dev-lead run that waits 10 minutes for CI at $0.24 is a duration
+        # outlier, not a problem.
+        if impact + 1e-9 < c["min_impact_usd"]:
+            continue
         crossed = []
         if span:
             crossed.append(f"{len(span)} runs of {persona} flagged on {metric} within {c['within_days']} days "

@@ -18,12 +18,16 @@
 --                                    sessions up (the #2882 rule)
 --
 -- Thresholds are relative to the persona (#2914). A measure trips when it is
--- at or above BOTH its floor AND its persona's p99: approx_percentile 0.99 of
--- the measure over every session of that persona from the same ingest source
--- in the window (flagged or not). Sources are never mixed: a laptop label
--- cannot move a CI persona's p99. A persona with fewer than min_persona_sessions sessions
--- has a NULL p99 and uses the floor only. One fixed floor alone flagged a
--- fifth of the runs in #2913: dev-lead runs Bash many times in a row by design.
+-- at or above BOTH its floor AND its baseline p99: approx_percentile 0.99 of
+-- the measure over the substantive sessions (at least min_same_tool_run tool
+-- results, flagged or not) of the same persona, ingest source and run kind
+-- (pr, issue or other) in the window (#3026). A kind with fewer than
+-- min_persona_sessions such sessions uses the persona's p99 over all its
+-- substantive sessions; a persona under that count has a NULL p99 and uses
+-- the floor only. Sources are never mixed: a laptop label cannot move a CI
+-- persona's p99. One fixed floor alone flagged a fifth of the runs in #2913,
+-- and a p99 over every session still flagged normal issue runs in #3026:
+-- dev-lead runs Bash many times in a row by design.
 --
 -- The three measures:
 --   longest_same_tool_run   the longest run of consecutive claude_code.tool_result
@@ -44,9 +48,12 @@
 --                  a billed amount; scripts/lib/token-metrics.sh is still the
 --                  source of truth (ADR-0019 decision 7).
 --   model_turns    api_request events.
---   *_p99          beside each measure: the persona's p99 of it, NULL under
---                  min_persona_sessions sessions.
---   persona_sessions  the persona's sessions in the window.
+--   *_p99          beside each measure: the baseline p99 it was held to (run
+--                  kind, else persona), NULL when neither has
+--                  min_persona_sessions substantive sessions.
+--   persona_sessions  the persona's substantive sessions in the window.
+--   run_kind       pr, issue or other: what the baseline was split by.
+--   tool_results   the session's tool_result events.
 --   *_tool_names   the tools behind each measure, sorted: the tool(s) of the
 --                  longest same-tool run, the tools in the longest failure
 --                  streak(s), and the tools retried after a failure. Empty
@@ -179,7 +186,27 @@ measured AS (
   LEFT JOIN failure_streak b ON b.session_id = s.session_id
   LEFT JOIN retries c ON c.session_id = s.session_id
 ),
--- The persona baseline (#2914): every session of the persona and source in the window.
+-- The baselines (#2914, tuned in #3026). Only sessions with at least
+-- min_same_tool_run tool results count: half of dev-lead's sessions are a
+-- handful of calls, and they pulled the p99 down to where every normal
+-- implementation run tripped it. The baseline is per run kind (an issue run
+-- implements, a PR run fixes; issue runs chain Bash about twice as long) and
+-- falls back to the whole persona when the kind has too few sessions.
+tool_counts AS (
+  SELECT t.session_id, count(*) AS tool_results
+  FROM tool_results t
+  GROUP BY t.session_id
+),
+kinded AS (
+  SELECT
+    x.*,
+    coalesce(tc.tool_results, 0) AS tool_results,
+    CASE WHEN x.pr_number IS NOT NULL THEN 'pr'
+         WHEN x.issue_number IS NOT NULL THEN 'issue'
+         ELSE 'other' END AS run_kind
+  FROM measured x
+  LEFT JOIN tool_counts tc ON tc.session_id = x.session_id
+),
 persona_baseline AS (
   SELECT
     x.raw_source,
@@ -188,20 +215,42 @@ persona_baseline AS (
     approx_percentile(x.longest_same_tool_run, 0.99) AS longest_same_tool_run_p99,
     approx_percentile(x.longest_failure_streak, 0.99) AS longest_failure_streak_p99,
     approx_percentile(x.retries_after_failure, 0.99) AS retries_after_failure_p99
-  FROM measured x
+  FROM kinded x
+  CROSS JOIN params p
+  WHERE x.tool_results >= p.min_same_tool_run
   GROUP BY x.raw_source, x.persona
+),
+kind_baseline AS (
+  SELECT
+    x.raw_source,
+    x.persona,
+    x.run_kind,
+    count(*) AS kind_sessions,
+    approx_percentile(x.longest_same_tool_run, 0.99) AS longest_same_tool_run_p99,
+    approx_percentile(x.longest_failure_streak, 0.99) AS longest_failure_streak_p99,
+    approx_percentile(x.retries_after_failure, 0.99) AS retries_after_failure_p99
+  FROM kinded x
+  CROSS JOIN params p
+  WHERE x.tool_results >= p.min_same_tool_run
+  GROUP BY x.raw_source, x.persona, x.run_kind
 ),
 baselined AS (
   SELECT
     x.*,
     b.persona_sessions,
-    CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_same_tool_run_p99 END AS longest_same_tool_run_p99,
-    CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_failure_streak_p99 END AS longest_failure_streak_p99,
-    CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.retries_after_failure_p99 END AS retries_after_failure_p99
-  FROM measured x
+    CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.longest_same_tool_run_p99
+         WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_same_tool_run_p99 END AS longest_same_tool_run_p99,
+    CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.longest_failure_streak_p99
+         WHEN b.persona_sessions >= p.min_persona_sessions THEN b.longest_failure_streak_p99 END AS longest_failure_streak_p99,
+    CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.retries_after_failure_p99
+         WHEN b.persona_sessions >= p.min_persona_sessions THEN b.retries_after_failure_p99 END AS retries_after_failure_p99
+  FROM kinded x
   CROSS JOIN params p
-  JOIN persona_baseline b ON b.persona IS NOT DISTINCT FROM x.persona
+  LEFT JOIN persona_baseline b ON b.persona IS NOT DISTINCT FROM x.persona
     AND b.raw_source IS NOT DISTINCT FROM x.raw_source
+  LEFT JOIN kind_baseline k ON k.persona IS NOT DISTINCT FROM x.persona
+    AND k.raw_source IS NOT DISTINCT FROM x.raw_source
+    AND k.run_kind = x.run_kind
 )
 SELECT
   x.raw_source,
@@ -220,6 +269,8 @@ SELECT
   x.retries_after_failure,
   x.retries_after_failure_p99,
   x.persona_sessions,
+  x.run_kind,
+  x.tool_results,
   round(x.cost_usd, 2) AS cost_usd,
   x.model_turns,
   x.loop_tool_names,

@@ -608,11 +608,14 @@ or above **both** its fixed floor and its persona's p99:
 
 - the floors are the `params` CTE: `min_same_tool_run` 8,
   `min_failure_streak` 4, `min_retries_after_failure` 6;
-- the p99 is `approx_percentile(…, 0.99)` of the measure over every session of
-  that persona and ingest source (`raw_source`) in the 30-day window, flagged
-  or not, so laptop sessions never move a CI persona's p99;
-- a persona with fewer than 20 sessions (`min_persona_sessions`, the #2882
-  rule) has no p99 and uses the floor only.
+- the p99 is `approx_percentile(…, 0.99)` of the measure over the
+  substantive sessions (at least `min_same_tool_run` tool results, flagged or
+  not) of that persona, ingest source (`raw_source`) and run kind (`pr`,
+  `issue` or `other`) in the 30-day window, so laptop sessions never move a CI
+  persona's p99 (#3026);
+- a run kind with fewer than 20 such sessions (`min_persona_sessions`, the
+  #2882 rule) uses the persona's p99 over all its substantive sessions; a
+  persona under 20 has no p99 and uses the floor only.
 
 A session is listed when any measure trips. One fixed floor alone flagged a
 fifth of the runs in #2913: dev-lead runs Bash many times in a row by design,
@@ -620,17 +623,26 @@ so 8 same-tool results is normal for it. The p99 moves the bar to where that
 persona's own sessions become unusual; the floor stops a quiet persona from
 flagging a run of 3. The weekly report applies the same rule per measure.
 
+**Why substantive sessions, per run kind (#3026).** Over every session,
+dev-lead's same-tool p99 was 26: half its sessions make a handful of tool
+calls and pulled it down. Issue runs implement and chain Bash much longer than
+PR runs (p99 50 against 25 over sessions with at least 8 tool results), so one
+bar flagged ordinary implementation runs. With the split, the flagged dev-lead
+CI sessions over 30 days fell from 29 ($84) to 10 ($22).
+
 | Column | Definition |
 |---|---|
 | `raw_source` .. `issue_number` | The run identity (`raw_source`, `repository`, `workflow`, `persona`, `run_id`, `run_attempt`, `pr_number`, `issue_number`); NULL `run_id` for a laptop session |
 | `session_id` | The Claude session |
 | `longest_same_tool_run` | Longest run of consecutive tool results from one tool |
-| `longest_same_tool_run_p99` | The persona's p99 of `longest_same_tool_run`; NULL under 20 sessions |
+| `longest_same_tool_run_p99` | The baseline p99 of `longest_same_tool_run` (run kind, else persona); NULL under 20 sessions |
 | `longest_failure_streak` | Longest run of consecutive failed tool results, of any tool |
-| `longest_failure_streak_p99` | The persona's p99 of `longest_failure_streak`; NULL under 20 sessions |
+| `longest_failure_streak_p99` | The baseline p99 of `longest_failure_streak` (run kind, else persona); NULL under 20 sessions |
 | `retries_after_failure` | Model turns whose next tool call repeats a tool that failed 1 to 3 events before |
-| `retries_after_failure_p99` | The persona's p99 of `retries_after_failure`; NULL under 20 sessions |
-| `persona_sessions` | Sessions of the persona and source in the window, the p99's sample |
+| `retries_after_failure_p99` | The baseline p99 of `retries_after_failure` (run kind, else persona); NULL under 20 sessions |
+| `persona_sessions` | Substantive sessions of the persona and source in the window, the persona p99's sample |
+| `run_kind` | `pr`, `issue` or `other`: the run kind the baseline is split by |
+| `tool_results` | The session's tool results; at least `min_same_tool_run` makes it part of the baseline |
 | `cost_usd` | The session's cost, to cents; a list-price estimate, not a billed amount |
 | `model_turns` | The session's `api_request` events |
 | `loop_tool_names`, `failure_streak_tool_names`, `retry_tool_names` | The tools behind each measure, sorted; empty when it is 0 |
@@ -843,6 +855,7 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `mad`.`within_days` | 7 | ... within this many calendar days. |
 | `mad`.`single_run_metric` | `cost_usd` | ... or one run on this metric ... |
 | `mad`.`single_run_min_z` | 6 | ... with z at least this. |
+| `mad`.`min_impact_usd` | 5 | ... and only when the key's estimated weekly cost impact (below) is at least this (#3026). A dev-lead PR run that waits 10 minutes on CI at $0.24 is a duration outlier, not a problem. |
 | `loop` | | Tool loops (#2886). Key `loop:<persona>:<tool>:<pattern>`, pattern `same-tool`, `failure-streak` or `retries` (the tool-loops.sql measure). |
 | `loop`.`min_sessions` | 3 | CI sessions over any loop threshold with the same tool ... |
 | `loop`.`within_days` | 7 | ... within this many calendar days ... |

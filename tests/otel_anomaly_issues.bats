@@ -39,9 +39,10 @@ setup() {
   mkdir -p "$IN" "$OUT" "${T}/bin" "${T}/bodies"
   cp "$FIX"/* "$IN/"
   # The fixtures are 13 runs, so nearly any flag is over the committed
-  # max_flag_share; the guard has its own tests below.
+  # max_flag_share, and their MAD outliers cost cents, under the committed
+  # mad.min_impact_usd; the guard and the gate have their own tests below.
   CONFIG="${T}/config-no-guard.json"
-  jq '.max_flag_share = 1' "$REAL_CONFIG" > "$CONFIG"
+  jq '.max_flag_share = 1 | .detections.mad.min_impact_usd = 0' "$REAL_CONFIG" > "$CONFIG"
 
   export ANOMALY_TODAY=2026-12-21
   export GITHUB_REPOSITORY=combsmith/.github-private
@@ -198,7 +199,7 @@ OLD EVIDENCE
   [ "$(jq '.precision_weeks' "$CONFIG")" -eq 8 ]
   [ "$(jq '.parent_issue' "$CONFIG")" -eq 2882 ]
   [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate"],"min_relative_increase":0.25,"min_sustained_days":5}' ]
-  [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6}' ]
+  [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6,"min_impact_usd":5}' ]
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
@@ -369,6 +370,26 @@ PY
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 0
   detect
   run ! has_key 'nosuccess:2026-W52'
+}
+
+@test "MAD: a key under mad.min_impact_usd a week files nothing; at it, it files (#3026)" {
+  detect
+  impact="$(jq '.candidates[] | select(.key == "mad:dev-lead:tool_failures") | .impact_usd' <<< "$output")"
+  [ -n "$impact" ]
+  jq --argjson m "$impact" '.detections.mad.min_impact_usd = $m' "$CONFIG" > "${T}/at.json"
+  detect "$IN" "${T}/at.json"
+  has_key 'mad:dev-lead:tool_failures'
+  jq --argjson m "$impact" '.detections.mad.min_impact_usd = ($m + 0.01)' "$CONFIG" > "${T}/over.json"
+  detect "$IN" "${T}/over.json"
+  run ! has_key 'mad:dev-lead:tool_failures'
+  # the gate is per key: the costlier cost_usd key still files
+  has_key 'mad:dev-lead:cost_usd'
+}
+
+@test "MAD: the committed min_impact_usd drops the fixtures' cent-sized outliers (#3026)" {
+  detect "$IN" <(jq '.max_flag_share = 1' "$REAL_CONFIG")
+  run ! has_key 'mad:dev-lead:tool_failures'
+  has_key 'mad:dev-lead:cost_usd'   # $5.50 a week
 }
 
 @test "mad: the impact is a weekly figure (the window is two weeks)" {
