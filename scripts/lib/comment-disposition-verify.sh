@@ -351,7 +351,7 @@ cdv_touches_named_file() {
   return 1
 }
 
-# cdv_fixed_verdict <on_head> <in_base> <own_files> <commit_date> <finding_created> <content_verdict> [this_pass] [touches_named]
+# cdv_fixed_verdict <on_head> <in_base> <own_files> <commit_date> <finding_created> <content_verdict> [this_pass] [touches_named] [from_bot]
 #   The full `fixed` verdict. Arguments are facts the caller gathered:
 #     <on_head>          "true" when the sha is reachable from the PR's pushed head
 #     <in_base>          "true" / "false" (the sha is / is not on the base branch),
@@ -364,25 +364,32 @@ cdv_touches_named_file() {
 #                        reachable from RESOLUTION_BASE_SHA)
 #     <touches_named>    "true" when the sha's own diff changes a file the finding
 #                        names (cdv_touches_named_file)
+#     <from_bot>         "true" when a bot account wrote the finding. A person's,
+#                        and one whose author cannot be read, are "false"
 #   A commit whose diff removes a token the finding names verifies whatever pass
-#   made it. Two more cases verify only on a commit THIS pass produced:
+#   made it. Three more cases verify only on a commit THIS pass produced:
 #     - a finding that names no token (tokenless-this-pass);
 #     - a finding that names a token the diff neither removes nor adds, when the
 #       diff changes a file the finding names (this-pass-touches-named-file,
 #       #2269). A fix that only adds lines (a missing assertion, a missing guard)
-#       removes nothing, so the removed-token rule alone could never verify it.
-#   A diff that ADDS a token the finding names never verifies, whatever pass made
-#   it: for a finding like "remove `eval` from x.sh" that is the defect again.
+#       removes nothing, so the removed-token rule alone could never verify it;
+#     - a BOT's finding that names a token the diff adds and does not remove, when
+#       the diff changes a file the finding names (this-pass-adds-named-token).
+#       Review bots quote the names around the defect, so a fix often has to use
+#       them.
+#   In every other case a diff that ADDS a named token never verifies: for a
+#   finding like "remove `eval` from x.sh" that is the defect again. The third
+#   case accepts that risk for a bot's finding; a person's finding never takes it.
 #   Echoes the first failing reason, in this order: not-on-head | base-unknown |
 #   on-base-branch | empty-diff | content-adds-token | content-no-token-removed |
 #   content-unknown | undated | predates-finding | tokenless-not-this-pass (rc 1).
-#   On success echoes content-removes-token, tokenless-this-pass or
-#   this-pass-touches-named-file (rc 0).
+#   On success echoes content-removes-token, tokenless-this-pass,
+#   this-pass-touches-named-file or this-pass-adds-named-token (rc 0).
 #   Fails closed on every unreadable input. Pure.
 cdv_fixed_verdict() {
   local on_head="${1:-}" in_base="${2:-}" own_files="${3:-0}" commit_date="${4:-}"
   local finding_created="${5:-}" content="${6:-}" this_pass="${7:-false}"
-  local touches_named="${8:-false}" additive="false"
+  local touches_named="${8:-false}" from_bot="${9:-false}" additive=""
   local iso='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
   if [[ "$on_head" != "true" ]]; then
     echo "not-on-head"; return 1
@@ -398,13 +405,17 @@ cdv_fixed_verdict() {
   fi
   case "$content" in
     content-removes-token|no-tokens) ;;
+    # This pass's own commit in a file the finding names (#2269). The date checks
+    # below still apply.
     content-adds-token)
-      echo "$content"; return 1 ;;
+      if [[ "$this_pass" == "true" && "$touches_named" == "true" && "$from_bot" == "true" ]]; then
+        additive="this-pass-adds-named-token"
+      else
+        echo "$content"; return 1
+      fi ;;
     content-no-token-removed)
-      # #2269: this pass's own commit in a file the finding names. The date
-      # checks below still apply.
       if [[ "$this_pass" == "true" && "$touches_named" == "true" ]]; then
-        additive="true"
+        additive="this-pass-touches-named-file"
       else
         echo "$content"; return 1
       fi ;;
@@ -418,8 +429,8 @@ cdv_fixed_verdict() {
   if [[ ! "$finding_created" =~ $iso ]] || [[ "$commit_date" < "$finding_created" ]]; then
     echo "predates-finding"; return 1
   fi
-  if [[ "$additive" == "true" ]]; then
-    echo "this-pass-touches-named-file"
+  if [[ -n "$additive" ]]; then
+    echo "$additive"
   elif [[ "$content" == "no-tokens" ]]; then
     # No token to match against a diff: only a commit this pass produced counts.
     if [[ "$this_pass" != "true" ]]; then
