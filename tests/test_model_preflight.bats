@@ -140,6 +140,8 @@ _is() { jq -e "$1" <<<"$output" >/dev/null || { echo "not true: $1 in $output"; 
   _is '.status == "FAIL" and .reason == "http-400"'
   _h 0 'HTTP/2 429 \r\n';  _is '.status == "INCONCLUSIVE"'
   _h 0 'HTTP/2 401 \r\n';  _is '.status == "INCONCLUSIVE"'
+  printf 'HTTP/2 400 \r\n' > "$T/h"; run mp_headroom_result 0 "$T/h" 1
+  _is '.status == "INCONCLUSIVE" and .reason == "credential" and .http_status == 400'
   _h 124 '';               _is '.status == "INCONCLUSIVE" and .reason == "timeout" and .http_status == null'
 }
 
@@ -184,7 +186,8 @@ printf '%s\n' "curl $*" >> "$CALLS"
 out=""; prev=""
 for a in "$@"; do [ "$prev" = -o ] && out="$a"; prev="$a"; done
 case "$*" in
-  *"/v1/messages"*) printf 'HTTP/2 %s \r\nx-ratelimit-limit-tokens: 100\r\nx-ratelimit-remaining-tokens: 90\r\n' "${HEADROOM_HTTP:-200}" ;;
+  *"/v1/messages"*) [ -z "$out" ] || printf '%s' "${HEADROOM_BODY:-}" > "$out"
+                    printf 'HTTP/2 %s \r\nx-ratelimit-limit-tokens: 100\r\nx-ratelimit-remaining-tokens: 90\r\n' "${HEADROOM_HTTP:-200}" ;;
   *"/v1/models/"*)  cat "$RECORD" > "$out"; printf '%s' "${RECORD_HTTP:-200}" ;;
 esac
 SH
@@ -193,7 +196,7 @@ SH
   export CLAUDE_CODE_OAUTH_TOKEN=oauth ANTHROPIC_API_KEY=key TOKEN_LOG_FILE="$T/tokens.jsonl"
   export GITHUB_STEP_SUMMARY="$T/summary.md" GITHUB_OUTPUT="$T/output"
   : > "$CALLS"
-  unset RUNNER_TEMP CLAUDE_TRIAGE_EFFORT TRIAGE REJECT_EFFORT LIVE_ERROR HANG HEADROOM_HTTP RECORD_HTTP \
+  unset RUNNER_TEMP CLAUDE_TRIAGE_EFFORT TRIAGE REJECT_EFFORT LIVE_ERROR HANG HEADROOM_HTTP HEADROOM_BODY RECORD_HTTP \
         AI_ENGINES AI_MODELS_CLAUDE ENGINE_USAGE_JSON MODEL_ROLLOUT_POLICY PROBE_TIMEOUT_SECS PROBE_KILL_AFTER
 }
 _preflight() {
@@ -245,6 +248,16 @@ _report() { jq -e "$1" "$T/report.json" >/dev/null || { echo "not true: $1"; cat
   _report '.overall == "fail" and .checks.headroom.status == "FAIL" and .checks.headroom.http_status == 400'
   _report '.checks.compatibility.mismatches[0].name == "effort"'
   grep -F 'effort (deep, audit, single)' "$T/summary.md"
+}
+
+@test "end to end: a headroom 400 for the key's spend limit is inconclusive" {
+  _stub_clis
+  export HEADROOM_HTTP=400
+  _error() { jq -cn --arg m "$1" '{type: "error", error: {type: "invalid_request_error", message: $m}}'; }
+  HEADROOM_BODY="$(_error 'You have reached your specified workspace API usage limits. You will regain access on 2027-01-01 at 00:00 UTC.')" _preflight
+  _report '.overall == "inconclusive" and .checks.headroom.status == "INCONCLUSIVE" and .checks.headroom.reason == "credential"'
+  HEADROOM_BODY="$(_error 'max_tokens: must be at least 16')" _preflight
+  _report '.overall == "fail" and .checks.headroom.status == "FAIL" and .checks.headroom.reason == "http-400"'
 }
 
 @test "end to end: a triage refusal and a prose answer are told apart" {

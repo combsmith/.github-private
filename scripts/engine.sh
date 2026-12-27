@@ -498,11 +498,12 @@ _usage_threshold() {
   printf '%s' "$t"
 }
 
-# _claude_headroom_request <model>
+# _claude_headroom_request <model> [body file]
 # The 1-token Messages request behind the claude headroom probe. Prints the response
-# headers. scripts/model-preflight.sh sends it to a candidate model (#2119).
+# headers; the response body goes to [body file] when one is given.
+# scripts/model-preflight.sh sends it to a candidate model (#2119).
 _claude_headroom_request() {
-  curl -s -D - -o /dev/null -X POST https://api.anthropic.com/v1/messages \
+  curl -s -D - -o "${2:-/dev/null}" -X POST https://api.anthropic.com/v1/messages \
     -H "x-api-key: ${ANTHROPIC_API_KEY:-}" \
     -H "anthropic-version: 2023-06-01" \
     -H "content-type: application/json" \

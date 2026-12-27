@@ -125,13 +125,14 @@ mp_triage_result() {
   esac
 }
 
-# mp_headroom_result <rc> <response header file>
+# mp_headroom_result <rc> <response header file> [key unusable]
 # Prints {status, reason, http_status, x_ratelimit_headers, anthropic_ratelimit_headers}.
 # check_provider_headroom reads the x-ratelimit-*-tokens pair. NO_HEADERS is a 2xx
 # without it: the candidate answered, but the engine cannot see its usage. The
 # API documents its own pair as anthropic-ratelimit-tokens-*, so that one is
 # recorded too: it tells an engine that reads the wrong names from a model
-# that returns no limits.
+# that returns no limits. <key unusable> = 1: the error body blames the API key
+# (spend limit, credit), whatever the status, so it says nothing about the candidate.
 mp_headroom_result() {
   local rc="$1" file="$2" http x=false a=false status reason
   # The last status line: a proxy or a 100 Continue can put others before it.
@@ -144,7 +145,7 @@ mp_headroom_result() {
   case "$http" in
     2??) if [[ "$x" = true ]]; then status=PASS; reason=ok; else status=NO_HEADERS; reason=no-x-ratelimit-tokens-headers; fi ;;
     401|402|403|408|429|5??) status=INCONCLUSIVE ;;
-    [0-9]*) status=FAIL ;;
+    [0-9]*) if [[ "${3:-0}" = 1 ]]; then status=INCONCLUSIVE; reason=credential; else status=FAIL; fi ;;
     *) status=INCONCLUSIVE
        if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then reason="timeout"; else reason="no-response"; fi ;;
   esac

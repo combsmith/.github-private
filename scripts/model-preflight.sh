@@ -121,9 +121,12 @@ if [[ -n "$API_KEY" ]]; then
   rc=0
   # shellcheck disable=SC2016  # expanded by the inner shell
   ANTHROPIC_API_KEY="$API_KEY" bounded bash -c \
-    'source "$1" >/dev/null && _claude_headroom_request "$2"' _ "$ROOT/scripts/engine.sh" "$CANDIDATE" \
+    'source "$1" >/dev/null && _claude_headroom_request "$2" "$3"' _ "$ROOT/scripts/engine.sh" "$CANDIDATE" "$TMP/headroom.body" \
     >"$TMP/headroom.headers" || rc=$?
-  headroom="$(mp_headroom_result "$rc" "$TMP/headroom.headers")"
+  # The API answers a key over its spend limit with a 400, like a bad request.
+  key_unusable=0
+  if _claude_hop_credential_unusable "" "$TMP/headroom.body"; then key_unusable=1; fi
+  headroom="$(mp_headroom_result "$rc" "$TMP/headroom.headers" "$key_unusable")"
 else
   headroom='{"status":"NOT_RUN","reason":"no-api-key","http_status":null,"x_ratelimit_headers":false,"anthropic_ratelimit_headers":false}'
 fi
