@@ -549,7 +549,7 @@
       "id": 8,
       "type": "table",
       "title": "Sessions that rebuilt their cache the most",
-      "description": "The 50 sessions (5+ model turns in range) whose main thread wrote the most cache tokens after turn 1 (rewrite_tokens). cold_restarts: later main-thread requests that read nothing from cache but wrote to it. gaps_over_5m: main-thread pauses of more than 5 minutes; the default cache lifetime is 5 minutes, so the next request pays to write the prefix again. hit_ratio and reuse are the main thread's; model_turns and cost_usd the whole session's. subagent_write_tokens: what the subagents wrote; each subagent run starts cold by design. A session_id opens the session drill-down for its span in range. Costs are list-price estimates.",
+      "description": "The 50 sessions (5+ model turns in range) whose main thread rebuilt its cache the most. rebuild_tokens: cache writes on main-thread requests after turn 1 that read nothing from cache, so the whole prefix was written again (cold_restarts counts those requests). later_write_tokens: every main-thread write after turn 1; most of it is normal incremental caching of new turns, so it is context, not the ranking. gaps_over_5m: main-thread pauses of more than 5 minutes; the default cache lifetime is 5 minutes. hit_ratio and reuse are the main thread's; model_turns and cost_usd the whole session's. subagent_write_tokens: what the subagents wrote; each subagent run starts cold by design. A session_id opens the session drill-down for its span in range. Costs are list-price estimates.",
       "gridPos": {
         "x": 0,
         "y": 23,
@@ -664,7 +664,7 @@
           {
             "matcher": {
               "id": "byName",
-              "options": "rewrite_tokens"
+              "options": "rebuild_tokens"
             },
             "properties": [
               {
@@ -711,6 +711,18 @@
             "matcher": {
               "id": "byName",
               "options": "subagent_write_tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "later_write_tokens"
             },
             "properties": [
               {

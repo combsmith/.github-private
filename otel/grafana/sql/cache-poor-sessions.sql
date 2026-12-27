@@ -1,6 +1,8 @@
--- otel/grafana/sql/cache-poor-sessions.sql: sessions whose main thread re-wrote its prompt cache
--- the most: the 50 with the most main-thread cache-write tokens after turn 1, among sessions with
--- at least 5 model turns in range. Main thread only, because the events carry the subagent type
+-- otel/grafana/sql/cache-poor-sessions.sql: sessions whose main thread rebuilt its prompt cache
+-- the most: the 50 with the most rebuild_tokens (cache writes on main-thread requests after turn 1
+-- that read nothing from cache, so the whole prefix was written again), among sessions with at
+-- least 5 model turns in range. later_write_tokens is every main-thread write after turn 1; most of
+-- it is normal incremental caching of new conversation turns, so it is context, not the ranking. Main thread only, because the events carry the subagent type
 -- but no invocation ID; subagent_write_tokens shows the subagents' writes, each subagent run
 -- starting cold by design.
 -- cold_restarts: main-thread requests after turn 1 that read nothing from cache but wrote to it
@@ -33,7 +35,8 @@ s AS (
     round(sum(cost_usd), 2) AS cost_usd,
     round(100.0 * sum(CASE WHEN main THEN rd ELSE 0 END) / nullif(sum(CASE WHEN main THEN inp + rd + wr ELSE 0 END), 0), 1) AS hit_ratio,
     round(1.0 * sum(CASE WHEN main THEN rd ELSE 0 END) / nullif(sum(CASE WHEN main THEN wr ELSE 0 END), 0), 1) AS reuse,
-    sum(CASE WHEN main AND turn > 1 THEN wr ELSE 0 END) AS rewrite_tokens,
+    sum(CASE WHEN main AND turn > 1 AND rd = 0 THEN wr ELSE 0 END) AS rebuild_tokens,
+    sum(CASE WHEN main AND turn > 1 THEN wr ELSE 0 END) AS later_write_tokens,
     count_if(main AND turn > 1 AND rd = 0 AND wr > 0) AS cold_restarts,
     count_if(main AND gap_s > 300) AS gaps_over_5m,
     sum(CASE WHEN NOT main THEN wr ELSE 0 END) AS subagent_write_tokens
@@ -43,9 +46,9 @@ s AS (
   HAVING count(*) >= 5
 )
 SELECT session_id, source, persona, repository,
-  first_ts, model_turns, cost_usd, hit_ratio, reuse, rewrite_tokens, cold_restarts, gaps_over_5m, subagent_write_tokens,
+  first_ts, model_turns, cost_usd, hit_ratio, reuse, rebuild_tokens, cold_restarts, later_write_tokens, gaps_over_5m, subagent_write_tokens,
   CAST(to_unixtime(first_ts) * 1000 AS bigint) - 60000 AS from_ms,
   CAST(to_unixtime(last_ts) * 1000 AS bigint) + 60000 AS to_ms
 FROM s
-ORDER BY rewrite_tokens DESC
+ORDER BY rebuild_tokens DESC, later_write_tokens DESC
 LIMIT 50
