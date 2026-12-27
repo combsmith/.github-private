@@ -87,6 +87,10 @@ EOF
   RULES='false'
   run base_has_merge_queue owner/repo main
   [ "$status" -eq 2 ]
+  # A null page among array pages is not dropped as if it were an empty page.
+  RULES='null[{"type":"pull_request"}]'
+  run base_has_merge_queue owner/repo main
+  [ "$status" -eq 2 ]
   run base_has_merge_queue owner/repo ""
   [ "$status" -eq 2 ]
 }

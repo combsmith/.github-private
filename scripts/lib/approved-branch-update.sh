@@ -29,7 +29,8 @@ set -euo pipefail
 #   1 they do not
 #   2 the rules could not be read
 #   An empty 200 response reads as no rules (as auto_rebase_health.sh does); any
-#   other body that is not a list (null, false, an object) is unreadable. The
+#   other body that is not a list (null, false, an object, on any page) is
+#   unreadable. The
 #   read is tried PR_UPDATE_RULES_ATTEMPTS times (default 2), since a failure skips
 #   the update and nothing else on this repo brings the branch up to date.
 base_has_merge_queue() {
@@ -50,7 +51,7 @@ base_has_merge_queue() {
     [[ "$i" -lt "$attempts" ]] || return 2
     sleep "${PR_UPDATE_RETRY_DELAY_SEC:-5}"
   done
-  has=$(printf '%s' "$raw" | jq -s 'if length == 0 then [] else add end | if type == "array" then any(.[]; .type == "merge_queue") else error("not an array") end' 2>/dev/null) || return 2
+  has=$(printf '%s' "$raw" | jq -s 'if length == 0 then [] elif all(.[]; type == "array") then add else error("not an array") end | if type == "array" then any(.[]; .type == "merge_queue") else error("not an array") end' 2>/dev/null) || return 2
   [[ "$has" = "true" ]]
 }
 
