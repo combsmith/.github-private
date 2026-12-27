@@ -55,7 +55,7 @@ setup() {
   : > "$COMMENTS_COUNT"
   export EVENT_COUNT="$BATS_TEST_TMPDIR/event-count"
   : > "$EVENT_COUNT"
-  unset FIRST_COMMENTS_JSON EVENT_SECOND_AT EVENT_SECOND_ACTOR
+  unset FIRST_COMMENTS_JSON EVENT_SECOND_AT EVENT_SECOND_ACTOR EVENT_FAIL_FROM
 
   cat > "$STUB_BIN_DIR/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -76,6 +76,9 @@ case "$*" in
   *"api graphql"*"timelineItems"*)
     [ "${EVENT_FAIL:-0}" = "1" ] && { echo "gh: HTTP 502" >&2; exit 1; }
     echo x >> "$EVENT_COUNT"
+    if [ -n "${EVENT_FAIL_FROM:-}" ] && [ "$(wc -l < "$EVENT_COUNT" | tr -d ' ')" -ge "$EVENT_FAIL_FROM" ]; then
+      echo "gh: HTTP 502" >&2; exit 1
+    fi
     if [ -n "${EVENT_SECOND_AT:-}" ] && [ "$(wc -l < "$EVENT_COUNT" | tr -d ' ')" -ge 2 ]; then
       EVENT_AT="$EVENT_SECOND_AT" EVENT_ACTOR="${EVENT_SECOND_ACTOR:-}"
     fi
@@ -287,6 +290,30 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
     run mq_auto_merge_gate owner/repo 77 "$HEAD1"
     [ "$status" -eq 3 ]
   done
+}
+
+@test "mq_auto_merge_gate: the exemption needs a dequeue reason: empty or manual pass, an unrecognised one is the stop" {
+  source "$MQS_LIB"
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T09:00:05Z" "$HEAD1")
+  EVENT=removed EVENT_ACTOR=donpetry-bot
+  for r in "" MANUAL dequeued "removed by user"; do
+    EVENT_REASON="$r"
+    run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+    [ "$status" -eq 0 ]
+  done
+  EVENT_REASON="BASE_BRANCH_CHANGED"
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"::warning::"*"BASE_BRANCH_CHANGED"* ]]
+}
+
+@test "mq_auto_merge_gate: a failed re-read of the timeline after the exemption holds is unreadable (2)" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_ACTOR=donpetry-bot
+  export EVENT_FAIL_FROM=2
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 2 ]
 }
 
 @test "mq_auto_merge_gate: the exemption does not arm a head other than the live one" {
@@ -638,6 +665,8 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$status" -eq 1 ]
   [[ "$output" == *"::error::"*"merge queue"*"remove it from the queue"* ]]
   run ! grep -q -- '--disable-auto' "$GH_CALLS"
+  # Said on the PR (marker-keyed per head).
+  grep -q 'dev-lead:queued-hold-unconfirmed sha=' "$GH_CALLS"
   # It fails the run through the hold guard.
   HOLD_LABEL_FAILED=0
   disable_auto_merge_for_hold owner/repo 77 >/dev/null 2>&1 || true

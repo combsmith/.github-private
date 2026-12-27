@@ -20,10 +20,11 @@ set -euo pipefail
 #   - the removal's actor is pr-review's login: GitHub records who removed the
 #     PR, so a person's dequeue or a queue ejection never qualifies, even when a
 #     notice for an earlier pr-review dequeue at the same head is posted late;
-#   - the removal's reason is not an ejection's (failed checks, conflict,
-#     timeout; _mqs_ejection_reason): pr-review's login can be the enqueuer
-#     (repair-pr-approvals.sh arms auto-merge as it), and how GitHub attributes
-#     an ejection is unverified until trial T5;
+#   - the removal's reason is a dequeue's: empty or a manual value
+#     (_mqs_dequeue_reason, an allow-list). pr-review's login can be the
+#     enqueuer (repair-pr-approvals.sh arms auto-merge as it), and how GitHub
+#     attributes an ejection is unverified until trial T5, so any other reason
+#     is the stop, with a warning naming it. T5 pins the real value;
 #   - pr-review's dequeued marker for that exact head is on the PR, in a comment
 #     authored by pr-review's login (the marker alone proves nothing: anyone can
 #     type it). It may predate the removal: _mq_post_notice posts one notice per
@@ -139,16 +140,15 @@ mq_removed_at_head() {
     <<<"$1" >/dev/null 2>&1
 }
 
-# _mqs_ejection_reason <reason> — 0 when <reason> is a merge-queue ejection's
-#   (the allow-lists merge-queue-ejection.sh classifies as failed, conflict or
-#   timeout; upper-cased, spaces and dashes to underscores).
-_mqs_ejection_reason() {
-  local r="${1^^}"
-  r="${r//[ -]/_}"
+# _mqs_dequeue_reason <reason> — 0 when <reason> can be a dequeue's: empty, or
+#   MANUAL / DEQUEUED / REMOVED_BY_USER (upper-cased, spaces and dashes to
+#   underscores). An allow-list: real reason values are unverified until trial
+#   T5, and an unknown value must not let an ejection through.
+_mqs_dequeue_reason() {
+  local r
+  r=$(printf '%s' "${1:-}" | tr '[:lower:] -' '[:upper:]__')
   case "$r" in
-    CI_FAILURE|FAILED_CHECKS|CHECKS_FAILED|STATUS_CHECK_FAILED) return 0 ;;
-    MERGE_CONFLICT|CONFLICT|MERGE_CONFLICTS) return 0 ;;
-    CI_TIMEOUT|TIMEOUT|TIMED_OUT|CHECKS_TIMED_OUT) return 0 ;;
+    ""|MANUAL|DEQUEUED|REMOVED_BY_USER) return 0 ;;
   esac
   return 1
 }
@@ -241,11 +241,18 @@ mq_auto_merge_gate() {
     return 2
   fi
   mq_removed_at_head "$ev" "$head" || return 0
-  local live actor exempt_rc ev2
+  local live actor exempt_rc ev2 is_pr_review=0
   actor=$(jq -r '.removal.actor // ""' <<<"$ev")
+  reason=$(jq -r '.removal.reason // ""' <<<"$ev")
   if [[ -n "$actor" && "$actor" = "$(prfr_pr_review_login "$_MQS_LIB_DIR/..")" ]] \
-     && [[ -n "$(jq -r '.removal.before // ""' <<<"$ev")" ]] \
-     && ! _mqs_ejection_reason "$(jq -r '.removal.reason // ""' <<<"$ev")"; then
+     && [[ -n "$(jq -r '.removal.before // ""' <<<"$ev")" ]]; then
+    is_pr_review=1
+    if ! _mqs_dequeue_reason "$reason"; then
+      is_pr_review=0
+      echo "::warning::PR #${pr}: removed from the merge queue by pr-review's login with reason '${reason//[^A-Za-z0-9_ -]/?}', which is not a known dequeue reason — not treated as pr-review's approval-withdrawn dequeue"
+    fi
+  fi
+  if [[ "$is_pr_review" -eq 1 ]]; then
     # pr-review's own dequeue: re-arm once an approval stands again (#2174).
     if ! live=$(mq_pr_state "$repo" "$pr" 2>/dev/null); then
       echo "::warning::PR #${pr}: pr-review removed it from the merge queue, and its approval state could not be read after ${MQ_READ_ATTEMPTS:-3} attempts — auto-merge not armed (fail closed)"
