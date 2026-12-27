@@ -1136,12 +1136,14 @@ gh1116_fixture() {
   budget_gh_stub; bd176_fixture
   printf 'don-petry|true' > "$FIXD/author"
   local tmp j; tmp=$(mktemp)
-  # A commit whose e-mail maps to no account falls back to the author's name.
+  # A commit whose e-mail maps to no account has no login: the author's free-text
+  # name is not used (540d7c2c), so it is unattributed, counts as a machine
+  # event (10 + 2) and never resets or reaches the API.
   jq '. + [{commit:{author:{date:"2026-10-09T06:00:00Z", name:"../../../orgs/x"}}, author:null},
            {commit:{author:{date:"2026-10-09T06:10:00Z", name:"Don Petry"}}, author:null}]' \
     "$FIXD/commits.json" > "$tmp" && mv "$tmp" "$FIXD/commits.json"
   j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
-  [ "$(compute_pr_automation_cycles "$j")" = "10" ]
+  [ "$(compute_pr_automation_cycles "$j")" = "12" ]
   [ ! -s "$FIXD/perm_calls" ]
 }
 
@@ -1209,6 +1211,16 @@ gh1116_fixture() {
   j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
   [ "$(compute_pr_automation_cycles "$j")" = "0" ]
   [ "$(jq '[.[] | select(has("message"))] | length' <<<"$j")" = "0" ]
+}
+
+@test "#2967 gather: a Dev-Lead-Stamp line on a fork's commit does not charge the budget" {
+  budget_gh_stub; bd176_fixture
+  printf 'don-petry|false' > "$FIXD/author"
+  local tmp j; tmp=$(mktemp)
+  jq '. + [{commit:{author:{date:"2026-10-09T06:00:00Z", name:"x"}, message:"fix\n\nDev-Lead-Stamp: 0123abcd"}, author:{login:"outsider"}}]' \
+    "$FIXD/commits.json" > "$tmp" && mv "$tmp" "$FIXD/commits.json"
+  j=$(gather_pr_automation_events 176 combsmith/demo 2>/dev/null)
+  [ "$(jq '[.[] | select(.agent_marked == true and .login == "outsider")] | length' <<<"$j")" = "0" ]
 }
 
 @test "#2967: enforce_pr_budget stops, without escalating, when the events cannot be read" {

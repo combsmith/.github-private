@@ -476,6 +476,11 @@ gather_pr_automation_events() {
   if [[ "$same_repo" == "true" ]] \
       && tagged=$(jq -c 'map(. + {association: "COLLABORATOR"})' <<<"${commits:-[]}" 2>/dev/null); then
     commits="$tagged"
+  else
+    # A `Dev-Lead-Stamp:` line is free text in the commit message, so a fork's
+    # contributor could write one to charge the budget. The harness pushes to
+    # the base repository's branch, so outside it the stamp is not provenance.
+    commits=$(jq -c 'map(del(.agent_marked))' <<<"${commits:-[]}" 2>/dev/null) || commits='[]'
   fi
   # Merged on stdin: three --argjson values would put a long PR's whole history
   # on jq's command line.
