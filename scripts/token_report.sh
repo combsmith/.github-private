@@ -846,13 +846,14 @@ collect_org_jsonl() {
   # neither a repository name nor a ref name). A default branch outside the plain
   # ref characters is left out: its artifacts then take the run look-up, and xargs
   # never sees a quote or a blank in the line.
-  local repos_raw="${COLLECT_REPOS:-}"
+  local repos_raw="${COLLECT_REPOS:-}" explicit=false
   if [[ -n "$repos_raw" ]]; then
+    explicit=true
     # An explicit entry gets the same rule as a discovered one: an unsafe branch suffix
     # is dropped and the repository kept.
     repos_raw="$(printf '%s\n' "$repos_raw" | awk -F: 'NF { if (NF > 1 && $2 !~ /^[A-Za-z0-9._\/-]+$/ || NF > 2) print $1; else print $0 }')"
   fi
-  if [[ -z "$repos_raw" ]] && ! repos_raw="$(_gh_timeout api "orgs/${ORG}/repos?per_page=100&type=all" --paginate \
+  if [[ "$explicit" != true && -z "$repos_raw" ]] && ! repos_raw="$(_gh_timeout api "orgs/${ORG}/repos?per_page=100&type=all" --paginate \
     --jq '.[] | select(.archived == false)
           | .full_name + (if ((.default_branch // "") | test("^[A-Za-z0-9._/-]+$"))
                           then ":" + .default_branch else "" end)')"; then
