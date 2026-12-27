@@ -196,6 +196,7 @@ jobs:
             tests/test_validate_ai_engines.bats \
             tests/test_validate_model_rollout_policy.bats \
             tests/test_model_detection.bats \
+            tests/test_model_chain.bats \
             tests/test_model_price_pr.bats \
             tests/test_model_preflight.bats \
             tests/test_review_cycle.bats \
@@ -684,7 +685,8 @@ jobs:
     # 2020-12, the jsonschema setup validate-cases.py uses) and fails on a task
     # naming a missing or retired model, a model in another provider's chain, an
     # enabled provider's model with no price row in scripts/lib/model-pricing.tsv,
-    # or a duck, fable or Copilot chain with more than one model. The engine
+    # a duck, fable or Copilot chain with more than one model, or any other chain
+    # that is not [current, fallback] in two rate-limit groups (#2948). The engine
     # libs read the file (#2630); `bats` covers the reader
     # (test_ai_engines_config) and that every chain is one the lib asks for
     # (test_ai_engines_parity).
