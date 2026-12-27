@@ -177,7 +177,8 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   corresponding org template in `standards/workflows/`. It is a `workflow_dispatch`-ONLY (no schedule, no
   `pull_request`) maintainer action that runs the Opus 5.6-vs-5.5 (default inputs) held-out non-regression A/B
   (`scripts/evals/model-ab.sh` via the testable wrapper `scripts/evals/model-ab-dispatch.sh`, tests in
-  `tests/test_model_ab_dispatch.bats`) plus a candidate liveness/effort probe. It is in the same
+  `tests/test_model_ab_dispatch.bats`) plus a candidate preflight (compatibility, liveness, headroom, effort levels, triage parse;
+  `scripts/model-preflight.sh`, tests in `tests/test_model_preflight.bats`). It is in the same
   org-private-automation class as `skill-eval-report.yml` (runs eval scripts against a frozen held-out
   corpus with a fixed judge), not a thin caller stub. It is dispatched only from `main` (a ref guard fails
   any other ref) so the A/B always scores the merged tree, and its inputs are validated offline before any
