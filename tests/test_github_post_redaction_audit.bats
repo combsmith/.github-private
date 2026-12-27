@@ -68,6 +68,7 @@ EXEMPT=(
   scripts/lib/partial-evidence-marker.sh
   scripts/lib/pr-automation-budget.sh
   scripts/lib/verify-approval-review.sh
+  scripts/model-price-pr.sh
   scripts/premature-closure-audit.sh
   scripts/review-batch.sh
   scripts/review-one-pr.sh
