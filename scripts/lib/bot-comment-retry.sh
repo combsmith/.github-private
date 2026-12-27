@@ -83,7 +83,8 @@
 #   (cdv_select_disposition).
 #
 # SECURITY: nothing here (or in the sweep that uses it) minimizes or resolves a
-#   comment. A retry only causes dev-lead to post a disposition, which the harness
+#   reviewer's comment; the sweep minimizes only our own spent markers
+#   (retry-marker-cleanup.sh, #2200). A retry only causes dev-lead to post a disposition, which the harness
 #   then verifies as usual (resolve_dispositioned_comments). The gate is unchanged.
 #
 # Tunables (env):
@@ -497,11 +498,18 @@ _bcr_fetch_pr_comments_into() {
 }
 
 # bcr_retry_marker <comment_id> <version> <attempt> <now_iso> [run_id]
-#   The hidden dedup marker the sweep posts BEFORE dispatching. It carries the
+#   The dedup marker the sweep posts (in bcr_retry_body) BEFORE dispatching. It carries the
 #   `dev-lead` prefix, so the maintainer-comment gate never counts it as a finding.
 #   <run_id> is appended as a trailing `run=<id>` once the dispatched run is known
 #   (#2262); every reader treats a marker without it as before.
 bcr_retry_marker() {
   printf '<!-- %s id=%s version=%s attempt=%s at=%s%s -->' \
     "$BCR_RETRY_MARKER_NAME" "$1" "$2" "$3" "$4" "${5:+ run=$5}"
+}
+
+# bcr_retry_body <bcr_retry_marker arguments…>
+#   The comment the sweep posts: the marker plus one visible line, because GitHub
+#   shows a comment that is only a marker as an empty box (#2200).
+bcr_retry_body() {
+  printf '%s\n_dev-lead: retry dispatched for a reviewer bot comment (attempt %s)._' "$(bcr_retry_marker "$@")" "$3"
 }

@@ -115,6 +115,12 @@ qa_advisory_retry_marker() {
   printf '<!-- %s id=%s attempt=%s at=%s -->' "$QA_ADVISORY_RETRY_MARKER_NAME" "$1" "$2" "$3"
 }
 
+# qa_advisory_retry_body <qa_advisory_retry_marker arguments…> — the comment the
+# sweep posts: the marker plus one visible line (#2200).
+qa_advisory_retry_body() {
+  printf '%s\n_dev-lead: retry dispatched for a QA Lead advisory (attempt %s)._' "$(qa_advisory_retry_marker "$@")" "$2"
+}
+
 # qa_advisory_escalation_body <advisory node id> — the disposition the sweep posts
 # for an `Escalate? yes` advisory. No persona marker and no persona handle.
 qa_advisory_escalation_body() {

@@ -218,10 +218,17 @@ btr_fetch_pr_threads() {
 }
 
 # btr_retry_marker <thread_ids_csv> <attempt> <now_iso>
-#   The hidden dedup marker the sweep posts BEFORE dispatching. It carries the
+#   The dedup marker the sweep posts (in btr_retry_body) BEFORE dispatching. It carries the
 #   `dev-lead` prefix, so the maintainer-comment gate never counts it as a finding.
 btr_retry_marker() {
   printf '<!-- %s threads=%s attempt=%s at=%s -->' "$BTR_RETRY_MARKER_NAME" "$1" "$2" "$3"
+}
+
+# btr_retry_body <btr_retry_marker arguments…>
+#   The comment the sweep posts: the marker plus one visible line (#2200). "Review
+#   feedback", because a pr-review fix request is retried under this marker too.
+btr_retry_body() {
+  printf '%s\n_dev-lead: retry dispatched for unanswered review feedback (attempt %s)._' "$(btr_retry_marker "$@")" "$2"
 }
 
 # btr_exhausted_marker <thread_ids_csv>

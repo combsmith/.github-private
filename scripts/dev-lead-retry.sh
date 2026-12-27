@@ -61,7 +61,10 @@ set -euo pipefail
 #   BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC — once this process has run this
 #                         many seconds, stop looking for dispatched runs
 #                         (default: 1200), so the lookup waits cannot use up
-#                         the workflow's time limit on a busy scan
+#                         the workflow's time limit on a busy scan. Spent
+#                         markers are not minimized past it either
+#   RETRY_MARKER_MINIMIZE_MAX — spent state comments minimized per PR per scan
+#                         (default: 20, #2200)
 #
 # Retryable intents: fix-reviews, review-changes, rebase
 #   These intents fetch all needed context (open threads, PR metadata) fresh
@@ -161,6 +164,9 @@ source "$SCRIPT_DIR/lib/budget-poller.sh"
 # QA Lead advisory pull (#2487, ADR-0016): qa_advisory_decisions and its markers.
 # shellcheck source=lib/qa-advisory-retry.sh
 source "$SCRIPT_DIR/lib/qa-advisory-retry.sh"
+# Which of our own state comments are spent (#2200): rmc_spent_marker_ids.
+# shellcheck source=lib/retry-marker-cleanup.sh
+source "$SCRIPT_DIR/lib/retry-marker-cleanup.sh"
 # Merge-queue reads (mq_pr_is_queued): a queue-unreadable hold is re-dispatched
 # only once the sweep itself reads the PR as not queued.
 # shellcheck source=lib/merge-queue-state.sh
@@ -183,6 +189,8 @@ BOT_COMMENT_RETRY_RUN_LOOKUP_TRIES="${BOT_COMMENT_RETRY_RUN_LOOKUP_TRIES:-3}"
 # limit, so past 20 minutes a dispatch records no run instead of waiting.
 BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC="${BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC:-1200}"
 [[ "$BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC" =~ ^[0-9]+$ ]] || BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC=1200
+RETRY_MARKER_MINIMIZE_MAX="${RETRY_MARKER_MINIMIZE_MAX:-20}"
+[[ "$RETRY_MARKER_MINIMIZE_MAX" =~ ^[0-9]+$ ]] || RETRY_MARKER_MINIMIZE_MAX=20
 
 # CI_MARKER_PREFIX / REVIEWS_MARKER_PREFIX / ISSUE_MARKER_PREFIX: one definition
 # shared with the budget breaker's marker reader (#2221), values unchanged.
@@ -378,6 +386,14 @@ has_dispatch_guard() {
     | length > 0' >/dev/null 2>&1
 }
 
+# dispatch_guard_body <sha> <now_iso>
+# The guard comment: the marker plus one visible line, because GitHub shows a
+# comment that is only a marker as an empty box (#2200).
+dispatch_guard_body() {
+  printf '%s%s at=%s -->\n_dev-lead: retry dispatched for commit %s._' \
+    "$DISPATCH_GUARD_PREFIX" "$1" "$2" "${1:0:8}"
+}
+
 # post_dispatch_guard <repo> <pr_number> <sha>
 # Posts a deduplication guard comment before dispatching. Skipped in DRY_RUN
 # so tests stay clean; best-effort (failure is non-fatal).
@@ -385,9 +401,8 @@ post_dispatch_guard() {
   local repo="$1" pr_number="$2" sha="$3" now_iso
   [[ "${DRY_RUN:-false}" = "true" ]] && return 0
   now_iso="${NOW_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-  local body="${DISPATCH_GUARD_PREFIX}${sha} at=${now_iso} -->"
   gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-    -f body="$body" >/dev/null 2>&1 || true
+    -f body="$(dispatch_guard_body "$sha" "$now_iso")" >/dev/null 2>&1 || true
 }
 
 # lookup_check_run_details <repo> <head_sha> <check_name>
@@ -1056,7 +1071,7 @@ record_bot_comment_retry_run() {
     return 0
   fi
   if ! gh api --method PATCH "repos/${repo}/issues/comments/${marker_id}" \
-       -f body="$(bcr_retry_marker "$cid" "$version" "$attempt" "$marker_at" "$run_id")" >/dev/null 2>&1; then
+       -f body="$(bcr_retry_body "$cid" "$version" "$attempt" "$marker_at" "$run_id")" >/dev/null 2>&1; then
     echo "  ::warning::bot-comment retry: could not record Actions run ${run_id} on retry marker ${marker_id} in ${repo} — the marker keeps the time-based pending window" >&2
     return 0
   fi
@@ -1275,7 +1290,7 @@ scan_pr_for_undispositioned_bot_comments() {
   local marker_id=""
   if [[ "$DRY_RUN" != "true" ]]; then
     if ! marker_id=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-         -f body="$(bcr_retry_marker "$cid" "$version" "$attempt" "$now_iso")" \
+         -f body="$(bcr_retry_body "$cid" "$version" "$attempt" "$now_iso")" \
          --jq '.id // empty' 2>/dev/null); then
       echo "  [warn] bot-comment retry: could not record the retry marker on PR ${pr_number} — not dispatching (dedup unavailable)" >&2
       echo "0"; return 0
@@ -1557,7 +1572,7 @@ scan_pr_for_unreplied_bot_threads() {
   local marker_id=""
   if [[ "$DRY_RUN" != "true" ]]; then
     if ! marker_id=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-         -f body="$(btr_retry_marker "$ids" "$attempt" "$now_iso")" \
+         -f body="$(btr_retry_body "$ids" "$attempt" "$now_iso")" \
          --jq '.id // empty' 2>/dev/null); then
       echo "  [warn] bot-thread retry: could not record the retry marker on PR ${pr_number} — not dispatching (dedup unavailable)" >&2
       post_bot_thread_exhausted_notice "$repo" "$pr_number" "$decisions"  # nothing was dispatched
@@ -1800,7 +1815,7 @@ scan_pr_for_qa_advisories() {
   local marker_id="" marker_resp="" marker_login="" marker_assoc="" marker_rest=""
   if [[ "$DRY_RUN" != "true" ]]; then
     if ! marker_resp=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-         -f body="$(qa_advisory_retry_marker "$cid" "$attempt" "$now_iso")" \
+         -f body="$(qa_advisory_retry_body "$cid" "$attempt" "$now_iso")" \
          --jq '"\(.id // "") \(.user.login // "-") \(.author_association // "-")"' 2>/dev/null); then
       marker_resp=""
     fi
@@ -1826,6 +1841,43 @@ scan_pr_for_qa_advisories() {
     echo "0"; return 0
   fi
   echo "1"
+}
+
+# minimize_spent_retry_markers <repo> <pr_number>
+# Minimizes (OUTDATED) this PR's dispatch guards, retry markers and pass start
+# markers whose window has passed, so they stop piling up on the timeline (#2200).
+# rmc_spent_marker_ids selects them. They are never deleted: the attempt limits
+# still count them, and no reader looks at whether they are minimized. It runs on
+# held PRs too, since it dispatches and posts nothing.
+# Best effort: always returns 0. All logging goes to stderr.
+minimize_spent_retry_markers() {
+  local repo="$1" pr_number="$2" comments ids id done_count=0
+  if [ "$SECONDS" -ge "$BOT_COMMENT_RETRY_RUN_LOOKUP_DEADLINE_SEC" ]; then
+    return 0  # Late in a long scan the remaining time belongs to the retries.
+  fi
+  if ! comments=$(bcr_fetch_pr_comments "$repo" "$pr_number") \
+     || ! ids=$(rmc_spent_marker_ids "$comments" "$(get_now_epoch)" "$(bcr_automation_logins)"); then
+    echo "  [warn] marker cleanup: could not read the comments of PR ${pr_number} in ${repo} — next scan" >&2
+    return 0
+  fi
+  # shellcheck disable=SC2016  # $id is a GraphQL variable
+  local mutation='mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:OUTDATED}){minimizedComment{isMinimized}}}'
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    [ "$done_count" -lt "$RETRY_MARKER_MINIMIZE_MAX" ] || break
+    if [[ "$DRY_RUN" = "true" ]]; then
+      echo "  [dry-run] would minimize spent marker ${id} on PR ${pr_number} in ${repo}" >&2
+    elif ! gh api graphql -f query="$mutation" -f id="$id" >/dev/null 2>&1 </dev/null; then
+      # Most likely the token's permissions or quota, so the rest would fail too.
+      echo "  ::warning::marker cleanup: could not minimize spent marker ${id} on PR ${pr_number} in ${repo} — leaving the rest for the next scan" >&2
+      break
+    fi
+    done_count=$(( done_count + 1 ))
+  done <<< "$ids"
+  if [ "$done_count" -gt 0 ] && [[ "$DRY_RUN" != "true" ]]; then
+    echo "  [cleanup] minimized ${done_count} spent marker(s) on PR ${pr_number} in ${repo}" >&2
+  fi
+  return 0
 }
 
 # scan_repo <repo>: scan all open PRs in a repo for rate-limited markers
@@ -1866,6 +1918,8 @@ scan_repo() {
         dispatched=$(scan_pr_for_qa_advisories "$repo" "$pr_number")
         total_dispatched=$(( total_dispatched + dispatched ))
       fi
+      # Last, so tidying up never delays a retry (#2200).
+      minimize_spent_retry_markers "$repo" "$pr_number" || true
     done < <(jq -c '.[]' <<< "$prs_json")
     echo "  dispatched ${total_dispatched} PR retries from ${repo}"
   fi
