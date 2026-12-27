@@ -374,6 +374,16 @@ _tokens() {
   [ "$status" -ne 0 ]
 }
 
+@test "spend: a tier filter leaves out the model's ordinary records" {
+  # shellcheck source=scripts/token_report.sh
+  source "$ROOT/scripts/token_report.sh"
+  mkdir "$T/j"
+  _tokens "$T/j/a.jsonl" claude-haiku-5-5
+  jq -cn '{ts: "2027-01-06T00:00:00Z", workflow: "x", tier: "triage", model: "claude-haiku-5-5", input_tokens: 100000, output_tokens: 0, provenance: {trusted: true, run_id: 1}}' >> "$T/j/a.jsonl"
+  [ "$(mg_spend "$T/j" claude-haiku-5-5)" = 0.020000 ]
+  [ "$(mg_spend "$T/j" claude-haiku-5-5 triage-shadow)" = 0.010000 ]
+}
+
 # ── The script ───────────────────────────────────────────────────────────────
 
 # _setup_run <model> <incumbent> <tasks json> — one started record, issue 41, and a gh stub

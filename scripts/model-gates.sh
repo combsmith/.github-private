@@ -165,6 +165,12 @@ ab_check() {
   result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
   event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
     '{step: "ab-result", request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
+  if [[ -z "$why" && "$(jq -r .result <<<"$result")" = infra && -n "$evidence" ]] \
+     && jq -e 'any(.sets[]?; .candidate_scored or .incumbent_scored)' "$evidence" >/dev/null 2>&1; then
+    # Mixed run: some arms scored and others hit infra. A redispatch would rerun the scored
+    # arms (model-ab-dispatch.sh never retries once one has scored) and spend again.
+    event="$(jq -c '. + {pause: "infra_failure_after_retries", reason: "\(.reason); some arms were already scored, so the A/B is not rerun"}' <<<"$event")" || return 1
+  fi
   if [[ -n "$why" ]]; then
     # The verdict stands, so a pass is not paid for twice, but nothing more is started.
     event="$(jq -c --arg why "$why" --arg t "$trigger" '. + {pause: $t, reason: "\(.reason); \($why), so what it spent is unknown and is not counted"}' <<<"$event")" || return 1
@@ -305,7 +311,7 @@ shadow_evaluate() {
       jq -c --arg o "$open" 'select(.ts >= $o)' "$f" > "$D/window/${f##*/}" || return 1
     done
     # LIVE keeps the first read's amount when this fails: the event needs a number.
-    if ! spend="$(mg_spend "$D/window" "$MODEL")"; then
+    if ! spend="$(mg_spend "$D/window" "$MODEL" triage-shadow)"; then
       shadow_unsure price_missing_from_source "the final shadow records could not all be priced"
       return
     fi
@@ -370,7 +376,7 @@ advance() {
   if [[ -n "$open" ]]; then
     COMPLETE=false
     shadow_collect "$open" || COMPLETE=false
-    if ! LIVE="$(mg_spend "$D/shadow" "$MODEL")"; then LIVE=0; COMPLETE=false; fi
+    if ! LIVE="$(mg_spend "$D/shadow" "$MODEL" triage-shadow)"; then LIVE=0; COMPLETE=false; fi
     if [[ "$has" -ne 0 ]]; then
       shadow_unsure price_missing_from_source "the model no longer has a merged price" || return 1
     elif [[ "$COMPLETE" != true ]]; then

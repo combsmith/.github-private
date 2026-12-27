@@ -212,16 +212,17 @@ mg_events() {
      | if type == "object" and (.step | type) == "string" then . else error("a model-onboarding-step marker is damaged; repair it") end]'
 }
 
-# mg_spend <jsonl dir> [model] — USD of the model's token records, or of every record
-# without one, as token_report.sh prices them (source it first). Fails when a file is not
+# mg_spend <jsonl dir> [model] [tier] — USD of the model's token records, or of every record
+# without one; with a tier, only that tier's records (a model already serving live traffic
+# also has ordinary triage and deep records that are not the shadow's spend). As token_report.sh prices them (source it first). Fails when a file is not
 # valid JSONL or a counted record has no price: an unknown cost must never count as nothing.
 mg_spend() {
   local f
   for f in "$1"/*.jsonl; do
     [[ ! -e "$f" ]] || jq empty "$f" 2>/dev/null || return 1
   done
-  annotate_records "$1" | awk -F'\t' -v m="${2:-}" '
-    m == "" || $4 == m { if ($10 != 1) bad = 1; sum += $8 }
+  annotate_records "$1" | awk -F'\t' -v m="${2:-}" -v t="${3:-}" '
+    (m == "" || $4 == m) && (t == "" || $3 == t) { if ($10 != 1) bad = 1; sum += $8 }
     END { if (bad) exit 1; printf "%.6f\n", sum }'
 }
 
