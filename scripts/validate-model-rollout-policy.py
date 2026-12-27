@@ -82,7 +82,7 @@ SCHEMA = {
     "version": integer(),  # one_of checked below
     "default": {
         "chain_source": NONEMPTY,
-        "fallback_order": string(one_of=("keep_existing_next_hop",)),
+        "fallback_order": string(one_of=("previous_current_then_existing_fallback_then_other_task",)),
     },
     "quality_gate": {
         "comparator": NONEMPTY,

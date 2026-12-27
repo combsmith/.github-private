@@ -2,7 +2,8 @@
 # (#2116, epic #2113). The decision record behind every value is ADR-0022
 # (docs/architecture/adr/0022-model-rollout-default-promotion-and-pause.md); the
 # values are the maintainer's decisions on discussion #2095 (2026-10-09) and the
-# refinement on #2116 (2026-12-23). None is open, so none may be TBD.
+# refinement on #2116 (2026-12-23). None is open, so none may be TBD. ADR-0023 (#2948)
+# amends ADR-0022 on the fallback and on data retention.
 #
 # scripts/validate-model-rollout-policy.py checks this file's keys and types
 # (tests: tests/test_validate_model_rollout_policy.bats). Change a value here, not in
@@ -17,10 +18,12 @@ version: 1
 default:
   # The default is the first model of tasks.<tier>.<provider> in this file.
   chain_source: config/ai-engines.json
-  # A promotion changes only the chain head. The chain's existing next hop stays
-  # the next hop; the previous default is not inserted behind the new head
-  # (it may share the new head's rate limit, as Opus 5.5 did with 5.6, #2944).
-  fallback_order: keep_existing_next_hop
+  # A chain is [current, fallback], and a promotion replaces the pair (ADR-0023).
+  # The fallback is the first of these that is active, has no announced retirement
+  # date and is in another rate-limit group than the new model; if none is, the
+  # promotion stops for a human. mc_select_chains in scripts/lib/model-chain.sh
+  # implements it.
+  fallback_order: previous_current_then_existing_fallback_then_other_task
 
 # Stage 5: held-out quality. Pass is non-regression, not proof of improvement.
 quality_gate:
@@ -111,7 +114,8 @@ eval_judge:
 
 # A candidate's data-retention requirement. The organization does not use zero
 # data retention (maintainer, #2944), so a requirement of up to 30 days (what
-# Opus 5.6 needs) is accepted. Anything longer pauses for a human.
+# Opus 5.6 needs) is accepted. Anything longer pauses for a human. A requirement the
+# provider does not report is accepted, not a pause (ADR-0023).
 data_retention:
   max_required_days: 30
   # Optional `required_days_by_model: {<model id>: <days>}`: list a model whose
