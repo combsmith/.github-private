@@ -466,16 +466,22 @@ dispatch_ci_retry() {
   # A fix-ci that dev-lead dispatched for a failed merge group: re-send the
   # group's failed checks. The PR head is usually green, so the lookup below
   # would find nothing, or a same-named failure from another run.
-  local group_checks="" grc=1
+  local group_checks="" grc=1 group_path=0
   if jq -e --arg p "${MQE_MARKER_PREFIX}removal=" --arg s " sha=${head_sha} class=failed action=fix-ci -->" \
        'any(.[]?; type == "string" and startswith($p) and contains($s))' <<<"${5:-[]}" >/dev/null 2>&1; then
-    grc=0
+    grc=0 group_path=1
     group_checks=$(_mqe_ci_retry_checks "$repo" "$pr_number" "$head_sha") || grc=$?
   fi
   if [[ "$grc" -eq 0 ]]; then
     dispatch_ci_checks_retry "$repo" "$pr_number" "$head_sha" "$group_checks"
     return
   elif [[ "$grc" -eq 2 ]]; then
+    return 1
+  elif [[ "$group_path" -eq 1 ]]; then
+    # The marker sent this retry to the group, but that removal is no longer
+    # the PR's latest queue event (re-added, or removed again since). A lookup
+    # on the head would send a different, likely green, set of checks: stop.
+    echo "  [skip] fix-ci retry: PR ${pr_number} in ${repo} — the failed-group removal dev-lead sent to fix-ci is no longer the latest queue event; not dispatching" >&2
     return 1
   fi
 
@@ -2031,6 +2037,45 @@ Filed by dev-lead's merge-queue ejection handling (scripts/lib/merge-queue-eject
   return 0
 }
 
+# _mqe_timeout_defects <repo> <pr> <pr_json> <base> <removal_at> — for a
+# timed-out group: a required context with no check run or status on it is a
+# config defect, filed as one issue per context (_mqe_file_config_defect).
+# Prints the notice sentence(s). 0 defects found (and filed, or the sentence
+# says why not); 1 none found; 2 the group's checks or the branch's required
+# checks could not be read (not proven either way).
+_mqe_timeout_defects() {
+  local repo="$1" pr="$2" pr_json="$3" base="$4" at="$5" mg required missing=""
+  if ! mg=$(mqe_merge_group_checks "$repo" "$pr" "$base" "$at" "$(mqe_added_before "$pr_json" "$at")") \
+     || ! required=$(mqe_required_contexts "$repo" "$base") \
+     || [[ "$(jq -r 'type' <<<"$required" 2>/dev/null)" != "array" ]]; then
+    return 2
+  fi
+  missing=$(jq -r --argjson have "$(jq -c '.contexts' <<<"$mg")" '.[] | select(. as $c | $have | index($c) | not)' <<<"$required" 2>/dev/null || true)
+  [[ -n "$missing" ]] || return 1
+  local ctx name list="" issues="" frc filed="" known="" failed_list="" detail
+  issues=$(_mqe_list_defect_issues "$repo") || issues=""
+  [[ -n "$issues" || "$DRY_RUN" = "true" ]] \
+    || echo "  ::warning::queue-ejection: could not list dev-lead's issues in ${repo} — config-defect issues not filed" >&2
+  while IFS= read -r ctx; do
+    [[ -n "$ctx" ]] || continue
+    name="\`$(printf '%s' "$ctx" | tr -c 'A-Za-z0-9 ._/()-' '?' | cut -c1-100)\`"
+    list="${list:+${list}, }${name}"
+    frc=0
+    _mqe_file_config_defect "$repo" "$ctx" "$issues" || frc=$?
+    case "$frc" in
+      0) filed="${filed:+${filed}, }${name}" ;;
+      3) known="${known:+${known}, }${name}" ;;
+      *) failed_list="${failed_list:+${failed_list}, }${name}" ;;
+    esac
+  done <<<"$missing"
+  detail="The merge group timed out, and required check(s) ${list} never reported on it: a configuration defect."
+  [[ -z "$filed" ]] || detail="${detail} Filed as an issue in this repository: ${filed}."
+  [[ -z "$known" ]] || detail="${detail} Already reported in an issue: ${known}."
+  [[ -z "$failed_list" ]] || detail="${detail} The issue could not be filed for ${failed_list}: a maintainer should file it."
+  printf '%s' "$detail"
+  return 0
+}
+
 # _mqe_escalate <repo> <pr> <head> <removal_at> <class> <why> <detail> — hold the
 # PR for a human. In this order, so that each failure is retried:
 #   1. one notice carrying the removal's escalate marker. Not posted: nothing is
@@ -2173,7 +2218,6 @@ scan_pr_for_queue_ejections() {
   [[ "$head" =~ ^[0-9a-f]{40}$ && "$at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || { echo "0"; return 0; }
   echo "  [queue-ejection] PR ${pr_number} in ${repo}: removed at ${at} (reason '${reason}', ${class}; ejection ${count} of ${MQE_MAX_EJECTIONS}) → ${action}${why:+ (${why})}" >&2
 
-  local mg=""
   if [[ "$action" = "fix-ci" || "$action" = "rebase" ]] && _mqe_has_guard "$pr_json" "$head"; then
     echo "  [skip] queue-ejection: PR ${pr_number} SHA ${head:0:8} has a recent dispatch guard — not superseding it" >&2
     echo "0"; return 0
@@ -2186,10 +2230,17 @@ scan_pr_for_queue_ejections() {
         unknown-reason) detail="The queue gave a removal reason dev-lead does not recognise (\`${reason}\`), so it does not guess." ;;
         no-commit)      detail="The removal names no commit, so it cannot be tied to the current head." ;;
         timeout-again)  detail="The queue timed out again at a head dev-lead already re-added once. A required check that never reports on merge groups would do this." ;;
-        history-truncated) detail="This PR has more comments than dev-lead reads, so its own ejection markers may be out of view; it does not act blind." ;;
+        history-truncated) detail="This PR has more comments or merge-queue events than dev-lead reads, so its own ejection markers or earlier ejections may be out of view; it does not act blind." ;;
         fix-ci-spent)   detail="The merge group failed, but fix-ci has already finished at this head (or is exhausted on this PR), so a new fix-ci run would skip it." ;;
         *)              detail="" ;;
       esac
+      # A timeout escalated for any reason still gets its config-defect check:
+      # one issue per required context that never reported on the group.
+      if [[ "$class" = "timeout" ]]; then
+        local defects=""
+        defects=$(_mqe_timeout_defects "$repo" "$pr_number" "$pr_json" "$base" "$at") || defects=""
+        [[ -z "$defects" ]] || detail="${detail:+${detail} }${defects}"
+      fi
       _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "$why" "$detail" "$pr_json"
       echo "0"; return 0 ;;
     fix-ci)
@@ -2208,38 +2259,13 @@ scan_pr_for_queue_ejections() {
     reenqueue)
       # A required context with no check run or status on the timed-out group is
       # a config defect: file it. Unreadable → not proven; say so.
-      local required missing="" detail readable=0
-      if mg=$(mqe_merge_group_checks "$repo" "$pr_number" "$base" "$at" "$(mqe_added_before "$pr_json" "$at")") \
-         && required=$(mqe_required_contexts "$repo" "$base") \
-         && [[ "$(jq -r 'type' <<<"$required" 2>/dev/null)" = "array" ]]; then
-        readable=1
-        missing=$(jq -r --argjson have "$(jq -c '.contexts' <<<"$mg")" '.[] | select(. as $c | $have | index($c) | not)' <<<"$required" 2>/dev/null || true)
-      fi
-      if [[ -n "$missing" ]]; then
-        local ctx name list="" issues="" frc filed="" known="" failed_list=""
-        issues=$(_mqe_list_defect_issues "$repo") || issues=""
-        [[ -n "$issues" || "$DRY_RUN" = "true" ]] \
-          || echo "  ::warning::queue-ejection: could not list dev-lead's issues in ${repo} — config-defect issues not filed" >&2
-        while IFS= read -r ctx; do
-          [[ -n "$ctx" ]] || continue
-          name="\`$(printf '%s' "$ctx" | tr -c 'A-Za-z0-9 ._/()-' '?' | cut -c1-100)\`"
-          list="${list:+${list}, }${name}"
-          frc=0
-          _mqe_file_config_defect "$repo" "$ctx" "$issues" || frc=$?
-          case "$frc" in
-            0) filed="${filed:+${filed}, }${name}" ;;
-            3) known="${known:+${known}, }${name}" ;;
-            *) failed_list="${failed_list:+${failed_list}, }${name}" ;;
-          esac
-        done <<<"$missing"
-        detail="The merge group timed out, and required check(s) ${list} never reported on it: a configuration defect."
-        [[ -z "$filed" ]] || detail="${detail} Filed as an issue in this repository: ${filed}."
-        [[ -z "$known" ]] || detail="${detail} Already reported in an issue: ${known}."
-        [[ -z "$failed_list" ]] || detail="${detail} The issue could not be filed for ${failed_list}: a maintainer should file it."
+      local detail drc=0
+      detail=$(_mqe_timeout_defects "$repo" "$pr_number" "$pr_json" "$base" "$at") || drc=$?
+      if [[ "$drc" -eq 0 && -n "$detail" ]]; then
         _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "config-defect" "$detail" "$pr_json"
       else
         detail="The merge group timed out. dev-lead does not re-add a timed-out PR to the queue yet (that lands once every dev-lead channel can read the re-enqueue dispatch), so a person decides whether to re-add it."
-        [[ "$readable" -eq 1 ]] || detail="${detail} dev-lead could not read the group's checks or the branch's required checks, so a required check that never reports on merge groups is possible."
+        [[ "$drc" -ne 2 ]] || detail="${detail} dev-lead could not read the group's checks or the branch's required checks, so a required check that never reports on merge groups is possible."
         _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "timeout" "$detail" "$pr_json"
       fi
       echo "0"; return 0 ;;

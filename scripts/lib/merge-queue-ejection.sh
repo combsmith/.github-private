@@ -25,7 +25,10 @@ set -euo pipefail
 # or COLLABORATOR author: on a public PR a drive-by comment must not reset it.
 # Removals older than MQE_MAX_AGE_DAYS (7) are ignored, so a first deploy does
 # not act on old history. If the PR has more comments than the read sees, the
-# markers may be out of view: escalate (fail closed).
+# markers may be out of view: escalate (fail closed). So too when it has more
+# queue events than the read sees (the newest 100) and none of the
+# comments it does see is a human interaction inside the events read: the count
+# may be short.
 # Commits and enqueues do not reset it: dev-lead acts as the owner account
 # (ADR-0008), so they cannot be told apart from a person's.
 #
@@ -74,7 +77,7 @@ mqe_classify_reason() {
 #   One GraphQL read: the PR's head, state, queued state, labels, merge-queue
 #   timeline and recent comments and reviews, normalised to
 #   {state, head, base, queued, labels:[..],
-#    events:[{type: added|removed, at, reason, before}],
+#    events:[{type: added|removed, at, reason, before}], events_truncated,
 #    comments:[{login, at, edited, minimized, body}],
 #    reviews:[{login, at, body}]}
 #   Non-zero when the read fails or is not a readable PR.
@@ -88,7 +91,8 @@ mqe_read_pr() {
           number state headRefOid baseRefName
           mergeQueueEntry { id }
           labels(first: 100) { nodes { name } }
-          timelineItems(last: 50, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+          timelineItems(last: 100, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+            pageInfo { hasPreviousPage }
             nodes {
               __typename
               ... on AddedToMergeQueueEvent { createdAt }
@@ -114,6 +118,8 @@ mqe_read_pr() {
                   then {type: "removed", at: (.createdAt // ""), reason: (.reason // ""),
                         before: (.beforeCommit?.oid // "")}
                   else empty end],
+       # Earlier queue events than the read holds. No page info: assume so.
+       events_truncated: (.timelineItems.pageInfo?.hasPreviousPage | if . == false then false else true end),
        comments_truncated: ((.comments.totalCount // 0) > (.comments.nodes | length)),
        comments: [.comments.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""), at: (.createdAt // ""),
                   edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
@@ -142,6 +148,12 @@ _mqe_jq_defs() {
         | select(((.login | is_bot($bots)) | not) and ((.body | agent_marked($re)) | not)
                  and ((.assoc // "") | IN("OWNER", "MEMBER", "COLLABORATOR")))
         | .at] | max // "");
+    # Every ejection counted since $since is in view: the read holds the whole
+    # queue history, or its oldest event is no later than $since (the timeline
+    # is oldest first, so everything before it is too).
+    def events_complete($since):
+      .events_truncated == false
+      or ($since != "" and (.events | length) > 0 and (.events[0].at // "") != "" and .events[0].at <= $since);
   '
 }
 
@@ -152,7 +164,8 @@ _mqe_jq_defs() {
 #     done      this removal already has dev-lead's marker
 #     fix-ci | rebase | reenqueue   act (class failed | conflict | timeout)
 #     escalate  needs a human (why: exhausted | unknown-reason | no-commit |
-#               history-truncated: more comments than the read sees |
+#               history-truncated: more comments than the read sees, or
+#                 more queue events and the count may be short |
 #               timeout-again: a timeout at a head dev-lead already re-enqueued |
 #               fix-ci-spent: a failed group at a head where fix-ci already
 #               posted a terminal result, or the PR's fix-ci exhaustion marker;
@@ -183,7 +196,8 @@ mqe_decide() {
            elif ($ev.before // "") != "" and $ev.before != $pr.head then out("none"; "new-commit-since")
            elif (($ev.at | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) < $cutoff) then out("none"; "stale-removal")
            elif ([$pr | trusted_markers($login)[] | select(.removal == $ev.at)] | length) > 0 then out("done"; "marked")
-           elif $pr.comments_truncated == true then out("escalate"; "history-truncated")
+           elif $pr.comments_truncated == true or ($pr | events_complete($since) | not)
+             then out("escalate"; "history-truncated")
            elif ($ev.before // "") == "" then out("escalate"; "no-commit")
            elif $class == "unknown" then out("escalate"; "unknown-reason")
            elif $count >= $max then out("escalate"; "exhausted")
@@ -208,7 +222,8 @@ mqe_decide() {
 #       at or after the removal, and it is the ONLY reenqueue marker at <head>;
 #     - the ejection count since the last human interaction is below the bound;
 #     - no hold label (needs-human-review, dev-lead:needs-human, dev-lead:hands-off);
-#     - every comment was read (the markers cannot be out of view).
+#     - every comment was read (the markers cannot be out of view), and every
+#       queue event the count needs.
 #   1 otherwise, and on unreadable input.
 mqe_reenqueue_allowed_pure() {
   local pr_json="$1" login="$2" head="$3" bots_json
@@ -220,7 +235,7 @@ mqe_reenqueue_allowed_pure() {
     | ($pr.events | last) as $ev
     | ($pr | last_human($bots; $re)) as $since
     | [$pr | trusted_markers($login)[] | select(.sha == $head and .action == "reenqueue")] as $re_marks
-    | $pr.comments_truncated != true
+    | $pr.comments_truncated != true and ($pr | events_complete($since))
       and $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
       and ($ev.reason | mqe_class) == "timeout"
       and ($re_marks | length) == 1
@@ -296,7 +311,10 @@ mqe_merge_group_checks() {
                      id, app_slug: (.app?.slug // "")})' 2>/dev/null) || return 1
   # Unreadable statuses must not read as "no statuses": a required context
   # reported only as a commit status would look missing (a false config defect).
-  statuses=$(gh api "repos/${repo}/commits/${sha}/status?per_page=100" --jq '[.statuses[]?.context]' 2>/dev/null) || return 1
+  # Every page: past 100 contexts a required one would fall off the first.
+  statuses=$(gh api --paginate "repos/${repo}/commits/${sha}/status?per_page=100" 2>/dev/null \
+    | jq -cse 'if length > 0 and all(.[]; type == "object" and (.statuses | type) == "array")
+               then [.[].statuses[] | .context? // empty] else error("unreadable") end' 2>/dev/null) || return 1
   [[ "$(jq -r 'type' <<<"$statuses" 2>/dev/null)" = "array" ]] || return 1
   jq -cn --arg sha "$sha" --argjson runs "$checks" --argjson st "$statuses" \
     '{sha: $sha, runs: $runs, contexts: (([$runs[].name] + $st) | unique)}'

@@ -41,7 +41,7 @@ case "$*" in
     jq -cn --arg h "$LIVE_HEAD" --arg r "$REASON" --arg m "$m" --arg ml "$MARKER_LOGIN" --arg ma "$MARKER_AT" \
       '{data: {repository: {pullRequest: {state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
         labels: {nodes: []},
-        timelineItems: {nodes: [{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: $r, beforeCommit: {oid: $h}}]},
+        timelineItems: {nodes: [{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: $r, beforeCommit: {oid: $h}}], pageInfo: {hasPreviousPage: false}},
         comments: {nodes: [{author: {login: $ml}, createdAt: $ma, lastEditedAt: null, isMinimized: false, body: $m}]},
         reviews: {nodes: []}}}}}' ;;
   *"/pulls/"*) printf '%s|%s' "$PR_AUTHOR" "$CROSS" ;;

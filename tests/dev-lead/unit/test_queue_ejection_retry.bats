@@ -34,6 +34,9 @@ setup() {
   MG_RUNS=$(jq -cn --arg s "$MG" '{workflow_runs: [{head_branch: "gh-readonly-queue/main/pr-7-abc", head_sha: $s, created_at: "2026-12-27T09:50:00Z"}]}')
   MG_CHECKS='{"check_runs":[{"name":"unit","conclusion":"failure","details_url":"https://x/1","id":11,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}},{"name":"lint","conclusion":"success","details_url":"https://x/2","id":12,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}}]}'
   export REQUIRED='["unit","lint"]'
+  # The merge-group commit's combined status, every page (gh --paginate concatenates them).
+  export STATUSES_OUT='{"state":"pending","statuses":[]}'
+  unset EVENTS_MORE
   # Failure knobs (exported so the stub sees them).
   export DISPATCH_FAILS="" POST_FAILS="" RUNS_FAIL="" RULES_FAIL="" ISSUES_FAIL="" LABEL_FAILS="" READ_FAILS=""
   unset COMMENTS_TOTAL
@@ -54,9 +57,9 @@ case "$*" in
       ev=$(jq -cn --arg r "$REASON" --arg b "$BEFORE" '[{__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:45:00Z"}, {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: $r, beforeCommit: (if $b == "" then null else {oid: $b} end)}]')
     fi
     jq -cn --arg h "${LIVE_HEAD:-1111111111111111111111111111111111111111}" --argjson ev "$ev" --argjson c "$COMMENTS" --argjson q "$QUEUED" \
-      --argjson tc "${COMMENTS_TOTAL:-0}" \
+      --argjson tc "${COMMENTS_TOTAL:-0}" --argjson more "${EVENTS_MORE:-false}" \
       '{data: {repository: {pullRequest: {number: 7, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: $q,
-        labels: {nodes: []}, timelineItems: {nodes: $ev}, comments: {totalCount: $tc, nodes: $c}, reviews: {nodes: []}}}}}' ;;
+        labels: {nodes: []}, timelineItems: {nodes: $ev, pageInfo: {hasPreviousPage: $more}}, comments: {totalCount: $tc, nodes: $c}, reviews: {nodes: []}}}}}' ;;
   *"--method POST"*"/issues/7/comments"*|*"-X POST"*"/issues/7/comments"*)
     [ -n "${POST_FAILS:-}" ] && exit 1
     echo "888 ${MARKER_LOGIN:-don-petry}" ;;
@@ -64,7 +67,7 @@ case "$*" in
   *"/labels"*) [ -n "${LABEL_FAILS:-}" ] && exit 1; echo "[]" ;;
   *"actions/runs?event=merge_group"*) [ -n "${RUNS_FAIL:-}" ] && exit 1; printf '%s' "$MG_RUNS" ;;
   *"/check-runs"*) printf '%s' "$MG_CHECKS" ;;
-  *"/status"*) [ -n "${STATUS_FAILS:-}" ] && exit 1; echo '[]' ;;
+  *"/status"*) [ -n "${STATUS_FAILS:-}" ] && exit 1; printf '%s' "$STATUSES_OUT" ;;
   *"rules/branches/main"*) [ -n "${RULES_FAIL:-}" ] && exit 1; printf '%s' "$REQUIRED" ;;
   *"issues?state=all&creator=don-petry"*) [ -n "${ISSUES_FAIL:-}" ] && exit 1; printf '%s' "${OPEN_ISSUES:-[]}" ;;
   *"-X POST"*"repos/owner/repo/issues "*|*"-X POST repos/owner/repo/issues"*) [ -n "${ISSUE_POST_FAILS:-}" ] && exit 1; echo '{"number":99}' ;;
@@ -186,6 +189,60 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   grep -q "needs-human-review" "$GH_LOG"
   grep -q "dev-lead-mq-config-defect context=SonarCloud" "$GH_LOG"
   run ! grep -q "/dispatches" "$GH_LOG"
+}
+
+@test "sweep: a timeout escalated at the bound still files the config-defect issue" {
+  EVENTS=$(jq -cn --arg h "$H1" '[
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T09:00:00Z", reason: "CI_FAILURE", beforeCommit: {oid: "0000000000000000000000000000000000000000"}},
+    {__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:45:00Z"},
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}}]')
+  REQUIRED='["unit","lint","SonarCloud"]'
+  scan
+  [ "${lines[-1]}" = "0" ]
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  grep -q "dev-lead-mq-config-defect context=SonarCloud" "$GH_LOG"
+  notice | grep -q "the bound"
+  notice | grep -q "never reported on it"
+}
+
+@test "sweep: a timeout escalated for a truncated history still files the config-defect issue" {
+  export REASON=CI_TIMEOUT COMMENTS_TOTAL=500
+  REQUIRED='["unit","lint","SonarCloud"]'
+  scan
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  grep -q "dev-lead-mq-config-defect context=SonarCloud" "$GH_LOG"
+  notice | grep -q "more comments or merge-queue events than dev-lead reads"
+}
+
+@test "sweep: an escalation that is not a timeout reads no merge-group checks" {
+  REASON=ROLL_BACK
+  scan
+  grep -q "class=unknown action=escalate" "$GH_LOG"
+  run ! grep -q "rules/branches\|/status" "$GH_LOG"
+}
+
+@test "sweep: queue history older than the read escalates instead of acting (the count may be short)" {
+  export EVENTS_MORE=true
+  scan
+  [ "${lines[-1]}" = "0" ]
+  grep -q "class=failed action=escalate" "$GH_LOG"
+  run ! grep -q "/dispatches" "$GH_LOG"
+}
+
+@test "sweep: the merge-group commit's statuses are read on every page and combined" {
+  REASON=CI_TIMEOUT
+  REQUIRED='["unit","lint","SonarCloud"]'
+  STATUSES_OUT='{"statuses":[{"context":"a"}]}{"statuses":[{"context":"SonarCloud"}]}'
+  scan
+  grep -q -- "--paginate repos/owner/repo/commits/${MG}/status" "$GH_LOG"
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  run ! grep -q "dev-lead-mq-config-defect" "$GH_LOG"
+  # A page that is not a status object proves nothing: no issue, and the notice says so.
+  : > "$GH_LOG"
+  STATUSES_OUT='{"statuses":[{"context":"a"}]}{"message":"Server Error"}'
+  scan
+  run ! grep -q "dev-lead-mq-config-defect" "$GH_LOG"
+  notice | grep -q "could not read"
 }
 
 @test "sweep: the config-defect issue is not filed twice" {
@@ -398,6 +455,19 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   [ "$(jq -c '[.client_payload.checks[].name]' <<<"$(payload)")" = '["e2e","unit"]' ]
   [ "$(jq -c '[.client_payload.checks[].id]' <<<"$(payload)")" = '[13,11]' ]
   grep -q "commits/${MG}/check-runs" "$GH_LOG"
+  run ! grep -q "commits/${H1}/check-runs" "$GH_LOG"
+}
+
+@test "fix-ci rate-limit retry: an ejection marker whose removal is no longer current dispatches nothing (no PR-head fallback)" {
+  # Re-enqueued at the same head since: the latest queue event is an enqueue.
+  EVENTS=$(jq -cn --arg h "$H1" '[{__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:45:00Z"},
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_FAILURE", beforeCommit: {oid: $h}},
+    {__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T10:30:00Z"}]')
+  COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->" \
+    '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  run dispatch_ci_retry owner/repo 7 "$H1" unit "$(fixci_bodies)"
+  [ "$status" -ne 0 ]
+  run ! grep -q "/dispatches" "$GH_LOG"
   run ! grep -q "commits/${H1}/check-runs" "$GH_LOG"
 }
 

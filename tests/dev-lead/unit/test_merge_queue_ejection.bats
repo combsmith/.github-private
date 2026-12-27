@@ -25,7 +25,7 @@ setup() {
 pr_json() {
   jq -cn --argjson ev "${1:-[]}" --argjson c "${2:-[]}" --argjson r "${3:-[]}" \
     --argjson l "${4:-[]}" --arg h "${5:-$H1}" --argjson q "${6:-false}" \
-    '{state: "OPEN", head: $h, base: "main", queued: $q, labels: $l, events: $ev, comments_truncated: false, comments: $c, reviews: $r}'
+    '{state: "OPEN", head: $h, base: "main", queued: $q, labels: $l, events: $ev, events_truncated: false, comments_truncated: false, comments: $c, reviews: $r}'
 }
 removed() {  # <at> <reason> [before]
   printf '{"type":"removed","at":"%s","reason":"%s","before":"%s"}' "$1" "$2" "${3-$H1}"
@@ -138,6 +138,18 @@ action() { decide "$1" | jq -r '.action'; }
   [ "$(action "$(pr_json "$ev")")" = fix-ci ]
 }
 
+@test "decide: a queue history older than the read (more events than it holds) escalates unless a human interaction lies inside it" {
+  # Two ejections, but only the latest is in view: the count would read 1.
+  local ev; ev="[$(added 2026-12-27T09:10:00Z),$(removed 2026-12-27T10:00:00Z CI_FAILURE)]"
+  [ "$(decide "$(pr_json "$ev" | jq -c '.events_truncated = true')" | jq -r '.action + " " + .why')" = "escalate history-truncated" ]
+  # A human comment after the oldest event read: every counted ejection is in view.
+  [ "$(action "$(pr_json "$ev" "[$(comment maintainer 2026-12-27T09:30:00Z 'retry')]" | jq -c '.events_truncated = true')")" = fix-ci ]
+  # A human comment older than the oldest event read: the gap may hold ejections.
+  [ "$(action "$(pr_json "$ev" "[$(comment maintainer 2026-12-27T09:00:00Z 'retry')]" | jq -c '.events_truncated = true')")" = escalate ]
+  # Not truncated: as before.
+  [ "$(action "$(pr_json "$ev")")" = fix-ci ]
+}
+
 @test "added_before: the last enqueue at or before the removal" {
   local pj; pj=$(pr_json "[$(added 2026-12-27T08:00:00Z),$(added 2026-12-27T09:00:00Z),$(removed 2026-12-27T10:00:00Z CI_FAILURE),$(added 2026-12-27T11:00:00Z)]")
   [ "$(mqe_added_before "$pj" 2026-12-27T10:00:00Z)" = 2026-12-27T09:00:00Z ]
@@ -190,6 +202,11 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
   run ! mqe_reenqueue_allowed_pure "$(reenq_pr | jq -c '.comments_truncated = true')" "$DL" "$H1"
 }
 
+@test "reenqueue_allowed: refused when the queue history is older than the read" {
+  run ! mqe_reenqueue_allowed_pure "$(reenq_pr | jq -c '.events_truncated = true')" "$DL" "$H1"
+  run ! mqe_reenqueue_allowed_pure "$(reenq_pr | jq -c 'del(.events_truncated)')" "$DL" "$H1"
+}
+
 @test "reenqueue_allowed: unreadable input fails closed" {
   run ! mqe_reenqueue_allowed_pure 'not json' "$DL" "$H1"
   run ! mqe_reenqueue_allowed_pure '{}' "$DL" "$H1"
@@ -206,7 +223,8 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
     state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
     labels: {nodes: [{name: "dev-lead"}]},
     timelineItems: {nodes: [{__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:00:00Z"},
-                            {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}}]},
+                            {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}}],
+                   pageInfo: {hasPreviousPage: false}},
     comments: {totalCount: 1, nodes: [{author: {login: "x"}, authorAssociation: "NONE", createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: "b"}]},
     reviews: {nodes: []}}}}}')
   run mqe_read_pr owner/repo 5
@@ -217,6 +235,12 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
   [ "$(jq -r '.comments[0].assoc + " " + (.comments_truncated | tostring)' <<<"$output")" = "NONE false" ]
   GH_OUT=$(jq -c '.data.repository.pullRequest.comments.totalCount = 250' <<<"$GH_OUT") run mqe_read_pr owner/repo 5
   [ "$(jq -r '.comments_truncated' <<<"$output")" = true ]
+  [ "$(jq -r '.events_truncated' <<<"$(GH_OUT="$GH_OUT" mqe_read_pr owner/repo 5)")" = false ]
+  # Earlier queue events than the read holds, or no page info: truncated (fail closed).
+  GH_OUT=$(jq -c '.data.repository.pullRequest.timelineItems.pageInfo.hasPreviousPage = true' <<<"$GH_OUT") run mqe_read_pr owner/repo 5
+  [ "$(jq -r '.events_truncated' <<<"$output")" = true ]
+  GH_OUT=$(jq -c 'del(.data.repository.pullRequest.timelineItems.pageInfo)' <<<"$GH_OUT") run mqe_read_pr owner/repo 5
+  [ "$(jq -r '.events_truncated' <<<"$output")" = true ]
   GH_FAIL=1 run mqe_read_pr owner/repo 5
   [ "$status" -ne 0 ]
   GH_OUT='{"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"x"}}}}' run mqe_read_pr owner/repo 5
