@@ -76,7 +76,8 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   On a push to `main` touching `otel/grafana/**`, `otel/athena/queries/**` or `scripts/otel-grafana-apply.py`
   (and on dispatch) it assumes the `otel-grafana-deployer` role (`otel/aws/grafana.yaml`) through GitHub OIDC,
   mints a 10-minute workspace service-account token, runs `scripts/otel-grafana-apply.py`, and always deletes
-  the token. Its single `apply` job declares the `otel-grafana` Environment (main only), and the role's trust is
+  the token. The script ends by running every panel's query once, read-only, and a query error fails the job (#3003, tests:
+  `tests/otel_grafana_smoke.bats`). Its single `apply` job declares the `otel-grafana` Environment (main only), and the role's trust is
   `<repository subject prefix>:environment:otel-grafana`, so only that Environment's jobs can assume it. It is the
   pipeline's third OIDC principal (ADR-0019 amendment of 2026-12-13). It holds only Grafana token and describe
   permissions on the one workspace, no storage access. Without the Environment secrets `OTEL_GRAFANA_ROLE_ARN`,
