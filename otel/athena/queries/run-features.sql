@@ -30,6 +30,7 @@ WITH run_events AS (
     count_if(e.event_name = 'claude_code.tool_result' AND e.success = false) AS tool_failures,
     count(DISTINCT CASE WHEN e.event_name = 'claude_code.tool_result' THEN e.tool_name END) AS distinct_tools,
     count_if(e.event_name = 'claude_code.tool_result' AND e.tool_name = 'Bash') AS bash_calls,
+    count_if(e.event_name = 'claude_code.tool_result' AND e.tool_name IN ('Edit', 'Write')) AS edit_calls,
     count_if(e.event_name = 'claude_code.subagent_completed') AS subagent_runs,
     count_if(e.event_name = 'claude_code.compaction') AS compactions,
     count(DISTINCT e.session_id) AS sessions,
@@ -89,7 +90,8 @@ SELECT
   o.fallback,
   -- with no outcome record yet, assume one lands the day after the last event
   greatest(r.last_event_date, coalesce(o.outcome_date, CAST(CAST(r.last_event_date AS date) + INTERVAL '1' DAY AS varchar)))
-    >= CAST(current_date - INTERVAL '7' DAY AS varchar) AS unsettled
+    >= CAST(current_date - INTERVAL '7' DAY AS varchar) AS unsettled,
+  r.edit_calls
 FROM run_events r
 LEFT JOIN outcomes o ON o.repository = r.repository AND o.workflow = r.workflow AND o.run_id = r.run_id AND o.run_attempt = r.run_attempt
 ORDER BY r.first_event_ts DESC, r.repository, r.run_id, r.run_attempt

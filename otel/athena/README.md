@@ -32,6 +32,7 @@ from the Environment secret of the same name.
 | [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`queries/cost-per-outcome.sql`](./queries/cost-per-outcome.sql) | Cost per successful outcome (`conclusion` success, no hold) by persona, by persona and repository, and by work item, with the cost to each work item's first success; no ratio under 20 attempts, private repositories as one `private` row (#2887). See [Cost per successful outcome](#cost-per-successful-outcome) |
 | [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when a measure reaches both its floor (defaults 8, 4, 6, in the `params` CTE) and its persona's p99 (#2886, #2914). See [Tool loops](#tool-loops) and [what it cannot see](#what-tool-loopssql-cannot-see) |
+| [`queries/work-item-churn.sql`](./queries/work-item-churn.sql) | Per work item (PR or issue) and 7-day week: agent runs, cost, and the share of runs with no Edit or Write tool result and with 2 turns or fewer (#3037). See [Work-item churn](#work-item-churn) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -204,6 +205,15 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/tool-loops.sql)"
    ```
 
+   And the work-item churn query (#3037):
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name work-item-churn \
+     --description "Agent runs and cost per work item per 7-day week (#3037)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/work-item-churn.sql)"
+   ```
+
 4. On the `otel-parquet` Environment (main only), add the secrets
    `OTEL_PARQUET_ROLE_ARN` (the stack output `ParquetRoleArn`) and `OTEL_S3_BUCKET`,
    and the variable `OTEL_AWS_REGION`.
@@ -285,6 +295,7 @@ event (a full engine fallback) is not listed. Token and cost sums are NULL, not
 | `hold_applied` | True when the outcome record applied a hold; NULL with no record or on a push-job handoff |
 | `fallback` | True when the outcome record says the run fell back to another engine |
 | `unsettled` | True while the run's newest partition (events, or the outcome, assumed the day after the last event if none yet) is inside the 7-day rewrite window (ADR-0019 decision 10); its values can still change |
+| `edit_calls` | `claude_code.tool_result` events of the Edit and Write tools (#3037); an edit made through Bash is not seen |
 
 ## Run outliers (median and MAD)
 
@@ -664,6 +675,43 @@ results in a row, or four failures, but it cannot tell a test re-run from eight
 different commands, or say which command failed. To find out, open the run's
 log. Do not add a key to the allowlist for this (#2886).
 
+## Work-item churn
+
+`queries/work-item-churn.sql` (#3037, part of #2882) shows which PRs and issues
+keep being picked up. The other analyses count a run as a success when its job
+concludes `success` with no hold, which is 98% of dev-lead runs, so a PR that
+takes 30 successful passes trips none of them. In the week of 2026-12-20 to
+2026-12-26, 37 of the 204 PRs dev-lead worked on had 10 or more runs: 612 runs
+and $149, about a third of its spend (list-price estimate).
+
+One row per work item (the PR the run carries, else its issue, within a
+repository) and 7-day week, for the current week and the 4 before it. A run is
+a [run-features](#run-features) row and belongs to the week of its first event;
+every persona's runs count, whatever they concluded. The result names private
+repositories, so give their rows only as counts in anything public.
+
+| Column | Definition |
+|---|---|
+| `week_start` | The Monday (UTC) the 7 days start on |
+| `repository` | The repository the work item is in |
+| `work_item_kind` | `pr` or `issue` |
+| `work_item_number` | The PR or issue number |
+| `runs` | Run attempts on the work item whose first event is in the week |
+| `cost_usd` | Their total cost, rounded to cents; a list-price estimate, not a billed amount |
+| `no_edit_runs` | Runs with no Edit or Write tool result (`edit_calls` = 0) |
+| `no_edit_share` | `no_edit_runs` / `runs`, a fraction from 0 to 1. An upper bound on runs that changed nothing: a run can also edit through Bash, which the telemetry cannot see |
+| `short_runs` | Runs with 2 model turns or fewer |
+| `short_run_share` | `short_runs` / `runs`, a fraction from 0 to 1 |
+| `unsettled` | True when any run in the row has events inside the 7-day rewrite window; its values can still change |
+
+The two shares are over every run on the item, not a sample, so the 20-run
+minimum of #2882 does not apply; the counts are beside them.
+
+The [weekly report](#weekly-anomaly-report) and the `churn`
+[investigation issue](#investigation-issues) take the same measures from the
+run features they already hold, not from this query, so the job runs no extra
+query. Their window is the report's 14 settled days.
+
 ## Weekly anomaly report
 
 [`.github/workflows/otel-anomaly-report.yml`](../../.github/workflows/otel-anomaly-report.yml)
@@ -694,12 +742,15 @@ only flags on those runs.
 
 **Layout.** A summary table (runs analysed, runs flagged by each method,
 personas skipped for low volume), then clusters, then change points with the
-Claude Code version or ring change beside them, then single flags (folded) and
-the checklist. A **cluster** joins runs that share persona, flagged metric and
+Claude Code version or ring change beside them, then **Churn** (#3037): the 10
+work items with the most runs in the window (at least 2), with their cost, no-edit
+share and share of runs with 2 turns or fewer; private ones only as a count.
+Then single flags (folded) and the checklist. A **cluster** joins runs that share persona, flagged metric and
 tool (the metric of an Isolation Forest flag is its most deviant feature; only
 tool loops carry a tool). One is listed when it has two or more runs, or one run
 flagged by two or more methods. Its one-line hypothesis is a rule of thumb from
-the methods and metrics, not a diagnosis. A week with no flag is one line.
+the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Churn section when
+any work item had 2 or more runs.
 
 **Privacy.** The issue is public. A repository is named only when it is on the
 `public_repositories` list of `queries/cost-per-outcome.sql` and is not a
@@ -744,13 +795,14 @@ ANOMALY_INPUT_DIR=<dir with the five CSVs> scripts/otel-anomaly-report.sh build 
 
 **Refresh saved queries after a detector change.** Neither the Grafana apply
 nor the weekly report updates an Athena named query: a saved copy keeps the SQL
-it was registered with. After a change to `run-outliers-mad.sql` or
-`tool-loops.sql` (for example #2914's log scale and p99 columns, or #2935's
-run kind and 5.0 threshold), update each
+it was registered with. After a change to `run-features.sql`,
+`run-outliers-mad.sql` or `tool-loops.sql` (for example #2914's log scale and p99
+columns, #2935's run kind and 5.0 threshold, or #3037's `edit_calls`), update each
 saved copy as shown for `cost-per-outcome` above (`update-named-query`), then
 re-export the CSVs. A CSV from before the change carries raw-scale MAD flags
 and no `*_p99` columns; the report counts those as supplied and falls back to
-the fixed loop floors, so it will not say they are legacy. Check that
+the fixed loop floors, so it will not say they are legacy. A `run-features.csv`
+with no `edit_calls` column shows its no-edit shares as `n/a`. Check that
 `run-outliers-mad.csv` has `log_mad` and `run_kind` columns and `tool-loops.csv` a
 `longest_same_tool_run_p99` column before trusting an offline build.
 
@@ -872,6 +924,10 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `cpo`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs. Each report carries a hidden `otel-anomaly-streaks` marker; the next week's run reads it. |
 | `nosuccess` | | Work items with no success (#2887). One issue per work item, key `nosuccess:<repository>:<kind>-<number>`, kind `pr` or `issue`. The key names no week, because the items span 30 days: a later week updates the item's open issue, and a closed issue's cooldown holds back only that item (#3041). An issue filed under the older weekly roll-up keys (`nosuccess:<YYYY-Www>`) stands for each work item it links to. Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
 | `nosuccess`.`min_cost_usd` | 5 | Total spend of a work item with no successful attempt at least this. |
+| `churn` | | Work-item churn (#3037). Key `churn:<repository>:<pr or issue>-<number>`, so a later week updates the same issue. Settled runs of every persona, whatever they concluded. Public work items only: a private one is counted in the report's Churn section and never files. The flag-rate guard does not apply, because churning items hold a large share of all runs by nature (about half in the #3037 data). |
+| `churn`.`min_runs` | 10 | Runs on one PR or issue ... |
+| `churn`.`within_days` | 7 | ... whose first events are within this many calendar days ... |
+| `churn`.`min_cost_usd` | 5 | ... together costing at least this (list-price estimate). In the #3037 week, the 37 PRs with 10 or more runs averaged 16.5 runs and $4.03, so this keeps the ones above the average cost. |
 | `iforest` | | Isolation Forest (#2888). |
 | `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |
 
@@ -882,7 +938,8 @@ increase times that spend (1% to 3% is 0.02 of it, and a rise from 0 is
 finite); a MAD key, the excess over the median for `cost_usd`, else
 the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
-query's 30 days; no success, the items' spend per week of the 30 days.
+query's 30 days; no success, the items' spend per week of the 30 days; churn, the
+cost of the item's runs, per week of `within_days`.
 
 To try it by hand over a build directory:
 

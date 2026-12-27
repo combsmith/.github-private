@@ -829,3 +829,80 @@ PY
   grep -q 'WriteAnomalyResults' "$AWS_README"
   grep -q 'anomaly-iforest-runs' "${REPO_ROOT}/otel/grafana/README.md"
 }
+
+# ---------------------------------------------------------------------------
+# churn (#3037)
+# ---------------------------------------------------------------------------
+
+# churn_input <n public runs> <n private runs>: the fixtures in ${T}/churn, plus
+# settled runs on combsmith/markets PR #500 and on a private PR #9. One in four
+# made an edit, one in two took 2 turns.
+churn_input() {
+  mkdir -p "${T}/churn"
+  cp "${FIX}"/*.csv "${FIX}"/*.tsv "${T}/churn/"
+  python3 - "${T}/churn/run-features.csv" "$1" "$2" <<'PY'
+import csv, sys
+path, pub, priv = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys()) + ["edit_calls"]
+for r in rows:
+    r["edit_calls"] = "1"
+for repo, pr, n, base in (("combsmith/markets", "500", pub, 80000), ("combsmith/secret-app", "9", priv, 81000)):
+    for i in range(n):
+        r = dict(rows[0])
+        r.update(repository=repo, pr_number=pr, issue_number="", run_id=str(base + i), run_attempt="1",
+                 cost_usd="0.25", unsettled="false", first_event_ts="2026-12-05 09:00:00.000",
+                 model_turns="2" if i % 2 == 0 else "3", edit_calls="1" if i % 4 == 0 else "0")
+        rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+@test "report: the Churn section ranks work items by runs, private ones as counts (#3037)" {
+  churn_input 8 12
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  r="${OUT}/report.md"
+  section="$(awk '/^## /{p=0} /^## Churn/{p=1} p' "$r")"
+  [ -n "$section" ] || { cat "$r"; false; }
+  first="$(grep '^| \[' <<< "$section" | head -n 1)"
+  [ "$first" = "| [combsmith/markets PR #500](https://github.com/combsmith/markets/pull/500) | 8 | \$2.00 | 75% | 50% |" ] || { echo "$section"; false; }
+  # the fixture's private PR #9 run joins the 12
+  [[ "$section" == *"Plus 1 work item in private repositories (13 runs), not named."* ]] || { echo "$section"; false; }
+  [[ "$section" == *"list-price estimate"* ]]
+  run ! grep -q 'secret-app' "$r"
+  # the checklist still ends the report
+  [ "$(tail -n 1 "$r" | cut -c1-6)" = "- [ ] " ]
+}
+
+@test "report: the Churn section lists at most 10 work items (#3037)" {
+  churn_input 2 0
+  python3 - "${T}/churn/run-features.csv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+for i in range(24):
+    r = dict(rows[-1]); r.update(run_id=str(90000 + i), pr_number=str(600 + i // 2)); rows.append(r)
+with open(sys.argv[1], "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(rows)
+PY
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  section="$(awk '/^## /{p=0} /^## Churn/{p=1} p' "${OUT}/report.md")"
+  [ "$(grep -c '^| \[' <<< "$section")" -eq 10 ]
+  [[ "$section" == *"and 3 more work items with 2 or more runs."* ]] || { echo "$section"; false; }
+}
+
+@test "report: with no other flag, churn is still reported (#3037)" {
+  churn_input 8 0
+  rm "${T}/churn/iforest.tsv"
+  for f in run-outliers-mad tool-loops cost-per-outcome persona-daily-series; do
+    head -n 1 "${FIX}/${f}.csv" > "${T}/churn/${f}.csv"
+  done
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '^No flags for 2026-11-30 .. 2026-12-13' "${OUT}/report.md"
+  grep -q '^## Churn' "${OUT}/report.md"
+  grep -q 'pull/500) | 8 |' "${OUT}/report.md"
+}

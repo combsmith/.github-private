@@ -203,6 +203,7 @@ OLD EVIDENCE
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
+  [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
 }
 
@@ -1239,4 +1240,126 @@ PY
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q $'\tissue close 51' "$GH_LOG" || false
+}
+
+# ---------------------------------------------------------------------------
+# churn (#3037)
+# ---------------------------------------------------------------------------
+
+# churn_runs <n> <repository> <pr> <issue> <cost each> [first day]: n settled
+# dev-lead runs on one work item, spread over 7 days from <first day> (default
+# 2026-12-02). Every fourth run made an edit; every other one took 2 turns.
+churn_runs() {
+  python3 - "${IN}/run-features-window.csv" "$@" <<'PY'
+import csv, datetime, sys
+path, n, repo, pr, issue, cost = sys.argv[1:7]
+day = datetime.date.fromisoformat(sys.argv[7] if len(sys.argv) > 7 else "2026-12-02")
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys())
+if "edit_calls" not in fields:
+    fields.append("edit_calls")
+    for r in rows:
+        r["edit_calls"] = "0"
+base = 50000 + len(rows)
+for i in range(int(n)):
+    r = dict(rows[0])
+    r.update(persona="dev-lead", repository=repo, run_id=str(base + i), run_attempt="1", pr_number=pr,
+             issue_number=issue, cost_usd=cost, unsettled="false",
+             model_turns="2" if i % 2 == 0 else "3", edit_calls="1" if i % 4 == 0 else "0",
+             first_event_ts=f"{day + datetime.timedelta(days=i % 7)} 09:00:00.000")
+    rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+@test "churn: 10 runs on one PR within 7 days costing \$5 files; 9 runs or \$4.90 does not (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 0.50
+  churn_runs 9 combsmith/broodly 78 "" 5.00
+  churn_runs 10 combsmith/broodly 79 "" 0.49
+  detect
+  has_key 'churn:combsmith/broodly:pr-77'
+  [ "$(grep -c '^churn:' <<< "$KEYS")" -eq 1 ]
+}
+
+@test "churn: runs count only inside within_days (#3037)" {
+  # 5 runs in the first week and 5 in the second, never 10 in 7 days
+  churn_runs 5 combsmith/broodly 77 "" 2.00 2026-11-30
+  churn_runs 5 combsmith/broodly 77 "" 2.00 2026-12-07
+  detect
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  detect "$IN" "$(config_with '.detections.churn.within_days = 14')"
+  has_key 'churn:combsmith/broodly:pr-77'
+}
+
+@test "churn: the thresholds come from the config, and a missing one exits 2 (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 0.50
+  detect "$IN" "$(config_with '.detections.churn.min_runs = 11')"
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  detect "$IN" "$(config_with '.detections.churn.min_cost_usd = 5.01')"
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "$(config_with 'del(.detections.churn)')"
+  [ "$status" -eq 2 ]
+}
+
+@test "churn: an issue is a work item of its own; the evidence gives runs, cost and both shares (#3037)" {
+  churn_runs 12 combsmith/broodly "" 77 1.00
+  detect
+  has_key 'churn:combsmith/broodly:issue-77'
+  c="$(jq '.candidates[] | select(.key == "churn:combsmith/broodly:issue-77")' <<< "$output")"
+  [ "$(jq '.impact_usd' <<< "$c")" = 12.0 ]
+  ev="$(jq -r '.evidence' <<< "$c")"
+  [[ "$ev" == *"https://github.com/combsmith/broodly/issues/77"* ]]
+  # 3 of 12 runs edited, 6 of 12 took 2 turns
+  [[ "$ev" == *"| 12 | \$12.00 | 75% | 50% |"* ]] || { echo "$ev"; false; }
+  [[ "$ev" == *"list-price estimate"* ]]
+}
+
+@test "churn: features from before edit_calls give no no-edit share, not 100% (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  python3 - "${IN}/run-features-window.csv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+fields = [c for c in rows[0] if c != "edit_calls"]
+with open(sys.argv[1], "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore"); w.writeheader(); w.writerows(rows)
+PY
+  detect
+  ev="$(jq -r '.candidates[] | select(.key == "churn:combsmith/broodly:pr-77") | .evidence' <<< "$output")"
+  [[ "$ev" == *"| 10 | \$10.00 | n/a | 50% |"* ]] || { echo "$ev"; false; }
+}
+
+@test "churn: a private work item never files and is never named (#3037)" {
+  churn_runs 20 combsmith/secret-app 9 "" 2.00
+  detect
+  run ! grep -q '^churn:' <<< "$KEYS"
+  run ! grep -q 'secret-app' <<< "$(jq -r '.candidates[] | select(.detection == "churn")' <<< "$output")"
+}
+
+@test "churn: not held back by the flag-rate guard, which churning items would always trip (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  detect "$IN" "$REAL_CONFIG"
+  has_key 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '[.needs_tuning[] | select(.detection == "churn")] | length' <<< "$output")" -eq 0 ]
+}
+
+@test "churn: a later week updates the same issue instead of opening another (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  issue_json 40 'churn:combsmith/broodly:pr-77' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '^- 2026-12-21: re-flagged' "${GH_BODIES}/edit-40.md"
+  run ! grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
+}
+
+@test "churn: an open issue whose work item went quiet for 3 weeks is closed (#3037)" {
+  issue_json 40 'churn:combsmith/broodly:pr-77' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'issue close 40 ' "$GH_LOG"
 }

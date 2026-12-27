@@ -86,6 +86,12 @@ MAD_Z_THRESHOLD = 5.0
 # its attempts failed or were held: spend that repeatedly did not turn into a
 # result. Personas with no outcome record (all but dev-lead) never reach it.
 CPO_MIN_FAILED_OR_HELD = 2
+# Churn (#3037): the report lists this many work items, among those with at
+# least CHURN_MIN_RUNS runs. The filing threshold is in otel/anomaly-thresholds.json.
+CHURN_TOP = 10
+CHURN_MIN_RUNS = 2
+# A run this short did little more than look (the issue's own cut).
+SHORT_RUN_TURNS = 2
 # Isolation Forest rows listed per persona (run_anomalies.py --top).
 IFOREST_TOP = 5
 # Run links listed per cluster before "and N more".
@@ -477,6 +483,85 @@ def run_lines(members, runs, public):
 
 
 # ---------------------------------------------------------------------------
+# churn (#3037)
+# ---------------------------------------------------------------------------
+
+def work_item(key, row):
+    """The (repository, kind, number) a run worked on: its PR, else its issue.
+    None when it carries neither."""
+    pr, issue = clean(row.get("pr_number")), clean(row.get("issue_number"))
+    return (key[0], "pr", pr) if pr else (key[0], "issue", issue) if issue else None
+
+
+def runs_by_item(runs):
+    items = {}
+    for key, row in runs.items():
+        item = work_item(key, row)
+        if item:
+            items.setdefault(item, []).append(key)
+    return items
+
+
+def item_label(item):
+    repo, kind, num = item
+    return f"{repo} {'PR' if kind == 'pr' else 'issue'} #{num}"
+
+
+def item_link(item):
+    """Only for a public repository's work item."""
+    repo, kind, num = item
+    if not num.isdigit():
+        return item_label(item)
+    return f"[{item_label(item)}](https://github.com/{repo}/{'pull' if kind == 'pr' else 'issues'}/{num})"
+
+
+def number(row, col):
+    try:
+        return float((row.get(col) or "").strip())
+    except ValueError:
+        return None
+
+
+def churn_stats(keys, runs):
+    """(cost, no-edit share, short-run share) of a work item's runs, the shares
+    as text. A share is over the runs that carry the measure: n/a when none does
+    (run features from before the edit_calls column)."""
+    def share(col, limit):
+        values = [v for v in (number(runs[k], col) for k in keys) if v is not None]
+        return f"{sum(v <= limit for v in values) / len(values) * 100:.0f}%" if values else "n/a"
+    cost = sum(number(runs[k], "cost_usd") or 0 for k in keys)
+    return cost, share("edit_calls", 0), share("model_turns", SHORT_RUN_TURNS)
+
+
+def churn_section(runs, start, end, public):
+    """The report's Churn section: the work items with the most runs. Empty when
+    no work item had CHURN_MIN_RUNS runs."""
+    ranked = [(item, keys) + churn_stats(keys, runs) for item, keys in runs_by_item(runs).items()
+              if len(keys) >= CHURN_MIN_RUNS]
+    if not ranked:
+        return []
+    ranked.sort(key=lambda x: (-len(x[1]), -x[2], x[0]))
+    pub = [x for x in ranked if is_public(x[0][0], public)]
+    priv = [x for x in ranked if not is_public(x[0][0], public)]
+    out = ["", "## Churn", "",
+           f"Work items with the most runs in {start} .. {end}, whatever each run concluded (#3037). "
+           "No edit: runs with no Edit or Write tool result; a run can still edit through Bash, which is not "
+           "visible here. Costs are list-price estimates."]
+    if pub:
+        out += ["", f"| Work item | Runs | Cost | No edit | {SHORT_RUN_TURNS} turns or fewer |", "|---|---|---|---|---|"]
+        for item, keys, cost, no_edit, short in pub[:CHURN_TOP]:
+            out.append(f"| {item_link(item)} | {len(keys)} | ${cost:,.2f} | {no_edit} | {short} |")
+    rest = len(pub) - CHURN_TOP
+    if rest > 0:
+        out += ["", f"and {rest} more work item{'s' if rest != 1 else ''} with {CHURN_MIN_RUNS} or more runs."]
+    if priv:
+        n = sum(len(x[1]) for x in priv)
+        out += ["", f"Plus {len(priv)} work item{'s' if len(priv) != 1 else ''} in private repositories "
+                f"({n} runs), not named."]
+    return out
+
+
+# ---------------------------------------------------------------------------
 # render
 # ---------------------------------------------------------------------------
 
@@ -497,11 +582,12 @@ def render(d, start, end, week, public):
     cp_err, changes, cp_short = load_changepoints(d, start, end)
 
     head = [MARKER.format(week=week), ""]
+    churn = churn_section(runs, start, end, public)
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)
         return head + [f"No flags for {start} .. {end}: {n} settled run{'s' if n != 1 else ''} analysed; "
-                       "none of the five analyses flagged a run or found a change point."]
+                       "none of the five analyses flagged a run or found a change point."] + churn
 
     flagged = {f[1] for f in flags.items}
     private_flagged = sum(1 for k in flagged if not is_public(k[0], public))
@@ -605,7 +691,7 @@ def render(d, start, end, week, public):
         body = list(out)
         for blk in cluster_blocks[:n_blocks]:
             body += blk
-        body += cp_head + cp_rows[:n_rows]
+        body += cp_head + cp_rows[:n_rows] + churn
         if with_singles:
             body += single_block
         if notes:

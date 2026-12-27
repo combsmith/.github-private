@@ -32,6 +32,11 @@
     "nosuccess": {
       "min_cost_usd": 5
     },
+    "churn": {
+      "min_runs": 10,
+      "within_days": 7,
+      "min_cost_usd": 5
+    },
     "iforest": {
       "files_issues": false
     }
