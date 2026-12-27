@@ -182,7 +182,7 @@ A promotion replaces the pair. The fallback is the first of these that qualifies
 1. the previous current model;
 2. the existing fallback;
 3. the current model of another task of the same provider (`triage` is asked last,
-   and `fable` is not asked).
+   `fable` is not asked, and neither is a task promoted in the same run).
 
 A model qualifies when it is `active`, has no `retirement_date`, and is in a
 different `rate_limit_group` from the new current model. A model with no group does

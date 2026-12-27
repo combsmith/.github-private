@@ -131,7 +131,7 @@ def pair_errors(chain, models) -> list:
     groups = {m: models[m].get("rate_limit_group") for m in chain if m in models}
     out = [f"{m} has no rate_limit_group, so it cannot be paired" for m, group in groups.items() if group is None]
     if not out and len(groups) == 2 and len(set(groups.values())) == 1:
-        out.append(f"{' and '.join(chain)} share the rate-limit group {groups[chain[0]]}")
+        out.append(f"{' and '.join(chain)} share the rate-limit group {next(iter(groups.values()))}")
     return out
 
 
