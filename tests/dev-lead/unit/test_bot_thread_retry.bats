@@ -686,10 +686,32 @@ _scan_fix_request() {
   [ "${lines[-1]}" = "0" ]
   run ! grep -q '/dispatches' "$GH_LOG"
   grep -q 'pr-review fix request:IC_fixreq' "$GH_LOG"
+  grep -q 'These are not review threads and do not block the merge' "$GH_LOG"
+}
+
+@test "sweep: an exhausted review thread gets the notice that says it blocks the merge" {
+  local THREADS_RESPONSE
+  THREADS_RESPONSE="$(_threads_page "$(_thread PRRT_cubic cubic-dev-ai 2026-10-01T10:00:00Z)")"
+  _scan_fix_request \
+    "$(_ours "$(_retry_marker PRRT_cubic 1 2026-10-01T12:00:00Z)" 2026-10-01T12:00:00Z)" \
+    "$(_ours "$(_retry_marker PRRT_cubic 2 2026-10-01T15:00:00Z)" 2026-10-01T15:00:00Z)"
+  [ "${lines[-1]}" = "0" ]
+  grep -q 'bot review threads still unprocessed' "$GH_LOG"
+  run ! grep -q 'do not block the merge' "$GH_LOG"
 }
 
 @test "sweep: a fix request whose event-started pass may still run is not dispatched again" {
   # Two hours old: past the threads' 15-minute grace, inside the pass window.
+  _scan_fix_request "$(_fix_request "$HEAD40" 2026-10-01T23:00:00Z)"
+  [ "${lines[-1]}" = "0" ]
+  [[ "$output" == *"may still have its pass running"* ]]
+  run ! grep -q '/dispatches' "$GH_LOG"
+}
+
+@test "sweep: an older unreplied thread does not dispatch over a fix request's running pass" {
+  # The dispatched retry would supersede the pass the fix request started.
+  local THREADS_RESPONSE
+  THREADS_RESPONSE="$(_threads_page "$(_thread PRRT_cubic cubic-dev-ai 2026-10-01T11:35:00Z)")"
   _scan_fix_request "$(_fix_request "$HEAD40" 2026-10-01T23:00:00Z)"
   [ "${lines[-1]}" = "0" ]
   [[ "$output" == *"may still have its pass running"* ]]
