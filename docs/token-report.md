@@ -124,7 +124,7 @@ reported zero cache.
 
 ### Triage and deep outcome (refusal rate)
 
-A `tier: "triage"` record (#2117) and a `tier: "deep"` record (#3000) carry an `outcome`:
+A `tier: "triage"` record (#2117) and a Claude `tier: "deep"` record (#3000) carry an `outcome`:
 
 - `"ok"`: the model answered.
 - `"refusal"`: the model's safety classifier refused (`stop_reason: "refusal"` in the Claude CLI's
@@ -133,7 +133,7 @@ A `tier: "triage"` record (#2117) and a `tier: "deep"` record (#3000) carry an `
   records, one per call; if none is left, the PR goes to a person.
 
 The refusal rate of a model is `refusal / (ok + refusal)`. Leave out records with no `outcome`: they
-are older than the field and say nothing about refusals. Detection needs the JSON envelope, so with
+are older than the field or from another engine, and say nothing about refusals. Detection needs the JSON envelope, so with
 `ENGINE_USAGE_JSON=0` a refusal fails the review and leaves no record.
 
 ### Reliability guarantees

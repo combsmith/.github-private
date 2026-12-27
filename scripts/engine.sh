@@ -1475,7 +1475,7 @@ _claude_hooks_settings_file() {
 # (dynamic scope), and then a refused hop is recorded under that tier, the verdict
 # file it may have written is removed, and the next model is tried. Only a refusal by
 # the last model tried leaves _CLAUDE_CHAIN_REFUSED at 1. _CLAUDE_CHAIN_CALL_START is
-# then when the call after the last refusal began, else empty.
+# then when the last attempt began, and is empty on every other tier.
 # Each hop holds one credential; a hop the API key could not pay for is
 # retried on the OAuth token before the chain moves on (_claude_credentials).
 # Every hop runs with --setting-sources user: the working directory is often a PR
@@ -1534,8 +1534,7 @@ _claude_chain_invoke() {
   # Exported for this function's children only; the caller's value is untouched.
   local -x ENGINE_STOPFAILURE_LOG=""
   local sf_err="" rl_source=""
-  local _call_start _call_end
-  _call_start="$(_now_ms)"
+  local _call_start="" _call_end
   # Global signals for the caller (_claude_chain_invoke → _run_agentic_direct):
   _CLAUDE_CHAIN_REFUSED=0
   _CLAUDE_CHAIN_CALL_START=""
@@ -1561,6 +1560,11 @@ _claude_chain_invoke() {
       ENGINE_STOPFAILURE_LOG="$(mktemp 2>/dev/null)" || ENGINE_STOPFAILURE_LOG=""
       sf_err=""
       rc=0
+      if [[ -n "$_refusal_tier" ]]; then
+        # Per attempt: a throttled or failed one must not count as the next one's time.
+        _call_start="$(_now_ms)"
+        _CLAUDE_CHAIN_CALL_START="$_call_start"
+      fi
 
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
         _ENGINE_CLAUDE_CREDENTIAL="$cred"
@@ -1669,8 +1673,6 @@ _claude_chain_invoke() {
         _record_engine_tokens "$_refusal_tier" claude "$model" "$prompt_file" "" \
           "$(_elapsed_ms "$_call_start" "$_call_end")" "refusal"
         reset_engine_usage
-        _call_start="$_call_end"
-        _CLAUDE_CHAIN_CALL_START="$_call_end"
         [[ -z "${OUTPUT_FILE:-}" ]] || rm -f "$OUTPUT_FILE"
         echo "::warning::[claude] model $model refused the request (stop_reason: refusal) — trying next in chain" >&2 ;;
       rate_limit)
@@ -2181,7 +2183,7 @@ _run_agentic_direct() {
           ${_MCP_FLAGS[@]+"${_MCP_FLAGS[@]}"} \
           > "$_tok_tmp" || rc=$?
         cat "$_tok_tmp"
-        # Refused calls have their own records, so time only the one that followed.
+        # Deep: one record per call, so time only the attempt that answered.
         _t_start="${_CLAUDE_CHAIN_CALL_START:-$_t_start}"
       else
         _claude_chain_invoke "$_agentic_chain" "$prompt_file" "$DEEP_TIMEOUT_SEC" \
@@ -2248,8 +2250,9 @@ _run_agentic_direct() {
     elif [[ "$REVIEW_ENGINE" = "gemini" ]] && [[ -n "${_GEMINI_CHAIN_MODEL_USED:-}" ]]; then
       _agentic_used="$_GEMINI_CHAIN_MODEL_USED"
     fi
+    # Refusals are detected on Claude only: another engine's call has no outcome.
     local _agentic_outcome=""
-    [[ "$tier" != "deep" ]] || _agentic_outcome="ok"
+    if [[ "$tier" = "deep" ]] && [[ "$REVIEW_ENGINE" = "claude" ]]; then _agentic_outcome="ok"; fi
     _record_engine_tokens "$tier" "$REVIEW_ENGINE" "$_agentic_used" "$prompt_file" "$_tok_tmp" "$_dur" "$_agentic_outcome"
     _record_model_used "$_agentic_used"
   fi

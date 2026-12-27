@@ -389,6 +389,36 @@ assert_handed_to_person() {
   [ "$(deep_records)" = "[\"$DEEP_TWO\",\"ok\",1000,100]" ]
 }
 
+@test "deep engine: time spent on a throttled model is not charged to the next one" {
+  # The first deep model throttles after two seconds.
+  mv "$TEST_DIR/bin/claude" "$TEST_DIR/bin/claude-stub"
+  printf '#!/bin/bash\ncase "$*" in *"--model $SLOW_MODEL "*) sleep 2 ;; esac\nexec claude-stub "$@"\n' > "$TEST_DIR/bin/claude"
+  chmod +x "$TEST_DIR/bin/claude"
+  deep_ms() { jq -c 'select(.tier == "deep") | [.model, .outcome, (.duration_ms != null and .duration_ms < 2000)]' "$TOKEN_LOG_FILE"; }
+
+  export SLOW_MODEL="$DEEP_ONE" DEEP_ONE_MODE=ratelimit DEEP_TWO_MODE=refusal
+  export CLAUDE_DEEP_MODEL_CHAIN="$DEEP_ONE,$DEEP_TWO,$SECOND"
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(deep_ms)" = "$(printf '["%s","refusal",true]\n["%s","ok",true]' "$DEEP_TWO" "$SECOND")" ]
+
+  # Refused, throttled, answered: the answer is not charged for the throttled call.
+  : > "$TOKEN_LOG_FILE"
+  export SLOW_MODEL="$DEEP_TWO" DEEP_ONE_MODE=refusal DEEP_TWO_MODE=ratelimit
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(deep_ms)" = "$(printf '["%s","refusal",true]\n["%s","ok",true]' "$DEEP_ONE" "$SECOND")" ]
+}
+
+@test "deep engine: another engine's record has no outcome, as its refusals are not detected" {
+  printf '#!/bin/bash\ncat > /dev/null\necho done\n' > "$TEST_DIR/bin/gemini"
+  chmod +x "$TEST_DIR/bin/gemini"
+  export REVIEW_ENGINE=gemini GOOGLE_API_KEY=fake
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(jq -c 'select(.tier == "deep") | [.engine, has("outcome")]' "$TOKEN_LOG_FILE")" = '["gemini",false]' ]
+}
+
 @test "deep engine: a refusal is found with token logging off" {
   export DEEP_ONE_MODE=refusal
   unset TOKEN_LOG_FILE
