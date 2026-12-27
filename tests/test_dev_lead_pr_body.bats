@@ -475,3 +475,122 @@ _chars() { local LC_ALL=C.UTF-8 s="$1"; echo "${#s}"; }
   units=$(( $(_chars "$header") + $(printf '%s' "$header" | LC_ALL=C tr -cd '\360-\364' | wc -c) ))
   [ "$units" -le 100 ]
 }
+
+# ---------------------------------------------------------------------------
+# Redaction of model and issue text in the PR body (#2965)
+# ---------------------------------------------------------------------------
+# The PR body quotes the issue title and body (problem section) and dev-lead's
+# own notes (the Refs reason). Both are scrubbed with redact_secrets before the
+# body is built, so `gh pr create` never posts a credential-shaped value, and
+# the `Closes`/`Refs` line appended after them survives a footerless key header.
+
+FAKE_GH_TOKEN='ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234'
+
+@test "build_body (#2965): a token in the issue body is redacted in the problem section" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "The log shows ${FAKE_GH_TOKEN} in the header." "scripts/x.sh")
+  [[ "$body" == *"***REDACTED-GH-TOKEN***"* ]]
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): a token in the issue title is redacted" {
+  local body
+  body=$(dlpb_build_body "7" "Leaked ${FAKE_GH_TOKEN}" "Body." "scripts/x.sh")
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"***REDACTED-GH-TOKEN***"* ]]
+}
+
+@test "build_body (#2965): a token in the model-written Refs reason is redacted" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "Body." "scripts/x.sh" "the run printed ${FAKE_GH_TOKEN} and needs a rotate")
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"***REDACTED-GH-TOKEN***"* ]]
+  [[ "$body" == *"Refs #7"* ]]
+}
+
+@test "build_body (#2965): a footerless key header in the issue body cannot drop the Closes line" {
+  local hdr body
+  hdr="-----BEGIN RSA PRIVATE"" KEY-----"
+  body=$(dlpb_build_body "7" "Fix login" "Pasted: ${hdr} FAKEKEYBODY1" "scripts/x.sh")
+  [[ "$body" != *FAKEKEYBODY1* ]]
+  [[ "$body" == *"Closes #7"* ]]
+  run _missing "$body"
+  [ "$output" = "0|" ]
+}
+
+@test "build_body (#2965): without redact_secrets the issue text and reason are withheld, not posted raw" {
+  unset -f redact_secrets
+  local body
+  body=$(dlpb_build_body "7" "Leaked ${FAKE_GH_TOKEN}" "Body ${FAKE_GH_TOKEN}." "scripts/x.sh" "reason ${FAKE_GH_TOKEN}")
+  [[ "$body" != *"$FAKE_GH_TOKEN"* ]]
+  [[ "$body" == *"withheld"* ]]
+  [[ "$body" == *"Refs #7"* ]]
+  run _missing "$body"
+  [ "$output" = "0|" ]
+}
+
+@test "build_body (#2965): text with no secret passes through unchanged" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "The login page is slow." "scripts/x.sh")
+  [[ "$body" == *"From the issue: The login page is slow."* ]]
+  [[ "$body" != *REDACTED* ]]
+}
+
+@test "build_body (#2965): a token straddling the 600-character cut is redacted, not left as a short prefix" {
+  local pad body
+  pad=$(printf 'x%.0s' {1..585})
+  body=$(dlpb_build_body "7" "Fix login" "${pad} ${FAKE_GH_TOKEN} tail" "scripts/x.sh")
+  # Redacted before the cut: no prefix of the token survives (the marker itself
+  # may be cut short, which leaks nothing).
+  [[ "$body" != *"ghp_"* ]]
+  [[ "$body" == *"From the issue: ${pad} ***REDACTED"* ]]
+}
+
+@test "build_body (#2965): a token split by an HTML comment is redacted after the comment is stripped" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "Log: ghp_FAKEFAKEFA<!--x-->KEFAKEFAKEFAKEFAKEFAKE1234 end" "scripts/x.sh")
+  [[ "$body" != *"ghp_FAKEFAKEFAKEFAKE"* ]]
+  [[ "$body" == *"From the issue: Log: ***REDACTED-GH-TOKEN*** end"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): a nested comment that re-forms after one strip cannot rejoin a token at the cut" {
+  local pad body
+  pad=$(printf 'x%.0s' {1..585})
+  body=$(dlpb_build_body "7" "Fix login" "${pad} ghp_FAKEFAKEFA<!-<!--a-->-b-->KEFAKEFAKEFAKEFAKEFAKE1234 tail" "scripts/x.sh")
+  # The inner comment goes; the re-formed opener is escaped, so the halves stay
+  # visibly apart (as GitHub renders the original) and no live comment joins them.
+  [[ "$body" != *"ghp_FAKEFAKEFAKEFAKE"* ]]
+  [[ "$body" != *"<!--"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): a comment with a dash inside cannot split a token past redaction" {
+  local body
+  body=$(dlpb_build_body "7" "Fix login" "Log: ghp_FAKEFAKEFA<!-- a-b -->KEFAKEFAKEFAKEFAKEFAKE1234 end" "scripts/x.sh")
+  [[ "$body" != *"ghp_FAKEFAKEFA"* ]]
+  [[ "$body" == *"From the issue: Log: ***REDACTED-GH-TOKEN*** end"* ]]
+}
+
+@test "build_body (#2965): a comment-split token in the issue title is redacted" {
+  local body
+  body=$(dlpb_build_body "7" "Fix ghp_FAKEFAKEFA<!--x-->KEFAKEFAKEFAKEFAKEFAKE1234" "Body." "scripts/x.sh")
+  [[ "$body" != *"ghp_FAKEFAKEFA"* ]]
+  [[ "$body" == *"Fix ***REDACTED-GH-TOKEN***"* ]]
+}
+
+@test "build_body (#2965): no comment opener survives into the body, so none can hide text when rendered" {
+  local body
+  body=$(dlpb_build_body "7" "T <!-<!--a-->-b--> x" "a <!-<!--a-->-b--> b <!-- open" "scripts/x.sh")
+  [[ "$body" != *"<!--"* ]]
+  [[ "$body" == *"Closes #7"* ]]
+}
+
+@test "build_body (#2965): deeply nested comment input is handled in linear time" {
+  local big start
+  big=$(printf '<!-%.0s' {1..3000}; printf 'x'; printf -- '-->%.0s' {1..3000})
+  start=$SECONDS
+  dlpb_build_body "7" "T" "$big" "scripts/x.sh" >/dev/null
+  (( SECONDS - start < 5 ))
+}

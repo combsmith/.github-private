@@ -205,3 +205,65 @@ _write_exec() {
   [ "$hour" -ge 16 ]
   [ "$min" -ne 0 ]
 }
+
+# ── redaction of the model-written queue body (#2965) ─────────────────────────
+# Claude writes the queue body; it lands in a public issue, so upsert-queue.sh
+# runs it through redact_secrets and posts the redacted copy. If redaction is
+# unavailable it posts nothing.
+
+_upsert_mock_gh() {
+  MOCK_BIN="$TMP/mock_bin_redact"
+  mkdir -p "$MOCK_BIN"
+  GH_LOG="$TMP/gh.log"
+  POSTED="$TMP/posted.md"
+  export GH_LOG POSTED
+  export PATH="$MOCK_BIN:$PATH"
+  cat >"$MOCK_BIN/gh" <<'EOF2'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+prev=""
+for a in "$@"; do
+  [[ "$prev" == "--body-file" ]] && cp "$a" "$POSTED"
+  prev="$a"
+done
+case "$*" in
+  *"issue list"*) echo "${MOCK_EXISTING:-}" ;;
+  *"issue create"*) echo 'https://github.com/acme/widgets/issues/7' ;;
+  *) echo '' ;;
+esac
+EOF2
+  chmod +x "$MOCK_BIN/gh"
+  printf '# Idea Promotion Queue\n\nRipe: #562 (log showed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234)\n' >"$BODY"
+}
+
+@test "upsert-queue (#2965): a token in the queue body is redacted in the created issue" {
+  _upsert_mock_gh
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -eq 0 ]
+  grep -qF -- "issue create" "$GH_LOG"
+  grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
+  grep -qF 'Ripe: #562' "$POSTED"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$POSTED" || false
+}
+
+@test "upsert-queue (#2965): a token in the queue body is redacted when the issue is edited" {
+  _upsert_mock_gh
+  MOCK_EXISTING=42 REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -eq 0 ]
+  grep -qF -- "issue edit 42" "$GH_LOG"
+  grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$POSTED" || false
+}
+
+@test "upsert-queue (#2965): without lib/redact.sh it fails and posts nothing" {
+  _upsert_mock_gh
+  mkdir -p "$TMP/noredact/scripts/idea-triage"
+  cp "$TRIAGE_DIR/upsert-queue.sh" "$TMP/noredact/scripts/idea-triage/"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TMP/noredact/scripts/idea-triage/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [ ! -e "$POSTED" ]
+  ! grep -qE -- "issue (create|edit)" "$GH_LOG" 2>/dev/null || false
+}
