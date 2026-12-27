@@ -11,6 +11,10 @@
 
 set -euo pipefail
 
+# auto_merge_base_gate: auto-merge only into the default branch (#3012).
+# shellcheck source=scripts/lib/pr-merge-gate.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-merge-gate.sh"
+
 # Default to dry-run (true) unless explicitly set to false
 DRY_RUN="${1:-true}"
 
@@ -72,7 +76,11 @@ while IFS= read -r repo; do
 
         # Check if auto-merge is enabled, enable if needed
         automerge=$(gh pr view "$pr_url" --json autoMerge --jq '.autoMerge != null' 2>/dev/null || echo false)
-        if [[ "$automerge" = "false" ]]; then
+        # Never into a base other than the default branch: GitHub would merge it at once (#3012).
+        pr_json=$(gh api "repos/$repo/pulls/$pr_num" 2>/dev/null || true)
+        if [[ "$automerge" = "false" ]] && ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
+          echo "    - base is not the default branch (or unreadable) — not enabling auto-merge (#3012)"
+        elif [[ "$automerge" = "false" ]]; then
           echo "    → Enabling auto-merge..."
           if gh pr merge "$pr_url" --auto --squash --match-head-commit "$head_sha" 2>&1; then
             echo "    ✓ Auto-merge enabled"

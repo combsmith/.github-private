@@ -164,6 +164,10 @@ source "$SCRIPT_DIR/lib/qa-advisory-retry.sh"
 # Merge-queue ejections: mqe_read_pr / mqe_decide and the markers.
 # shellcheck source=lib/merge-queue-ejection.sh
 source "$SCRIPT_DIR/lib/merge-queue-ejection.sh"
+# Merge-queue reads (mq_pr_is_queued): a queue-unreadable hold is re-dispatched
+# only once the sweep itself reads the PR as not queued.
+# shellcheck source=lib/merge-queue-state.sh
+source "$SCRIPT_DIR/lib/merge-queue-state.sh"
 
 TARGET_ORG="${TARGET_ORG:-combsmith}"
 DELEGATION_ORGS="${DELEGATION_ORGS:-}"
@@ -203,12 +207,19 @@ HISTORY_UNAVAILABLE_MAX_RETRIES="${HISTORY_UNAVAILABLE_MAX_RETRIES:-3}"
 [[ "$HISTORY_UNAVAILABLE_MAX_RETRIES" =~ ^[0-9]+$ ]] || HISTORY_UNAVAILABLE_MAX_RETRIES=3
 PARTIAL_MAX_RETRIES="${PARTIAL_MAX_RETRIES:-3}"
 [[ "$PARTIAL_MAX_RETRIES" =~ ^[0-9]+$ ]] || PARTIAL_MAX_RETRIES=3
+# A pass skipped because its merge-queue state was unreadable posts a
+# status=queue-unreadable hold (merge-queue-state.sh). The sweep re-dispatches it
+# at most this many markers per head SHA and intent, then holds.
+QUEUE_UNREADABLE_MAX_RETRIES="${QUEUE_UNREADABLE_MAX_RETRIES:-3}"
+[[ "$QUEUE_UNREADABLE_MAX_RETRIES" =~ ^[0-9]+$ ]] || QUEUE_UNREADABLE_MAX_RETRIES=3
 DEV_LEAD_LABEL="${DEV_LEAD_LABEL:-dev-lead}"
 NEEDS_HUMAN_LABEL="${NEEDS_HUMAN_LABEL:-dev-lead:needs-human}"
 
 # Intents whose context can be fully reconstructed at retry time.
 # human-pr is included as a legacy alias for review-changes so that PRs already
 # marked status=rate-limited with the old intent name are retried during migration.
+# Order matters: a canonical intent comes before its legacy alias (review-changes
+# before human-pr), so the sweep skips the alias once the canonical one is handled.
 RETRYABLE_REVIEW_INTENTS="fix-reviews review-changes human-pr rebase"
 
 # get_now_epoch: current UTC time as unix epoch (overridable for tests)
@@ -756,13 +767,24 @@ scan_pr_for_rate_limits() {
   # Both hold tokens are retryable (#1568): status=rate-limited (genuine quota) and
   # status=blocked (non-quota PR blockers). Matching both keeps re-dispatch behaviour
   # unchanged and leaves pre-#1568 status=rate-limited blocked markers parseable.
+  # Canonical intents already handled this tick. A legacy alias (human-pr) that
+  # normalizes to one of them is skipped: the canonical pass already applied its
+  # backoff, queue read and retry limits, and dispatching it again would bypass them.
+  local handled_intents=" "
   for intent_type in $RETRYABLE_REVIEW_INTENTS; do
-    local reviews_pattern="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${intent_type} status=(rate-limited|blocked|history-unavailable|partial)"
+    local reviews_pattern="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${intent_type} status=(rate-limited|blocked|history-unavailable|queue-unreadable|partial)"
     if echo "$comments_json" | jq -e --arg pat "$reviews_pattern" '[.[] | select(. | test($pat))] | length > 0' >/dev/null 2>&1; then
+      local canonical_intent="${intent_type}"
+      [[ "$canonical_intent" = "human-pr" ]] && canonical_intent="review-changes"
+      if [[ "$canonical_intent" != "$intent_type" ]] && [[ "$handled_intents" == *" ${canonical_intent} "* ]]; then
+        echo "  [skip] ${intent_type} hold on PR ${pr_number}: handled as ${canonical_intent} this tick" >&2
+        continue
+      fi
+      handled_intents+="${canonical_intent} "
       local reset_time
       reset_time=$(echo "$comments_json" | jq -r \
         --arg pat "$reviews_pattern" \
-        '[.[] | select(. | test($pat))] | .[0] | capture("reset=(?<r>[0-9T:Z-]+)") | .r // ""' \
+        '[.[] | select(. | test($pat))] | last | capture("reset=(?<r>[0-9T:Z-]+)") | .r // ""' \
         2>/dev/null || true)
 
       if is_reset_in_future "$reset_time"; then
@@ -808,18 +830,21 @@ scan_pr_for_rate_limits() {
       # Check this BEFORE the partial count so a newer terminal marker prevents
       # hold/escalation, even if there are partial markers after an older terminal.
       local reviews_terminal="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${dispatch_intent} status=(applied|no-changes|failed|unrelated-histories)"
-      # A terminal marker older than a later status=history-unavailable or
-      # status=partial marker is stale (the pass failed, or could not re-open a
-      # comment, after it), so it must not mask the retry. Comments are
+      # A terminal marker older than a later status=history-unavailable,
+      # status=queue-unreadable or status=partial marker is stale (the pass
+      # failed, was skipped, or could not re-open a comment, after it), so it
+      # must not mask the retry. Comments are
       # chronological; compare positions.
       local history_pattern="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${dispatch_intent} status=history-unavailable"
       local partial_pattern="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${dispatch_intent} status=partial"
-      if echo "$comments_json" | jq -e --arg pat "$reviews_terminal" --arg hpat "$history_pattern" --arg ppat "$partial_pattern" '
+      local queue_pattern="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${dispatch_intent} status=queue-unreadable"
+      if echo "$comments_json" | jq -e --arg pat "$reviews_terminal" --arg hpat "$history_pattern" --arg ppat "$partial_pattern" --arg qpat "$queue_pattern" '
           to_entries as $e
           | ([$e[] | select(.value | test($pat)) | .key] | max) as $t
           | ([$e[] | select(.value | test($hpat)) | .key] | max) as $h
           | ([$e[] | select(.value | test($ppat)) | .key] | max) as $p
-          | $t != null and ($h == null or $h < $t) and ($p == null or $p < $t)' >/dev/null 2>&1; then
+          | ([$e[] | select(.value | test($qpat)) | .key] | max) as $q
+          | $t != null and ($h == null or $h < $t) and ($p == null or $p < $t) and ($q == null or $q < $t)' >/dev/null 2>&1; then
         echo "  [skip] ${intent_type} already has terminal result for PR ${pr_number} SHA ${head_sha:0:8}" >&2
         continue
       fi
@@ -843,6 +868,31 @@ scan_pr_for_rate_limits() {
         held=1
         pr_automation_escalate "$pr_number" "$repo" >&2 || true
         continue
+      fi
+
+      # A pass skipped because its merge-queue state was unreadable (MQ2f ruling):
+      # bounded per head and intent, and re-dispatched only when the sweep itself
+      # reads the PR as not queued. Queued means handled; unreadable means wait
+      # for the next tick, with no new marker.
+      if [[ "$hold_status" = "queue-unreadable" ]]; then
+        local qu_count qu_rc=0
+        qu_count=$(echo "$comments_json" | jq -r --arg qpat "${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${dispatch_intent} status=queue-unreadable" \
+          '[.[] | select(test($qpat))] | length' 2>/dev/null || echo 0)
+        if [[ "$qu_count" =~ ^[0-9]+$ ]] && [ "$qu_count" -ge "$QUEUE_UNREADABLE_MAX_RETRIES" ]; then
+          echo "::warning::${intent_type} queue-unreadable ${qu_count}x for PR ${pr_number} SHA ${head_sha:0:8} — holding (merge-queue state unreadable, retry limit ${QUEUE_UNREADABLE_MAX_RETRIES}); a new commit or a re-dispatch runs it again" >&2
+          held=1
+          continue
+        fi
+        mq_pr_is_queued "$repo" "$pr_number" || qu_rc=$?
+        if [[ "$qu_rc" -eq 0 ]]; then
+          echo "  [skip] ${intent_type} queue-unreadable hold on PR ${pr_number}: the PR is in the merge queue now — handled, not re-dispatching" >&2
+          held=1
+          continue
+        elif [[ "$qu_rc" -ne 1 ]]; then
+          echo "  [skip] ${intent_type} queue-unreadable hold on PR ${pr_number}: could not read its merge-queue state either — next tick" >&2
+          held=1
+          continue
+        fi
       fi
 
       if [ "$guard_posted" -eq 0 ]; then

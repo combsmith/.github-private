@@ -475,6 +475,7 @@ accurate token for any new hold rather than reusing a convenient one (issue #156
 | `failed` | Handler failed for a non-hold reason. | yes | no |
 | `rate-limited` | **Genuine provider quota / rate-limit hold** — all AI engines returned a rate-limit signal (engine exit 2). `reason=rate-limit`. Carries the provider `reset=` when parseable. | no (hold) | yes |
 | `blocked` | **Non-quota hold** — the engine ran fine but the PR still has hard blockers (failing/cancelled checks or `CHANGES_REQUESTED` reviews). `reason=blocked`. Carries a fixed +30-minute `reset=` backoff. | no (hold) | yes |
+| `queue-unreadable` | **Merge-queue hold** — the pass was skipped at start because the PR's merge-queue state could not be read after the bounded retry (dev-lead never works on a PR that may be queued; `scripts/lib/merge-queue-state.sh`). `reason=queue-unreadable`. Carries a +15-minute `reset=` backoff (`MQ_UNREADABLE_BACKOFF_MIN`). Posted only for `fix-reviews`, `review-changes` and `rebase`. | no (hold) | yes, bounded: the sweep re-dispatches only when its own read says the PR is not queued (queued: handled; unreadable: next tick, no new marker), and holds after `QUEUE_UNREADABLE_MAX_RETRIES` (3) markers at one head |
 
 - **`rate-limited` is emitted only for genuine quota** (issue #1568). A non-quota hold uses
   `status=blocked`, so quota dashboards/reports/breakers that count rate-limit markers are not
