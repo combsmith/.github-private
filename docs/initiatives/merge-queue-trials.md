@@ -15,8 +15,9 @@ showed. The background decision is in
 - Strict up-to-date is still `true` (the `code-quality` and `duplicate-decl-gate`
   org rulesets).
 - Auto-rebase is disabled on this repo, so it does not update a behind trial PR.
-- dev-lead and pr-review run from channels at `main` 97ee7567, which carry the
-  queue handling (#3019, #3021, #3022).
+- dev-lead and pr-review run from their channel tags (`dev-lead/v139-ring0`,
+  `dev-lead/v139-next`, `pr-review/v1-next`), not from `main`. Each tag points at
+  `main` commit 97ee7567, so each carries the queue handling (#3019, #3021, #3022).
 
 ## Results
 
