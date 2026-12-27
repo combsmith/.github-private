@@ -32,6 +32,12 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/hold-gate.sh"
 # pr-review's fix request: its login and marker shape (#2168).
 # shellcheck source=scripts/lib/pr-review-fix-request.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-review-fix-request.sh"
+# The one post-timeout merge-queue re-enqueue (classify_queue_reenqueue):
+# mqe_read_pr / mqe_reenqueue_allowed_pure, and _mq_read_state_retry.
+# shellcheck source=scripts/lib/merge-queue-ejection.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-ejection.sh"
+# shellcheck source=scripts/lib/merge-queue-dequeue.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-dequeue.sh"
 
 # emit_hold_skip <blocking-label> [subject-number] — skip a held work item. The
 # hands-off label keeps its historical `hands-off-label` reason; every other hold
@@ -185,6 +191,53 @@ is_dev_lead_authored() {
   esac
   [[ -n "$author" ]] && [[ "$author" = "$BOT_USER" ]] && return 0
   return 1
+}
+
+# classify_queue_reenqueue <pr_number> <head_sha>
+# The enable-auto-merge intent on a dev-lead-reviews-retry dispatch: the one
+# re-enqueue after the merge queue timed a group out (merge-queue-ejection.sh).
+# Nothing is taken on trust from the payload. It names the removal it answers
+# (client_payload.reenqueue_removal_at, which also lets an older parser's
+# channel be held back by the sweep's #2086 gate) and the head; then, live:
+#   - dev-lead authored the PR and its head is in this repository;
+#   - the PR is open, not queued, at that head, with an approval standing on it;
+#   - the latest queue removal is that one, and mqe_reenqueue_allowed_pure holds
+#     (dev-lead's own reenqueue marker for it, the only one at this head, under
+#     the bound, no hold label).
+# Anything else, or any read failing, skips.
+classify_queue_reenqueue() {
+  local pr_number="$1" head="$2" removal_at pr_info pr_author cross_repo st pr_json
+  removal_at=$(jq -r '.client_payload.reenqueue_removal_at // empty' "$EVENT_PATH" 2>/dev/null || true)
+  if [[ ! "$removal_at" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z$ ]] || [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    emit_skip "reenqueue-without-removal"
+    return 0
+  fi
+  if ! pr_info=$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_number}" \
+      --jq '"\(.user.login // "")|\((.head.repo.full_name // "") != (.base.repo.full_name // "-"))"' 2>/dev/null); then
+    emit_skip "reenqueue-pr-unreadable"
+    return 0
+  fi
+  IFS='|' read -r pr_author cross_repo <<<"$pr_info"
+  if [[ -z "$pr_author" ]] || [[ "$pr_author" != "$BOT_USER" ]] || [[ "$cross_repo" != "false" ]]; then
+    emit_skip "not-dev-lead-authored"
+    return 0
+  fi
+  if ! st=$(_mq_read_state_retry "${GITHUB_REPOSITORY%%/*}" "${GITHUB_REPOSITORY##*/}" "$pr_number"); then
+    emit_skip "reenqueue-state-unreadable"
+    return 0
+  fi
+  if ! jq -e --arg h "$head" '.state == "OPEN" and .queued == false and .head == $h and .approved == true' <<<"$st" >/dev/null 2>&1; then
+    emit_skip "reenqueue-not-ready"
+    return 0
+  fi
+  if ! pr_json=$(mqe_read_pr "$GITHUB_REPOSITORY" "$pr_number") \
+     || ! jq -e --arg at "$removal_at" '(.events | last) as $e | $e.type == "removed" and $e.at == $at' <<<"$pr_json" >/dev/null 2>&1 \
+     || ! mqe_reenqueue_allowed_pure "$pr_json" "$BOT_USER" "$head"; then
+    emit_skip "reenqueue-not-authorised"
+    return 0
+  fi
+  emit_intent "enable-auto-merge" "queue-timeout-reenqueue" \
+    "$(jq -nc --argjson pr_number "$pr_number" --arg head_sha "$head" '{"pr_number":$pr_number,"head_sha":$head_sha}')"
 }
 
 # matches_info_status_pattern <login> <body>
@@ -827,6 +880,10 @@ case "$EVENT_NAME" in
               --arg head_sha "${head_sha:-}" \
               '{"pr_number":$pr_number,"head_sha":$head_sha}')
             emit_intent "$intent_type" "reviews-retry-dispatch" "$context"
+            ;;
+          enable-auto-merge)
+            # The one re-enqueue after a merge-queue timeout; verified live.
+            classify_queue_reenqueue "$pr_number" "${head_sha:-}"
             ;;
           human-pr)
             # Legacy alias: human-pr was renamed to review-changes.
