@@ -8258,7 +8258,8 @@ GITEOF
 # the fix-bot-comment prompt tells the model to. <line> defaults to a guard that
 # names none of the finding's tokens; it must not contain a single quote.
 _2269_engine_fixes() {
-  local line="${2:-[ -n \"\${ADR:-}\" ] || exit 3}"
+  local line="${2:-}"
+  [ -n "$line" ] || line='[ -n "${ADR:-}" ] || exit 3'
   cat > "$STUB_BIN_DIR/claude" <<CLAUDEEOF
 #!/usr/bin/env bash
 printf '%s\n' '${line}' >> '$1'
@@ -8311,16 +8312,89 @@ CLAUDEEOF
   ! grep -q 'IC_FIND' "$MINLOG" || false
 }
 
-@test "#2269: a commit that ADDS a token the finding names stays unverified, even from this pass in the named file" {
+# _finding_author <author-json> — replace the finding's author.
+_finding_author() {
+  jq -c --argjson a "$1" '.[0].author = $a' "$NODES_FILE" > "$NODES_FILE.tmp"
+  mv "$NODES_FILE.tmp" "$NODES_FILE"
+}
+
+@test "adds-named-token: this pass's commit in the named file clears a BOT's finding though it adds a token the finding names" {
   _2269_setup
-  # The finding names `escalate = no`. A line that adds it is not shown to be a fix.
-  _2269_engine_fixes scripts/advisory_offline_mode.sh 'echo "escalate = no"'
+  # The finding quotes `escalate = no`, and the missing check has to use those words.
+  _2269_engine_fixes scripts/advisory_offline_mode.sh 'grep -q "escalate = no" "$OUT" || exit 1'
+  _2004_nodes "$_2269_FINDING"
+  _run_2004
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"(this-pass-adds-named-token)"* ]]
+  [[ "$output" != *"fixed-unverified"* ]]
+  grep -Eq 'classifier:RESOLVED.*id=IC_FIND' "$MINLOG"
+}
+
+# _adds_token_rejected_for <author-json> — that same commit leaves this author's finding open.
+_adds_token_rejected_for() {
+  _2269_setup
+  _2269_engine_fixes scripts/advisory_offline_mode.sh 'grep -q "escalate = no" "$OUT" || exit 1'
+  _2004_nodes "$_2269_FINDING"
+  _finding_author "$1"
+  _run_2004
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"fixed-unverified:content-adds-token"* ]]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_FIND' "$MINLOG" || false
+}
+
+@test "adds-named-token: the same commit does not clear a PERSON's finding" {
+  _adds_token_rejected_for '{"login":"alice","__typename":"User"}'
+}
+
+@test "adds-named-token: nor a finding whose author is gone" {
+  _adds_token_rejected_for 'null'
+}
+
+@test "adds-named-token: nor a finding whose author's type is missing" {
+  _adds_token_rejected_for '{"login":"codeant-ai"}'
+}
+
+@test "adds-named-token: a bot's finding still rejects the commit when it is outside the named file" {
+  _2269_setup
+  _2269_engine_fixes other.txt 'escalate = no'
   _2004_nodes "$_2269_FINDING"
   _run_2004
 
   [ "$status" -eq 0 ]
   [[ "$output" == *"fixed-unverified:content-adds-token"* ]]
-  ! grep -q 'IC_FIND' "$MINLOG" || false
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_FIND' "$MINLOG" || false
+}
+
+@test "adds-named-token: a bot's finding still rejects an EARLIER pass's commit that adds the token" {
+  _2269_setup
+  local earlier
+  earlier=$(_2004_commit "fix(bot): add the check" "2026-10-01T14:00:00Z" \
+    "printf '%s\n' 'echo \"escalate = no\"' >> scripts/advisory_offline_mode.sh")
+  _2004_nodes "$_2269_FINDING" <(_2004_fixed_reply R1 "2026-10-01T14:30:00Z" "$earlier")
+  _run_2004
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"fixed-unverified:content-adds-token"* ]]
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_FIND' "$MINLOG" || false
+}
+
+@test "adds-named-token: the search for a fixing commit stops at this pass's newer commit that re-adds the token" {
+  # An earlier commit removed the token, and this pass adds it back in the named
+  # file. The reply cites an unrelated commit, so the harness looks for a better
+  # one: it must not answer with the older removal, since the defect is back.
+  _2269_setup
+  local finding='**Nitpick:** `scripts/template_stub_drift.sh` names a nonexistent `--emit-workflow-only` mode.'
+  _2004_land_fix
+  _2269_engine_fixes scripts/template_stub_drift.sh '# --emit-workflow-only'
+  sed -i "s/^sha=.*/sha=${SHA_B}/" "$STUB_BIN_DIR/claude"
+  _2004_nodes "$finding"
+  _run_2004
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"citing ${SHA_B} did not verify"* ]]
+  ! grep -q 'comment-disposition' "$POSTLOG" || false
+  ! grep -Eq 'classifier:RESOLVED.*id=IC_FIND' "$MINLOG" || false
 }
 
 @test "#2269: a comment-only line in the named file verifies too (accepted limit: where and when, not what)" {
@@ -8372,6 +8446,7 @@ GHEOF
   for f in prompts/dev-lead/fix-reviews.md prompts/dev-lead/fix-bot-comment.md docs/pr-review-agent/maintainer-comment-gate.md; do
     grep -q "this-pass-touches-named-file" "$SCRIPT_DIR/$f" || { echo "missing in $f"; return 1; }
     grep -q "#2269" "$SCRIPT_DIR/$f" || { echo "no #2269 in $f"; return 1; }
+    grep -q "this-pass-adds-named-token" "$SCRIPT_DIR/$f" || { echo "no bot rule in $f"; return 1; }
   done
 }
 
