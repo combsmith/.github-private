@@ -630,13 +630,18 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$MQ_PUSH_REFUSED_QUEUED" = "0" ]
 }
 
-@test "disable_auto_merge_for_hold: no --disable-auto on a queued PR (the hold label alone holds dev-lead)" {
+@test "disable_auto_merge_for_hold: no --disable-auto on a queued PR, and the hold is reported unconfirmed (the queue can still merge it)" {
   source "$AM_LIB"
   source "$SCRIPT_DIR/scripts/lib/hold-label.sh"
   PR_QUEUED=true
   run disable_auto_merge_for_hold owner/repo 77
-  [ "$status" -eq 0 ]
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"::error::"*"merge queue"*"remove it from the queue"* ]]
   run ! grep -q -- '--disable-auto' "$GH_CALLS"
+  # It fails the run through the hold guard.
+  HOLD_LABEL_FAILED=0
+  disable_auto_merge_for_hold owner/repo 77 >/dev/null 2>&1 || true
+  [ "$HOLD_LABEL_FAILED" = "1" ]
   PR_QUEUED=false
   run disable_auto_merge_for_hold owner/repo 77
   grep -q -- '--disable-auto' "$GH_CALLS"

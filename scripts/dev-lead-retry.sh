@@ -849,11 +849,11 @@ scan_pr_for_rate_limits() {
           continue
         fi
         mq_pr_is_queued "$repo" "$pr_number" || qu_rc=$?
-        if [ "$qu_rc" -eq 0 ]; then
+        if [[ "$qu_rc" -eq 0 ]]; then
           echo "  [skip] ${intent_type} queue-unreadable hold on PR ${pr_number}: the PR is in the merge queue now — handled, not re-dispatching" >&2
           held=1
           continue
-        elif [ "$qu_rc" -ne 1 ]; then
+        elif [[ "$qu_rc" -ne 1 ]]; then
           echo "  [skip] ${intent_type} queue-unreadable hold on PR ${pr_number}: could not read its merge-queue state either — next tick" >&2
           held=1
           continue
