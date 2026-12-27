@@ -56,6 +56,8 @@ setup() {
   export EVENT_COUNT="$BATS_TEST_TMPDIR/event-count"
   : > "$EVENT_COUNT"
   unset FIRST_COMMENTS_JSON EVENT_SECOND_AT EVENT_SECOND_ACTOR EVENT_FAIL_FROM
+  export MQE_COMMENTS='[]'
+  export DEV_LEAD_USER="don-petry" MQE_NOW_EPOCH=1798372800 AUTOMATION_BOT_LOGINS="donpetry-bot"
 
   cat > "$STUB_BIN_DIR/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -84,14 +86,19 @@ case "$*" in
     fi
     case "$EVENT" in
       none)    nodes='[]' ;;
-      added)   nodes='[{"__typename":"AddedToMergeQueueEvent"}]' ;;
+      added)   nodes='[{"__typename":"AddedToMergeQueueEvent","createdAt":"2026-12-27T09:00:00Z"}]' ;;
       removed)
         if [ -n "$EVENT_BEFORE" ]; then bc=$(printf '{"oid":"%s"}' "$EVENT_BEFORE"); else bc=null; fi
         if [ -n "${EVENT_ACTOR:-}" ]; then ac=$(printf '{"login":"%s"}' "$EVENT_ACTOR"); else ac=null; fi
         nodes=$(printf '[{"__typename":"RemovedFromMergeQueueEvent","createdAt":"%s","reason":"%s","beforeCommit":%s,"actor":%s}]' \
           "$EVENT_AT" "$EVENT_REASON" "$bc" "$ac") ;;
     esac
-    printf '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":%s}}}}}' "$nodes" ;;
+    # The one queue-timeline read (merge-queue-ejection.sh mqe_read_pr):
+    # MQE_COMMENTS are its comment nodes (dev-lead's ejection markers).
+    jq -cn --arg h "$LIVE_HEAD" --argjson ev "$nodes" --argjson c "${MQE_COMMENTS:-[]}" \
+      '{data: {repository: {pullRequest: {number: 77, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
+        labels: {nodes: []}, timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: $ev},
+        comments: {totalCount: ($c | length), nodes: $c}, reviews: {nodes: []}}}}}' ;;
   *"api graphql"*"lastEditedAt"*)
     echo x >> "$COMMENTS_COUNT"
     n=$(wc -l < "$COMMENTS_COUNT" | tr -d ' ')
@@ -208,6 +215,38 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$status" -eq 3 ]
   [[ "$output" == *"does not rejoin the queue at the same head"* ]]
   [[ "$output" == *"MERGE_GROUP_FAILED"* ]]
+}
+
+# The one re-enqueue after a timeout (merge-queue-ejection.sh mqe_reenqueue_allowed).
+reenqueue_marker() {  # [login] [head]
+  jq -cn --arg l "${1:-don-petry}" --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${2:-$HEAD1} class=timeout action=reenqueue -->" \
+    '[{author: {login: $l}, authorAssociation: "OWNER", createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]'
+}
+
+@test "mq_auto_merge_gate: a timeout removal with dev-lead's re-enqueue marker for it lifts the stop (0)" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_REASON="CI_TIMEOUT" MQE_COMMENTS=$(reenqueue_marker)
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"re-enqueue"* ]]
+  # One timeline read serves both the stop and the authorisation.
+  [ "$(wc -l < "$EVENT_COUNT" | tr -d ' ')" -eq 1 ]
+}
+
+@test "mq_auto_merge_gate: the re-enqueue lift needs dev-lead's marker, a timeout, and this head" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_REASON="CI_TIMEOUT"
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  MQE_COMMENTS=$(reenqueue_marker mallory) run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  MQE_COMMENTS=$(reenqueue_marker) EVENT_REASON="CI_FAILURE" run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  MQE_COMMENTS=$(reenqueue_marker don-petry "$HEAD2") run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  # No dev-lead login resolvable: the stop stands (fail closed).
+  MQE_COMMENTS=$(reenqueue_marker) DEV_LEAD_USER="" _MQS_PERSONAS_DIR=/nonexistent run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
 }
 
 @test "mq_auto_merge_gate: a removal reason cannot inject workflow commands or markup" {
