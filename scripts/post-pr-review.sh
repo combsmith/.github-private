@@ -44,6 +44,10 @@ source "$POST_PR_SCRIPT_DIR/lib/ci-withheld.sh"
 source "$POST_PR_SCRIPT_DIR/lib/verify-approval-review.sh"
 # shellcheck source=lib/merge-queue-dequeue.sh
 source "$POST_PR_SCRIPT_DIR/lib/merge-queue-dequeue.sh"
+# update_behind_branch_after_approval: the post-approval branch update, skipped
+# when the base has a merge queue.
+# shellcheck source=scripts/lib/approved-branch-update.sh
+source "$POST_PR_SCRIPT_DIR/lib/approved-branch-update.sh"
 # Tier 4 "adjudicate" (#2495): the human-escalation predicate shared with
 # review-one-pr.sh and the tier-4 note/marker builder.
 # shellcheck source=lib/adjudicate.sh
@@ -787,47 +791,10 @@ if [[ "$DECISION" = "approve" ]]; then
     echo "::warning::approval unverified on $PR_URL — NOT posting the deferred partial-evidence announcement; the state file is retained for a later sweep to re-verify (#1874 AC3 / #1875)"
   fi
 
-  # Check merge state and rebase if needed.
-  # This entire section is best-effort — the review is already posted, so a
-  # rebase failure (403 permission, 504 timeout, etc.) must never abort the
-  # batch session. Every command uses || to suppress set -e.
-  MERGE_STATE=$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "UNKNOWN")
-  if [[ "$MERGE_STATE" = "BEHIND" ]]; then
-    OWNER_REPO=$(echo "$PR_URL" | sed -E 's|.*/([^/]+)/([^/]+)/pull/.*|\1/\2|')
-    PR_NUM=$(echo "$PR_URL" | sed -E 's|.*/([0-9]+)$|\1|')
-
-    echo "Branch is BEHIND, requesting rebase..."
-    REBASE_OK=false
-    for attempt in 1 2 3; do
-      rebase_output=$(gh api -X PUT "repos/$OWNER_REPO/pulls/$PR_NUM/update-branch" \
-        -f expected_head_sha="$PR_HEAD_SHA" 2>&1) && { REBASE_OK=true; break; }
-      rebase_rc=$?
-      if echo "$rebase_output" | grep -qE '"status":\s*"4[0-9][0-9]"'; then
-        echo "::warning::rebase request rejected (client error) — $rebase_output"
-        break
-      fi
-      if [ "$attempt" -lt 3 ]; then
-        delay=$(( 5 * attempt ))
-        echo "  rebase attempt $attempt failed (exit $rebase_rc), retrying in ${delay}s..."
-        sleep "$delay"
-      else
-        echo "::warning::rebase request failed after $attempt attempts — $rebase_output"
-      fi
-    done
-
-    if [[ "$REBASE_OK" = "true" ]]; then
-      # Poll for rebase completion (up to 30s)
-      for _i in 1 2 3 4 5 6; do
-        MERGE_STATE=$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "UNKNOWN")
-        [[ "$MERGE_STATE" != "BEHIND" ]] && break
-        sleep 5
-      done
-    fi
-
-    if [[ "$MERGE_STATE" = "BEHIND" ]]; then
-      echo "::warning::still BEHIND after rebase — skipping auto-merge for $PR_URL"
-    fi
-  fi
+  # Bring a BEHIND branch up to date, unless its base has a merge queue (or its
+  # rules cannot be read): under a queue the update is not needed and would
+  # dismiss the approval just posted. Best-effort; never fails the run.
+  update_behind_branch_after_approval "$PR_URL" "$PR_HEAD_SHA" || true
 
   # Clean up an automation-set hold label, confirming the removal (a stale label
   # would keep review-one-pr.sh on hold while this run reports success, #1754).
