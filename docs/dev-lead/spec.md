@@ -762,7 +762,11 @@ Manual steps: git fetch origin && git rebase origin/main ...
 
 ### 10.3a Merge-queue ejections
 
-When the merge queue removes a dev-lead PR, the `dev-lead-retry.sh` sweep (`scan_pr_for_queue_ejections`, `scripts/lib/merge-queue-ejection.sh`) classifies the removal from the PR's timeline (`RemovedFromMergeQueueEvent{createdAt, reason, beforeCommit}`). It acts only on the latest queue event, only when that event is a removal at the current head, and only once per removal. Rulings: sf-architect, 2026-12-27 (merge-queue ruling and the MQ2f consult).
+When the merge queue removes a dev-lead PR, the `dev-lead-retry.sh` sweep (`scan_pr_for_queue_ejections`,
+`scripts/lib/merge-queue-ejection.sh`) classifies the removal from the PR's timeline
+(`RemovedFromMergeQueueEvent{createdAt, reason, beforeCommit}`). It acts only on the latest queue event, only when that
+event is a removal at the current head, and only once per removal. Rulings: sf-architect, 2026-12-27 (merge-queue
+ruling and the MQ2f consult).
 
 | Removal reason (exact allow-list, case and separators normalised) | Class | Action |
 |---|---|---|
@@ -785,7 +789,11 @@ The real `reason` values are unverified until trial T5. An unexpected value esca
 - The sweep skips a PR that `pr_resume_suppressed` holds.
 
 **The one re-enqueue after a timeout (follow-up).**
-- The parser already accepts `intent_type=enable-auto-merge` on `dev-lead-reviews-retry`, but only with `client_payload.reenqueue_removal_at`. It then re-checks everything live: dev-lead authored the PR, the PR is open, not queued, at the payload head with an approval standing, and the removal is the latest one. `mqe_reenqueue_allowed_pure` must also hold: dev-lead's own `action=reenqueue` marker for that removal, the only one at the head, under the bound, and no hold label.
+- The parser already accepts `intent_type=enable-auto-merge` on `dev-lead-reviews-retry`, but only with
+  `client_payload.reenqueue_removal_at`. It then re-checks everything live: dev-lead authored the PR, the PR is open,
+  not queued, at the payload head with an approval standing, and the removal is the latest one.
+  `mqe_reenqueue_allowed_pure` must also hold: dev-lead's own `action=reenqueue` marker for that removal, the only one
+  at the head, under the bound, and no hold label.
 - The sweep starts sending it once every dev-lead channel's parser reads the new field. That is the release-channels order for a new payload field (#2050), enforced by `scripts/check-retry-payload-fields.sh`. Until then a timeout escalates.
 - The escalation marker is `action=escalate`, never `action=reenqueue`, so the follow-up does not read those PRs as already re-enqueued.
 - PR #3021's re-enqueue stop (`mq_auto_merge_gate` rc 3) must lift when `mqe_reenqueue_allowed` holds. Whichever of the two changes lands second wires that in.
