@@ -22,6 +22,23 @@ QUEUE_LABEL="${QUEUE_LABEL:-idea-triage}"
 
 [[ -s "$QUEUE_BODY_PATH" ]] || { echo "::error::queue body '$QUEUE_BODY_PATH' missing or empty" >&2; exit 1; }
 
+# Private-key header (#2965): redact.sh drops everything after a BEGIN ...
+# PRIVATE KEY header that has no footer, so a footerless header mid-body would
+# overwrite the queue issue with only the text above it. A queue body never
+# needs one, so reject any such header before redaction and before any gh call,
+# as aw-readme-refresh.sh's redact_content does (same pattern as redact.sh).
+# grep exits 1 for no match and 2 for an error; only 1 lets the run go on.
+key_rc=0
+grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' "$QUEUE_BODY_PATH" || key_rc=$?
+if [[ "$key_rc" -ne 1 ]]; then
+  if [[ "$key_rc" -eq 0 ]]; then
+    echo "::error::queue body holds a private-key header; not posting" >&2
+  else
+    echo "::error::could not scan queue body for a private-key header; not posting" >&2
+  fi
+  exit 1
+fi
+
 # redact_secrets (#2965): Claude writes the queue body and it lands in a public
 # issue, so the script posts a redacted copy. Fail closed: if redact.sh cannot
 # be loaded or redaction fails, `set -e` stops the script before any gh write.
