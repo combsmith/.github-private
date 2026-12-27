@@ -12,9 +12,9 @@ set -euo pipefail
 #
 # Rate-limit fallback (two layers, applied in order):
 #   1. In-Claude model fallback — per-tier CLAUDE_*_MODEL_CHAIN walks alternate
-#      Claude models (e.g. sonnet → opus) before declaring the provider
-#      rate-limited. Each Claude model has its own TPM/RPM bucket, so swapping
-#      models often recovers without leaving the provider. Does NOT help when
+#      Claude models (e.g. opus 5.6 → opus 4.8) before declaring the provider
+#      rate-limited. The two models of a chain have separate TPM/RPM buckets
+#      (#2948), so swapping often recovers without leaving the provider. Does NOT help when
 #      the daily subscription cap is exhausted (cap is shared across all Claude
 #      models — see issue #206 for the proactive headroom guard).
 #   2. Cross-provider fallback — run_writer_with_fallback / review-batch.sh
@@ -24,7 +24,7 @@ set -euo pipefail
 # Sonnet 5 rate-limit equalization (#1099): equalization makes each model's
 # RPM/TPM bucket the same SIZE across tiers, but does NOT merge them into one
 # shared bucket — layer-1 recovery above depends on the buckets being SEPARATE,
-# not on differing sizes, so the sonnet → opus hop stays useful and is retained.
+# not on differing sizes, so the hop to the fallback model stays useful.
 # It changes only per-model rate LIMITS, so it has no bearing on the shared
 # daily subscription cap (#206), which layer-2 alone covers via the exit-2 path.
 #
