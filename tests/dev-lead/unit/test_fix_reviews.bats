@@ -7462,6 +7462,49 @@ RACE
   grep -q "dev-lead:retracted" "$T2013_PATCH"
 }
 
+@test "push race: the merge queue refuses the push and the branch moved too — stops on the first refusal" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  # The PR joins the queue while the moved head is checked (the git stub runs
+  # T2799_RACE on merge-tree), and the gate's first queued read also sees main merged
+  # into the branch, so the push is refused AND the remote head moved.
+  _race_push
+  export T2799_MOVE="$BATS_TEST_TMPDIR/move.sh" T2799_QUEUED="$BATS_TEST_TMPDIR/queued"
+  mv "$T2799_REWIND" "$T2799_MOVE"; unset T2799_REWIND
+  export T2799_RACE="$BATS_TEST_TMPDIR/race.sh" T2799_READS="$BATS_TEST_TMPDIR/queue-reads"
+  echo ": > '$T2799_QUEUED'" > "$T2799_RACE"
+  # Over the suite's merge-queue shim (mq_gh_shim.bash): queued once T2799_QUEUED exists.
+  eval "$(declare -f gh | sed '1s/^gh /mq_gh_shim_inner /')"
+  gh() {
+    if [[ "$*" == *"api graphql"*"mergeQueueEntry"*"latestOpinionatedReviews"* ]] && [ -f "$T2799_QUEUED" ]; then
+      echo read >> "$T2799_READS"
+      if [ -f "$T2799_MOVE" ]; then bash "$T2799_MOVE" >&2; rm -f "$T2799_MOVE"; fi
+      printf '{"data":{"repository":{"pullRequest":{"id":"PR_54","state":"OPEN","headRefOid":"%s","mergeQueueEntry":{"id":"MQE_1"},"latestOpinionatedReviews":{"nodes":[]}}}}}' "$T2013_BASE"
+      return 0
+    fi
+    mq_gh_shim_inner "$@"
+  }
+  export -f gh mq_gh_shim_inner
+  export T2013_BASE
+
+  _run_2143 push fix-reviews
+  echo "$output"
+  [ -f "$T2799_RACE.ran" ]
+  [ ! -e "$T2799_MOVE" ]
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is in the merge queue (dev-lead never pushes to a queued branch)"* ]]
+  [[ "$output" != *"checking it again"* ]]
+  # One gate refusal: the loop never asks the queue again (the exit's auto-merge
+  # restore reads the state too, so the reads are not counted).
+  [ "$(grep -c "so this pass's commits are not pushed" <<<"$output")" -eq 1 ]
+  [ -s "$T2799_READS" ]
+  grep -q "dev-lead:retracted" "$T2013_PATCH"
+}
+
 @test "#2799: the branch is rewound just before the push — the removed commits are not restored" {
   T2013_PR_SETUP="echo pr > pr.txt" \
     _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"

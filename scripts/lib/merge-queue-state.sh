@@ -387,7 +387,7 @@ This pass was skipped: the merge-queue state of this PR could not be read, and d
 #   by default; notice where the caller then exits cleanly). No PR (an issue
 #   pass pushing a new branch) is not checked. An unreadable state warns and
 #   pushes. Sets MQ_PUSH_REFUSED_QUEUED=1 on a refusal, for the caller's message.
-# shellcheck disable=SC2034 # read by dev-lead-fix-reviews.sh's push-failure message
+# shellcheck disable=SC2034 # read by dev-lead-fix-reviews.sh's push loop, which stops on a refusal
 MQ_PUSH_REFUSED_QUEUED=0
 mq_push_gate() {
   local repo="$1" pr="$2" level="${3:-error}" rc=0
