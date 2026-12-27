@@ -29,8 +29,11 @@ DEFAULT_POLICY = REPO_ROOT / "config" / "model-rollout-policy.yml"
 
 # The chain tiers of config/ai-engines.json that a rollout can change.
 CHAIN_TIERS = ("triage", "deep", "audit", "action", "single")
+# Every task a rollout is judged on: the tiers, and duck, which has no cap of its own.
+GATED_TASKS = CHAIN_TIERS + ("duck",)
 PAUSE_TRIGGERS = (
     "holdout_regression",
+    "shadow_regression",
     "compatibility_mismatch",
     "liveness_or_probe_failure",
     "refusal_or_error_rate_spike",
@@ -82,6 +85,11 @@ SCHEMA = {
         "routing_tiers": listof(string(one_of=CHAIN_TIERS), unique=True),
         "routing_max_false_approves": string(one_of=("incumbent",)),
         "holdout_cases_per_set": integer(1),
+        "sets_by_task": {
+            task: listof(string(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*\Z"), unique=True)
+            for task in GATED_TASKS
+        },
+        "max_infra_retries": integer(0),
     },
     "cost": {
         "unit": string(one_of=("usd_per_invocation",)),
@@ -96,6 +104,8 @@ SCHEMA = {
     "spend_cap_usd": {tier: number(0) for tier in CHAIN_TIERS},
     "shadow": {
         "window_cap_days": integer(1),
+        "min_prs": integer(1),
+        "min_escalate_agreement_pct": PCT,
     },
     "rings": {
         "spike_cap_multiplier": number(1),

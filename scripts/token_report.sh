@@ -38,6 +38,8 @@
 #                      written there. gemini_tier_report.sh copies it into the snapshot,
 #                      so a reader can tell a complete, trusted-only snapshot from one
 #                      built on missing data.
+#   COLLECT_REPOS  — optional "<owner/repo>[:<default_branch>]" list, one per line: read
+#                      only these instead of discovering every repository (#2127).
 #   COLLECT_CONCURRENCY — max concurrent artifact listings/downloads (default 8). The
 #                      bulk of collection wall-clock is serial network I/O, so bounded
 #                      parallelism is what keeps the run inside the job timeout.
@@ -844,8 +846,8 @@ collect_org_jsonl() {
   # neither a repository name nor a ref name). A default branch outside the plain
   # ref characters is left out: its artifacts then take the run look-up, and xargs
   # never sees a quote or a blank in the line.
-  local repos_raw
-  if ! repos_raw="$(_gh_timeout api "orgs/${ORG}/repos?per_page=100&type=all" --paginate \
+  local repos_raw="${COLLECT_REPOS:-}"
+  if [[ -z "$repos_raw" ]] && ! repos_raw="$(_gh_timeout api "orgs/${ORG}/repos?per_page=100&type=all" --paginate \
     --jq '.[] | select(.archived == false)
           | .full_name + (if ((.default_branch // "") | test("^[A-Za-z0-9._/-]+$"))
                           then ":" + .default_branch else "" end)')"; then

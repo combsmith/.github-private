@@ -1,0 +1,395 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# scripts/model-gates.sh — run the held-out A/B and the shadow window for every started
+# onboarding record, within its spend cap (#2127, epic #2113, stages "Prove" and "Shadow").
+#
+#   model-gates.sh          take every record as far as it can go now
+#   model-gates.sh policy   print `kill_switch=<repository variable>` from the policy file
+#
+# A step that needs time (an A/B run, a shadow window) is started and read on a later
+# run. The state is the comments this script leaves on the onboarding issue; every
+# decision is in scripts/lib/model-gates.sh. This script calls no model: it dispatches
+# model-ab.yml and sets the variables that turn shadow triage on in pr-review.
+#
+# Off unless the repository variable MODEL_ONBOARDING_GATES is `true`: once on, it spends
+# money on each open record. Label a record model-onboarding:paused to leave it out.
+#
+# Environment:
+#   GH_TOKEN             issues: write and actions: write. The Actions token: only its
+#                        comments are read back as state
+#   MODEL_GATES_PAT      a PAT that may write repository variables, which the Actions
+#                        token cannot. It also reads the artifacts of a shadow window
+#   GITHUB_REPOSITORY    owner/repo
+#   GATES_SWITCH_VALUE   value of MODEL_ONBOARDING_GATES
+#   KILL_SWITCH_VALUE    value of the kill-switch variable; `true` stops everything here
+#   AGENTS_PAUSED        `true`: the fleet is paused, and model-ab.yml would not run
+#   DEFAULT_BRANCH       default: main
+#   MODEL_ROLLOUT_POLICY, MODEL_GATES_NOW   overrides, for tests
+#
+# Exit 0, or 1 when any record could not be handled. A failed read is never a verdict.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# Also brings token_report.sh: artifact collection, trust stamps and pricing.
+# shellcheck source=scripts/triage_shadow_report.sh
+source "$ROOT/scripts/triage_shadow_report.sh"
+# shellcheck source=scripts/lib/model-gates.sh
+source "$ROOT/scripts/lib/model-gates.sh"
+
+POLICY="${MODEL_ROLLOUT_POLICY:-$ROOT/config/model-rollout-policy.yml}"
+NOW="${MODEL_GATES_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
+TODAY="${NOW:0:10}"
+AB_WORKFLOW="model-ab.yml"
+# A dispatched run is listed within seconds; after this it is taken not to exist.
+AB_APPEAR_SECONDS=7200
+# Artifacts are deleted after 30 days, so evidence cannot be older.
+RETENTION_DAYS=30
+MAX_STEPS=8
+
+error() { printf '::error::model-gates: %s\n' "$*" >&2; }
+die() { error "$*"; exit 1; }
+
+# say <text> — to the log and the step summary.
+say() {
+  printf '%s\n' "$*"
+  [[ -z "${GITHUB_STEP_SUMMARY:-}" ]] || printf '%s\n' "$*" >> "$GITHUB_STEP_SUMMARY"
+}
+
+epoch() { date -u -d "$1" +%s; }
+
+# run_url — this workflow run, for the audit trail; empty outside Actions.
+run_url() {
+  [[ -z "${GITHUB_RUN_ID:-}" ]] || printf '%s/%s/actions/runs/%s' "${GITHUB_SERVER_URL:-https://github.com}" "$REPO" "$GITHUB_RUN_ID"
+}
+
+# post_event <event json> <text file> — appends one step to the issue and to $D/events.json.
+post_event() {
+  { mg_event_marker "$1"; printf '\n'; cat "$2"; } > "$D/comment.md" || return 1
+  gh issue comment "$ISSUE" -R "$REPO" --body-file "$D/comment.md" >/dev/null \
+    || { error "could not write the result of a step to #$ISSUE"; return 1; }
+  jq -c --argjson e "$1" '. + [$e]' "$D/events.json" > "$D/events.new" && mv "$D/events.new" "$D/events.json"
+}
+
+# spend_line [more usd] — the total so far, events plus <more>, against the cap.
+spend_line() {
+  local total
+  total="$(jq -r --argjson more "${1:-0}" '([.[].spend_usd // 0] | add // 0) + $more' "$D/events.json")" || return 1
+  if [[ "$CAP" = null ]]; then
+    printf 'Spent so far: %s; no cap applies.' "$(_fmt_usd "$total")"
+  else
+    printf 'Spent so far: %s of %s.' "$(_fmt_usd "$total")" "$(_fmt_usd "$CAP")"
+  fi
+}
+
+# ── A/B ──────────────────────────────────────────────────────────────────────
+
+ab_runs() {
+  gh api "repos/$REPO/actions/workflows/$AB_WORKFLOW/runs?event=workflow_dispatch&per_page=100" > "$D/runs.json" \
+    || { error "could not list the A/B runs"; return 1; }
+}
+
+# ab_dispatch <effort> <sets json> — returns 0 done, 1 failed, 2 wait. The comment comes
+# first: a run that is not on record could be paid for twice.
+ab_dispatch() {
+  local effort="$1" sets n request event
+  ab_runs || return 1
+  # model-ab.yml runs one at a time, and a newer pending run replaces an older one.
+  if [[ "$DISPATCHED" = true ]] || jq -e 'any(.workflow_runs[]; .status != "completed")' "$D/runs.json" >/dev/null; then
+    say "- \`$MODEL\` (#$ISSUE): waits, another A/B is running"
+    return 2
+  fi
+  sets="$(jq -r 'join(" ")' <<<"$2")" || return 1
+  n="$(jq '[.[] | select(.step == "ab-dispatch")] | length + 1' "$D/events.json")" || return 1
+  request="onboarding-$ISSUE-$n"
+  event="$(jq -nc --arg r "$request" --arg e "$effort" --argjson s "$2" --arg at "$NOW" \
+    '{step: "ab-dispatch", request: $r, effort: $e, sets: $s, at: $at}')" || return 1
+  printf '**Held-out A/B started.** `%s` against `%s` on `%s`, effort: %s. Request `%s`.\n' \
+    "$MODEL" "$INCUMBENT" "$sets" "${effort:-CLI default}" "$request" > "$D/text.md"
+  post_event "$event" "$D/text.md" || return 1
+  DISPATCHED=true
+  # One attempt per dispatch: this pipeline does the retries, within the cap.
+  gh workflow run "$AB_WORKFLOW" -R "$REPO" --ref "$BRANCH" -f candidate="$MODEL" -f incumbent="$INCUMBENT" \
+    -f candidate_effort="$effort" -f incumbent_effort="$effort" -f sets="$sets" -f runs=1 \
+    -f toolless_persona_sets=true -f request_id="$request" >/dev/null \
+    || { error "could not dispatch the A/B of $MODEL (#$ISSUE)"; return 1; }
+  say "- \`$MODEL\` (#$ISSUE): started the A/B on $sets"
+}
+
+# ab_check <action json> — reads the dispatched run. Returns 0 done, 1 failed, 2 wait.
+ab_check() {
+  local a="$1" request run id="" conclusion=missing url="" names result spend=0 evidence="" event counts note=""
+  request="$(jq -r .request <<<"$a")"
+  ab_runs || return 1
+  run="$(jq -c --arg r " [$request]" '[.workflow_runs[] | select((.display_title // "") | endswith($r))][0] // empty' "$D/runs.json")" || return 1
+  if [[ -z "$run" ]]; then
+    if (( $(epoch "$NOW") - $(epoch "$(jq -r .at <<<"$a")") < AB_APPEAR_SECONDS )); then
+      say "- \`$MODEL\` (#$ISSUE): waits for its A/B to appear"
+      return 2
+    fi
+  elif [[ "$(jq -r .status <<<"$run")" != completed ]]; then
+    say "- \`$MODEL\` (#$ISSUE): waits, its A/B is running"
+    return 2
+  else
+    id="$(jq -r .id <<<"$run")"; conclusion="$(jq -r '.conclusion // "unknown"' <<<"$run")"; url="$(jq -r '.html_url // ""' <<<"$run")"
+    names="$(gh api "repos/$REPO/actions/runs/$id/artifacts?per_page=100")" \
+      && names="$(jq -r '.artifacts[] | select(.expired | not) | .name' <<<"$names")" \
+      || { error "could not list the evidence of A/B run $id"; return 1; }
+    rm -rf "$D/evidence" "$D/tokens"; mkdir "$D/evidence" "$D/tokens"
+    if grep -qxF "model-ab-evidence-$id" <<<"$names"; then
+      gh run download "$id" -R "$REPO" -n "model-ab-evidence-$id" -D "$D/evidence" >/dev/null \
+        || { error "could not read the evidence of A/B run $id"; return 1; }
+      evidence="$D/evidence/model-ab-evidence.json"
+    fi
+    if grep -qxF "model-ab-tokens-$id" <<<"$names"; then
+      gh run download "$id" -R "$REPO" -n "model-ab-tokens-$id" -D "$D/tokens" >/dev/null \
+        || { error "could not read the token log of A/B run $id"; return 1; }
+      spend="$(mg_spend "$D/tokens" "$MODEL")" || { error "the token log of A/B run $id could not be priced"; return 1; }
+    else
+      note=" This run left no token log, so its spend is not included."
+    fi
+  fi
+
+  jq -c --arg c "$MODEL" --arg i "$INCUMBENT" --argjson r "$ROUTING" \
+    '{candidate: $c, incumbent: $i, effort, sets, routing: ($r and (.sets | index("triage") != null))}' <<<"$a" > "$D/want.json" || return 1
+  result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
+  event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
+    '{step: "ab-result", request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
+  counts="$(jq -r '.sets[]' <<<"$a" | while IFS= read -r s; do
+    jq -n --arg s "$s" --argjson n "$(grep -c '[^[:space:]]' "$ROOT/evals/$s/holdout/cases.jsonl")" '{($s): $n}'
+  done | jq -sc add)" || return 1
+  mg_ab_text "$event" "$evidence" "$counts" "$(jq .quality_gate.holdout_cases_per_set "$P")" "$(spend_line "$spend")$note" > "$D/text.md" || return 1
+  post_event "$event" "$D/text.md" || return 1
+  say "- \`$MODEL\` (#$ISSUE): A/B $(jq -r .result <<<"$result"). ${url:-No run was found.}"
+}
+
+# ── Shadow ───────────────────────────────────────────────────────────────────
+
+pat_gh() { GH_TOKEN="$MODEL_GATES_PAT" gh "$@"; }
+
+read_variables() {
+  pat_gh variable list -R "$REPO" --json name,value > "$D/vars.json" || { error "could not read the repository variables"; return 1; }
+}
+variable() { jq -r --arg n "$1" '[.[] | select(.name == $n) | .value][0] // ""' "$D/vars.json"; }
+
+# The two writes. This script may touch the shadow variables and no other: the fleet
+# pause lives in the same place, and only the budget breaker writes that.
+shadow_variable() { [[ "$1" == TRIAGE_SHADOW_* ]] || { error "refused to write the variable $1"; return 1; }; }
+
+# set_variable <name> <value>
+set_variable() {
+  shadow_variable "$1" || return 1
+  pat_gh variable set "$1" -R "$REPO" --body "$2" >/dev/null || { error "could not set the variable $1"; return 1; }
+}
+
+# delete_variable <name> — only when it is set; read_variables first.
+delete_variable() {
+  shadow_variable "$1" || return 1
+  jq -e --arg n "$1" 'any(.[]; .name == $n)' "$D/vars.json" >/dev/null || return 0
+  pat_gh variable delete "$1" -R "$REPO" >/dev/null || { error "could not delete the variable $1"; return 1; }
+}
+
+# shadow_off — stop the shadow when it is this candidate's.
+shadow_off() {
+  read_variables || return 1
+  [[ "$(variable TRIAGE_SHADOW_MODEL)" = "$MODEL" ]] || return 0
+  delete_variable TRIAGE_SHADOW_MODEL
+}
+
+# shadow_start <effort> — returns 0 done, 1 failed, 2 wait.
+shadow_start() {
+  local effort="$1" other end event
+  read_variables || return 1
+  other="$(variable TRIAGE_SHADOW_MODEL)"; end="$(variable TRIAGE_SHADOW_END_DATE)"
+  if [[ -n "$other" && "$other" != "$MODEL" && ! "$end" < "$TODAY" ]]; then
+    say "- \`$MODEL\` (#$ISSUE): waits, \`$other\` is in shadow until $end"
+    return 2
+  fi
+  end="$(date -u -d "$TODAY +$(jq .shadow.window_cap_days "$P") days" +%Y-%m-%d)" || return 1
+  # The model goes first and comes last, so no run sees half of the settings.
+  delete_variable TRIAGE_SHADOW_MODEL || return 1
+  if [[ -n "$effort" ]]; then
+    set_variable TRIAGE_SHADOW_EFFORT "$effort" || return 1
+  else
+    delete_variable TRIAGE_SHADOW_EFFORT || return 1
+  fi
+  set_variable TRIAGE_SHADOW_END_DATE "$end" || return 1
+  set_variable TRIAGE_SHADOW_MODEL "$MODEL" || return 1
+  event="$(jq -nc --arg e "$effort" --arg end "$end" --arg at "$NOW" '{step: "shadow-start", effort: $e, end: $end, at: $at}')" || return 1
+  printf '**Shadow triage started.** `%s` runs next to the incumbent on pull requests in this repository through %s, effort: %s. It decides nothing.\n\nTo stop it now, delete the variable `TRIAGE_SHADOW_MODEL`.\n' \
+    "$MODEL" "$end" "${effort:-CLI default}" > "$D/text.md"
+  post_event "$event" "$D/text.md" || return 1
+  say "- \`$MODEL\` (#$ISSUE): shadow started, through $end"
+}
+
+# shadow_collect <since> — this repository's trusted records from <since> on, in
+# $D/shadow, and whether every read worked, in COMPLETE.
+shadow_collect() {
+  local since="$1" days f stats
+  rm -rf "$D/raw" "$D/shadow" "$D/stats"; mkdir "$D/shadow"
+  days=$(( ($(epoch "$TODAY") - $(epoch "${since:0:10}")) / 86400 + 1 ))
+  [ "$days" -le "$RETENTION_DAYS" ] || days="$RETENTION_DAYS"
+  # shadow triage runs only where its variables are set, which is here
+  GH_TOKEN="$MODEL_GATES_PAT" LOOKBACK_DAYS="$days" COLLECT_REPOS="$REPO:$BRANCH" COLLECT_STATS_FILE="$D/stats" \
+    collect_org_jsonl "$D/raw" >/dev/null || { error "could not collect the shadow records"; return 1; }
+  for f in "$D"/raw/*.jsonl; do
+    [[ -e "$f" ]] || continue
+    jq -c --arg since "$since" "$_TRUSTED_RECORD_JQ"' select(trusted and (.ts | type) == "string" and .ts >= $since)' "$f" > "$D/shadow/${f##*/}" || return 1
+  done
+  stats="$(cat "$D/stats" 2>/dev/null || true)"
+  COMPLETE="$(awk 'NF == 5 { ok = ($2 + $3 + $4 + $5 == 0) } END { print ok ? "true" : "false" }' <<<"$stats")"
+}
+
+# shadow_end <event json> <numbers json|null> — switch the shadow off and record why.
+shadow_end() {
+  shadow_off || return 1
+  mg_shadow_text "$1" "$2" "$(spend_line "$(jq .spend_usd <<<"$1")")" > "$D/text.md" || return 1
+  post_event "$1" "$D/text.md" || return 1
+  LIVE=0
+  say "- \`$MODEL\` (#$ISSUE): shadow $(jq -r .result <<<"$1")"
+}
+
+shadow_event() { # <result> <reason>
+  jq -nc --arg r "$1" --arg why "$2" --argjson s "$LIVE" --arg url "$(run_url)" \
+    '{step: "shadow-result", result: $r, reason: $why, spend_usd: $s, run_url: (if $url == "" then null else $url end)}'
+}
+
+# shadow_evaluate <action json>
+shadow_evaluate() {
+  local result
+  # The window's evidence can start before its last restart; its spend cannot.
+  shadow_collect "$(jq -r .since <<<"$1")" || return 1
+  if [[ "$COMPLETE" != true ]]; then
+    error "some shadow records of $MODEL could not be read; the window is judged on a later run"
+    return 1
+  fi
+  shadow_summary "$D/shadow" true | jq '.input.complete = true' > "$D/summary.json" || { error "the shadow records could not be read"; return 1; }
+  result="$(mg_shadow_result "$P" "$D/summary.json" "$MODEL" "$(jq -r .effort <<<"$1")" "$INCUMBENT")" || return 1
+  shadow_end "$(shadow_event "$(jq -r .result <<<"$result")" "$(jq -r .reason <<<"$result")")" "$(jq -c .numbers <<<"$result")"
+}
+
+# ── One record ───────────────────────────────────────────────────────────────
+
+# pause <trigger> <reason> — the label first: without it the next run would read the
+# comment as a pause that was lifted.
+pause() {
+  gh label create "$MPP_PAUSED_LABEL" -R "$REPO" --color b60205 \
+    --description "The rollout waits for a human; the reason is in a comment" >/dev/null 2>&1 || true
+  gh issue edit "$ISSUE" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$ISSUE as paused"; return 1; }
+  mg_pause_text "$1" "$2" "$MODEL" > "$D/text.md"
+  if ! post_event "$(jq -nc --arg t "$1" '{step: "pause", trigger: $t}')" "$D/text.md"; then
+    gh issue edit "$ISSUE" -R "$REPO" --remove-label "$MPP_PAUSED_LABEL" >/dev/null || error "#$ISSUE is labelled as paused without a reason: $1"
+    return 1
+  fi
+  say "- \`$MODEL\` (#$ISSUE): paused, $1"
+}
+
+# advance <record json> <paused: true|false> — take one record as far as it can go.
+advance() {
+  local record="$1" paused="$2" tasks plan open action kind rc step has=0
+  ISSUE="$(jq -r .number <<<"$record")"; MODEL="$(jq -r .model <<<"$record")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$record")"
+  tasks="$(jq -c '.tasks // []' <<<"$record")"
+  if [[ "$(jq -r .provider <<<"$record")" != claude ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
+    error "the record in #$ISSUE has no usable Claude model and incumbent"
+    return 1
+  fi
+  mpp_has_row "$PRICING_TABLE" "$MODEL" "$TODAY" || has=$?
+  if [[ "$has" -ne 0 ]]; then
+    [[ "$has" -eq 1 ]] || { error "could not read the price table"; return 1; }
+    [[ "$paused" = true ]] || say "- \`$MODEL\` (#$ISSUE): waits, it has no merged price yet"
+    return 0
+  fi
+
+  rm -rf "$D"; mkdir "$D"
+  gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events > "$D/events.json" \
+    || { error "could not read the steps on #$ISSUE"; return 1; }
+  CAP="$(mg_cap "$P" "$tasks")" || return 1
+  ROUTING="$(jq --argjson t "$tasks" '.quality_gate.routing_tiers - (.quality_gate.routing_tiers - $t) != []' "$P")" || return 1
+  if ! plan="$(mg_plan "$P" "$tasks" 2>/dev/null)"; then
+    # Without a cap the record pauses before any set is needed.
+    [[ "$CAP" = null ]] || { error "the policy names no held-out set for a target task of #$ISSUE"; return 1; }
+    plan='[{"effort":"","tasks":[],"sets":[]}]'
+  fi
+
+  LIVE=0
+  open="$(jq -r '[.[] | select(.step == "shadow-start" or .step == "shadow-result")] | last | select(.step == "shadow-start") | .at' "$D/events.json")" || return 1
+  if [[ -n "$open" ]]; then
+    shadow_collect "$open" || return 1
+    [[ "$COMPLETE" = true ]] || echo "::warning::model-gates: some records are missing from the spend of $MODEL so far"
+    LIVE="$(mg_spend "$D/shadow" "$MODEL")" || { error "the shadow records of $MODEL could not be priced"; return 1; }
+  fi
+
+  for ((step = 0; step < MAX_STEPS; step++)); do
+    action="$(jq -nc --argjson paused "$paused" --argjson routing "$ROUTING" --argjson cap "$CAP" --argjson live "$LIVE" \
+        --argjson plan "$plan" --arg today "$TODAY" --slurpfile events "$D/events.json" --slurpfile p "$P" \
+        '{paused: $paused, routing: $routing, cap: $cap, max_infra_retries: $p[0].quality_gate.max_infra_retries,
+          live_spend_usd: $live, today: $today, plan: $plan, events: $events[0]}' | mg_next)" \
+      || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
+    kind="$(jq -r .action <<<"$action")"; rc=0
+    case "$kind" in
+      none) return 0 ;;
+      shadow-wait) say "- \`$MODEL\` (#$ISSUE): in shadow. $(spend_line "$LIVE")"; return 0 ;;
+      ab-dispatch) ab_dispatch "$(jq -r .effort <<<"$action")" "$(jq -c .sets <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
+      ab-check) ab_check "$action" || rc=$? ;;
+      shadow-start) shadow_start "$(jq -r .effort <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
+      shadow-evaluate) shadow_evaluate "$action" || rc=$? ;;
+      shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "the rollout is paused" || echo "the spend cap is reached")")" null || rc=$? ;;
+      pause) pause "$(jq -r .trigger <<<"$action")" "$(jq -r .reason <<<"$action")" || return 1; return 0 ;;
+      done)
+        printf '**Quality gates passed.** %s\n\nThe next stage is promotion.\n' "$(spend_line)" > "$D/text.md"
+        post_event '{"step":"gates-passed"}' "$D/text.md" || return 1
+        say "- \`$MODEL\` (#$ISSUE): every quality gate passed"
+        return 0 ;;
+      *) error "unknown step $kind"; return 1 ;;
+    esac
+    [[ "$rc" -eq 0 ]] || return $(( rc == 2 ? 0 : 1 ))
+  done
+  error "$MODEL (#$ISSUE) took more than $MAX_STEPS steps in one run"
+  return 1
+}
+
+run_gates() {
+  local record rc=0 n=0 kind
+  say "## Model quality gates"
+  if [[ "${GATES_SWITCH_VALUE:-}" != true ]]; then
+    say "Off: the repository variable \`MODEL_ONBOARDING_GATES\` is not \`true\`. Nothing was started."
+    return 0
+  fi
+  if md_switch_on "${KILL_SWITCH_VALUE:-}"; then
+    say "Stopped: the rollout kill switch is set. Nothing was started."
+    return 0
+  fi
+  if [[ "${AGENTS_PAUSED:-}" = true ]]; then
+    say "Stopped: the agent fleet is paused. Nothing was started."
+    return 0
+  fi
+  REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+  : "${GH_TOKEN:?GH_TOKEN is not set}" "${MODEL_GATES_PAT:?MODEL_GATES_PAT is not set}"
+  BRANCH="${DEFAULT_BRANCH:-main}"
+  DISPATCHED=false
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  D="$WORK/record"; P="$WORK/policy.json"
+  yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
+  gh api --paginate --slurp "repos/$REPO/issues?labels=$MD_LABEL&state=open&per_page=100" | jq 'add // []' > "$WORK/issues.json" \
+    || die "could not read the onboarding issues"
+  # Paused records first: a shadow that must stop frees the slot for another one.
+  for kind in paused ready; do
+    mg_records "$kind" < "$WORK/issues.json" > "$WORK/records.json" || die "could not read the onboarding issues"
+    while IFS= read -r record; do
+      n=$((n + 1))
+      advance "$record" "$([[ "$kind" = paused ]] && echo true || echo false)" || rc=1
+    done < <(jq -c 'sort_by(.number)[]' "$WORK/records.json")
+  done
+  [[ "$n" -gt 0 ]] || say "No started rollout."
+  return "$rc"
+}
+
+# Only run when executed directly (not when sourced by tests).
+[[ "${BASH_SOURCE[0]}" = "$0" ]] || return 0
+case "${1:-}" in
+  policy)
+    switch="$(yq -r .kill_switch.repository_variable "$POLICY")" || die "could not read $POLICY"
+    [[ "$switch" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "$POLICY has no usable kill switch"
+    printf 'kill_switch=%s\n' "$switch" ;;
+  "") run_gates ;;
+  *)  die "unknown argument: $1" ;;
+esac

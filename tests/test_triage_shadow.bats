@@ -395,3 +395,39 @@ deep_record() { jq -c 'select(.kind == "triage_shadow_deep")' "$TOKEN_LOG_FILE";
   grep -qF "TRIAGE_SHADOW_MODEL: \${{ vars.TRIAGE_SHADOW_MODEL || '' }}" .github/workflows/pr-review.yml
   grep -qF "TRIAGE_SHADOW_END_DATE: \${{ vars.TRIAGE_SHADOW_END_DATE || '' }}" .github/workflows/pr-review.yml
 }
+
+# ── the candidate's effort (#2127) ───────────────────────────────────────────
+
+@test "effort: the candidate runs at TRIAGE_SHADOW_EFFORT, the incumbent's call is unchanged, and the row records it" {
+  shadow_on
+  export TRIAGE_SHADOW_EFFORT=low CLAUDE_ARGS="$TEST_DIR/args"
+  sed -i '1a printf "%s\\n" "$*" >> "$CLAUDE_ARGS"' "$TEST_DIR/bin/claude"
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_review_unaffected
+  grep -- "--model $CANDIDATE" "$CLAUDE_ARGS" | grep -q -- "--effort low"
+  ! grep -- "--model $INCUMBENT" "$CLAUDE_ARGS" | grep -- "--disallowed-tools" | grep -q -- "--effort" || false
+  [ "$(shadow_record | jq -r .effort)" = low ]
+}
+
+@test "effort: unset, the candidate runs at the CLI default even when the incumbent has an effort" {
+  shadow_on
+  export CLAUDE_TRIAGE_EFFORT=high CLAUDE_ARGS="$TEST_DIR/args"
+  sed -i '1a printf "%s\\n" "$*" >> "$CLAUDE_ARGS"' "$TEST_DIR/bin/claude"
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_review_unaffected
+  grep -q -- "--model $CANDIDATE" "$CLAUDE_ARGS"
+  ! grep -- "--model $CANDIDATE" "$CLAUDE_ARGS" | grep -q -- "--effort" || false
+  grep -- "--model $INCUMBENT" "$CLAUDE_ARGS" | grep -q -- "--effort high"
+  [ "$(shadow_record | jq -c .effort)" = null ]
+}
+
+@test "effort: an unknown level means no shadow run, not a run at another effort" {
+  load_lib
+  export TRIAGE_SHADOW_MODEL="$CANDIDATE" TRIAGE_SHADOW_END_DATE=2026-12-31
+  TRIAGE_SHADOW_EFFORT=turbo run triage_shadow_gate 2026-12-20
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"TRIAGE_SHADOW_EFFORT must be one of"* ]]
+  TRIAGE_SHADOW_EFFORT=low run triage_shadow_gate 2026-12-20
+  [ "$status" -eq 0 ]
+  grep -qF "TRIAGE_SHADOW_EFFORT: \${{ vars.TRIAGE_SHADOW_EFFORT || '' }}" .github/workflows/pr-review.yml
+}

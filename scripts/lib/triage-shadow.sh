@@ -10,6 +10,10 @@
 #                           (config/model-rollout-policy.yml). A missing, invalid
 #                           or more distant date means no shadow run, so a
 #                           forgotten variable cannot keep spending.
+# A third is optional (#2127):
+#   TRIAGE_SHADOW_EFFORT    the candidate's reasoning effort: low, medium, high, xhigh
+#                           or max. Unset means the CLI default, whatever effort the
+#                           incumbent runs at. It never reaches the incumbent's call.
 #
 # Each run appends to TOKEN_LOG_FILE:
 #   - a priced token record under tier "triage-shadow" with the candidate's model
@@ -31,6 +35,8 @@
 _TS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=shadow-compare.sh
 source "$_TS_LIB_DIR/shadow-compare.sh"
+# shellcheck source=effort-levels.sh
+source "$_TS_LIB_DIR/effort-levels.sh"
 
 # triage_shadow_window_cap_days [policy_file]
 #   Print shadow.window_cap_days from the rollout policy; 1 when it is unreadable.
@@ -66,6 +72,11 @@ triage_shadow_gate() {
   [[ -n "$model" ]] || return 1
   if [[ ! "$model" =~ ^claude-[A-Za-z0-9._-]+$ ]]; then
     printf 'TRIAGE_SHADOW_MODEL must be one claude-* model id'
+    return 1
+  fi
+  # Running at another effort than the one asked for would test the wrong thing.
+  if [[ -n "${TRIAGE_SHADOW_EFFORT:-}" ]] && ! effort_level_valid "$TRIAGE_SHADOW_EFFORT"; then
+    printf 'TRIAGE_SHADOW_EFFORT must be one of: %s' "$EFFORT_LEVELS"
     return 1
   fi
   # The candidate is pinned through CLAUDE_TRIAGE_MODEL_CHAIN, which the other
@@ -180,6 +191,8 @@ triage_shadow_run() {
     TRIAGE_TOKEN_TIER="triage-shadow"
     # shellcheck disable=SC2034
     CLAUDE_TRIAGE_MODEL_CHAIN="$TRIAGE_SHADOW_MODEL"
+    # shellcheck disable=SC2034
+    CLAUDE_TRIAGE_EFFORT="${TRIAGE_SHADOW_EFFORT:-}"
     run_triage "$prompt_file" 2>"$tmp/stderr"
   )" || rc=$?
   duration="$(_elapsed_ms "$start" "$(_now_ms)")"
@@ -194,8 +207,8 @@ triage_shadow_run() {
 
   emit_triage_shadow_record "${TOKEN_WORKFLOW:-pr-review}" "$REVIEW_ENGINE" \
     "$TRIAGE_SHADOW_MODEL" "$outcome" "$decision" "$incumbent_model" "$incumbent" \
-    "$comparison" "$duration" "${PR_URL:-}"
-  echo "    [shadow] triage candidate=$TRIAGE_SHADOW_MODEL outcome=$outcome decision=${decision:-none} comparison=$comparison (advisory only; the audit row is written only when TOKEN_LOG_FILE is set)"
+    "$comparison" "$duration" "${PR_URL:-}" "${TRIAGE_SHADOW_EFFORT:-}"
+  echo "    [shadow] triage candidate=$TRIAGE_SHADOW_MODEL effort=${TRIAGE_SHADOW_EFFORT:-default} outcome=$outcome decision=${decision:-none} comparison=$comparison (advisory only; the audit row is written only when TOKEN_LOG_FILE is set)"
 }
 
 # triage_shadow_deep_result <decision> <risk>

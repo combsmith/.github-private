@@ -357,3 +357,16 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
   [ "$(cand .confusion_matrix.candidate_approve_incumbent_escalate)" = "1" ]
   [ "$(cand .deep_agreement.candidate_approve_deep_escalate)" = "1" ]
 }
+
+@test "effort: one model at two efforts is two candidates, and an unknown effort is malformed" {
+  shadow 1 ok false LOW false LOW
+  shadow 2 ok false LOW false LOW
+  shadow 3 ok false LOW false LOW
+  jq -c 'if (.context | endswith("/2")) then .effort = "low" elif (.context | endswith("/3")) then .effort = "turbo" else . end' "$FILE" > "$FILE.new"
+  mv "$FILE.new" "$FILE"
+  report
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidates[] | [.effort, .shadow_prs]]' "$JSON")" = '[[null,1],["low",1]]' ]
+  [ "$(jq .input.malformed_records_ignored "$JSON")" -eq 1 ]
+  [[ "$output" == *'## Candidate `claude-cand` at effort `low`'* ]]
+}

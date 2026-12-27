@@ -6,7 +6,13 @@ set -euo pipefail
 # Usage:
 #   model-ab-dispatch.sh --candidate M --incumbent M \
 #     [--sets "triage deep-review"] [--runs N] [--evals-dir DIR] [--out FILE]
-#     [--candidate-effort L] [--incumbent-effort L] [--validate-only]
+#     [--candidate-effort L] [--incumbent-effort L] [--toolless-persona-sets]
+#     [--validate-only]
+#
+# --toolless-persona-sets accepts sets whose scorer.json says `engine: persona`, which
+# are refused otherwise (#2127). model-ab.sh runs every set through run_triage with the
+# arm's model pinned, so both arms are compared fairly, but neither has the Bash tool
+# the live persona has. The result compares two models; it does not score the persona.
 #
 # --candidate-effort / --incumbent-effort set one arm's reasoning effort (low,
 # medium, high, xhigh, max; empty = the CLI default). They are validated offline and
@@ -108,8 +114,8 @@ mad_validate_sets() {
   return 0
 }
 
-# mad_incompatible_set <evals_dir> <set> — return 1 (and print the set) unless the
-# set can be faithfully A/B'd by model-ab.sh. model-ab.sh pins ONLY the triage model
+# mad_incompatible_set <evals_dir> <set> [allow_persona: true|false] — return 1 (and
+# print the set) unless the set can be faithfully A/B'd by model-ab.sh. model-ab.sh pins ONLY the triage model
 # chain (CLAUDE_TRIAGE_MODEL_CHAIN) and drives every arm through run_triage, so ONLY
 # a triage-tier set is comparable: a `engine: persona` set is scored on the DEEP
 # model chain the arm pin does NOT vary — both arms would run the same default model
@@ -122,13 +128,16 @@ mad_validate_sets() {
 # is EXACTLY "triage" (#1952, codex P2). Note the `.engine // "triage"` default only
 # fires on absent/null; a jq PARSE failure prints nothing, which we capture as the
 # empty string below so it is rejected rather than silently degraded to triage.
+# With allow_persona=true (--toolless-persona-sets) `persona` passes too: model-ab.sh
+# overrides that engine with run_triage, so the pin does vary it, without its tools.
 mad_incompatible_set() {
-  local evals_dir="${1:-}" set="${2:-}" scorer engine
+  local evals_dir="${1:-}" set="${2:-}" allow_persona="${3:-false}" scorer engine
   scorer="$evals_dir/$set/scorer.json"
   [[ -f "$scorer" ]] || return 0
   if ! engine="$(jq -r '.engine // "triage"' "$scorer" 2>/dev/null)"; then
     engine=""
   fi
+  [[ "$engine" = "persona" && "$allow_persona" = true ]] && return 0
   if [[ "$engine" != "triage" ]]; then
     printf '%s\n' "$set"
     return 1
@@ -208,7 +217,7 @@ main() {
 
   local candidate_effort="${AB_CANDIDATE_EFFORT:-}" incumbent_effort="${AB_INCUMBENT_EFFORT:-}"
   local candidate="" incumbent="" sets_raw="triage deep-review" runs_raw="1"
-  local evals_dir="${EVALS_DIR:-$repo_root/evals}" out_file="" validate_only=false
+  local evals_dir="${EVALS_DIR:-$repo_root/evals}" out_file="" validate_only=false allow_persona=false
   # Prompt root mirrors run-eval.sh's EVAL_PROMPTS_DIR so the offline prereq check
   # resolves the SAME skill-prompt tree the child will score against (#1952).
   local prompts_dir="${EVAL_PROMPTS_DIR:-$repo_root/prompts}"
@@ -224,6 +233,7 @@ main() {
       --runs)      [[ "$#" -ge 2 ]] || die "--runs needs a value";      runs_raw="$2";  shift 2 ;;
       --evals-dir) [[ "$#" -ge 2 ]] || die "--evals-dir needs a directory"; evals_dir="$2"; shift 2 ;;
       --out)       [[ "$#" -ge 2 ]] || die "--out needs a file";        out_file="$2";  shift 2 ;;
+      --toolless-persona-sets) allow_persona=true; shift ;;
       --validate-only) validate_only=true; shift ;;
       -h|--help)   grep '^#' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; return 0 ;;
       --) shift; break ;;
@@ -316,7 +326,7 @@ main() {
   # scored on the deep chain the triage-chain arm pin does not vary (#1952).
   local s incompat
   for s in "${sets[@]}"; do
-    if ! incompat="$(mad_incompatible_set "$evals_dir" "$s")"; then
+    if ! incompat="$(mad_incompatible_set "$evals_dir" "$s" "$allow_persona")"; then
       die "incompatible set '$incompat' — its scorer.json must declare a triage-tier engine (model-ab.sh pins only the triage model chain; a persona, unknown, or malformed/unreadable engine cannot be faithfully A/B'd per arm — triage-engine sets only)"
     fi
   done
