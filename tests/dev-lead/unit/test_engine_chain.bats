@@ -506,7 +506,8 @@ _triage_argv() {
 @test "effort (#2118): CLAUDE_TRIAGE_EFFORT unset or empty leaves the triage argv byte-for-byte unchanged" {
   _source_engine "claude"
   local rec="$BATS_TEST_TMPDIR/args" expected
-  expected="--print --setting-sources user --add-dir $PWD --model claude-haiku-test --disallowed-tools Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit"
+  # The JSON envelope is how a triage refusal is detected (#2117).
+  expected="--print --setting-sources user --add-dir $PWD --model claude-haiku-test --output-format json --disallowed-tools Bash,Read,Write,Edit,Grep,Glob,WebFetch,WebSearch,Task,TodoWrite,NotebookEdit"
   export CLAUDE_TRIAGE_MODEL_CHAIN="claude-haiku-test"
   unset TOKEN_LOG_FILE ENGINE_CLAUDE_HOOKS_FILE ENGINE_CLAUDE_HOOKS_SHA256
 
