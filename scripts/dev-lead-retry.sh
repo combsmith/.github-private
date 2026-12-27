@@ -1345,7 +1345,7 @@ post_bot_thread_exhausted_notice() {
   list=$(jq -r '.exhausted_unnoticed as $n | .threads[] | select(.id as $i | $n | index($i) != null)
       | "- `\(.path // "?"):\(.line // "?")` (\(.login))"' <<< "$decisions" 2>/dev/null || true)
   local has_threads
-  has_threads=$(jq -r '.exhausted_unnoticed as $n | any(.threads[] | select(.id as $i | $n | index($i) != null) | .path != "pr-review fix request")' <<< "$decisions" 2>/dev/null || false)
+  has_threads=$(jq -r '.exhausted_unnoticed as $n | any(.threads[] | select(.id as $i | $n | index($i) != null); .path != "pr-review fix request")' <<< "$decisions" 2>/dev/null || false)
   if [[ "$has_threads" == "true" ]]; then
     body="**dev-lead: bot review threads still unprocessed after automatic retries**
 
@@ -1462,7 +1462,7 @@ scan_pr_for_unreplied_bot_threads() {
        $now - (.comments.nodes[0].createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < $w' \
        <<< "$fix_request" >/dev/null 2>&1; then
     echo "  [skip] bot-thread retry: the pr-review fix request on PR ${pr_number} may still have its pass running" >&2
-    fix_request=""
+    echo "0"; return 0
   fi
   if [[ -n "$fix_request" ]]; then
     threads=$(printf '%s\n%s\n' "$threads" "$fix_request" | jq -sc '.[0] + [.[1]]')
