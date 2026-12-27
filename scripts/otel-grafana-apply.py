@@ -35,6 +35,8 @@ SMOKE_RANGE_S = 24 * 3600
 # to leave time for the step that deletes the token.
 SMOKE_BUDGET_S = 420
 SMOKE_QUERY_TIMEOUT_S = 120
+# Anchored at process start, so the apply requests before the smoke test count against it.
+STARTED = time.monotonic()
 
 
 def load_sql(rel):
@@ -114,7 +116,7 @@ def format_value(value, fmt):
     """A variable value as Grafana writes it for ${name} or ${name:fmt}."""
     if isinstance(value, Raw):
         return value
-    values = value if isinstance(value, list) else [value]
+    values = [str(v) for v in (value if isinstance(value, list) else [value])]
     if fmt == "singlequote":
         return ",".join("'" + v.replace("'", "\\'") + "'" for v in values)
     if fmt == "sqlstring":
@@ -142,8 +144,9 @@ def first_column(frames):
         names = [f.get("name") for f in frame.get("schema", {}).get("fields", [])]
         columns = frame.get("data", {}).get("values", [])
         if columns:
-            column = columns[names.index("value") if "value" in names else 0]
-            return [str(v) for v in column if v is not None]
+            idx = names.index("value") if "value" in names else 0
+            if idx < len(columns):
+                return [str(v) for v in columns[idx] if v is not None]
     return []
 
 
@@ -154,7 +157,7 @@ class QueryRunner:
         self.datasource = {"type": "grafana-athena-datasource", "uid": ds_uid}
         self.to_ms = int(time.time() * 1000)
         self.from_ms = self.to_ms - SMOKE_RANGE_S * 1000
-        self.deadline = time.monotonic() + SMOKE_BUDGET_S
+        self.deadline = STARTED + SMOKE_BUDGET_S
         self.done = {}
 
     def run(self, query, lookup):
@@ -180,7 +183,7 @@ class QueryRunner:
         try:
             status, answer = request("POST", "/api/ds/query", body, timeout=timeout)
         except (OSError, http.client.HTTPException) as err:
-            return None, f"no answer: {err or type(err).__name__}"
+            return None, f"no answer: {str(err) or type(err).__name__}"
         result = (answer.get("results") or {}).get(query["refId"]) or {}
         if result.get("error"):
             return None, result["error"]
