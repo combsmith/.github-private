@@ -144,6 +144,14 @@ EOF
   grep -q -- 'rules/branches/release/v2' "$GH_CALLS"
 }
 
+@test "reserved characters in the base branch are percent-encoded, slashes kept" {
+  source "$LIB"
+  run base_has_merge_queue owner/repo 'release#v2'
+  [ "$status" -eq 1 ]
+  grep -q -- 'rules/branches/release%23v2?' "$GH_CALLS"
+  run ! grep -q 'rules/branches/release#' "$GH_CALLS"
+}
+
 @test "a client error (4xx) on the update stops after one attempt" {
   source "$LIB"
   UPDATE_RC=1 UPDATE_BODY='{"message":"merge conflict","status":"422"}'

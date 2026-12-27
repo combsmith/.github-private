@@ -33,8 +33,14 @@ base_has_merge_queue() {
   local repo="$1" branch="$2" raw="" has i attempts="${PR_UPDATE_RULES_ATTEMPTS:-2}"
   [[ -n "$repo" && -n "$branch" ]] || return 2
   [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=2
+  # Percent-encode reserved characters (a '#' would otherwise start a URL fragment
+  # and silently read another branch's rules), but keep '/' as a path separator.
+  local enc
+  enc=$(printf '%s' "$branch" | jq -sRr '@uri' 2>/dev/null) || return 2
+  [[ -n "$enc" ]] || return 2
+  enc="${enc//%2F//}"
   for ((i = 1; i <= attempts; i++)); do
-    if raw=$(gh api --paginate "repos/${repo}/rules/branches/${branch}?per_page=100" 2>/dev/null); then
+    if raw=$(gh api --paginate "repos/${repo}/rules/branches/${enc}?per_page=100" 2>/dev/null); then
       break
     fi
     raw=""
