@@ -2257,9 +2257,13 @@ scan_pr_for_queue_ejections() {
       # A timeout escalated for any reason still gets its config-defect check:
       # one issue per required context that never reported on the group.
       if [[ "$class" = "timeout" ]]; then
-        local defects=""
-        defects=$(_mqe_timeout_defects "$repo" "$pr_number" "$pr_json" "$base" "$at") || defects=""
-        [[ -z "$defects" ]] || detail="${detail:+${detail} }${defects}"
+        local defects="" trc=0
+        defects=$(_mqe_timeout_defects "$repo" "$pr_number" "$pr_json" "$base" "$at") || trc=$?
+        if [[ "$trc" -eq 0 && -n "$defects" ]]; then
+          detail="${detail:+${detail} }${defects}"
+        elif [[ "$trc" -eq 2 ]]; then
+          detail="${detail:+${detail} }The merge group timed out, and dev-lead could not read the group's checks or the branch's required checks, so a required check that never reports on merge groups is possible."
+        fi
       fi
       _mqe_escalate "$repo" "$pr_number" "$head" "$at" "$class" "$why" "$detail" "$pr_json"
       echo "0"; return 0 ;;

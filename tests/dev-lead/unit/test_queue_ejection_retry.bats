@@ -214,6 +214,18 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   notice | grep -q "more comments or merge-queue events than dev-lead reads"
 }
 
+@test "sweep: a timeout escalated at the bound whose group cannot be read says a config defect is possible" {
+  EVENTS=$(jq -cn --arg h "$H1" '[
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T09:00:00Z", reason: "CI_FAILURE", beforeCommit: {oid: "0000000000000000000000000000000000000000"}},
+    {__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T09:45:00Z"},
+    {__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}}]')
+  RULES_FAIL=1
+  scan
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  notice | grep -q "the bound"
+  notice | grep -q "could not read"
+}
+
 @test "sweep: an escalation that is not a timeout reads no merge-group checks" {
   REASON=ROLL_BACK
   scan

@@ -120,7 +120,9 @@ mqe_read_pr() {
                   else empty end],
        # Earlier queue events than the read holds. No page info: assume so.
        events_truncated: (.timelineItems.pageInfo?.hasPreviousPage | if . == false then false else true end),
-       comments_truncated: ((.comments.totalCount // 0) > (.comments.nodes | length)),
+       # No comment count: assume the comments are partial.
+       comments_truncated: (.comments.totalCount as $n
+                            | if ($n | type) == "number" then $n > (.comments.nodes | length) else true end),
        comments: [.comments.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""), at: (.createdAt // ""),
                   edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
        reviews: [.reviews.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""),

@@ -241,6 +241,9 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
   [ "$(jq -r '.events_truncated' <<<"$output")" = true ]
   GH_OUT=$(jq -c 'del(.data.repository.pullRequest.timelineItems.pageInfo)' <<<"$GH_OUT") run mqe_read_pr owner/repo 5
   [ "$(jq -r '.events_truncated' <<<"$output")" = true ]
+  # No comment count: the comments may be partial (fail closed).
+  GH_OUT=$(jq -c 'del(.data.repository.pullRequest.comments.totalCount)' <<<"$GH_OUT") run mqe_read_pr owner/repo 5
+  [ "$(jq -r '.comments_truncated' <<<"$output")" = true ]
   GH_FAIL=1 run mqe_read_pr owner/repo 5
   [ "$status" -ne 0 ]
   GH_OUT='{"data":{"repository":{"pullRequest":{"state":"OPEN","headRefOid":"x"}}}}' run mqe_read_pr owner/repo 5
