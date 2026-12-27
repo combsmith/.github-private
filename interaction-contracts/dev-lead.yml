@@ -46,7 +46,7 @@ interaction:
       - cron: "15 */2 * * *"
         role: safety-net
         justification: "dev-lead-retry.yml is the backstop for genuinely un-eventable rate-limit recovery; normal convergence is event-first via the dev-lead-reusable.yml resume job (#1407), so the cron is no longer the #860 amplifier"
-        stop_condition: "PR still open and not needs-human-review / dev-lead:needs-human, and the pr-automation-budget is not exhausted (pr_resume_suppressed — the same gate the event fast-path uses)"
+        stop_condition: "PR still open and not needs-human-review / dev-lead:needs-human, and the pr-automation-budget is not exhausted (pr_resume_suppressed — the same gate the event fast-path uses). A merge-queue ejection (scan_pr_for_queue_ejections) is acted on once per removal (dev-lead's <!-- dev-lead-mq-ejection --> marker) and at most MQE_MAX_EJECTIONS (2) times since the last human comment or review, under that same budget; the ejection that reaches the bound, an unknown reason or a timeout holds the PR with needs-human-review"
         event_fast_path: "check_run:success + pull_request_review:submitted → dev-lead-reusable.yml resume job → scripts/dev-lead-resume.sh PAT repository_dispatch"
   emits:
     - "commit"
@@ -55,6 +55,7 @@ interaction:
     - "dispatch:dev-lead-issue-retry"
     - "comment:<!-- pr-automation-budget exhausted -->"
     - "label:needs-human-review"
+    - "comment:<!-- dev-lead-mq-ejection -->"
   self_trigger_guards:
     - emit: "dispatch:dev-lead-ci-failure"
       guard: "Both emit paths — the safety-net timer (dev-lead-retry.sh) and the event-first resume (dev-lead-resume.sh) — dispatch only through scan_pr_for_rate_limits, which fires solely when pr_resume_suppressed is false (PR open, not human-gated, budget not exhausted) and the rate-limit reset has elapsed. Stop-condition-gated, not a free emit path"

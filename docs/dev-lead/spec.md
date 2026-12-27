@@ -760,6 +760,35 @@ Auto-rebase failed: conflict in src/foo.ts — application logic conflicts requi
 Manual steps: git fetch origin && git rebase origin/main ...
 ```
 
+### 10.3a Merge-queue ejections
+
+When the merge queue removes a dev-lead PR, the `dev-lead-retry.sh` sweep (`scan_pr_for_queue_ejections`, `scripts/lib/merge-queue-ejection.sh`) classifies the removal from the PR's timeline (`RemovedFromMergeQueueEvent{createdAt, reason, beforeCommit}`). It acts only on the latest queue event, only when that event is a removal at the current head, and only once per removal. Rulings: sf-architect, 2026-12-27 (merge-queue ruling and the MQ2f consult).
+
+| Removal reason (exact allow-list, case and separators normalised) | Class | Action |
+|---|---|---|
+| `CI_FAILURE`, `FAILED_CHECKS`, `CHECKS_FAILED`, `STATUS_CHECK_FAILED` | failed | `dev-lead-ci-failure` (fix-ci) with the failed check runs of the PR's last merge group: the newest `merge_group` run on `gh-readonly-queue/<base>/pr-<N>-*` created at or before the removal. If none can be identified, escalate. |
+| `MERGE_CONFLICT`, `CONFLICT`, `MERGE_CONFLICTS` | conflict | `dev-lead-reviews-retry` with `intent_type=rebase` |
+| `CI_TIMEOUT`, `TIMEOUT`, `TIMED_OUT`, `CHECKS_TIMED_OUT` | timeout | Escalate. If a required context had no check run or status on the group, also file one issue per context (marker `<!-- dev-lead-mq-config-defect context=<ctx> -->`, no `dev-lead` label). The one automatic re-enqueue comes in a follow-up (see below). |
+| `MANUAL`, `DEQUEUED`, `REMOVED_BY_USER` | manual | Not an ejection: nothing, and not counted |
+| anything else | unknown | Escalate (fail closed) |
+
+The real `reason` values are unverified until trial T5. An unexpected value escalates; it is never guessed.
+
+**Stop conditions, under the per-PR automation budget.**
+- **Once per removal.** dev-lead posts `<!-- dev-lead-mq-ejection removal=<ISO> sha=<head> class=<c> action=<a> -->` before it dispatches, and withdraws it if the dispatch fails. Only a marker authored by dev-lead's login, unedited, not minimized and at the start of the body counts.
+- **Bound.** At most `MQE_MAX_EJECTIONS` (2) ejections since the last human interaction. The ejection that reaches the bound escalates instead of acting.
+- **Human interaction** uses the budget's definition: a comment or review by a login that is neither a bot nor agent-marked. Commits and enqueues do not reset it, because dev-lead acts as the owner account (ADR-0008).
+- **Escalation.** `needs-human-review`, one notice carrying the removal's `action=escalate` marker, and auto-merge off.
+- The sweep skips a PR that `pr_resume_suppressed` holds.
+
+**The one re-enqueue after a timeout (follow-up).**
+- The parser already accepts `intent_type=enable-auto-merge` on `dev-lead-reviews-retry`, but only with `client_payload.reenqueue_removal_at`. It then re-checks everything live: dev-lead authored the PR, the PR is open, not queued, at the payload head with an approval standing, and the removal is the latest one. `mqe_reenqueue_allowed_pure` must also hold: dev-lead's own `action=reenqueue` marker for that removal, the only one at the head, under the bound, and no hold label.
+- The sweep starts sending it once every dev-lead channel's parser reads the new field. That is the release-channels order for a new payload field (#2050), enforced by `scripts/check-retry-payload-fields.sh`. Until then a timeout escalates.
+- The escalation marker is `action=escalate`, never `action=reenqueue`, so the follow-up does not read those PRs as already re-enqueued.
+- PR #3021's re-enqueue stop (`mq_auto_merge_gate` rc 3) must lift when `mqe_reenqueue_allowed` holds. Whichever of the two changes lands second wires that in.
+
+**Known limit (follow-up if it proves common).** fix-ci works from the merge group's failure logs against the PR head. When the head is green and the group failed only from integrating with a newer base, a branch update first would be cheaper. If the first weeks show most group failures are base drift on green heads, add "branch update first".
+
 ### 10.4 Dispatch token requirements
 
 The `ci-relay` job uses `GH_PAT_WORKFLOWS || github.token` to emit `repository_dispatch`. If `github.token` is used (no PAT configured), the `contents: write` permission must be granted at the job level. If the dispatch fails (401/403), the job logs an error and exits 0 — it does not fail the check_run status.

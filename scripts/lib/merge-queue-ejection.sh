@@ -1,0 +1,249 @@
+#!/usr/bin/env bash
+# merge-queue-ejection.sh — dev-lead's response when the merge queue ejects one of
+# its PRs (merge-queue ruling, 2026-12-27; sf-architect MQ2f consult).
+#
+# The queue removes a PR with a RemovedFromMergeQueueEvent{createdAt, reason,
+# beforeCommit}. The dev-lead-retry.sh sweep (scan_pr_for_queue_ejections) reads
+# the PR's queue timeline and acts once per removal:
+#   failed group  -> fix-ci (dev-lead-ci-failure) with the merge group's failed
+#                    check runs; none found -> escalate (fail closed)
+#   timeout       -> ONE re-enqueue at the head: the enable-auto-merge intent
+#                    (dev-lead-reviews-retry), authorised by the marker below;
+#                    a required context with no check run on the merge group is a
+#                    config defect -> escalate and file one issue per context
+#   conflict      -> rebase (dev-lead-reviews-retry intent_type=rebase)
+#   manual        -> not an ejection (a person, or pr-review's approval-withdrawn
+#                    dequeue): nothing
+#   unknown       -> escalate (fail closed)
+# The bound: MQE_MAX_EJECTIONS (2) ejections since the last human interaction.
+# The ejection that reaches it escalates (needs-human-review) instead of acting.
+# "Human interaction" is the per-PR budget's definition: a comment or review by
+# a login that is not a bot and not agent-marked (pr-automation-budget.sh).
+# Commits and enqueues do not reset it: dev-lead acts as the owner account
+# (ADR-0008), so they cannot be told apart from a person's.
+#
+# Real `reason` values are unverified until trial T5. They are matched on an
+# exact allow-list (normalised: upper case, spaces and dashes to underscores);
+# anything else is "unknown" and escalates.
+#
+# Markers (posted by dev-lead, trusted only when authored by its login, never
+# edited, not minimized and at the START of the body):
+#   <!-- dev-lead-mq-ejection removal=<ISO> sha=<head> class=<c> action=<a> -->
+# One per removal, posted BEFORE the dispatch (withdrawn if the dispatch fails),
+# so a removal is acted on once. action=reenqueue is also the authorisation the
+# enable-auto-merge intent checks (mqe_reenqueue_allowed): exactly one such
+# marker at the head, for the latest removal.
+#
+# PR #3021 (scripts/lib/merge-queue-state.sh) adds a re-enqueue stop: no
+# auto-merge at the head the queue just removed the PR at (mq_auto_merge_gate
+# rc 3). Whichever of #3021 and this change lands second makes rc 3 lift when
+# mqe_reenqueue_allowed holds, and folds the two timeline readers into one.
+#
+# Sourced by scripts/dev-lead-retry.sh and scripts/dev-lead-intent.sh.
+
+_MQE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# _PR_BUDGET_JQ_DEFS, PR_BUDGET_AGENT_MARKER_RE, AUTOMATION_BOT_LOGINS.
+if [[ -z "${PR_BUDGET_AGENT_MARKER_RE:-}" ]]; then
+  # shellcheck source=scripts/lib/pr-automation-budget.sh
+  source "$_MQE_LIB_DIR/pr-automation-budget.sh"
+fi
+
+MQE_MAX_EJECTIONS="${MQE_MAX_EJECTIONS:-2}"
+[[ "$MQE_MAX_EJECTIONS" =~ ^[1-9][0-9]*$ ]] || MQE_MAX_EJECTIONS=2
+MQE_MARKER_PREFIX='<!-- dev-lead-mq-ejection '
+# shellcheck disable=SC2034 # read by dev-lead-retry.sh
+MQE_DEFECT_MARKER_PREFIX='<!-- dev-lead-mq-config-defect context='
+
+# mqe_classify_reason <reason>
+#   Pure. Prints failed | timeout | conflict | manual | unknown (the jq mqe_class
+#   below is the one definition).
+mqe_classify_reason() {
+  jq -rn --arg r "${1:-}" "$(_mqe_jq_defs)"' $r | mqe_class' 2>/dev/null || echo unknown
+}
+
+# mqe_read_pr <owner/repo> <pr>
+#   One GraphQL read: the PR's head, state, queued state, labels, merge-queue
+#   timeline and recent comments and reviews, normalised to
+#   {state, head, base, queued, labels:[..],
+#    events:[{type: added|removed, at, reason, before}],
+#    comments:[{login, at, edited, minimized, body}],
+#    reviews:[{login, at, body}]}
+#   Non-zero when the read fails or is not a readable PR.
+mqe_read_pr() {
+  local repo="$1" pr="$2" raw
+  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
+  raw=$(gh api graphql -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$pr" -f query='
+    query($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) {
+        pullRequest(number:$number) {
+          state headRefOid baseRefName
+          mergeQueueEntry { id }
+          labels(first: 100) { nodes { name } }
+          timelineItems(last: 50, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+            nodes {
+              __typename
+              ... on AddedToMergeQueueEvent { createdAt }
+              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
+            }
+          }
+          comments(last: 100) { nodes { author { login } createdAt lastEditedAt isMinimized body } }
+          reviews(last: 100) { nodes { author { login } submittedAt body } }
+        }
+      }
+    }' 2>/dev/null) || return 1
+  printf '%s' "$raw" | jq -ce '
+    .data.repository.pullRequest
+    | select(. != null and (.headRefOid // "") != "" and (.state // "") != ""
+             and (.timelineItems.nodes | type) == "array"
+             and (.comments.nodes | type) == "array" and (.reviews.nodes | type) == "array")
+    | {state, head: .headRefOid, base: (.baseRefName // ""),
+       queued: (.mergeQueueEntry != null),
+       labels: [(.labels.nodes // [])[]?.name],
+       events: [.timelineItems.nodes[]
+                | if .__typename == "AddedToMergeQueueEvent" then {type: "added", at: (.createdAt // "")}
+                  elif .__typename == "RemovedFromMergeQueueEvent"
+                  then {type: "removed", at: (.createdAt // ""), reason: (.reason // ""),
+                        before: (.beforeCommit.oid // "")}
+                  else empty end],
+       comments: [.comments.nodes[] | {login: (.author.login // ""), at: (.createdAt // ""),
+                  edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
+       reviews: [.reviews.nodes[] | {login: (.author.login // ""), at: (.submittedAt // ""), body: (.body // "")}]}
+  ' 2>/dev/null
+}
+
+# _mqe_jq_defs: shared jq for the pure functions. $login is dev-lead's login.
+_mqe_jq_defs() {
+  # shellcheck disable=SC2016 # jq program, not shell
+  printf '%s' "$_PR_BUDGET_JQ_DEFS"'
+    def mqe_class:
+      (. // "" | ascii_upcase | gsub("[ -]"; "_")) as $r
+      | if   ($r | IN("CI_FAILURE","FAILED_CHECKS","CHECKS_FAILED","STATUS_CHECK_FAILED")) then "failed"
+        elif ($r | IN("CI_TIMEOUT","TIMEOUT","TIMED_OUT","CHECKS_TIMED_OUT")) then "timeout"
+        elif ($r | IN("MERGE_CONFLICT","CONFLICT","MERGE_CONFLICTS")) then "conflict"
+        elif ($r | IN("MANUAL","DEQUEUED","REMOVED_BY_USER")) then "manual"
+        else "unknown" end;
+    def trusted_markers($login):
+      [.comments[] | select(.login == $login and .edited == false and .minimized == false
+                            and (.body | startswith("<!-- dev-lead-mq-ejection ")))
+       | (.body | capture("^<!-- dev-lead-mq-ejection removal=(?<removal>[0-9T:.Z-]+) sha=(?<sha>[0-9a-f]{40}) class=(?<class>[a-z]+) action=(?<action>[a-z-]+) -->")) + {at}];
+    def last_human($bots; $re):
+      ([.comments[], .reviews[]
+        | select(((.login | is_bot($bots)) | not) and ((.body | agent_marked($re)) | not))
+        | .at] | max // "");
+  '
+}
+
+# mqe_decide <pr_json> <dev_lead_login>
+#   Pure. What the sweep does about the PR's latest queue event. Prints
+#   {action, class, removal_at, reason, count, why}, action one of:
+#     none      no unhandled ejection at the current head (why says which)
+#     done      this removal already has dev-lead's marker
+#     fix-ci | rebase | reenqueue   act (class failed | conflict | timeout)
+#     escalate  needs a human (why: exhausted | unknown-reason | no-commit |
+#               timeout-again: a timeout at a head dev-lead already re-enqueued)
+#   count = ejections (non-manual removals) since the last human interaction,
+#   this one included. Non-zero on unreadable input.
+mqe_decide() {
+  local pr_json="$1" login="$2" bots_json
+  bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS:-}" | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
+  jq -ce --arg login "$login" --argjson bots "$bots_json" --arg re "$PR_BUDGET_AGENT_MARKER_RE" \
+     --argjson max "$MQE_MAX_EJECTIONS" "$(_mqe_jq_defs)"'
+    def out($a; $why): {action: $a, why: $why};
+    . as $pr
+    | ($pr.events | last) as $ev
+    | if ($pr.state // "") != "OPEN" then out("none"; "not-open")
+      elif $pr.queued == true then out("none"; "queued")
+      elif $ev == null or $ev.type != "removed" then out("none"; "no-removal")
+      else
+        ($ev.reason | mqe_class) as $class
+        | ($pr | last_human($bots; $re)) as $since
+        | ([$pr.events[] | select(.type == "removed" and (.reason | mqe_class) != "manual" and .at > $since)]
+           | length) as $count
+        | {class: $class, removal_at: $ev.at,
+           reason: ($ev.reason | tostring | gsub("[^A-Za-z0-9_ -]"; "?") | .[0:60]), count: $count}
+        + (if $class == "manual" then out("none"; "manual-dequeue")
+           elif ($ev.before // "") != "" and $ev.before != $pr.head then out("none"; "new-commit-since")
+           elif ([$pr | trusted_markers($login)[] | select(.removal == $ev.at)] | length) > 0 then out("done"; "marked")
+           elif ($ev.before // "") == "" then out("escalate"; "no-commit")
+           elif $class == "unknown" then out("escalate"; "unknown-reason")
+           elif $count >= $max then out("escalate"; "exhausted")
+           elif $class == "failed" then out("fix-ci"; "")
+           elif $class == "conflict" then out("rebase"; "")
+           elif ([$pr | trusted_markers($login)[] | select(.sha == $pr.head and .action == "reenqueue")] | length) > 0
+             then out("escalate"; "timeout-again")
+           else out("reenqueue"; "") end)
+      end
+  ' <<<"$pr_json" 2>/dev/null
+}
+
+# mqe_reenqueue_allowed_pure <pr_json> <dev_lead_login> <head>
+#   Pure. 0 when the one post-timeout re-enqueue at <head> is authorised:
+#     - the latest queue event is a removal at <head>, classified timeout;
+#     - dev-lead's action=reenqueue marker for that removal and head exists
+#       (its login, unedited, not minimized, at the start of the body), created
+#       at or after the removal, and it is the ONLY reenqueue marker at <head>;
+#     - the ejection count since the last human interaction is below the bound;
+#     - no hold label (needs-human-review, dev-lead:needs-human, dev-lead:hands-off).
+#   1 otherwise, and on unreadable input.
+mqe_reenqueue_allowed_pure() {
+  local pr_json="$1" login="$2" head="$3" bots_json
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 1
+  bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS:-}" | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
+  jq -e --arg login "$login" --arg head "$head" --argjson bots "$bots_json" --arg re "$PR_BUDGET_AGENT_MARKER_RE" \
+     --argjson max "$MQE_MAX_EJECTIONS" "$(_mqe_jq_defs)"'
+    . as $pr
+    | ($pr.events | last) as $ev
+    | ($pr | last_human($bots; $re)) as $since
+    | [$pr | trusted_markers($login)[] | select(.sha == $head and .action == "reenqueue")] as $re_marks
+    | $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
+      and ($ev.reason | mqe_class) == "timeout"
+      and ($re_marks | length) == 1
+      and $re_marks[0].removal == $ev.at and $re_marks[0].at >= $ev.at
+      and ([$pr.events[] | select(.type == "removed" and (.reason | mqe_class) != "manual" and .at > $since)] | length) < $max
+      and ([$pr.labels[] | select(IN("needs-human-review", "dev-lead:needs-human", "dev-lead:hands-off"))] | length) == 0
+  ' <<<"$pr_json" >/dev/null 2>&1
+}
+
+# mqe_reenqueue_allowed <owner/repo> <pr> <head> <dev_lead_login>
+#   mqe_reenqueue_allowed_pure on a live read. 1 when the read fails (fail closed).
+mqe_reenqueue_allowed() {
+  local pr_json
+  pr_json=$(mqe_read_pr "$1" "$2") || return 1
+  mqe_reenqueue_allowed_pure "$pr_json" "$4" "$3"
+}
+
+# mqe_marker <removal_at> <head> <class> <action>
+mqe_marker() {
+  printf '%sremoval=%s sha=%s class=%s action=%s -->' "$MQE_MARKER_PREFIX" "$1" "$2" "$3" "$4"
+}
+
+# mqe_merge_group_checks <owner/repo> <pr> <base> <removal_at>
+#   The check runs of the PR's last merge group before <removal_at>: the newest
+#   merge_group workflow run on gh-readonly-queue/<base>/pr-<pr>-* created at or
+#   before the removal names the merge-group commit. Prints
+#   {sha, runs: [{name, conclusion, details_url, id, app_slug}], contexts: [..]}
+#   where contexts are the names of every check run and commit status on it.
+#   Non-zero when nothing can be read or no such run exists.
+mqe_merge_group_checks() {
+  local repo="$1" pr="$2" base="$3" at="$4" runs sha checks statuses
+  runs=$(gh api "repos/${repo}/actions/runs?event=merge_group&per_page=100" 2>/dev/null) || return 1
+  sha=$(jq -r --arg p "gh-readonly-queue/${base}/pr-${pr}-" --arg at "$at" '
+          [.workflow_runs[]? | select((.head_branch // "") | startswith($p)) | select((.created_at // "") <= $at)]
+          | sort_by(.created_at) | last | .head_sha // empty' <<<"$runs" 2>/dev/null) || return 1
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null \
+    | jq -cs '[.[].check_runs[]?] | group_by(.name) | map(sort_by(.started_at // "") | last)
+              | map({name, conclusion: (.conclusion // ""), details_url: (.details_url // ""),
+                     id, app_slug: (.app.slug // "")})' 2>/dev/null) || return 1
+  statuses=$(gh api "repos/${repo}/commits/${sha}/status" --jq '[.statuses[]?.context]' 2>/dev/null) || statuses='[]'
+  jq -cn --arg sha "$sha" --argjson runs "$checks" --argjson st "$statuses" \
+    '{sha: $sha, runs: $runs, contexts: (([$runs[].name] + $st) | unique)}'
+}
+
+# mqe_required_contexts <owner/repo> <base>
+#   The required status-check contexts the base branch's rules name, one JSON
+#   array. Non-zero when the rules cannot be read.
+mqe_required_contexts() {
+  gh api "repos/${1}/rules/branches/${2}" \
+    --jq '[.[]? | select(.type == "required_status_checks") | .parameters.required_status_checks[]?.context] | unique' 2>/dev/null
+}
