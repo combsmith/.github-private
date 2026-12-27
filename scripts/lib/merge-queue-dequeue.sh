@@ -80,16 +80,46 @@ _mq_read_state_retry() {
   return 1
 }
 
+# _mq_notice_author: the login this run posts the notice as — BOT_USER, which
+# the pr-review workflows set to the PAT's account; else the authenticated
+# account (an operator running invalidate-standing-approval.sh with their own
+# PAT posts as themselves); else pr-review's resolved login
+# (prfr_pr_review_login).
+_mq_notice_author() {
+  local login
+  if [[ -n "${BOT_USER:-}" ]]; then
+    printf '%s' "$BOT_USER"
+    return 0
+  fi
+  login=$(gh api user --jq '.login' 2>/dev/null || true)
+  if [[ "$login" =~ ^[A-Za-z0-9][A-Za-z0-9-]*(\[bot\])?$ ]]; then
+    printf '%s' "$login"
+    return 0
+  fi
+  if ! declare -F prfr_pr_review_login >/dev/null 2>&1; then
+    # shellcheck source=scripts/lib/pr-review-fix-request.sh
+    source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pr-review-fix-request.sh"
+  fi
+  prfr_pr_review_login "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+}
+
 # _mq_post_notice <owner> <name> <number> <pr_url> <head> <body> [marker_prefix]
-#   Post <body> unless a comment carrying this head's marker already exists, so
-#   repeat runs at one head post one notice. If the comments cannot be listed,
-#   post anyway: a missing notice is worse than a duplicate.
+#   Post <body> unless pr-review already posted this head's notice, so repeat
+#   runs at one head post one notice. Only a comment authored by the notice's
+#   own login whose body STARTS with the marker counts: anyone can type the
+#   marker, and a planted one must not suppress the real notice. If the
+#   comments cannot be listed, post anyway: a missing notice is worse than a
+#   duplicate.
 _mq_post_notice() {
   local owner="$1" name="$2" number="$3" pr_url="$4" head="$5" body="$6"
   local marker_prefix="${7:-$MQ_DEQUEUE_MARKER_PREFIX}"
-  local marker="${marker_prefix}${head} -->" found status_found=0
+  local marker="${marker_prefix}${head} -->" found status_found=0 author
+  author=$(_mq_notice_author)
   found=$(gh api --paginate "repos/$owner/$name/issues/$number/comments" 2>/dev/null \
-      | jq -s -r --arg m "$marker" 'flatten | map(select((.body // "") | contains($m))) | length' 2>/dev/null) || status_found=$?
+      | jq -s -r --arg m "$marker" --arg a "$author" '
+          flatten
+          | map(select((.user?.login // "") == $a and ((.body // "") | startswith($m))))
+          | length' 2>/dev/null) || status_found=$?
   if [ "$status_found" -eq 0 ] && [[ -n "$found" ]]; then
     if [ "$found" -gt 0 ]; then
       echo "  merge-queue: notice for ${head:0:8} already posted on $pr_url — not posting again"
