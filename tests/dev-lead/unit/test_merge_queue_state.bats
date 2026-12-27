@@ -294,6 +294,52 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   run ! grep -q -- '--disable-auto' "$GH_CALLS"
 }
 
+@test "hold_auto_merge: an unreadable skip leaves a queue-unreadable hold marker the retry sweep re-dispatches" {
+  STATE_FAIL=1 INTENT_TYPE=fix-reviews HEAD_SHA="$HEAD1"
+  export INTENT_TYPE HEAD_SHA
+  run bash -c 'source "$1"; hold_auto_merge; echo PASS-WENT-ON' _ "$AM_LIB"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"PASS-WENT-ON"* ]]
+  grep -q -- "pr comment 77 --repo owner/repo --body <!-- dev-lead-fix-reviews pr=77 sha=${HEAD1} intent=fix-reviews status=queue-unreadable reason=queue-unreadable reset=20[0-9-]*T[0-9:]*Z -->" "$GH_CALLS"
+}
+
+@test "hold_auto_merge: the queue-unreadable marker names review-changes for the legacy human-pr intent, and rebase as itself" {
+  STATE_FAIL=1 INTENT_TYPE=human-pr HEAD_SHA="$HEAD1"
+  export INTENT_TYPE HEAD_SHA
+  run bash -c 'source "$1"; hold_auto_merge' _ "$AM_LIB"
+  grep -q "intent=review-changes status=queue-unreadable" "$GH_CALLS"
+  : > "$GH_CALLS"
+  INTENT_TYPE=rebase
+  run bash -c 'source "$1"; hold_auto_merge' _ "$AM_LIB"
+  grep -q "intent=rebase status=queue-unreadable" "$GH_CALLS"
+}
+
+@test "hold_auto_merge: with no head in the payload the marker is keyed to the live head" {
+  STATE_FAIL=1 INTENT_TYPE=fix-reviews HEAD_SHA_API="$HEAD2"
+  export INTENT_TYPE
+  unset HEAD_SHA
+  run bash -c 'source "$1"; hold_auto_merge' _ "$AM_LIB"
+  [ "$status" -eq 0 ]
+  grep -q "sha=${HEAD2} intent=fix-reviews status=queue-unreadable" "$GH_CALLS"
+}
+
+@test "hold_auto_merge: no queue-unreadable marker for intents the sweep cannot rebuild, or without a head" {
+  STATE_FAIL=1 HEAD_SHA="$HEAD1"
+  export HEAD_SHA
+  for intent in on-mention fix-bot-comment fix-ci ""; do
+    : > "$GH_CALLS"
+    INTENT_TYPE="$intent" run bash -c 'export INTENT_TYPE; source "$1"; hold_auto_merge' _ "$AM_LIB"
+    [ "$status" -eq 0 ]
+    run ! grep -q "pr comment" "$GH_CALLS"
+  done
+  : > "$GH_CALLS"
+  unset HEAD_SHA
+  INTENT_TYPE=fix-reviews HEAD_SHA_API="not-a-sha" run bash -c 'export INTENT_TYPE; source "$1"; hold_auto_merge' _ "$AM_LIB"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"no head commit"* ]]
+  run ! grep -q "pr comment" "$GH_CALLS"
+}
+
 @test "hold_auto_merge: enable-auto-merge on an unreadable queue state goes on without the hold" {
   STATE_FAIL=1 AM_STATE="squash" INTENT_TYPE=enable-auto-merge
   export INTENT_TYPE

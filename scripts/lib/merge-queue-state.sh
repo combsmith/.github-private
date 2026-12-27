@@ -24,7 +24,8 @@
 #
 # Read failures:
 #   - the queued state, at pass start: bounded retry, then skip the pass with a
-#     warning and exit 0 (fail closed). The enable-auto-merge intent (it never
+#     warning and exit 0 (fail closed), leaving a status=queue-unreadable hold
+#     marker that the dev-lead-retry.sh sweep re-dispatches, bounded. The enable-auto-merge intent (it never
 #     pushes) and the push phase (#2143; its push guard checks again) carry on,
 #     without holding auto-merge.
 #   - the queued state, before a push: warn and push. GitHub itself refuses a
@@ -229,9 +230,51 @@ mq_pass_start_gate() {
     echo "::warning::PR #${pr}: could not read its merge-queue state — carrying on without holding auto-merge (enable-auto-merge never pushes)"
     return 10
   fi
-  echo "::warning::PR #${pr}: could not read its merge-queue state after ${MQ_READ_ATTEMPTS:-3} attempts — skipping this pass (fail closed: dev-lead never works on a PR that may be queued). Nothing retries it: the next event on the PR, or a re-dispatch, runs it again."
+  echo "::warning::PR #${pr}: could not read its merge-queue state after ${MQ_READ_ATTEMPTS:-3} attempts — skipping this pass (fail closed: dev-lead never works on a PR that may be queued)."
   _mqs_summary "- PR #${pr}: merge-queue state unreadable; this dev-lead pass was skipped."
+  mq_post_queue_unreadable_hold "$repo" "$pr"
   return 2
+}
+
+# MQ_UNREADABLE_BACKOFF_MIN: the reset= backoff on a queue-unreadable hold.
+MQ_UNREADABLE_BACKOFF_MIN="${MQ_UNREADABLE_BACKOFF_MIN:-15}"
+
+# mq_post_queue_unreadable_hold <owner/repo> <pr>
+#   After a pass was skipped on an unreadable queue state, leave the retryable
+#   hold marker the dev-lead-retry.sh sweep re-dispatches (MQ2f ruling):
+#     <!-- dev-lead-fix-reviews pr=N sha=HEAD intent=I status=queue-unreadable reason=queue-unreadable reset=ISO -->
+#   Only for the intents the sweep can rebuild from the PR (fix-reviews,
+#   review-changes and its legacy alias human-pr, rebase); others (on-mention,
+#   fix-bot-comment, fix-ci) keep the warning only. The head is the payload's
+#   HEAD_SHA, else the live head; with neither, no marker. The sweep bounds the
+#   retries (QUEUE_UNREADABLE_MAX_RETRIES per head) and re-dispatches only once it
+#   reads the PR as not queued. Best effort: always returns 0.
+mq_post_queue_unreadable_hold() {
+  local repo="$1" pr="$2" intent="${INTENT_TYPE:-}" head="${HEAD_SHA:-}" reset backoff body
+  case "$intent" in
+    fix-reviews|review-changes|rebase) ;;
+    human-pr) intent="review-changes" ;;
+    *) return 0 ;;
+  esac
+  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 0
+  if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    head=$(gh api "repos/${repo}/pulls/${pr}" --jq '.head.sha' 2>/dev/null || true)
+  fi
+  if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::warning::PR #${pr}: no head commit to key a retry marker to — the skipped pass is not retried by the sweep; the next event on the PR, or a re-dispatch, runs it again"
+    return 0
+  fi
+  backoff="$MQ_UNREADABLE_BACKOFF_MIN"
+  [[ "$backoff" =~ ^[0-9]+$ ]] || backoff=15
+  reset=$(date -u -d "+${backoff} minutes" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || true)
+  [[ "$reset" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || reset=""
+  body="<!-- dev-lead-fix-reviews pr=${pr} sha=${head} intent=${intent} status=queue-unreadable reason=queue-unreadable${reset:+ reset=${reset}} -->
+## Dev-Lead — ${intent} (queue-unreadable)
+This pass was skipped: the merge-queue state of this PR could not be read, and dev-lead does not work on a PR that may be queued. The retry sweep runs it again once it reads the PR as not queued (at most ${QUEUE_UNREADABLE_MAX_RETRIES:-3} times at this head)."
+  if ! gh pr comment "$pr" --repo "$repo" --body "$body" >/dev/null 2>&1; then
+    echo "::warning::PR #${pr}: could not post the queue-unreadable retry marker — the next event on the PR, or a re-dispatch, runs the pass again"
+  fi
+  return 0
 }
 
 # mq_push_gate <owner/repo> <pr> [level]
