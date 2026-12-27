@@ -170,6 +170,7 @@ case "$* " in
     case "${TRIAGE:-}" in
       refusal) echo '{"type":"result","is_error":true,"api_error_status":null,"stop_reason":"refusal","result":"no"}'; exit 1 ;;
       prose)   ok "Looks good." ;;
+      [45]??)  bad "$TRIAGE" "API error" ;;
       *)       ok $'```json\n{"escalate":false,"risk":"LOW","signals":[],"summary":"typo"}\n```' ;;
     esac ;;
   *"--effort ${REJECT_EFFORT:-none} "*) bad 400 "effort level not supported" ;;
@@ -252,6 +253,16 @@ _report() { jq -e "$1" "$T/report.json" >/dev/null || { echo "not true: $1"; cat
   _report '.overall == "inconclusive" and .checks.triage == {status: "REFUSAL", reason: "refusal", decision: null}'
   TRIAGE=prose _preflight
   _report '.overall == "fail" and .checks.triage.reason == "invalid-json"'
+}
+
+@test "end to end: a triage call the credential stopped is inconclusive, a rejected one fails" {
+  _stub_clis
+  for http in 401 403; do
+    TRIAGE=$http _preflight
+    _report '.overall == "inconclusive" and .checks.triage == {status: "INCONCLUSIVE", reason: "credential", decision: null}'
+  done
+  TRIAGE=400 _preflight
+  _report '.overall == "fail" and .checks.triage == {status: "FAIL", reason: "invalid_request", decision: null}'
 }
 
 @test "end to end: a liveness call refused for data retention is a mismatch" {

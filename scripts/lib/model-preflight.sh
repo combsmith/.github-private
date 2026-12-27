@@ -111,19 +111,16 @@ mp_cli_result() {
   fi
 }
 
-# mp_triage_result <outcome> <failure class>
-# <outcome> is triage_shadow_outcome from triage-shadow.sh, <failure class> as above.
+# mp_triage_result <outcome> <rc> <stdout file> <failure class>
+# <outcome> is triage_shadow_outcome from triage-shadow.sh, the rest as above. A
+# failed call is judged like the other probes, so a 401 or 403 is not held against
+# the candidate.
 mp_triage_result() {
   case "$1" in
     ok)                    printf 'PASS\tok\n' ;;
     refusal)               printf 'REFUSAL\trefusal\n' ;;
     rate-limited|timeout)  printf 'INCONCLUSIVE\t%s\n' "$1" ;;
-    error)
-      if [[ "$2" = rate_limit || "$2" = server_error ]]; then
-        printf 'INCONCLUSIVE\t%s\n' "$2"
-      else
-        printf 'FAIL\t%s\n' "$2"
-      fi ;;
+    error)                 mp_cli_result "$2" "$3" "$4" ;;
     *)                     printf 'FAIL\t%s\n' "$1" ;;
   esac
 }
@@ -149,7 +146,7 @@ mp_headroom_result() {
     401|402|403|408|429|5??) status=INCONCLUSIVE ;;
     [0-9]*) status=FAIL ;;
     *) status=INCONCLUSIVE
-       if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then reason=timeout; else reason=no-response; fi ;;
+       if [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then reason="timeout"; else reason="no-response"; fi ;;
   esac
   jq -cn --arg s "$status" --arg r "$reason" --arg h "$http" --argjson x "$x" --argjson a "$a" \
     '{status: $s, reason: $r, http_status: ($h | if . == "" then null else tonumber end),

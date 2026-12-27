@@ -150,7 +150,7 @@ rc=0
 run_triage "$TMP/triage.prompt" >"$TMP/triage.out" 2>"$TMP/triage.err" || rc=$?
 decision="$(triage_shadow_decision "$(cat "$TMP/triage.out")" || true)"
 outcome="$(triage_shadow_outcome "$rc" "$(cat "$TMP/triage.out")" "$(cat "$TMP/triage.err")" "$decision")"
-triage="$(mp_triage_result "$outcome" "$(_claude_hop_failure_class "$TMP/triage.out" "$TMP/triage.err")")"
+triage="$(mp_triage_result "$outcome" "$rc" "$TMP/triage.out" "$(_claude_hop_failure_class "$TMP/triage.out" "$TMP/triage.err")")"
 [[ "$triage" = PASS* ]] || decision=""
 log_failure triage "$triage" "$TMP/triage.out" "$TMP/triage.err"
 
