@@ -51,16 +51,32 @@ commit_file() {
 }
 
 @test "near-miss paths do not trigger (exact path only, no glob, no prefix)" {
-  commit_file "${SENTINEL}.md"
-  commit_file "${SENTINEL}x"
-  commit_file "docs/initiatives/merge-queue-trial/t5-eject-me-not"
-  commit_file "other/${SENTINEL}"
+  # The hook reads only HEAD^1..HEAD, so each near miss is its own commit, checked at once.
+  local p
+  for p in "${SENTINEL}.md" "${SENTINEL}x" "${SENTINEL}-not" "other/${SENTINEL}" \
+           "docs/initiatives/merge-queue-trial/t5-eject-m?" "${SENTINEL}/inner"; do
+    commit_file "$p"
+    run bash "$HOOK" merge_group "$R"
+    [ "$status" -eq 0 ] || { echo "near miss triggered: $p"; return 1; }
+  done
+  # The same harness does trigger on the exact path, so the loop above is not vacuous.
+  commit_file "docs/initiatives/merge-queue-trial-other/keep"
+  git -C "$R" rm -q -r "${SENTINEL}" "${SENTINEL}.md" "${SENTINEL}x" "${SENTINEL}-not"
+  git -C "$R" commit -q -m "clear near misses"
+  commit_file "$SENTINEL"
   run bash "$HOOK" merge_group "$R"
+  [ "$status" -eq 1 ]
+}
+
+@test "shallow clones: depth 2 (the workflow's checkout) fires, depth 1 fails open" {
+  commit_file "$SENTINEL"
+  git clone -q --depth 2 "file://$R" "$BATS_TEST_TMPDIR/d2"
+  run bash "$HOOK" merge_group "$BATS_TEST_TMPDIR/d2"
+  [ "$status" -eq 1 ]
+  git clone -q --depth 1 "file://$R" "$BATS_TEST_TMPDIR/d1"
+  run bash "$HOOK" merge_group "$BATS_TEST_TMPDIR/d1"
   [ "$status" -eq 0 ]
-  # A directory named like the sentinel is not the sentinel file.
-  commit_file "${SENTINEL}/inner"
-  run bash "$HOOK" merge_group "$R"
-  [ "$status" -eq 0 ]
+  [[ "$output" == *"fail open"* ]]
 }
 
 @test "only the group commit's own diff counts: a sentinel added earlier and only changed now passes" {

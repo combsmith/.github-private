@@ -22,8 +22,9 @@
 # It is a lever, not a gate: whenever the diff cannot be computed (no HEAD^1, a
 # git error) it passes with a notice, so it can never eject a real PR.
 #
-# Remove it (this script, its test, and the step in duplicate-decl-gate.yml)
-# once the T5 result is recorded (sf-architect ruling, 2026-12-27).
+# Remove it once the T5 result is recorded (sf-architect ruling, 2026-12-27):
+# this script, its test, and in duplicate-decl-gate.yml the sentinel step, its
+# comment, and the checkout's `fetch-depth: 2` with its comment (back to depth 1).
 #
 # Usage: check-merge-queue-trial-sentinel.sh <event_name> [repo_dir]
 #   exit 0 = pass, exit 1 = the sentinel was added on a merge group.
@@ -45,11 +46,11 @@ if ! git -C "$dir" rev-parse --verify --quiet 'HEAD^1^{commit}' >/dev/null 2>&1;
 fi
 
 added=""
-if ! added=$(git -C "$dir" diff --no-renames --diff-filter=A --name-only 'HEAD^1' HEAD \
-               -- ":(literal)${SENTINEL}" 2>/dev/null); then
+added=$(git -C "$dir" diff --no-renames --diff-filter=A --name-only 'HEAD^1' HEAD \
+          -- ":(literal)${SENTINEL}" 2>/dev/null) || {
   echo "::notice::merge-queue trial sentinel: the group diff could not be read; pass (fail open)"
   exit 0
-fi
+}
 
 if [[ "$added" == "$SENTINEL" ]]; then
   echo "::error::merge-queue trial T5: this merge group adds ${SENTINEL}, so it fails on purpose and the queue ejects the PR. The trial PR is never merged."
