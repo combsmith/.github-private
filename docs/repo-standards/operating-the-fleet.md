@@ -50,8 +50,10 @@ is deliberately provisional, keyed to a pushed PR number + head SHA).
 This repo gates `main` with a **ruleset**, not classic branch protection — so
 `GET /repos/<owner>/<repo>/branches/<branch>/protection` **404s**; read the required contexts from
 `GET /repos/<owner>/<repo>/rules/branches/<branch>` instead. The required set is exactly:
-**SonarCloud, CodeQL, `agent-shield / AgentShield`, `dependency-audit / Detect ecosystems`,
-`duplicate-decl-gate`**. `template-drift` and superseded `dev-lead / *` jobs fail routinely and
+**SonarCloud, CodeQL, `agent-shield / AgentShield`, `dependency-audit / Audit gate`,
+`nosonar-marker-gate / nosonar-marker-gate`, `duplicate-decl-gate`** (read 2026-12-27). The
+inventory and its merge-queue rules are in
+[`workflow-files.md`](workflow-files.md#required-check-workflows-must-trigger-on-merge_group). `template-drift` and superseded `dev-lead / *` jobs fail routinely and
 **do not block merge**. `compute_ci_status` (`scripts/lib/ci-status.sh`, #1795) already gates only
 on the ruleset's required contexts (unioned with any rollup entry whose `.isRequired == true`), so
 a red **non-required** check must never be read as `ci-failing`.

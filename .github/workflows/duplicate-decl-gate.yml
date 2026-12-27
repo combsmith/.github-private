@@ -25,9 +25,12 @@ on:
 
 permissions: {}
 
+# A newer push supersedes a PR's or main's run, but a merge group's run is never
+# cancelled (Factory decision 0206; merge-queue ruling 2026-12-27): its result is
+# what the queue merges on. tests/test_required_check_inventory.bats pins this.
 concurrency:
   group: duplicate-decl-gate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
   duplicate-decl-gate:
