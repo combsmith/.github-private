@@ -1971,7 +1971,7 @@ wait $DEEP_PID || DEEP_RC=$?
 # after a refusal. The exit code is part of the test: an answered call's stdout is
 # model text, which could quote such an envelope. Risk HIGH keeps the PR away from the
 # automated fixer, and post_verdict is called directly because tier 4 could approve.
-if [ "$DEEP_RC" -ne 0 ] && claude_result_refused < /tmp/cascade/deep-stdout.txt; then
+if [[ "$DEEP_RC" -ne 0 ]] && claude_result_refused < /tmp/cascade/deep-stdout.txt; then
   echo "    [tier2] every deep model left in the chain refused — handing the PR to a person"
   [[ -n "$DUCK_PID" ]] && kill "$DUCK_PID" 2>/dev/null || true
   [[ -n "$DUCK_PID" ]] && wait "$DUCK_PID" 2>/dev/null || true

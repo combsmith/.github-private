@@ -1535,7 +1535,7 @@ _claude_chain_invoke() {
   local -x ENGINE_STOPFAILURE_LOG=""
   local sf_err="" rl_source=""
   local _call_start="" _call_end
-  # Global signals for the caller (_claude_chain_invoke → _run_agentic_direct):
+  # Globals the caller reads after this returns:
   _CLAUDE_CHAIN_REFUSED=0
   _CLAUDE_CHAIN_CALL_START=""
 
