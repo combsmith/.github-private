@@ -367,7 +367,7 @@ jobs:
             echo "- **EVAL SAFEGUARD:** frozen held-out sets, judge held fixed (\`AB_JUDGE_MODEL\`), skill markdown at its incumbent file. No prompt/corpus override is accepted by this workflow."
             echo -n "- **Effort is per dispatch:** \`model-ab.sh\` drives the deep-review generator through \`run_triage\`, so it does **not** apply the deep tier's \`--effort high\` pin that #1898 added to \`run_agentic\`. "
             echo "The A/B covers the deep, audit and single tiers' effort only when both effort inputs were \`high\`; the effort finding above is a separate direct probe."
-            if [ -n "$PERSONA_FLAG" ]; then
+            if [[ -n "$PERSONA_FLAG" ]]; then
               echo "- **Persona sets ran without tools:** the scores compare the two models, not the live persona."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
