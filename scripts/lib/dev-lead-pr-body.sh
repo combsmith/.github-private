@@ -287,14 +287,19 @@ _dlpb_redact() {
 dlpb_build_body() {
   local issue="${1:-}" title="${2:-}" body="${3:-}" files="${4:-}" refs_reason="${5:-}"
   local problem risk test_plan rollback monitoring sections
-  problem=$(dlpb_problem_line "$title" "$body")
-  # Redact the issue text and the model-written Refs reason before the sections
-  # and the Closes/Refs line are added (#2965), so a footerless key header can
+  # Redact the issue text and the model-written Refs reason first (#2965):
+  # before the problem line cuts the body at 600 characters (a cut token can
+  # fall below its pattern), before the reason is defused, and before the
+  # sections and the Closes/Refs line are added, so a footerless key header can
   # only drop quoted text, never the closing line. A failed redaction withholds
   # the text; a withheld reason still says Refs, never Closes.
-  problem=$(_dlpb_redact "$problem") || problem=""
-  [[ -n "$(printf '%s' "$problem" | tr -d '[:space:]')" ]] \
-    || problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
+  local quotable=1
+  title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
+  body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
+  problem=$(dlpb_problem_line "$title" "$body")
+  if (( ! quotable )); then
+    problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
+  fi
   if [[ -n "$refs_reason" ]]; then
     refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
     [[ -n "$(printf '%s' "$refs_reason" | tr -d '[:space:]')" ]] \

@@ -536,3 +536,13 @@ FAKE_GH_TOKEN='ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234'
   [[ "$body" == *"From the issue: The login page is slow."* ]]
   [[ "$body" != *REDACTED* ]]
 }
+
+@test "build_body (#2965): a token straddling the 600-character cut is redacted, not left as a short prefix" {
+  local pad body
+  pad=$(printf 'x%.0s' {1..585})
+  body=$(dlpb_build_body "7" "Fix login" "${pad} ${FAKE_GH_TOKEN} tail" "scripts/x.sh")
+  # Redacted before the cut: no prefix of the token survives (the marker itself
+  # may be cut short, which leaks nothing).
+  [[ "$body" != *"ghp_"* ]]
+  [[ "$body" == *"From the issue: ${pad} ***REDACTED"* ]]
+}

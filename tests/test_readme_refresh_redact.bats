@@ -83,3 +83,35 @@ EOS
   grep -qE 'if ! content="\$\(redact_content "\$content"\)"; then' "$SCRIPT"
   awk '/content="\$\(trim_blank_edges/{t=NR} /redact_content "\$content"/{r=NR} /valid_content "\$content"/{v=NR} END{exit !(t && r && v && t<r && r<v)}' "$SCRIPT"
 }
+
+@test "readme-refresh (#2965): content cut short by a footerless key header is invalid, not committed" {
+  cat > "$MOCK_BIN/claude" <<'EOS'
+#!/usr/bin/env bash
+cat >/dev/null
+hdr="-----BEGIN OPENSSH PRIVATE"" KEY-----"
+printf '%s\n' '===README-BEGIN===' '# Org' '' "Example: ${hdr}" 'FAKEKEYBODY1' '## Projects' 'kept prose' '===README-END==='
+EOS
+  DRY_RUN=true GH_TOKEN=x README_REFRESH_OUTPUT_DIR="$OUT" run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not redact"* ]]
+  [ -z "$(find "$OUT" -type f)" ]
+}
+
+@test "readme-refresh (#2965): redact_content rejects a footerless key header and keeps a whole block as one marker" {
+  eval "$(awk '
+    /^redact_content\(\)/ { f=1 }
+    f                     { print }
+    f && /^\}$/           { f=0 }
+  ' "$SCRIPT")"
+  source "$(dirname "$SCRIPT")/lib/redact.sh"
+  local b e
+  b="-----BEGIN RSA PRIVATE"" KEY-----"; e="-----END RSA PRIVATE"" KEY-----"
+  run redact_content "$(printf '%s\n' '# T' "$b" FAKEKEYBODY1 tail)"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  run redact_content "$(printf '%s\n' '# T' "$b" FAKEKEYBODY1 "$e" tail)"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"***REDACTED-PRIVATE-KEY***"* ]]
+  [[ "$output" == *tail* ]]
+  [[ "$output" != *FAKEKEYBODY1* ]]
+}

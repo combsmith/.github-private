@@ -1503,6 +1503,20 @@ JSON
   ! grep -q 'Closes #100' "$NDG_PR_BODY_FILE"
 }
 
+@test "fix-issue: a token in the model-written Refs reason is redacted in the log and the PR body (#2965)" {
+  cat > "$BATS_TEST_TMPDIR/comments.json" <<'JSON'
+[{"author_association":"OWNER","created_at":"2099-01-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nClosure: Refs — ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 is still in the env"}]
+JSON
+  _ndg_issue_setup '  printf "base\nfeature\n" > file.txt'
+  _ndg_run_fix_issue
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not Closes: ***REDACTED-GH-TOKEN***"* ]]
+  [[ "$output" != *"ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"* ]]
+  grep -q '^Refs #100$' "$NDG_PR_BODY_FILE"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$NDG_PR_BODY_FILE" || false
+}
+
 @test "fix-issue: no partial or verify-later note → PR body keeps Closes #N (#2777)" {
   cat > "$BATS_TEST_TMPDIR/comments.json" <<'JSON'
 [{"created_at":"2099-01-01T00:00:00Z","body":"## Dev-Lead Implementation Plan\n\nFix the parser and add a bats test."}]
