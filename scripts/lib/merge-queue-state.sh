@@ -1,0 +1,267 @@
+#!/usr/bin/env bash
+# merge-queue-state.sh — dev-lead and the merge queue: a queued PR is handled.
+#
+# Merge-queue ruling (sf-architect, 2026-12-27; Factory decision 0085). A PR with
+# a mergeQueueEntry is on its way to merge, so dev-lead:
+#   - does not start a pass on it (hold_auto_merge, at pass start, before it
+#     touches auto-merge: --disable-auto on a queued PR is untested),
+#   - never pushes to its branch (push_no_clobber, push_with_merge_guard): GitHub
+#     refused an App's push to a queued branch with 409 (0085; dev-lead pushes
+#     with a PAT, which is untested), and a push that did land would eject it,
+#   - does not arm auto-merge on it (try_enable_auto_merge, restore_auto_merge).
+#
+# The minimal re-enqueue stop: when the PR's latest queue event is a removal at
+# the head auto-merge would be armed for, try_enable_auto_merge does not arm it,
+# so the PR does not rejoin the queue at the head it was just removed at (an
+# ejection, or a person's dequeue). The one exception is pr-review's own
+# approval-withdrawn dequeue (merge-queue-dequeue.sh, #2174), whose notice says
+# dev-lead re-arms once an approval stands again. It applies only when ALL hold:
+#   - pr-review's dequeued marker for that exact head is on the PR, in a comment
+#     authored by pr-review's login (the marker alone proves nothing: anyone can
+#     type it), created at or after the removal;
+#   - an approval stands on the current head (_mq_read_state's `approved`).
+# Classifying an ejection and acting on it is a separate change.
+#
+# Read failures:
+#   - the queued state, at pass start: bounded retry, then skip the pass with a
+#     warning and exit 0 (fail closed). The enable-auto-merge intent (it never
+#     pushes) and the push phase (#2143; its push guard checks again) carry on,
+#     without holding auto-merge.
+#   - the queued state, before a push: warn and push. GitHub itself refuses a
+#     push to a queued branch, and push_with_merge_guard treats that as benign.
+#   - the removal (re-enqueue stop): bounded retry, then do not arm (fail
+#     closed). In strict mode (the enable-auto-merge intent) that is an error.
+#
+# Sourced by scripts/lib/git-push-guard.sh.
+
+_MQS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# _mq_read_state / _mq_read_state_retry (the live queued + approved read) and
+# MQ_DEQUEUE_MARKER_PREFIX.
+if ! declare -F _mq_read_state_retry >/dev/null 2>&1; then
+  # shellcheck source=scripts/lib/merge-queue-dequeue.sh
+  source "$_MQS_LIB_DIR/merge-queue-dequeue.sh"
+fi
+# prfr_pr_review_login: pr-review's own login.
+if ! declare -F prfr_pr_review_login >/dev/null 2>&1; then
+  # shellcheck source=scripts/lib/pr-review-fix-request.sh
+  source "$_MQS_LIB_DIR/pr-review-fix-request.sh"
+fi
+
+# mq_pr_state <owner/repo> <pr>
+#   The live {id, state, head, queued, approved} with a bounded retry
+#   (MQ_READ_ATTEMPTS, MQ_READ_RETRY_DELAY_SEC). Non-zero when unreadable.
+mq_pr_state() {
+  local repo="$1" pr="$2"
+  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
+  _mq_read_state_retry "${repo%%/*}" "${repo##*/}" "$pr"
+}
+
+# mq_pr_is_queued <owner/repo> <pr>
+#   0 queued, 1 not queued, 2 unknown (every read failed).
+mq_pr_is_queued() {
+  local st
+  st=$(mq_pr_state "$1" "$2") || return 2
+  [[ "$(jq -r '.queued' <<<"$st")" = "true" ]]
+}
+
+# _mqs_read_last_queue_event <owner/repo> <pr>
+#   Prints {removal: null | {at, before, reason}}: removal is set only when the
+#   PR's LATEST merge-queue timeline event is a RemovedFromMergeQueueEvent.
+#   Non-zero when the read fails or is not a readable PR timeline.
+_mqs_read_last_queue_event() {
+  local repo="$1" pr="$2" raw
+  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
+  raw=$(gh api graphql -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$pr" -f query='
+    query($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) {
+        pullRequest(number:$number) {
+          timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
+            nodes {
+              __typename
+              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
+            }
+          }
+        }
+      }
+    }' 2>/dev/null) || return 1
+  printf '%s' "$raw" | jq -ce '
+    .data.repository.pullRequest.timelineItems
+    | select(. != null and (.nodes | type) == "array")
+    | (.nodes | last) as $ev
+    | {removal: (if ($ev.__typename // "") == "RemovedFromMergeQueueEvent"
+                 then {at: ($ev.createdAt // ""), before: ($ev.beforeCommit.oid // ""),
+                       reason: ($ev.reason // "")}
+                 else null end)}
+  ' 2>/dev/null
+}
+
+# mq_last_queue_event <owner/repo> <pr> — _mqs_read_last_queue_event with the
+# same bounded retry as mq_pr_state.
+mq_last_queue_event() {
+  local repo="$1" pr="$2" ev i
+  local attempts="${MQ_READ_ATTEMPTS:-3}" delay="${MQ_READ_RETRY_DELAY_SEC:-2}"
+  [[ "$attempts" =~ ^[1-9][0-9]*$ ]] || attempts=3
+  [[ "$delay" =~ ^[0-9]+$ ]] || delay=2
+  for ((i = 1; i <= attempts; i++)); do
+    if ev=$(_mqs_read_last_queue_event "$repo" "$pr"); then
+      printf '%s' "$ev"
+      return 0
+    fi
+    if [ "$i" -lt "$attempts" ]; then
+      echo "  merge-queue: PR #${pr} queue-timeline read failed (attempt $i of $attempts) — retrying" >&2
+      [ "$delay" -gt 0 ] && sleep "$delay"
+    fi
+  done
+  return 1
+}
+
+# mq_removed_at_head <event-json> <head>
+#   Pure. 0 when the latest queue event is a removal at <head>. A removal with no
+#   beforeCommit cannot be tied to a head and counts as at every head (fail
+#   closed): such a PR stays unarmed, with a warning, until a person enqueues it
+#   (the latest event is then an add). 1 otherwise.
+mq_removed_at_head() {
+  jq -e --arg h "$2" '.removal != null and ((.removal.before // "") == "" or .removal.before == $h)' \
+    <<<"$1" >/dev/null 2>&1
+}
+
+# mq_pr_review_dequeue_exempt <owner/repo> <pr> <head> <removal-at>
+#   0 when pr-review's dequeued marker for <head> starts a comment authored by
+#   pr-review's login, created at or after <removal-at>, never edited and not
+#   minimized (another writer's edit keeps the bot's login, as in
+#   prfr_select_fix_request). Only the PR's last 100 comments are read: the
+#   marker is posted right after the removal. 1 otherwise, and when the comments
+#   cannot be read (fail closed).
+mq_pr_review_dequeue_exempt() {
+  local repo="$1" pr="$2" head="$3" at="$4" login raw n
+  [[ "$head" =~ ^[0-9a-f]{40}$ && -n "$at" ]] || return 1
+  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
+  login=$(prfr_pr_review_login "$_MQS_LIB_DIR/..")
+  [[ -n "$login" ]] || return 1
+  raw=$(gh api graphql -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$pr" -f query='
+    query($owner:String!, $name:String!, $number:Int!) {
+      repository(owner:$owner, name:$name) {
+        pullRequest(number:$number) {
+          comments(last: 100) { nodes { author { login } createdAt lastEditedAt isMinimized body } }
+        }
+      }
+    }' 2>/dev/null) || return 1
+  n=$(printf '%s' "$raw" | jq -er --arg m "${MQ_DEQUEUE_MARKER_PREFIX}${head} -->" --arg l "$login" --arg at "$at" '
+        .data.repository.pullRequest.comments.nodes
+        | select(type == "array")
+        | map(select((.author.login // "") == $l
+                     and .lastEditedAt == null
+                     and .isMinimized == false
+                     and ((.body // "") | startswith($m))
+                     and (.createdAt // "") >= $at))
+        | length' 2>/dev/null) || return 1
+  [[ "$n" =~ ^[0-9]+$ ]] && [ "$n" -gt 0 ]
+}
+
+# mq_auto_merge_gate <owner/repo> <pr> <head>
+#   May dev-lead arm auto-merge on this PR at <head> (default: the live head)?
+#   0  yes. Also when only the queued state is unreadable (warns): arming a PR
+#      that turns out to be queued is redundant, not harmful.
+#   1  no: the PR is in the merge queue (handled) — ::notice::
+#   2  no: the latest queue event could not be read (fail closed) — ::warning::
+#   3  no: the queue removed the PR at <head> (the re-enqueue stop) — ::notice::
+mq_auto_merge_gate() {
+  local repo="$1" pr="$2" head="${3:-}" st="" ev reason
+  if ! st=$(mq_pr_state "$repo" "$pr"); then
+    st=""
+    echo "::warning::PR #${pr}: could not read whether it is in the merge queue — going on to the re-enqueue check"
+  elif [[ "$(jq -r '.queued' <<<"$st")" = "true" ]]; then
+    echo "::notice::PR #${pr} is in the merge queue — handled; auto-merge is not armed again"
+    return 1
+  fi
+  if ! ev=$(mq_last_queue_event "$repo" "$pr"); then
+    echo "::warning::PR #${pr}: could not read its merge-queue timeline after ${MQ_READ_ATTEMPTS:-3} attempts — auto-merge not armed (fail closed: it may have just been removed from the queue at this head)"
+    return 2
+  fi
+  [[ -n "$head" ]] || head=$(jq -r '.head // empty' <<<"$st" 2>/dev/null || true)
+  if [[ ! "$head" =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::warning::PR #${pr}: no head commit to check the merge-queue removal against — auto-merge not armed (fail closed)"
+    return 2
+  fi
+  mq_removed_at_head "$ev" "$head" || return 0
+  if [[ -n "$st" ]] && [[ "$(jq -r '.approved' <<<"$st")" = "true" ]] \
+     && [[ "$(jq -r '.head' <<<"$st")" = "$head" ]] \
+     && mq_pr_review_dequeue_exempt "$repo" "$pr" "$head" "$(jq -r '.removal.at' <<<"$ev")"; then
+    echo "::notice::PR #${pr}: pr-review removed it from the merge queue when its approval was withdrawn, and an approval stands again on ${head:0:12} — arming auto-merge so it rejoins (#2174)"
+    return 0
+  fi
+  reason=$(jq -r '.removal.reason // ""' <<<"$ev")
+  reason="${reason//[^A-Za-z0-9_ -]/?}"
+  if [[ -z "$(jq -r '.removal.before // ""' <<<"$ev")" ]]; then
+    echo "::warning::PR #${pr}: its latest merge-queue removal names no commit${reason:+ (reason: ${reason})} — auto-merge not armed (fail closed); a maintainer can enqueue it by hand"
+  else
+    echo "::notice::PR #${pr} was removed from the merge queue at ${head:0:12}${reason:+ (reason: ${reason})} — auto-merge not armed, so it does not rejoin the queue at the same head. A new commit lifts this, or a maintainer enqueues it by hand."
+  fi
+  return 3
+}
+
+# mq_pass_start_gate <owner/repo> <pr>
+#   hold_auto_merge's first step.
+#   0  go on and hold auto-merge as usual: not queued
+#   1  the PR is in the merge queue: end the pass cleanly (exit 0)
+#   2  the queued state could not be read: skip the pass (exit 0, fail closed)
+#   10 go on WITHOUT holding auto-merge: the enable-auto-merge intent on a failed
+#      read (it never pushes), or the push phase when queued or unreadable (its
+#      push guard decides, and its failure path retracts the work job's claims)
+mq_pass_start_gate() {
+  local repo="$1" pr="$2" rc=0
+  mq_pr_is_queued "$repo" "$pr" || rc=$?
+  [[ "$rc" -eq 1 ]] && return 0
+  if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
+    if [[ "$rc" -eq 0 ]]; then
+      echo "::notice::PR #${pr} is in the merge queue — not holding auto-merge; the push guard refuses the push"
+    else
+      echo "::warning::PR #${pr}: could not read its merge-queue state — not holding auto-merge; the push guard checks again"
+    fi
+    return 10
+  fi
+  if [[ "$rc" -eq 0 ]]; then
+    echo "::notice::PR #${pr} is in the merge queue — handled; dev-lead does not work on or push to a queued PR. Exiting cleanly."
+    _mqs_summary "- PR #${pr} is in the merge queue; this dev-lead pass did nothing."
+    return 1
+  fi
+  if [[ "${INTENT_TYPE:-}" = "enable-auto-merge" ]]; then
+    echo "::warning::PR #${pr}: could not read its merge-queue state — carrying on without holding auto-merge (enable-auto-merge never pushes)"
+    return 10
+  fi
+  echo "::warning::PR #${pr}: could not read its merge-queue state after ${MQ_READ_ATTEMPTS:-3} attempts — skipping this pass (fail closed: dev-lead never works on a PR that may be queued). Nothing retries it: the next event on the PR, or a re-dispatch, runs it again."
+  _mqs_summary "- PR #${pr}: merge-queue state unreadable; this dev-lead pass was skipped."
+  return 2
+}
+
+# mq_push_gate <owner/repo> <pr> [level]
+#   Before a push: 0 push; 1 refuse, the PR is queued (logged at [level], error
+#   by default; notice where the caller then exits cleanly). No PR (an issue
+#   pass pushing a new branch) is not checked. An unreadable state warns and
+#   pushes. Sets MQ_PUSH_REFUSED_QUEUED=1 on a refusal, for the caller's message.
+# shellcheck disable=SC2034 # read by dev-lead-fix-reviews.sh's push-failure message
+MQ_PUSH_REFUSED_QUEUED=0
+mq_push_gate() {
+  local repo="$1" pr="$2" level="${3:-error}" rc=0
+  [[ "$level" = "notice" ]] || level=error
+  MQ_PUSH_REFUSED_QUEUED=0
+  [[ -n "$pr" ]] || return 0
+  mq_pr_is_queued "$repo" "$pr" || rc=$?
+  case "$rc" in
+    0)
+      # shellcheck disable=SC2034 # read by the caller
+      MQ_PUSH_REFUSED_QUEUED=1
+      echo "::${level}::PR #${pr} is in the merge queue — dev-lead never pushes to a queued branch, so this pass's commits are not pushed (Factory decision 0085)" >&2
+      _mqs_summary "- PR #${pr} was in the merge queue at push time; this pass's commits were not pushed."
+      return 1 ;;
+    1) return 0 ;;
+    *)
+      echo "::warning::PR #${pr}: could not read its merge-queue state before pushing — pushing anyway (GitHub refuses a push to a queued branch)"
+      return 0 ;;
+  esac
+}
+
+_mqs_summary() {
+  [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] && printf '%s\n' "$1" >> "$GITHUB_STEP_SUMMARY"
+  return 0
+}

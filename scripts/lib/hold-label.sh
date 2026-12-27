@@ -131,6 +131,13 @@ post_hold_failure_note() {
 #   if not, it was simply off. Callers treat a non-zero return as non-fatal.
 disable_auto_merge_for_hold() {
   local repo="$1" number="$2" out active
+  # A queued PR is handled: --disable-auto on it is untested (merge-queue ruling,
+  # 2026-12-27), and the label alone holds dev-lead. Only when the lib is loaded
+  # (dev-lead's scripts load it through git-push-guard.sh).
+  if declare -F mq_pr_is_queued >/dev/null 2>&1 && mq_pr_is_queued "$repo" "$number"; then
+    echo "::notice::PR #${number} is in the merge queue — auto-merge left as it is (no --disable-auto on a queued PR)"
+    return 0
+  fi
   if out=$(gh pr merge "$number" --repo "$repo" --disable-auto 2>&1); then
     return 0
   fi

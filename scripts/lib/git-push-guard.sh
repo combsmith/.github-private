@@ -53,6 +53,12 @@ if ! declare -F dev_lead_stamp_of >/dev/null 2>&1; then
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/git-identity.sh"
 fi
 
+# mq_push_gate and the other merge-queue reads: a queued PR is handled.
+if ! declare -F mq_push_gate >/dev/null 2>&1; then
+  # shellcheck source=scripts/lib/merge-queue-state.sh
+  source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/merge-queue-state.sh"
+fi
+
 # Newline-separated SHAs this run has published with push_no_clobber or
 # push_with_merge_guard (#2313). A commit on the remote is dev-lead's own when its
 # SHA is here, whatever its author or committer says. Accumulates across pushes
@@ -370,6 +376,9 @@ _pinned_force_push() {
 }
 
 push_no_clobber() {
+  # Never push to a queued branch (merge-queue ruling, 2026-12-27). Non-zero, so
+  # the caller's failure path retracts this pass's claim replies.
+  mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" || return 1
   # #1607: reconcile with the true remote head first — incorporate a concurrent
   # steering commit, or stop/escalate if it cannot be incorporated cleanly.
   incorporate_remote_head "$@" || return $?

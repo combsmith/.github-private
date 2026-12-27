@@ -2989,6 +2989,9 @@ has_tier1_blockers() {
 # Safe to call speculatively: it is idempotent when auto-merge is already on.
 # Pass "true" as first arg for strict mode: API errors propagate and a merge failure
 # exits non-zero rather than emitting a warning (use for the enable-auto-merge intent).
+# Under a merge queue (mq_auto_merge_gate): never on a queued PR, and not at the
+# head the queue just removed the PR at; an unreadable queue timeline is not
+# armed, and fails the run in strict mode.
 try_enable_auto_merge() {
   local strict="${1:-false}"
   if [[ "${DEV_LEAD_DRY_RUN:-false}" == "true" ]]; then
@@ -3001,6 +3004,16 @@ try_enable_auto_merge() {
   local current_head
   current_head=$(git rev-parse HEAD 2>/dev/null || true)
   [[ -n "$current_head" ]] && HEAD_SHA="$current_head"
+
+  # A queued PR is handled, and a PR the queue removed at this head does not
+  # rejoin it (lib/merge-queue-state.sh). An unreadable removal fails closed.
+  local mq_rc=0
+  mq_auto_merge_gate "$REPO" "$PR_NUMBER" "${HEAD_SHA:-}" || mq_rc=$?
+  if [[ "$mq_rc" -eq 2 ]] && [[ "$strict" == "true" ]]; then
+    return 1
+  elif [[ "$mq_rc" -ne 0 ]]; then
+    return 0
+  fi
 
   local auto_merge_state
   if [[ "$strict" == "true" ]]; then
@@ -3932,7 +3945,11 @@ commit_and_push() {
         if git merge-base --is-ancestor "$pnc_remote" HEAD 2>/dev/null; then pnc_from="$pnc_remote"; fi
         continue
       fi
-      echo "::error::git push failed — check remote access and branch permissions" >&2
+      if [[ "${MQ_PUSH_REFUSED_QUEUED:-0}" = "1" ]]; then
+        echo "::error::not pushed: PR #${PR_NUMBER} is in the merge queue (dev-lead never pushes to a queued branch); this pass's claims are retracted" >&2
+      else
+        echo "::error::git push failed — check remote access and branch permissions" >&2
+      fi
       retract_unlanded_claims "$intent" failed || true
       exit 1
     done
