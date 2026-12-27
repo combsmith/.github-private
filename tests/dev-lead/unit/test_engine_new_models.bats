@@ -222,6 +222,19 @@ _source_engine() {
   ! grep -q "opus" "$MODEL_RECORD" || false
 }
 
+@test "new-models: action chain exhausted after two models, no opus hop (#2948)" {
+  _source_engine "claude"
+  # Both sonnets are limited, so a third model in the chain would be tried.
+  export STUB_ENGINE_EXIT_BY_MODEL="claude-sonnet-5-5=1|claude-sonnet-5=1"
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-sonnet-5-5=too many requests|claude-sonnet-5=too many requests"
+
+  run run_writer "$TEST_PROMPT"
+
+  [ "$status" -ne 0 ]
+  [ "$(wc -l < "$MODEL_RECORD")" -eq 2 ]
+  ! grep -q "opus" "$MODEL_RECORD" || false
+}
+
 @test "new-models: passing tier default opus-5-6 expands to full deep chain on rate-limit (#1898)" {
   _source_engine "claude"
   export STUB_ENGINE_EXIT_BY_MODEL="claude-opus-5-6=1|claude-opus-4-8=0"

@@ -94,12 +94,18 @@ _why() { jq -r --arg f "$1" '.considered[] | select(.from == $f) | .why' <<<"$ou
 }
 
 @test "cross-task choice: another target task is not a source, its current model is being replaced" {
-  # action and duck both run mid-2. For duck's sake mid-2 must not come back as
-  # action's fallback through the cross-task step.
-  _set '.models["mid-3"].rate_limit_group = "mid-2" | .models["mid-1"].status = "retired"'
+  # duck runs small-1, which qualifies on its own merits, and action's own two
+  # models are retired. Only the exclusion of target tasks keeps small-1 out.
+  _set '.tasks.duck.claude = ["small-1"] | .tasks.triage.claude = ["mid-2"]
+        | .models["mid-2"].status = "retired" | .models["mid-1"].status = "retired"
+        | .models["big-2"].status = "retired"'
+  run mc_select_chains "$CFG" mid-3 action
+  [ "$(_chains)" = '{"action":["mid-3","small-1"]}' ]
   run mc_select_chains "$CFG" mid-3 action duck
-  [ "$status" -eq 0 ]
-  [ "$(_chains)" = '{"action":["mid-3","big-2"],"duck":["mid-3"]}' ]
+  [ "$status" -eq 1 ]
+  [ "$(jq -r '.stop' <<<"$output")" = "no_fallback_qualifies" ]
+  [ "$(jq -r '.task' <<<"$output")" = "action" ]
+  [ -z "$(_why current_of_duck)" ]
 }
 
 @test "nothing qualifies: a named stop, no chain, and why each candidate failed" {
