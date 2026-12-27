@@ -1716,10 +1716,11 @@ rdc_commit_diff() {
   git show --format= --no-color --no-ext-diff --no-renames -U0 "$1" 2>/dev/null || true
 }
 
-# rdc_fixed_verdict <sha> <finding_body> <finding_created>
+# rdc_fixed_verdict <sha> <finding_body> <finding_created> [from_bot]
 #   Echo cdv_fixed_verdict's reason for <sha> against the finding; rc 0 = verified.
+#   [from_bot] is "true" only when a bot account wrote the finding.
 rdc_fixed_verdict() {
-  local sha="$1" body="$2" created="$3"
+  local sha="$1" body="$2" created="$3" from_bot="${4:-false}"
   local facts on_head="false" in_base="unknown" own_files=0 commit_date="" content this_pass="false"
   local own_list="" touches_named="false"
   if [[ -n "${RDC_FIXED_REF:-}" ]]; then
@@ -1736,7 +1737,7 @@ rdc_fixed_verdict() {
   if cdv_touches_named_file "$own_list" "$(cdv_finding_paths "$body")"; then
     touches_named="true"
   fi
-  # A tokenless finding, and a fix that touches no token the finding names
+  # A tokenless finding, and a fix that removes no token the finding names
   # (#2269), verify only on a commit this pass produced: one not reachable from
   # the pre-pass head. No snapshot or an unreadable sha is "no".
   if [[ -n "${RESOLUTION_BASE_SHA:-}" ]] \
@@ -1745,7 +1746,7 @@ rdc_fixed_verdict() {
     this_pass="true"
   fi
   content=$(cdv_diff_token_verdict "$(rdc_commit_diff "$sha")" "$(cdv_finding_tokens "$body")") || true
-  cdv_fixed_verdict "$on_head" "$in_base" "$own_files" "$commit_date" "$created" "$content" "$this_pass" "$touches_named"
+  cdv_fixed_verdict "$on_head" "$in_base" "$own_files" "$commit_date" "$created" "$content" "$this_pass" "$touches_named" "$from_bot"
 }
 
 # rdc_head_file <path> — print <path>'s content at RDC_FIXED_REF (the PR's
@@ -1779,6 +1780,7 @@ rdc_find_fixing_commit() {
   [[ -n "${RDC_FIXED_REF:-}" ]] && [[ -n "${RDC_FIXED_BASE:-}" ]] || return 1
   while IFS= read -r c; do
     [[ -z "$c" ]] && continue
+    # No [from_bot]: a commit that adds the token must stop this search, not be skipped.
     reason=$(rdc_fixed_verdict "$c" "$body" "$created") || {
       # Newest-first: a newer commit that re-adds the token means it is still present.
       [[ "$reason" = "content-adds-token" ]] && return 1
@@ -2426,9 +2428,9 @@ resolve_dispositioned_comments() {
         # it: on the PR's pushed head, not on the base branch, a non-empty diff that
         # REMOVES a token the finding names and does not ADD it, dated after the
         # finding. A finding with no token fails closed unless the cited sha was produced by this pass (tokenless-not-this-pass).
-        # A commit this pass produced that neither removes nor adds a token the
-        # finding names (an additive fix) verifies when it changes a file the
-        # finding names (#2269).
+        # A commit this pass produced that removes no token the finding names (an
+        # additive fix) verifies when it changes a file the finding names (#2269).
+        # If it also adds such a token, that holds only for a bot's finding.
         # The old "produced by THIS pass" rule could never accept a fix that landed
         # in an earlier pass. Accepting any later commit would let an unrelated
         # commit resolve the comment.
@@ -2436,12 +2438,15 @@ resolve_dispositioned_comments() {
           rdc_fixed_refs
           rdc_refs_ready="true"
         fi
-        local orig_body orig_created fixed_reason corrected removed_tok fix_body
+        local orig_body orig_created fixed_reason corrected removed_tok fix_body from_bot
         orig_body=$(printf '%s' "$all_comments" | jq -r --arg id "$cid" \
           'first(.[] | select(.id == $id)) | .body // ""' 2>/dev/null || echo "")
         orig_created=$(printf '%s' "$all_comments" | jq -r --arg id "$cid" \
           'first(.[] | select(.id == $id)) | .createdAt // ""' 2>/dev/null || echo "")
-        if fixed_reason=$(rdc_fixed_verdict "$sha" "$orig_body" "$orig_created"); then
+        # An author that cannot be read is not a bot: the strict rule applies.
+        from_bot=$(printf '%s' "$all_comments" | jq -r --arg id "$cid" \
+          'first(.[] | select(.id == $id)) | (.author?.__typename // "") == "Bot"' 2>/dev/null || echo "false")
+        if fixed_reason=$(rdc_fixed_verdict "$sha" "$orig_body" "$orig_created" "$from_bot"); then
           verified="true"
           echo "::notice::comment ${cid}: \`fixed\` disposition verified against ${sha} (${fixed_reason}) (#2004)"
         else
