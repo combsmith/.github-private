@@ -595,6 +595,18 @@ Files changed: none"
   [ "$(_hb_last diff)" = "changed" ]
 }
 
+@test "#2943 AC4: an untracked symlink to the heartbeat counts as a change" {
+  local sidecar="$REPO_DIR/sidecar"
+  mkdir -p "$sidecar"
+  export CLAIM_CORRECTION_HEARTBEAT="$sidecar/heartbeat.jsonl"
+  : > "$CLAIM_CORRECTION_HEARTBEAT"
+  printf 'sidecar/\n' >> .git/info/exclude
+  ln -s sidecar/heartbeat.jsonl hb-link
+  _run_hook "$(_stop_input "$CLAIM_MSG")"
+  [ "$(_decision)" = "allow" ]
+  [ "$(_hb_last diff)" = "changed" ]
+}
+
 @test "#2943 AC5: a slash-separated path with no extension is a cited file" {
   # shellcheck source=/dev/null
   source "$HOOK"

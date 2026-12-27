@@ -187,7 +187,7 @@ ccs_diff_state() {
     # only when ENGINE_INVOCATION_LOG_FILE names the log; the unset (sidecar) case
     # is tracked in #2820.
     if [[ "$f" -ef "$untracked_list" ]]; then continue; fi
-    if [[ -n "$hb" ]] && [[ "$f" -ef "$hb" ]]; then continue; fi
+    if [[ -n "$hb" ]] && [[ ! -L "$f" ]] && [[ "$f" -ef "$hb" ]]; then continue; fi
     if [[ -n "$sidecar_inv" ]] && [[ ! -L "$f" ]] && [[ "$f" -ef "$sidecar_inv" ]]; then continue; fi
     if [[ -n "$inv" ]] && [[ ! -L "$f" ]] && { [[ "$f" -ef "$inv" ]] || [[ "$f" -ef "${inv}.gemini-called" ]]; }; then continue; fi
     # A symlink first: -f follows it, so a link to a whitespace-only file would read
