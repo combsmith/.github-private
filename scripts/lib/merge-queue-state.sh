@@ -186,8 +186,10 @@ mq_auto_merge_gate() {
     return 2
   fi
   mq_removed_at_head "$ev" "$head" || return 0
-  if [[ -n "$st" ]] && [[ "$(jq -r '.approved' <<<"$st")" = "true" ]] \
-     && [[ "$(jq -r '.head' <<<"$st")" = "$head" ]] \
+  local live
+  live=$(mq_pr_state "$repo" "$pr" 2>/dev/null) || live=""
+  if [[ -n "$live" ]] && [[ "$(jq -r '.approved' <<<"$live")" = "true" ]] \
+     && [[ "$(jq -r '.head' <<<"$live")" = "$head" ]] \
      && mq_pr_review_dequeue_exempt "$repo" "$pr" "$head" "$(jq -r '.removal.at' <<<"$ev")"; then
     echo "::notice::PR #${pr}: pr-review removed it from the merge queue when its approval was withdrawn, and an approval stands again on ${head:0:12} — arming auto-merge so it rejoins (#2174)"
     return 0

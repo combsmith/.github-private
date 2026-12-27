@@ -108,6 +108,8 @@ restore_auto_merge() {
   [[ "$pr_state" != "closed" ]] || return 0   # merged/closed — nothing to restore
   # Not on a PR a person put in the merge queue mid-run: it is handled. (The
   # re-enqueue stop does not apply: this puts back what was armed at pass start.)
+  # When queue state is unreadable, we restore what was armed at pass start:
+  # a fail-open behavior matching the pre-change policy.
   if mq_pr_is_queued "${REPO:-}" "$PR_NUMBER"; then
     echo "::notice::PR #${PR_NUMBER} is in the merge queue — handled; auto-merge is not restored"
     return 0
