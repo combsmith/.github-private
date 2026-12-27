@@ -1536,6 +1536,7 @@ _claude_chain_invoke() {
   local sf_err="" rl_source=""
   local _call_start _call_end
   _call_start="$(_now_ms)"
+  # Global signals for the caller (_claude_chain_invoke → _run_agentic_direct):
   _CLAUDE_CHAIN_REFUSED=0
   _CLAUDE_CHAIN_CALL_START=""
 
