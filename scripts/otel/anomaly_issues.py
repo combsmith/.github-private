@@ -138,6 +138,8 @@ def load_config(path=CONFIG):
     if not isinstance(series, list) or not series or not all(isinstance(x, str) and x for x in series):
         die("config: detections.changepoint.series must be a list of series names")
     floors = cp.get("min_absolute_increase")
+    if floors is None:
+        floors = {}
     if not isinstance(floors, dict) or not set(floors) <= set(series):
         die("config: detections.changepoint.min_absolute_increase must be an object keyed by names in series")
     out[CHANGEPOINT] = {
@@ -581,7 +583,7 @@ def det_loop(ctx, cfg):
                     g[session] = {"key": key, "value": value, "threshold": threshold, "measure": measure,
                                   "cost": cost, "day": day_of(ctx.runs[key])}
     ctx.flagged[LOOP] = {v["key"] for g in groups.values()
-                         if sum(v["cost"] for v in g.values()) + 1e-9 >= c["min_cost_usd"] for v in g.values()}
+                         if sum(x["cost"] for x in g.values()) + 1e-9 >= c["min_cost_usd"] for v in g.values()}
     out = []
     for (persona, tool, pattern), g in sorted(groups.items()):
         def ok(sessions):
@@ -848,7 +850,7 @@ def updated_body(body, c, week, repo):
         return new_body(c, week, None, repo)
     old = KEY_RE.search(body)
     if old and OLD_NOSUCCESS_RE.fullmatch(old.group(1)):
-        body = body.replace(old.group(1), c["key"])
+        body = body.replace(old.group(0), f"<!-- otel-anomaly key={c['key']} -->", 1)
     head, rest = body.split(EV_START, 1)
     _, tail = rest.split(EV_END, 1)
     body = head + EV_START + f"\n## Evidence (week of {week})\n\n" + c["evidence"] + "\n" + EV_END + tail
@@ -917,7 +919,7 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             by_key.setdefault(k, []).append(i)
     prev = prev_streaks(reports, week)
     today_d = to_date(today)
-    creates, updates, rows, streaks = [], [], [], {}
+    creates, updates, rows, streaks, closes = [], [], [], {}, []
     flagged = set()
     for c in doc.get("candidates", []):
         k = c["key"]
@@ -933,6 +935,13 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             updates.append({"number": target["number"], "key": k,
                             "body": updated_body(target.get("body") or "", c, week, repo)})
             rows.append((k, f"evidence updated in #{target['number']}", c["impact_usd"]))
+            # Legacy weekly no-success issues all normalize to one key: keep the oldest, close the rest.
+            if k == NOSUCCESS_KEY:
+                for extra in open_[1:]:
+                    closes.append({"number": extra["number"], "key": k,
+                                   "reason": f"Closed by the weekly OTel anomaly report: duplicate of "
+                                             f"#{target['number']}; weekly no-success issues are now one `{k}` issue."})
+                    rows.append((k, f"closed duplicate #{extra['number']} (kept #{target['number']})", None))
             continue
         if n < need:
             rows.append((k, f"waiting: crossed in {n} of {need} consecutive weekly runs", c["impact_usd"]))
@@ -957,7 +966,6 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     for x in filed:
         rows.append((x["key"], "new issue" + (f" (earlier: #{x['previous']})" if x["previous"] else ""), x["impact_usd"]))
 
-    closes = []
     quiet_counts = {}
     quiet_known, prev_quiet = _prev_marker(reports, week, QUIET_RE)
     reported = reported_weeks(reports)

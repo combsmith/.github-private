@@ -453,6 +453,16 @@ PY
   run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
 }
 
+@test "no success: duplicate open legacy weekly issues collapse to one, the extras are closed (#3041)" {
+  { issue_json 40 'nosuccess:2026-W50' 2026-12-07; issue_json 41 'nosuccess:2026-W51' 2026-12-14; } | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:all -->' "${GH_BODIES}/edit-40.md"
+  run ! grep -q "key=nosuccess:" "${GH_BODIES}"/create-*.md
+  grep -q 'issue close 41' "$GH_LOG"
+}
+
 @test "MAD: a key under mad.min_impact_usd a week files nothing; at it, it files (#3026)" {
   detect
   impact="$(jq '.candidates[] | select(.key == "mad:dev-lead:tool_failures") | .impact_usd' <<< "$output")"
