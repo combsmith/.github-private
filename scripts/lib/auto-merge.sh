@@ -248,6 +248,13 @@ push_with_merge_guard() {
     local discarded
     discarded=$(git rev-list "HEAD..${upstream}" 2>/dev/null | tr '\n' ' ')
     echo "::notice::push rejected (non-fast-forward) and HEAD has diverged from ${upstream} — history was rewritten (likely a self-rebase); retrying with a pinned lease. Overwriting dev-lead's own commit(s): ${discarded:-<none>}" >&2
+    # The retry is a second push: not to a PR that joined the queue since the check above.
+    if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+      cat "$errf" >&2
+      rm -f "$errf"
+      echo "::notice::PR #${PR_NUMBER} joined the merge queue before the retry: nothing pushed. Exiting cleanly."
+      exit 0
+    fi
     if _pinned_force_push "$@" 2>>"$errf"; then
       rm -f "$errf"
       _push_guard_record_pushed "$publishing" "${1:-origin}"

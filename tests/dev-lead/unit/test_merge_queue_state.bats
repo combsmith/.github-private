@@ -573,6 +573,56 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$status" -eq 1 ]
 }
 
+# A rejected push on rewritten history is retried with a pinned lease. A PR that
+# joined the queue between the pre-push gate and that retry gets no second push.
+_diverged_push_stubs='
+  calls="$BATS_TEST_TMPDIR/gate_calls"; : > "$calls"
+  mq_push_gate() {
+    echo "$1 $2" >> "$calls"
+    if [ "$(wc -l < "$calls" | tr -d " ")" -ge 2 ]; then MQ_PUSH_REFUSED_QUEUED=1; return 1; fi
+    return 0
+  }
+  incorporate_remote_head() { return 0; }
+  _pinned_force_push() { echo "PINNED $*" >> "$GH_CALLS"; return 0; }
+  git() {
+    case "$1" in
+      push) echo " ! [rejected] HEAD -> b (non-fast-forward)" >&2; return 1 ;;
+      rev-parse) echo origin/b ;;
+      merge-base) return 1 ;;
+      rev-list) echo abc ;;
+      *) return 0 ;;
+    esac
+  }'
+
+@test "push_with_merge_guard: no pinned-lease retry on a PR queued after the pre-push check" {
+  run bash -c 'source "$1"; eval "$2"; push_with_merge_guard origin HEAD; echo AFTER' _ "$AM_LIB" "$_diverged_push_stubs"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"AFTER"* ]]
+  [[ "$output" == *"! [rejected]"* ]]   # the rejection is still shown
+  run ! grep -q '^PINNED' "$GH_CALLS"
+  [ "$(grep -c '^owner/repo 77$' "$BATS_TEST_TMPDIR/gate_calls")" -eq 2 ]
+}
+
+@test "push_no_clobber: no pinned-lease retry on a PR queued after the pre-push check, and it fails" {
+  run bash -c 'source "$1"; eval "$2"; rc=0; push_no_clobber origin HEAD || rc=$?; echo "rc=$rc queued=$MQ_PUSH_REFUSED_QUEUED"' _ "$AM_LIB" "$_diverged_push_stubs"
+  # The caller (dev-lead-fix-reviews.sh) reads the flag to say "queued", not "push failed".
+  [[ "$output" == *"rc=1 queued=1"* ]]
+  [[ "$output" == *"! [rejected]"* ]]
+  run ! grep -q '^PINNED' "$GH_CALLS"
+  # Both checks ask about this PR.
+  [ "$(grep -c '^owner/repo 77$' "$BATS_TEST_TMPDIR/gate_calls")" -eq 2 ]
+}
+
+@test "push guards: the pinned-lease retry still runs on an unqueued PR" {
+  run bash -c 'source "$1"; eval "$2"; mq_push_gate() { return 0; }; push_with_merge_guard origin HEAD' _ "$AM_LIB" "$_diverged_push_stubs"
+  [ "$status" -eq 0 ]
+  grep -q '^PINNED origin HEAD' "$GH_CALLS"
+  : > "$GH_CALLS"
+  run bash -c 'source "$1"; eval "$2"; mq_push_gate() { return 0; }; push_no_clobber origin HEAD' _ "$AM_LIB" "$_diverged_push_stubs"
+  [ "$status" -eq 0 ]
+  grep -q '^PINNED origin HEAD' "$GH_CALLS"
+}
+
 # ── arming: try_enable_auto_merge / restore_auto_merge ────────────────────────
 
 @test "try_enable_auto_merge: arms an unqueued PR with no removal at its head" {
