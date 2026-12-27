@@ -305,6 +305,7 @@ jobs:
             tests/test_adjudicate.bats \
             tests/test_review_one_pr_adjudicate.bats \
             tests/test_merge_queue_dequeue.bats \
+            tests/test_approved_branch_update.bats \
             tests/test_post_pr_review_gate4.bats \
             tests/test_release_registry.bats \
             tests/test_readme_refresh_helpers.bats \
@@ -322,6 +323,7 @@ jobs:
             tests/test_validate_workflow_schedules.bats \
             tests/test_lint_main_push_trigger.bats \
             tests/test_merge_group_required_checks.bats \
+            tests/test_required_check_inventory.bats \
             tests/caller_stub_freeze.bats \
             tests/test_sc2_self_review_channel.bats \
             tests/test_channel_pin_consistency.bats \

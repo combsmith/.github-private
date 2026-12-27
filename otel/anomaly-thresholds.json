@@ -15,7 +15,8 @@
       "min_runs": 3,
       "within_days": 7,
       "single_run_metric": "cost_usd",
-      "single_run_min_z": 6
+      "single_run_min_z": 6,
+      "min_impact_usd": 5
     },
     "loop": {
       "min_sessions": 3,
