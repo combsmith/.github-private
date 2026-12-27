@@ -79,9 +79,33 @@ _MAINTAINER_REVIEW_GATE_EXCLUDED_BOTS_JSON=""
 # comment bodies — pr-review reviews/acks (`<!-- pr-review-agent ... -->`,
 # `<!-- persona:pr-review -->`), dev-lead notes (`<!-- dev-lead ... -->`), and the
 # dependency-advisory pass (`<!-- dependency-advisory -->`). A comment carrying any
-# of these is ours, never a maintainer finding. Identical to the issue-comment
-# gate's marker set (the discriminator is deliberately shared across both paths).
-readonly _MAINTAINER_REVIEW_GATE_AGENT_MARKERS='<!-- (pr-review-agent|persona:|dev-lead|dependency-advisory)'
+# of these is ours, never a maintainer finding. The same discriminator as the
+# issue-comment gate's marker set, plus one marker only review comments carry:
+# `<!-- org-pr-review:v1 <head sha> -->` (#3035), stamped by the AI-assisted advisory
+# reviews posted from the `donpetry-bot` User account. People post from that account
+# too, so the marker, never the login, identifies them. It must be complete.
+readonly _ADVISORY_REVIEW_MARKER='<!-- org-pr-review:v1 [0-9a-f]{40} -->'
+readonly _MAINTAINER_REVIEW_GATE_AGENT_MARKERS="<!-- (pr-review-agent|persona:|dev-lead|dependency-advisory)|${_ADVISORY_REVIEW_MARKER}"
+
+# jq definitions deciding which review comments a machine wrote (#3035). The caller
+# binds $advisory to _ADVISORY_REVIEW_MARKER. Input: a GraphQL review-comment node.
+#   marked_advisory  — a User comment from an OWNER/MEMBER/COLLABORATOR whose LAST
+#                      line is the complete advisory marker. The repo is public, so a
+#                      marker from anyone else counts for nothing, and one quoted
+#                      inside a person's text is not the last line.
+#   automated_author — a GitHub Bot, or marked_advisory. A thread whose originating
+#                      comment is neither is a person's and is never closed (#1415).
+# shellcheck disable=SC2016  # $advisory is a jq variable
+readonly _REVIEW_COMMENT_ORIGIN_JQ_DEFS='
+  def marked_advisory:
+    (.author?.__typename? // "") == "User"
+    and ((.authorAssociation? // "") as $a | ["OWNER","MEMBER","COLLABORATOR"] | index($a) != null)
+    and ((.body? // "") | test("(^|\n)" + $advisory + "\\s*\\z"));
+  def automated_author:
+    (.author?.__typename? // "") == "Bot"
+    or ((.author?.login? // "") | endswith("[bot]"))
+    or marked_advisory;
+'
 
 # Addressed-marker (#1547): the stable HTML marker dev-lead stamps into a review-thread
 # REPLY when it has ADDRESSED that thread's finding (fix applied or verified live at
