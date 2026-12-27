@@ -53,6 +53,9 @@ setup() {
   : > "$STATE_COUNT"
   export COMMENTS_COUNT="$BATS_TEST_TMPDIR/comments-count"
   : > "$COMMENTS_COUNT"
+  export EVENT_COUNT="$BATS_TEST_TMPDIR/event-count"
+  : > "$EVENT_COUNT"
+  unset FIRST_COMMENTS_JSON EVENT_SECOND_AT EVENT_SECOND_ACTOR
 
   cat > "$STUB_BIN_DIR/gh" <<'EOF'
 #!/usr/bin/env bash
@@ -72,6 +75,10 @@ case "$*" in
       "$LIVE_HEAD" "$mqe" "$rv" ;;
   *"api graphql"*"timelineItems"*)
     [ "${EVENT_FAIL:-0}" = "1" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    echo x >> "$EVENT_COUNT"
+    if [ -n "${EVENT_SECOND_AT:-}" ] && [ "$(wc -l < "$EVENT_COUNT" | tr -d ' ')" -ge 2 ]; then
+      EVENT_AT="$EVENT_SECOND_AT" EVENT_ACTOR="${EVENT_SECOND_ACTOR:-}"
+    fi
     case "$EVENT" in
       none)    nodes='[]' ;;
       added)   nodes='[{"__typename":"AddedToMergeQueueEvent"}]' ;;
@@ -88,7 +95,7 @@ case "$*" in
     if [ "${COMMENTS_FAIL:-0}" = "1" ] || { [ "${COMMENTS_FAIL:-0}" -gt 1 ] && [ "$n" -lt "$COMMENTS_FAIL" ]; }; then
       echo "gh: HTTP 502" >&2; exit 1
     fi
-    printf '{"data":{"repository":{"pullRequest":{"comments":{"nodes":%s}}}}}' "$COMMENTS_JSON" ;;
+    printf '{"data":{"repository":{"pullRequest":{"first":{"nodes":%s},"last":{"nodes":%s}}}}}' "${FIRST_COMMENTS_JSON:-[]}" "$COMMENTS_JSON" ;;
   *"pr merge"*)            exit "${GH_MERGE_RC:-0}" ;;
   *"commit_title"*)        printf '' ;;
   *"commit_message"*)      printf '' ;;
@@ -269,6 +276,47 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [[ "$output" == *"#2174"* ]]
 }
 
+@test "mq_auto_merge_gate: a removal by pr-review's login with an ejection reason is the stop, not the exemption" {
+  source "$MQS_LIB"
+  # pr-review's login can be the enqueuer (repair-pr-approvals.sh arms as it); if
+  # GitHub names the enqueuer as an ejection's actor, the reason still tells.
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T09:00:05Z" "$HEAD1")
+  EVENT=removed EVENT_ACTOR=donpetry-bot
+  for r in CI_FAILURE FAILED_CHECKS MERGE_CONFLICT CI_TIMEOUT checks-timed-out; do
+    EVENT_REASON="$r"
+    run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+    [ "$status" -eq 3 ]
+  done
+}
+
+@test "mq_auto_merge_gate: the exemption does not arm a head other than the live one" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_ACTOR=donpetry-bot LIVE_HEAD="$HEAD2"
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+}
+
+@test "mq_auto_merge_gate: the dequeue marker is found among the PR's first comments too (an old notice on a busy PR)" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_ACTOR=donpetry-bot
+  COMMENTS_JSON='[]'
+  export FIRST_COMMENTS_JSON
+  FIRST_COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T08:00:05Z" "$HEAD1")
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 0 ]
+}
+
+@test "mq_auto_merge_gate: a queue event after the exemption check (a person enqueued and dequeued) is not overridden" {
+  source "$MQS_LIB"
+  EVENT=removed EVENT_ACTOR=donpetry-bot
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot "2026-12-27T10:00:05Z" "$HEAD1")
+  # The second timeline read sees a newer removal by a person.
+  export EVENT_SECOND_AT="2026-12-27T10:05:00Z" EVENT_SECOND_ACTOR=don-petry
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+}
+
 @test "mq_auto_merge_gate: an unreadable read on the pr-review exemption path reports unreadable (2), not the stop" {
   source "$MQS_LIB"
   EVENT=removed EVENT_ACTOR=donpetry-bot
@@ -279,7 +327,7 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$status" -eq 2 ]
   [[ "$output" == *"::warning::"* ]]
   [[ "$output" != *"A new commit lifts this"* ]]
-  [ "$(grep -c 'lastEditedAt' "$GH_CALLS")" -eq 3 ]
+  [ "$(grep -c 'last: comments' "$GH_CALLS")" -eq 3 ]
   # The live state unreadable.
   COMMENTS_FAIL=0 STATE_FAIL=1
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
