@@ -347,20 +347,25 @@ leaving the old context name unsatisfied and the merge queue permanently blocked
   This repo declares no further checks (no `.github/required-checks.json`). CodeQL must use **advanced
   setup**, not GitHub default setup: default setup analyzes `push`/`pull_request` only and cannot post to
   the `merge_group` ref (github/codeql-action#1537).
-- **CI enforcement.** `tests/test_required_check_inventory.bats` holds the table above and fails when a
-  listed workflow loses its bare `merge_group:` trigger, when its job stops resolving to the context
-  string, or when it could cancel a merge-group run. It also fails on any `push` trigger without a branch
-  or tag filter, because such a trigger also fires on every `gh-readonly-queue/*` branch the queue
-  creates. `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
+- **CI enforcement.** `tests/test_required_check_inventory.bats` (in `lint.yml`'s bats list) holds the
+  table above. It fails when a listed workflow loses its bare `merge_group:` trigger, or could cancel a
+  merge-group run. It also fails when the workflow's job stops resolving to the context string: for a
+  locally owned check that is the job's name; for a caller stub, only the `<job id> / ` half and the
+  `uses:` call (the reusable's job name is checked upstream). It fails on any `push` trigger that can
+  fire on the `gh-readonly-queue/*` branches the queue creates: no `branches` filter (paths or
+  `branches-ignore` alone), or a `**` or `gh-readonly-queue` pattern. `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
   this repo owns. The coverage is **not automatic**: when a ruleset adds a required context here, add
   its row to the inventory test, or a check missing the `merge_group` trigger slips through and wedges
   the queue.
 - **Never cancel a merge-group run.** A required workflow's concurrency may let a newer push cancel a
-  PR's or `main`'s run, but never a merge group's: `cancel-in-progress:
-  ${{ github.event_name != 'merge_group' }}` (Factory decision 0206; merge-queue ruling 2026-12-27).
-  `nosonar-marker-gate.yml` still has `cancel-in-progress: true`. Its group is keyed on `github.ref`, which
-  is unique per merge group, so it cannot cancel another group's run today. The file is template-managed,
-  so the fix belongs in its source of truth in `combsmith/.github`; the test names it as an exception.
+  PR's or `main`'s run, but never a merge group's (Factory decision 0206; merge-queue ruling 2026-12-27).
+  Key the group per run (`github.ref`, which is unique per merge group): a shared group cancels a pending
+  run even with `cancel-in-progress: false`. Set `cancel-in-progress:
+  ${{ github.event_name != 'merge_group' }}`. `nosonar-marker-gate.yml` still has
+  `cancel-in-progress: true`; its group is keyed on `github.ref`, so it cannot cancel another group's run
+  today. The file is template-managed, so the fix belongs in its source of truth in `combsmith/.github`
+  (not yet tracked there). The test names it as an exception, and fails once the exception is no longer
+  needed.
 - **Unfiltered `push` triggers.** Only `copilot-setup-steps.yml`, which is template-managed,
   paths-filtered to its own file and not a required check. Every other `push` trigger is limited to
   `main`, which never matches `gh-readonly-queue/main/...`.

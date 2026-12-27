@@ -321,6 +321,7 @@ jobs:
             tests/test_validate_workflow_schedules.bats \
             tests/test_lint_main_push_trigger.bats \
             tests/test_merge_group_required_checks.bats \
+            tests/test_required_check_inventory.bats \
             tests/caller_stub_freeze.bats \
             tests/test_sc2_self_review_channel.bats \
             tests/test_channel_pin_consistency.bats \
