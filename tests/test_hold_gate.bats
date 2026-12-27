@@ -84,3 +84,17 @@ setup() {
   [ "$status" -eq 0 ]
   [ "$output" = "custom:hold" ]
 }
+
+# ── no write race on an early match ───────────────────────────────────────────
+
+@test "an early match prints only the label when SIGPIPE is ignored" {
+  # GitHub runners ignore SIGPIPE. Returning on the first match while the label
+  # list was still being written then printed "Broken pipe", at random. A list
+  # larger than a pipe buffer (64 KiB) makes the writer lose that race every time.
+  trap '' PIPE
+  HOLD_GATE_LABELS="first:hold $(printf 'filler-label-%05d ' {1..8000})"
+  run hold_gate_first_match $'first:hold\ndev-lead'
+  trap - PIPE
+  [ "$status" -eq 0 ]
+  [ "$output" = "first:hold" ]
+}

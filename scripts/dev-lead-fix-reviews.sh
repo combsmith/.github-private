@@ -3884,36 +3884,53 @@ commit_and_push() {
     # one exception is auto-rebase merging the base branch in while the suite ran: when
     # nothing else moved and no file overlaps, the pass is rebased and pushed, and the
     # PR's required checks test the combined tree (#2799).
-    if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
-      local pnc_remote="" pnc_rc=0
-      pnc_remote=$(cl_remote_head) || pnc_rc=$?
-      if [ "$pnc_rc" -ne 1 ] && { [ "$pnc_rc" -ne 0 ] || [[ "$pnc_remote" != "${RESOLUTION_BASE_SHA:-}" ]]; }; then
-        local boa_why="the remote head could not be read" boa_ok=false boa_base=""
-        if [[ "$pnc_rc" -eq 0 ]]; then
-          boa_base=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.base.ref // empty' 2>/dev/null) || boa_base=""
-          if boa_why=$(boa_check "${RESOLUTION_BASE_SHA:-}" "$pnc_remote" "$(git rev-parse HEAD)" "$boa_base" "${HEAD_REF:-}"); then
-            boa_ok=true
+    # The branch can also move between that check and the push itself, which then
+    # rejects it. The same check on the new head decides whether to try again, so a
+    # tested pass is not lost to a merge that landed seconds too early.
+    local pnc_try pnc_remote pnc_rc pnc_now pnc_pushed pnc_from="${RESOLUTION_BASE_SHA:-}"
+    for pnc_try in 1 2 3; do
+      if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
+        pnc_remote="" pnc_rc=0
+        pnc_remote=$(cl_remote_head) || pnc_rc=$?
+        local boa_ok=false
+        if [[ "$pnc_rc" -ne 1 ]] && { [[ "$pnc_rc" -ne 0 ]] || [[ "$pnc_remote" != "$pnc_from" ]]; }; then
+          local boa_why="the remote head could not be read" boa_base=""
+          if [[ "$pnc_rc" -eq 0 ]]; then
+            boa_base=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.base.ref // empty' 2>/dev/null) || boa_base=""
+            if boa_why=$(boa_check "$pnc_from" "$pnc_remote" "$(git rev-parse HEAD)" "$boa_base" "${HEAD_REF:-}"); then
+              boa_ok=true
+            fi
+          fi
+          if [[ "$boa_ok" = "true" ]]; then
+            echo "::notice::push phase: the remote head moved to ${pnc_remote}, but only because ${boa_why} — rebasing the tested pass onto it and pushing (#2799)"
+          else
+            echo "::error::push phase: the remote head (${pnc_remote:-unreadable}) is not the pre-pass head ${RESOLUTION_BASE_SHA:-<unknown>} — the tested tree would be rebased, so nothing is pushed: ${boa_why} (#2143/#2799)" >&2
+            retract_unlanded_claims "$intent" failed || true
+            exit 1
           fi
         fi
-        if [[ "$boa_ok" = "true" ]]; then
-          echo "::notice::push phase: the remote head moved to ${pnc_remote}, but only because ${boa_why} — rebasing the tested pass onto it and pushing (#2799)"
-        else
-          echo "::error::push phase: the remote head (${pnc_remote:-unreadable}) is not the pre-pass head ${RESOLUTION_BASE_SHA:-<unknown>} — the tested tree would be rebased, so nothing is pushed: ${boa_why} (#2143/#2799)" >&2
-          retract_unlanded_claims "$intent" failed || true
-          exit 1
-        fi
+        # Build on exactly the head checked above: a commit that lands between the check
+        # and the push was not covered by it.
+        if [[ "$pnc_rc" -eq 0 ]]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
+        # An accepted move must end up under the pass, whoever's records list it.
+        _PUSH_GUARD_MUST_INCORPORATE=""
+        if [[ "$boa_ok" = "true" ]]; then _PUSH_GUARD_MUST_INCORPORATE=true; fi
       fi
-      # Build on exactly the head checked above: a commit that lands between the check
-      # and the push was not covered by it.
-      if [[ "$pnc_rc" -eq 0 ]]; then _PUSH_GUARD_EXPECT_REMOTE="$pnc_remote"; fi
-      # An accepted move must end up under the pass, whoever's records list it.
-      if [[ "${boa_ok:-}" = "true" ]]; then _PUSH_GUARD_MUST_INCORPORATE=true; fi
-    fi
-    push_no_clobber || {
+      pnc_pushed=true
+      push_no_clobber || pnc_pushed=false
+      if [[ "$pnc_pushed" = "true" ]]; then break; fi
+      # Try again only when the branch really moved past the head that was checked.
+      if [[ "${DEV_LEAD_PHASE:-}" = "push" ]] && [[ "$pnc_try" -lt 3 ]] && [[ "$pnc_rc" -eq 0 ]] \
+        && pnc_now=$(cl_remote_head) && [[ "$pnc_now" != "$pnc_remote" ]]; then
+        echo "::notice::push phase: the remote head moved to ${pnc_now} while the pass was being pushed — checking it again (attempt $((pnc_try + 1)) of 3)"
+        # The next check starts from the head the pass now sits on.
+        if git merge-base --is-ancestor "$pnc_remote" HEAD 2>/dev/null; then pnc_from="$pnc_remote"; fi
+        continue
+      fi
       echo "::error::git push failed — check remote access and branch permissions" >&2
       retract_unlanded_claims "$intent" failed || true
       exit 1
-    }
+    done
     # The check covered this push only; a later one in this run starts afresh.
     _PUSH_GUARD_EXPECT_REMOTE=""
     _PUSH_GUARD_MUST_INCORPORATE=""
