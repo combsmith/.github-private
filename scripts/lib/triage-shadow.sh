@@ -76,7 +76,7 @@ triage_shadow_gate() {
   fi
   # Running at another effort than the one asked for would test the wrong thing.
   if [[ -n "${TRIAGE_SHADOW_EFFORT:-}" ]] && ! effort_level_valid "$TRIAGE_SHADOW_EFFORT"; then
-    printf 'TRIAGE_SHADOW_EFFORT must be one of: %s' "$EFFORT_LEVELS"
+    printf 'TRIAGE_SHADOW_EFFORT must be one of: %s\n' "$EFFORT_LEVELS"
     return 1
   fi
   # The candidate is pinned through CLAUDE_TRIAGE_MODEL_CHAIN, which the other
