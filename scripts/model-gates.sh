@@ -155,6 +155,10 @@ ab_check() {
       # would not help: the log will not appear later.
       # Evidence that cannot be read counts as scored: nothing shows that it was free.
       why="it left no token log"
+    elif [[ -z "$evidence" && ( "$conclusion" == cancelled || "$conclusion" == timed_out ) ]]; then
+      # A cancelled or timed-out run may have executed paid arms before it could upload
+      # anything. Nothing affirmative shows that the model-calling job never ran.
+      why="it was $conclusion and left neither evidence nor a token log"
     else
       note=" This run left no token log, so its spend is not included."
     fi

@@ -559,6 +559,18 @@ _scored='.sets = [{skill: "dev-lead", candidate_score: 1, incumbent_score: 1, ca
   [ "$(_steps)" = '["ab-dispatch","ab-result:infra","ab-dispatch"]' ]
 }
 
+@test "script: a cancelled A/B that left no evidence and no token log pauses with its spend unknown" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish cancelled infra
+  rm -r "$T/art/model-ab-tokens-900" "$T/art/model-ab-evidence-900"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:infra","pause"]' ]
+  jq -r '.[2].body' "$T/comments.json" | grep -q 'trigger `infra_failure_after_retries`'
+  [ "$(_dispatches)" -eq 1 ]
+}
+
 @test "script: runs that leave nothing at all are retried within the limit, then pause" {
   _haiku
   local n
