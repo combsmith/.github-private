@@ -770,9 +770,9 @@ ruling and the MQ2f consult).
 
 | Removal reason (exact allow-list, case and separators normalised) | Class | Action |
 |---|---|---|
-| `CI_FAILURE`, `FAILED_CHECKS`, `CHECKS_FAILED`, `STATUS_CHECK_FAILED` | failed | `dev-lead-ci-failure` (fix-ci) with the failed check runs of the PR's last merge group: the newest `merge_group` run on `gh-readonly-queue/<base>/pr-<N>-*` created at or before the removal. If none can be identified, escalate. |
+| `CI_FAILURE`, `FAILED_CHECKS`, `CHECKS_FAILED`, `STATUS_CHECK_FAILED` | failed | `dev-lead-ci-failure` (fix-ci) with the failed check runs of the PR's last merge group: the newest `merge_group` run on `gh-readonly-queue/<base>/pr-<N>-*` created at or before the removal. If none can be identified, escalate. If fix-ci already posted a terminal result at the head, or its exhaustion marker is on the PR, escalate too: its own idempotency check would skip the dispatch. |
 | `MERGE_CONFLICT`, `CONFLICT`, `MERGE_CONFLICTS` | conflict | `dev-lead-reviews-retry` with `intent_type=rebase` |
-| `CI_TIMEOUT`, `TIMEOUT`, `TIMED_OUT`, `CHECKS_TIMED_OUT` | timeout | Escalate. If a required context had no check run or status on the group, also file one issue per context (marker `<!-- dev-lead-mq-config-defect context=<ctx> -->`, no `dev-lead` label). The one automatic re-enqueue comes in a follow-up (see below). |
+| `CI_TIMEOUT`, `TIMEOUT`, `TIMED_OUT`, `CHECKS_TIMED_OUT` | timeout | Escalate. If a required context had no check run or status on the group, also file one issue per context (marker `<!-- dev-lead-mq-config-defect context=<ctx> key=<sha256 of the full name, 16 hex> -->`, no `dev-lead` label). An unreadable group, commit-status list or rule set proves nothing missing, and the notice says so. The notice names each context as filed, already reported, or not filed. The one automatic re-enqueue comes in a follow-up (see below). |
 | `MANUAL`, `DEQUEUED`, `REMOVED_BY_USER` | manual | Not an ejection: nothing, and not counted |
 | anything else | unknown | Escalate (fail closed) |
 
@@ -785,8 +785,10 @@ The real `reason` values are unverified until trial T5. An unexpected value esca
 - **Fail closed on a partial read.** If the PR has more comments than the read sees (the last 100), the markers may be out of view, so the sweep escalates rather than act again.
 - **History.** Removals older than `MQE_MAX_AGE_DAYS` (7) are ignored, so a first deploy does not act on old ejections.
 - **The group.** The merge group used is the newest `merge_group` run that was created after the enqueue the removal ended and before the removal itself. With no such run, nothing is guessed.
-- **Escalation.** `needs-human-review`, one notice carrying the removal's `action=escalate` marker, and auto-merge off. If the label cannot be applied, the removal stays unmarked so the next sweep tries again, and one hold-failed note is posted.
-- The sweep skips a PR that `pr_resume_suppressed` holds.
+- **Escalation.** In this order: one notice carrying the removal's `action=escalate` marker, then `needs-human-review`, then auto-merge off. If the notice cannot be posted, nothing is held and the next sweep tries again. If the label cannot be applied, the notice is withdrawn (the removal is unmarked again, so the next sweep retries) and one hold-failed note is posted.
+- **Shared dispatch guard.** The sweep does not dispatch while another retry path's recent dispatch guard stands on the head, and it posts one before its own dispatch.
+- The sweep skips a PR that `pr_resume_suppressed` holds. One exception: a PR held for its own ejection (`needs-human-review`, dev-lead's `action=escalate` marker for the latest removal, not re-added since) that still has auto-merge on gets auto-merge turned off again.
+- **A rate-limited fix-ci retry** for a failed group re-sends the group's failed check runs (`dispatch_ci_retry`), not a lookup on the PR head, which is usually green. If the group cannot be read, nothing is dispatched and the next sweep tries again.
 
 **The one re-enqueue after a timeout (follow-up).**
 - The parser already accepts `intent_type=enable-auto-merge` on `dev-lead-reviews-retry`, but only with

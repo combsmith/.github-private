@@ -153,7 +153,10 @@ _mqe_jq_defs() {
 #     fix-ci | rebase | reenqueue   act (class failed | conflict | timeout)
 #     escalate  needs a human (why: exhausted | unknown-reason | no-commit |
 #               history-truncated: more comments than the read sees |
-#               timeout-again: a timeout at a head dev-lead already re-enqueued)
+#               timeout-again: a timeout at a head dev-lead already re-enqueued |
+#               fix-ci-spent: a failed group at a head where fix-ci already
+#               posted a terminal result, or the PR's fix-ci exhaustion marker;
+#               fix-ci's own idempotency check would skip the dispatch)
 #   count = ejections (non-manual removals) since the last human interaction,
 #   this one included. Non-zero on unreadable input.
 mqe_decide() {
@@ -184,6 +187,10 @@ mqe_decide() {
            elif ($ev.before // "") == "" then out("escalate"; "no-commit")
            elif $class == "unknown" then out("escalate"; "unknown-reason")
            elif $count >= $max then out("escalate"; "exhausted")
+           elif $class == "failed" and ([$pr.comments[] | .body
+                  | select(test("<!-- dev-lead-fix-ci sha=" + $pr.head + " status=(applied|failed|no-changes|declined|refused)")
+                           or test("<!-- dev-lead-fix-ci pr=[0-9]+ status=exhausted -->"))] | length) > 0
+             then out("escalate"; "fix-ci-spent")
            elif $class == "failed" then out("fix-ci"; "")
            elif $class == "conflict" then out("rebase"; "")
            elif ([$pr | trusted_markers($login)[] | select(.sha == $pr.head and .action == "reenqueue")] | length) > 0
@@ -231,6 +238,24 @@ mqe_reenqueue_allowed() {
   mqe_reenqueue_allowed_pure "$pr_json" "$4" "$3"
 }
 
+# mqe_fixci_removal <pr_json> <dev_lead_login> <head>
+#   Pure. Prints the removal's createdAt when the PR's latest queue event is a
+#   failed-group removal at <head> that dev-lead acted on with fix-ci (its
+#   trusted action=fix-ci marker for that removal and head). Nothing otherwise.
+#   A rate-limited fix-ci retry uses it to re-send the group's failed checks,
+#   which a lookup on the (green) PR head cannot find.
+mqe_fixci_removal() {
+  local pr_json="$1" login="$2" head="$3"
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
+  jq -r --arg login "$login" --arg head "$head" "$(_mqe_jq_defs)"'
+    . as $pr | ($pr.events | last) as $ev
+    | select($ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
+             and ($ev.reason | mqe_class) == "failed")
+    | select([$pr | trusted_markers($login)[]
+              | select(.removal == $ev.at and .sha == $head and .action == "fix-ci")] | length > 0)
+    | $ev.at' <<<"$pr_json" 2>/dev/null || true
+}
+
 # mqe_added_before <pr_json> <removal_at> — the last enqueue before the removal
 #   (empty when the timeline has none). Pure.
 mqe_added_before() {
@@ -263,7 +288,10 @@ mqe_merge_group_checks() {
     | jq -cs '[.[].check_runs[]?] | group_by(.name) | map(sort_by(.started_at // "") | last)
               | map({name, conclusion: (.conclusion // ""), details_url: (.details_url // ""),
                      id, app_slug: (.app?.slug // "")})' 2>/dev/null) || return 1
-  statuses=$(gh api "repos/${repo}/commits/${sha}/status" --jq '[.statuses[]?.context]' 2>/dev/null) || statuses='[]'
+  # Unreadable statuses must not read as "no statuses": a required context
+  # reported only as a commit status would look missing (a false config defect).
+  statuses=$(gh api "repos/${repo}/commits/${sha}/status?per_page=100" --jq '[.statuses[]?.context]' 2>/dev/null) || return 1
+  [[ "$(jq -r 'type' <<<"$statuses" 2>/dev/null)" = "array" ]] || return 1
   jq -cn --arg sha "$sha" --argjson runs "$checks" --argjson st "$statuses" \
     '{sha: $sha, runs: $runs, contexts: (([$runs[].name] + $st) | unique)}'
 }

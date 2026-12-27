@@ -33,7 +33,7 @@ setup() {
   export REQUIRED='["unit","lint"]'
   # Failure knobs (exported so the stub sees them).
   export DISPATCH_FAILS="" POST_FAILS="" RUNS_FAIL="" RULES_FAIL="" ISSUES_FAIL="" LABEL_FAILS="" READ_FAILS=""
-  export MARKER_LOGIN="don-petry" OPEN_ISSUES="[]" LIVE_HEAD="$H1"
+  export MARKER_LOGIN="don-petry" OPEN_ISSUES="[]" LIVE_HEAD="$H1" STATUS_FAILS="" ISSUE_POST_FAILS="" RL_COMMENTS="[]"
   cat > "$MOCK_BIN/gh" <<'GHEOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$GH_LOG"
@@ -55,10 +55,11 @@ case "$*" in
   *"/labels"*) [ -n "${LABEL_FAILS:-}" ] && exit 1; echo "[]" ;;
   *"actions/runs?event=merge_group"*) [ -n "${RUNS_FAIL:-}" ] && exit 1; printf '%s' "$MG_RUNS" ;;
   *"/check-runs"*) printf '%s' "$MG_CHECKS" ;;
-  *"/status"*) echo '[]' ;;
+  *"/status"*) [ -n "${STATUS_FAILS:-}" ] && exit 1; echo '[]' ;;
   *"rules/branches/main"*) [ -n "${RULES_FAIL:-}" ] && exit 1; printf '%s' "$REQUIRED" ;;
   *"issues?state=all&creator=don-petry"*) [ -n "${ISSUES_FAIL:-}" ] && exit 1; printf '%s' "${OPEN_ISSUES:-[]}" ;;
-  *"-X POST"*"repos/owner/repo/issues "*|*"-X POST repos/owner/repo/issues"*) echo '{"number":99}' ;;
+  *"-X POST"*"repos/owner/repo/issues "*|*"-X POST repos/owner/repo/issues"*) [ -n "${ISSUE_POST_FAILS:-}" ] && exit 1; echo '{"number":99}' ;;
+  *"issues/7/comments?per_page=100"*) printf '%s' "${RL_COMMENTS:-[]}" ;;
   *"pr merge"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"/pulls/7"*) printf '%s' "$PR_JSON" ;;
@@ -72,7 +73,15 @@ GHEOF
 }
 
 scan() { run scan_pr_for_queue_ejections owner/repo 7; }
+# The escalation notice body dev-lead posted (the -f body= argument, joined).
+notice_has() { notice | grep -q "$1"; }
+notice() { awk '/dev-lead-mq-ejection .*action=escalate/{f=1} f' "$GH_LOG"; }
+escalate_marker_comment() {  # the trusted escalate marker for the default removal
+  jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=unknown action=escalate -->" \
+    '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]'
+}
 payload() { cat "$GH_LOG.payload"; }
+defect_marker() { printf '<!-- dev-lead-mq-config-defect context=%s key=%s -->' "$1" "$(printf '%s' "$1" | sha256sum | cut -c1-16)"; }
 marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1}" "$GH_LOG" || true; }
 
 @test "sweep: a failed group dispatches fix-ci with the merge group's failed checks, marker first" {
@@ -172,7 +181,7 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
 @test "sweep: the config-defect issue is not filed twice" {
   REASON=CI_TIMEOUT
   REQUIRED='["unit","lint","SonarCloud"]'
-  OPEN_ISSUES='[{"number":5,"user":{"login":"don-petry"},"body":"<!-- dev-lead-mq-config-defect context=SonarCloud -->\nx"}]'
+  OPEN_ISSUES=$(jq -cn --arg m "$(defect_marker SonarCloud)" '[{number: 5, user: {login: "don-petry"}, body: ($m + "\nx")}]')
   scan
   grep -q "class=timeout action=escalate" "$GH_LOG"
   run ! grep -q -- "-X POST repos/owner/repo/issues -f title" "$GH_LOG"
@@ -186,12 +195,65 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   grep -q "class=failed action=escalate" "$GH_LOG"
 }
 
-@test "sweep: the hold label failing leaves the removal unmarked (the next sweep tries again) and says so once" {
+@test "sweep: the hold label failing withdraws the notice (the next sweep tries again) and says so once" {
   REASON=ROLL_BACK LABEL_FAILS=1
   scan
   [ "${lines[-1]}" = "0" ]
-  run ! grep -q "action=escalate" "$GH_LOG"
+  # The notice carrying the marker went first, and is withdrawn.
+  grep -q "class=unknown action=escalate" "$GH_LOG"
+  grep -q -- "-X DELETE repos/owner/repo/issues/comments/888" "$GH_LOG"
   grep -q "pr comment\|hold-failed" "$GH_LOG"
+}
+
+@test "sweep: an escalation notice that cannot be posted holds nothing, so the next sweep retries it whole" {
+  REASON=ROLL_BACK POST_FAILS=1
+  scan
+  [ "${lines[-1]}" = "0" ]
+  run ! grep -q "/labels" "$GH_LOG"
+  run ! grep -q -- "--disable-auto" "$GH_LOG"
+}
+
+@test "sweep: escalation turns auto-merge off after the label and the notice" {
+  REASON=ROLL_BACK
+  scan
+  grep -q "pr merge 7 --repo owner/repo --disable-auto" "$GH_LOG"
+  [ "$(grep -n 'action=escalate' "$GH_LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n '/labels' "$GH_LOG" | head -1 | cut -d: -f1)" ]
+  [ "$(grep -n '/labels' "$GH_LOG" | head -1 | cut -d: -f1)" -lt "$(grep -n -- '--disable-auto' "$GH_LOG" | head -1 | cut -d: -f1)" ]
+}
+
+@test "sweep: a held PR whose escalated removal still has auto-merge on gets auto-merge off again" {
+  pr_resume_suppressed() { return 0; }
+  PR_JSON=$(jq -cn --arg h "$H1" '{state: "open", head: {sha: $h, repo: {full_name: "owner/repo"}}, user: {login: "don-petry"}, labels: [{name: "needs-human-review"}], auto_merge: {merge_method: "squash"}}')
+  REASON=ROLL_BACK COMMENTS=$(escalate_marker_comment)
+  scan
+  [ "${lines[-1]}" = "0" ]
+  grep -q "pr merge 7 --repo owner/repo --disable-auto" "$GH_LOG"
+  run ! grep -q "/dispatches\|/labels\|-X POST" "$GH_LOG"
+}
+
+@test "sweep: a held PR is not touched when auto-merge is off, or the removal is not dev-lead's escalation, or it rejoined the queue" {
+  pr_resume_suppressed() { return 0; }
+  REASON=ROLL_BACK
+  # auto-merge off: not even read.
+  PR_JSON=$(jq -cn --arg h "$H1" '{state: "open", head: {sha: $h, repo: {full_name: "owner/repo"}}, user: {login: "don-petry"}, labels: [{name: "needs-human-review"}], auto_merge: null}')
+  COMMENTS=$(escalate_marker_comment)
+  scan
+  run ! grep -q "graphql\|--disable-auto" "$GH_LOG"
+  # auto-merge on, but no escalate marker for the latest removal (held for another reason).
+  PR_JSON=$(jq -cn --arg h "$H1" '{state: "open", head: {sha: $h, repo: {full_name: "owner/repo"}}, user: {login: "don-petry"}, labels: [{name: "needs-human-review"}], auto_merge: {merge_method: "squash"}}')
+  COMMENTS="[]"
+  : > "$GH_LOG"; scan
+  run ! grep -q -- "--disable-auto" "$GH_LOG"
+  # auto-merge on, marker present, but the PR was added to the queue again since.
+  COMMENTS=$(escalate_marker_comment)
+  EVENTS=$(jq -cn --arg h "$H1" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "ROLL_BACK", beforeCommit: {oid: $h}}, {__typename: "AddedToMergeQueueEvent", createdAt: "2026-12-27T11:00:00Z"}]')
+  : > "$GH_LOG"; scan
+  run ! grep -q -- "--disable-auto" "$GH_LOG"
+  # Held by hands-off only (not needs-human-review): not touched.
+  EVENTS=""
+  PR_JSON=$(jq -cn --arg h "$H1" '{state: "open", head: {sha: $h, repo: {full_name: "owner/repo"}}, user: {login: "don-petry"}, labels: [{name: "dev-lead:hands-off"}], auto_merge: {merge_method: "squash"}}')
+  : > "$GH_LOG"; scan
+  run ! grep -q "graphql\|--disable-auto" "$GH_LOG"
 }
 
 @test "sweep: a removal older than MQE_MAX_AGE_DAYS is history, not acted on" {
@@ -205,12 +267,15 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   REASON=MANUAL
   scan
   [ "${lines[-1]}" = "0" ]
+  run ! grep -q "/dispatches\|/comments\|/labels\|pr merge" "$GH_LOG"
   : > "$GH_LOG"; REASON=CI_FAILURE QUEUED='{"id":"MQE_1"}'
   scan
   [ "${lines[-1]}" = "0" ]
+  run ! grep -q "/dispatches\|/comments\|/labels\|pr merge" "$GH_LOG"
   : > "$GH_LOG"; QUEUED=null LIVE_HEAD="2222222222222222222222222222222222222222"
   scan
   [ "${lines[-1]}" = "0" ]
+  run ! grep -q "/dispatches\|/comments\|/labels\|pr merge" "$GH_LOG"
   : > "$GH_LOG"; unset LIVE_HEAD; READ_FAILS=1
   scan
   [ "${lines[-1]}" = "0" ]
@@ -240,6 +305,122 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   run ! grep -q "/dispatches\|--method POST\|-X POST" "$GH_LOG"
 }
 
-@test "scan_repo: the ejection step runs under the one-dispatch-per-PR rule" {
-  grep -q 'dispatched=$(scan_pr_for_queue_ejections "$repo" "$pr_number")' "$RETRY_SCRIPT"
+@test "sweep: DRY_RUN files no config-defect issue on a timeout" {
+  DRY_RUN=true REASON=CI_TIMEOUT REQUIRED='["unit","lint","SonarCloud"]'
+  scan
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[dry-run] would file"* ]]
+  run ! grep -q -- "-X POST\|--method POST\|/labels\|pr merge\|/dispatches" "$GH_LOG"
+}
+
+@test "sweep: two contexts that sanitise alike get one issue each (the key is the full name)" {
+  REASON=CI_TIMEOUT
+  REQUIRED='["unit","lint","CI: unit","CI? unit"]'
+  OPEN_ISSUES=$(jq -cn --arg m "$(defect_marker 'CI? unit')" '[{number: 5, user: {login: "don-petry"}, body: ($m + "\nx")}]')
+  scan
+  # "CI? unit" already has its issue; "CI: unit" is filed under its own key.
+  [ "$(grep -c -- "-X POST repos/owner/repo/issues -f title" "$GH_LOG")" -eq 1 ]
+  grep -qF "context=CI? unit key=$(printf '%s' 'CI: unit' | sha256sum | cut -c1-16) -->" "$GH_LOG"
+}
+
+@test "sweep: an unreadable commit-status list proves no missing context: no issue, and the notice says the checks were not read" {
+  REASON=CI_TIMEOUT STATUS_FAILS=1
+  REQUIRED='["unit","lint","SonarCloud"]'
+  scan
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  run ! grep -q -- "-X POST repos/owner/repo/issues -f title" "$GH_LOG"
+  notice | grep -q "could not read"
+}
+
+@test "sweep: unreadable required contexts get the same caveat in the timeout notice" {
+  REASON=CI_TIMEOUT RULES_FAIL=1
+  scan
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  notice | grep -q "could not read"
+}
+
+@test "sweep: a config-defect issue that could not be filed is not reported as filed" {
+  REASON=CI_TIMEOUT REQUIRED='["unit","lint","SonarCloud"]' ISSUE_POST_FAILS=1
+  scan
+  grep -q "class=timeout action=escalate" "$GH_LOG"
+  run ! notice_has "filed as an issue"
+  notice | grep -q "could not be filed"
+  : > "$GH_LOG"; ISSUE_POST_FAILS="" ISSUES_FAIL=1
+  scan
+  notice | grep -q "could not be filed"
+}
+
+@test "sweep: a failed group at a head fix-ci already finished escalates (fix-ci would skip it)" {
+  COMMENTS=$(jq -cn --arg b "<!-- dev-lead-fix-ci sha=${H1} status=no-changes -->" \
+    '[{author: {login: "don-petry"}, createdAt: "2026-12-27T09:00:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  scan
+  [ "${lines[-1]}" = "0" ]
+  run ! grep -q "/dispatches" "$GH_LOG"
+  grep -q "class=failed action=escalate" "$GH_LOG"
+  : > "$GH_LOG"
+  COMMENTS=$(jq -cn '[{author: {login: "don-petry"}, createdAt: "2026-12-27T09:00:00Z", lastEditedAt: null, isMinimized: false, body: "<!-- dev-lead-fix-ci pr=7 status=exhausted -->"}]')
+  scan
+  run ! grep -q "/dispatches" "$GH_LOG"
+  grep -q "class=failed action=escalate" "$GH_LOG"
+}
+
+@test "sweep: a recent dispatch guard on the head defers the ejection dispatch; an accepted dispatch posts one" {
+  export NOW_ISO="2026-12-27T12:00:00Z"
+  COMMENTS=$(jq -cn --arg b "<!-- dev-lead-dispatch-guard sha=${H1} at=2026-12-27T11:58:00Z -->" \
+    '[{author: {login: "don-petry"}, createdAt: "2026-12-27T11:58:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  scan
+  [ "${lines[-1]}" = "0" ]
+  run ! grep -q "/dispatches\|dev-lead-mq-ejection" "$GH_LOG"
+  # Another author's guard does not count.
+  COMMENTS=$(jq -cn --arg b "<!-- dev-lead-dispatch-guard sha=${H1} at=2026-12-27T11:58:00Z -->" \
+    '[{author: {login: "mallory"}, createdAt: "2026-12-27T11:58:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  : > "$GH_LOG"; scan
+  [ "${lines[-1]}" = "1" ]
+  grep -q "dev-lead-dispatch-guard sha=${H1}" "$GH_LOG"
+}
+
+@test "fix-ci rate-limit retry after a failed-group ejection re-sends the group's failed checks, not a head lookup" {
+  MG_CHECKS='{"check_runs":[{"name":"unit","conclusion":"failure","details_url":"https://x/1","id":11,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}},{"name":"e2e","conclusion":"failure","details_url":"https://x/3","id":13,"started_at":"2026-12-27T09:51:00Z","app":{"slug":"github-actions"}}]}'
+  COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->" \
+    '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.client_payload.checks[].name]' <<<"$(payload)")" = '["e2e","unit"]' ]
+  [ "$(jq -c '[.client_payload.checks[].id]' <<<"$(payload)")" = '[13,11]' ]
+  grep -q "commits/${MG}/check-runs" "$GH_LOG"
+  run ! grep -q "commits/${H1}/check-runs" "$GH_LOG"
+}
+
+@test "fix-ci rate-limit retry: no ejection marker keeps the head lookup; an unreadable group dispatches nothing" {
+  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  [ "$status" -eq 0 ]
+  grep -q "commits/${H1}/check-runs" "$GH_LOG"
+  : > "$GH_LOG"
+  COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${H1} class=failed action=fix-ci -->" \
+    '[{author: {login: "don-petry"}, createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
+  RUNS_FAIL=1
+  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  [ "$status" -ne 0 ]
+  run ! grep -q "/dispatches" "$GH_LOG"
+  : > "$GH_LOG"; RUNS_FAIL="" READ_FAILS=1
+  run dispatch_ci_retry owner/repo 7 "$H1" unit
+  [ "$status" -ne 0 ]
+  run ! grep -q "/dispatches" "$GH_LOG"
+}
+
+@test "scan_repo: an earlier step's dispatch keeps the ejection step from dispatching on the same PR" {
+  gh_api_list() { echo '[{"number":7,"head_sha":"1111111111111111111111111111111111111111"}]'; }
+  scan_pr_for_rate_limits() { echo 1; }
+  scan_repo_issues() { :; }
+  run scan_repo owner/repo
+  [ "$status" -eq 0 ]
+  run ! grep -q "/dispatches\|graphql" "$GH_LOG"
+  # With nothing dispatched before it, the ejection step acts.
+  scan_pr_for_rate_limits() { echo 0; }
+  scan_pr_for_undispositioned_bot_comments() { echo 0; }
+  scan_pr_for_unreplied_bot_threads() { echo 0; }
+  scan_pr_for_qa_advisories() { echo 0; }
+  : > "$GH_LOG"
+  run scan_repo owner/repo
+  grep -q "/dispatches" "$GH_LOG"
 }

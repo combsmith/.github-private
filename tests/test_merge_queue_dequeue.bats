@@ -125,6 +125,13 @@ if [ "$1" = "api" ] && [ "$2" = "graphql" ]; then
   exit 0
 fi
 
+if [ "$1" = "api" ] && [ "$2" = "user" ]; then
+  # The authenticated account (MOCK_AUTH_LOGIN); unset: the call fails.
+  [ -n "${MOCK_AUTH_LOGIN:-}" ] || exit 1
+  printf '%s\n' "$MOCK_AUTH_LOGIN"
+  exit 0
+fi
+
 if [ "$1" = "api" ]; then
   method=GET; path=""; jqf=""; slurp=false; prev=""
   for a in "$@"; do
@@ -332,6 +339,16 @@ fix_request_verdict() {
 
 @test "the notice author falls back to pr-review's resolved login when BOT_USER is unset" {
   export MOCK_POSTER="$BOT_USER" PR_REVIEW_USER="$BOT_USER"
+  run env -u BOT_USER bash -c 'source "$LIB"; mq_dequeue_if_unapproved "$1"; echo true > "$QUEUED_FILE"; mq_dequeue_if_unapproved "$1"' _ "$PR_URL"
+  [ "$status" -eq 0 ]
+  [ "$(dequeue_calls)" -eq 2 ]
+  [ "$(marker_count)" -eq 1 ]
+}
+
+@test "an operator run with its own PAT dedups on its own earlier notice (the authenticated login)" {
+  # invalidate-standing-approval.sh run by a maintainer: BOT_USER is unset and
+  # the notice is posted as the maintainer, not as pr-review.
+  export MOCK_POSTER="maintainer" MOCK_AUTH_LOGIN="maintainer" PR_REVIEW_USER="$BOT_USER"
   run env -u BOT_USER bash -c 'source "$LIB"; mq_dequeue_if_unapproved "$1"; echo true > "$QUEUED_FILE"; mq_dequeue_if_unapproved "$1"' _ "$PR_URL"
   [ "$status" -eq 0 ]
   [ "$(dequeue_calls)" -eq 2 ]
