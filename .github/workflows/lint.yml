@@ -310,6 +310,7 @@ jobs:
             tests/test_release_registry.bats \
             tests/test_readme_refresh_helpers.bats \
             tests/test_readme_refresh_push.bats \
+            tests/test_readme_refresh_redact.bats \
             tests/test_validate_personas.bats \
             tests/test_validate_interaction_contracts.bats \
             tests/test_validate_interaction_model.bats \
