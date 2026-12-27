@@ -460,7 +460,7 @@ print_plan() {
       (if .previous then ", earlier issue #\(.previous)" else "" end) +
       ".\n\n<details><summary>Body</summary>\n\n\(.body)\n</details>\n"),
     (.update[] | "### \($w)update #\(.number) (`\(.key)`)\n\n<details><summary>New body</summary>\n\n\(.body)\n</details>\n"),
-    (.close[] | "### \($w)close #\(.number) (`\(.key)`) as otel-anomaly:not-seen-again\n\n\(.reason)\n"),
+    (.close[] | "### \($w)close #\(.number) (`\(.key)`) as otel-anomaly:\(.outcome // "not-seen-again")\n\n\(.reason)\n"),
     (if (.over_cap | length) > 0 then "### Over the cap\n" else empty end),
     (.over_cap[] | "- `\(.key)`: \(.title) (\(.impact_usd | usd) a week)")
   ' "$1"
@@ -534,7 +534,7 @@ link_sub_issue() {
 # unless dry-run, carry the plan out. Appends the report section to
 # <dir>/report-full.md.
 file_issues() {
-  local dir="$1" repo="$2" week="$3" mode="$4" n i num url id title key since room rc=0
+  local dir="$1" repo="$2" week="$3" mode="$4" n i num url id title key since room outcome rc=0
   local plan="${dir}/plan.json" issues="${dir}/gh-anomaly-issues.json" prs="${dir}/gh-prs.json"
   FAILURES_FILE="${dir}/failures.txt"
   : > "$FAILURES_FILE"
@@ -589,6 +589,7 @@ file_issues() {
   for i in "${OUTCOMES[@]}"; do
     ensure_label "$repo" "${ISSUE_LABEL}:${i}" C5DEF5 "Outcome of an OTel anomaly investigation (#2910)"
   done
+  ensure_label "$repo" "${ISSUE_LABEL}:duplicate" EDEDED "Closed as a duplicate OTel anomaly issue; not an outcome (#3041)"
 
   # Updates: the body only. The evidence lives there, so no comment is posted.
   # An open issue left without its dev-lead label by a failed earlier run gets
@@ -640,12 +641,14 @@ file_issues() {
   n="$(jq '.close | length' "$plan")"
   for ((i = 0; i < n; i++)); do
     num="$(jq -r ".close[$i].number" "$plan")"
-    if gh issue edit "$num" -R "$repo" --add-label "${ISSUE_LABEL}:not-seen-again" >/dev/null \
+    # not-seen-again after the quiet weeks; duplicate for a second open issue on one key (#3041)
+    outcome="$(jq -r ".close[$i].outcome // \"not-seen-again\"" "$plan")"
+    if gh issue edit "$num" -R "$repo" --add-label "${ISSUE_LABEL}:${outcome}" >/dev/null \
         && gh issue close "$num" -R "$repo" --reason "not planned" --comment "$(jq -r ".close[$i].reason" "$plan")" >/dev/null; then
       :
     else
       # the outcome label must not stay on an issue that is still open
-      gh issue edit "$num" -R "$repo" --remove-label "${ISSUE_LABEL}:not-seen-again" >/dev/null 2>&1 || true
+      gh issue edit "$num" -R "$repo" --remove-label "${ISSUE_LABEL}:${outcome}" >/dev/null 2>&1 || true
       note_failure "could not close #${num}"; rc=1
     fi
   done
