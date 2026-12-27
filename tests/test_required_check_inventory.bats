@@ -108,7 +108,12 @@ def group_is_per_ref(group):
     """True when some `${{ }}` expression in the group is per-ref (above); the
     rest of the group may be literals or other expressions, since one per-ref
     part already makes the whole value unique per merge group."""
-    return any(expr_is_per_ref(e) for e in re.findall(r"\$\{\{(.*?)\}\}", group, re.S))
+    exprs = re.findall(r"\$\{\{(.*?)\}\}", group, re.S)
+    # A `}}` inside a quoted literal splits an expression wrongly; an odd number of
+    # quotes in any piece means the split cannot be trusted, so fail closed.
+    if any(e.count("'") % 2 for e in exprs):
+        return False
+    return any(expr_is_per_ref(e) for e in exprs)
 
 def concurrency_problem(conc, allow_cancel=False):
     """Why this concurrency block could cancel a merge-group run, or None.
@@ -133,10 +138,29 @@ QUEUE_PREFIX = "gh-readonly-queue/"
 def ANY(ch):
     return True
 
-def glob_atoms(pat):
+# A class the check understands: letters and digits, and ascending ranges of them.
+PLAIN_CLASS_RE = re.compile(r"(?:[A-Za-z0-9]-[A-Za-z0-9]|[A-Za-z0-9])+")
+
+def NOTHING(ch):
+    return False
+
+def class_test(body, over):
+    """Test for a `[body]` class. Anything but a plain class (negation, `/`,
+    escapes, an empty or reversed range) is unknown: it matches any character when
+    over-approximating (a positive pattern) and none when under-approximating (a
+    `!` pattern), so either way the check fails closed."""
+    if PLAIN_CLASS_RE.fullmatch(body):
+        ranges = re.findall(r"([A-Za-z0-9])-([A-Za-z0-9])", body)
+        if all(lo <= hi and (lo.isdigit(), lo.islower()) == (hi.isdigit(), hi.islower()) for lo, hi in ranges):
+            rx = re.compile("[" + body + "]")
+            return lambda ch: bool(rx.fullmatch(ch))
+    return ANY if over else NOTHING
+
+def glob_atoms(pat, over=True):
     """GitHub's filter-pattern rules as atoms (test, min, max): ** any characters,
     * any but '/', ? zero or one of the preceding character, + one or more of it,
-    [...] a class, \\x a literal x. max None means unbounded."""
+    [...] a class, \\x a literal x. max None means unbounded. `over` picks how an
+    unknown class is read (see class_test)."""
     atoms, i = [], 0
     while i < len(pat):
         c = pat[i]
@@ -149,8 +173,13 @@ def glob_atoms(pat):
             atoms[-1] = (t, 0, hi) if c == "?" else (t, lo, None)
         elif c == "[" and pat.find("]", i + 1) != -1:
             j = pat.find("]", i + 1)
-            rx = re.compile("[" + pat[i + 1:j] + "]")
-            atoms.append((lambda ch, rx=rx: bool(rx.fullmatch(ch)), 1, 1)); i = j + 1; continue
+            t = class_test(pat[i + 1:j], over)
+            # Over-approximated, an unknown class may stand for anything, even
+            # where `]` really belongs to it: read it as `**`.
+            atoms.append((ANY, 0, None) if t is ANY else (t, 1, 1)); i = j + 1; continue
+        elif c == "[":
+            # An unclosed `[`: unknown, so fail closed the same way.
+            atoms.append((ANY, 0, None) if over else (NOTHING, 1, 1))
         else:
             if c == "\\" and i + 1 < len(pat):
                 i += 1; c = pat[i]
@@ -192,7 +221,7 @@ def can_match_queue_branch(pat):
 def covers_every_queue_branch(pat):
     """Does this pattern match EVERY name that starts with gh-readonly-queue/?
     Yes only if, after the prefix, all that is left is `**` (any characters)."""
-    atoms = glob_atoms(pat)
+    atoms = glob_atoms(pat, over=False)
     for i, _ in _prefix_states(atoms, QUEUE_PREFIX):
         if i < len(atoms) and all(t is ANY for t, _, _ in atoms[i:]):
             return True
@@ -564,7 +593,8 @@ YML
   # Each of these evaluates to a value shared by every merge group (or may).
   for key in "github.event_name == 'merge_group' && 'shared' || github.ref" \
              "'shared' || github.ref" 'vars.GROUP || github.ref' 'inputs.key || github.ref' \
-             'github.head_ref' 'github.ref && github.workflow' 'github.ref || github.workflow'; do
+             'github.head_ref' 'github.ref && github.workflow' 'github.ref || github.workflow' \
+             "'x}}\${{ github.ref }}' && 'shared'" 'GitHub.Ref'; do
     printf '%s\n' 'on:' '  merge_group:' 'concurrency:' "  group: \"g-\${{ $key }}\"" '  cancel-in-progress: false' 'jobs:' '  t:' '    name: T' > "$fake/t.yml"
     run _check concurrency
     echo "key: $key -> $output"
@@ -596,6 +626,13 @@ YML
   # A negation that covers the samples but not every base.
   w partialneg "['**', '!gh-readonly-queue/[mrap]**']"
   w baseneg "['**', '!gh-readonly-queue/main/**']"
+  # Classes other than plain letters, digits and ranges fail closed.
+  w negclass "['gh-readonly-queue[^/]**']"
+  w bangclass "['[!x]h-readonly-queue/**']"
+  w rxclass "['**', '![^x]h-readonly-queue/**']"
+  w badclass "['gh[]-readonly-queue/**']"
+  w revclass "['**', '![z-a]h-readonly-queue/**']"
+  w okclass "['**', '![a-z]h-readonly-queue/**']"
   # Cannot match any queue branch, or every queue branch is negated after.
   w main "[main, 'releases/*', 'feature/*']"
   w onelevel "['*']"
@@ -608,10 +645,10 @@ YML
   run _check push
   echo "$output"
   [ "$status" -ne 0 ]
-  for f in partial develop slashclass optional plus escaped deep partialneg baseneg; do
+  for f in partialneg partial develop slashclass optional plus escaped deep baseneg negclass bangclass rxclass badclass revclass; do
     [[ $'\n'"$output" == *$'\n'"$f.yml:"* ]] || { echo "missed $f"; false; }
   done
-  for f in main onelevel prefix star fullneg gneg dashneg; do
+  for f in main onelevel prefix star fullneg gneg dashneg okclass; do
     [[ $'\n'"$output" != *$'\n'"$f.yml:"* ]] || { echo "flagged $f"; false; }
   done
 }
