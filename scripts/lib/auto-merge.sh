@@ -111,6 +111,9 @@ restore_auto_merge() {
     pr_json=""
     [[ "$_try" -eq 1 ]] && sleep "${AM_READ_RETRY_DELAY_SEC:-2}"
   done
+  local am
+  am=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.auto_merge // empty' 2>/dev/null || true)
+  if [[ -n "$am" ]]; then return 0; fi     # already on; nothing to restore
   auto_merge_base_gate "$pr_json" "$PR_NUMBER" || gate_rc=$?
   if [[ "$gate_rc" -eq 1 ]]; then
     _am_note_not_restored "$(jq -r '.base.ref' <<<"$pr_json")" "$(jq -r '.base.repo.default_branch' <<<"$pr_json")"
@@ -118,9 +121,6 @@ restore_auto_merge() {
   elif [[ "$gate_rc" -ne 0 ]]; then
     return 0
   fi
-  local am
-  am=$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.auto_merge // empty' 2>/dev/null || true)
-  if [[ -n "$am" ]]; then return 0; fi     # success path already restored it
   local merge_flag
   case "${_AM_MERGE_METHOD:-squash}" in
     merge)  merge_flag="--merge" ;;
