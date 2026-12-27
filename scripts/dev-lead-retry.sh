@@ -107,6 +107,13 @@ set -euo pipefail
 #   fix-reviews pass per PR (lib/bot-thread-retry.sh). Threads that exhaust their
 #   attempts get a single visible notice, so the stall is never silent.
 #
+# A lost pr-review fix request is retried by the same scan. Its comment event starts
+#   a fix-reviews pass, but that run can be superseded in the per-PR lane, or skip on
+#   a hold label pr-review clears just after it posts. The scan treats an unanswered
+#   request at the live head as one more unreplied thread (prfr_unanswered_node), so
+#   one dispatch covers both and the same caps apply. It waits
+#   BOT_THREAD_RETRY_PENDING_SEC first, since that pass may still be running.
+#
 # Each payload is gated on the target repo's own dev-lead.yml pin (#2086). The
 #   sweep runs one release of scripts/ (this repo's pinned channel), but every
 #   target parses a payload with dev-lead-intent.sh at its own pin. A payload
@@ -142,6 +149,9 @@ source "$SCRIPT_DIR/lib/bot-comment-retry.sh"
 # Unreplied bot review-thread retry decision + thread fetch (#2046).
 # shellcheck source=lib/bot-thread-retry.sh
 source "$SCRIPT_DIR/lib/bot-thread-retry.sh"
+# pr-review's unanswered fix request, evaluated as one more thread.
+# shellcheck source=lib/pr-review-fix-request.sh
+source "$SCRIPT_DIR/lib/pr-review-fix-request.sh"
 # Per-target payload-field gate (#2086): dcg_init / dcg_payload_allowed / dcg_target_reads.
 # shellcheck source=lib/dispatch-channel-gate.sh
 source "$SCRIPT_DIR/lib/dispatch-channel-gate.sh"
@@ -1334,13 +1344,25 @@ post_bot_thread_exhausted_notice() {
   [[ "$DRY_RUN" = "true" ]] && return 0
   list=$(jq -r '.exhausted_unnoticed as $n | .threads[] | select(.id as $i | $n | index($i) != null)
       | "- `\(.path // "?"):\(.line // "?")` (\(.login))"' <<< "$decisions" 2>/dev/null || true)
-  body="**dev-lead: bot review threads still unprocessed after automatic retries**
+  local has_threads
+  has_threads=$(jq -r '.exhausted_unnoticed as $n | any(.threads[] | select(.id as $i | $n | index($i) != null); .path != "pr-review fix request")' <<< "$decisions" 2>/dev/null || false)
+  if [[ "$has_threads" == "true" ]]; then
+    body="**dev-lead: bot review threads still unprocessed after automatic retries**
 
-dev-lead retried the fix-reviews pass for these trusted-bot review threads, but none of them received a dev-lead reply. Unresolved threads block the merge (\`required_review_thread_resolution\`), so a maintainer needs to address or resolve them, or @mention dev-lead to try again:
+dev-lead retried the fix-reviews pass for these trusted-bot review threads (or pr-review fix requests), but none of them received a dev-lead reply. An unresolved thread blocks the merge (\`required_review_thread_resolution\`), so a maintainer needs to address or resolve it. A fix request is not a thread and cannot be resolved: make the change it asks for. Or @mention dev-lead to try again:
 
 ${list}
 
 $(btr_exhausted_marker "$ids")"
+  else
+    body="**dev-lead: pr-review fix requests still unprocessed after automatic retries**
+
+dev-lead retried the fix-reviews pass for these pr-review fix requests, but none of them received a dev-lead reply. These are not review threads and do not block the merge. Make the changes they ask for, or @mention dev-lead to try again:
+
+${list}
+
+$(btr_exhausted_marker "$ids")"
+  fi
   if ! gh api --method POST "repos/${repo}/issues/${pr_number}/comments" -f body="$body" >/dev/null 2>&1; then
     echo "  ::warning::bot-thread retry: could not post the exhaustion notice on PR ${pr_number} in ${repo}" >&2
   fi
@@ -1419,6 +1441,32 @@ scan_pr_for_unreplied_bot_threads() {
   if [[ -z "$trusted" ]]; then
     echo "  [warn] bot-thread retry: no trusted reviewer bots resolved — skipping" >&2
     echo "0"; return 0
+  fi
+
+  # An unanswered pr-review fix request joins the threads: the same pass handles it.
+  # Its login is trusted for this node only; pr-review's own review threads are
+  # opened by a User account, which btr_retry_decisions never makes a candidate.
+  # Unreadable input adds nothing and the threads are still scanned.
+  local fix_request="" pr_review_login
+  pr_review_login=$(pr_review_identity)
+  if ! fix_request=$(prfr_unanswered_node "$comments" "$pr_review_login" "$head_sha" "$pr_number" "$pr_author"); then
+    echo "  [warn] bot-thread retry: could not check PR ${pr_number} for an unanswered pr-review fix request" >&2
+    fix_request=""
+  fi
+  # The request's own comment event starts a pass, which can outlast the threads'
+  # short grace and leaves no marker until it ends. So the request gets the same
+  # window as a dispatched retry before its pass counts as lost.
+  local event_window="${BOT_THREAD_RETRY_PENDING_SEC:-9000}"
+  [[ "$event_window" =~ ^[0-9]+$ ]] || event_window=9000
+  if [[ -n "$fix_request" ]] && jq -e --argjson now "$(get_now_epoch)" --argjson w "$event_window" '
+       $now - (.comments.nodes[0].createdAt | sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601) < $w' \
+       <<< "$fix_request" >/dev/null 2>&1; then
+    echo "  [skip] bot-thread retry: the pr-review fix request on PR ${pr_number} may still have its pass running" >&2
+    echo "0"; return 0
+  fi
+  if [[ -n "$fix_request" ]]; then
+    threads=$(printf '%s\n%s\n' "$threads" "$fix_request" | jq -sc '.[0] + [.[1]]')
+    trusted="${trusted},${pr_review_login}"
   fi
 
   local automation decisions now_epoch

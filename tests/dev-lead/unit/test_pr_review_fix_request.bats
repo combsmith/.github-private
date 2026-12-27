@@ -322,6 +322,8 @@ $FINDING"
 }
 
 @test "prfr(#2168): producer contract — the marker line post-pr-review.sh writes is selected" {
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/scripts/lib/pr-review-fix-request.sh"
   line=$(grep -F 'decision=fix-requested risk=$RISK$META_ATTR' "$SCRIPT_DIR/scripts/post-pr-review.sh" | head -n1)
   [ -n "$line" ]
   for meta in "" " meta=0123456789abcdef"; do
@@ -331,5 +333,7 @@ $FINDING"
     _select "[$(_node IC_prod donpetry-bot "$l"$'\n\n'"$FINDING")]"
     [ "$status" -eq 0 ]
     [ "$output" = "IC_prod" ]
+    # The body test that starts the pass must accept the same line.
+    prfr_is_fix_request_body "$l"$'\n\n'"$FINDING"
   done
 }

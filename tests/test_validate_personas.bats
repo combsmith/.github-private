@@ -883,3 +883,62 @@ PY
   [[ "$output" == *"schema"* ]]
   [[ "$output" != *"Traceback"* ]]
 }
+
+# ── a standards download that fails once must not fail the run ────────────────
+
+# _fetch_case <python body> — the body sees `vp`, `calls` (hosts asked), `slept`, and
+# `serve(*answers)`: each answer is a dict to return or an HTTP status to fail with.
+_fetch_case() {
+  VP="$VALIDATOR" run env -u GITHUB_TOKEN -u GH_TOKEN python3 - <<PY
+import importlib.util, io, json, os, urllib.error
+spec = importlib.util.spec_from_file_location("vp", os.environ["VP"])
+vp = importlib.util.module_from_spec(spec); spec.loader.exec_module(vp)
+calls, slept = [], []
+vp.time.sleep = slept.append
+def serve(*answers):
+    queue = list(answers)
+    def fake(req, timeout=None):
+        calls.append(req.host)
+        answer = queue.pop(0)
+        if isinstance(answer, int):
+            raise urllib.error.HTTPError(req.full_url, answer, "refused", {}, None)
+        return io.BytesIO(json.dumps(answer).encode())
+    vp.urllib.request.urlopen = fake
+RAW, API = "raw.githubusercontent.com", "api.github.com"
+$1
+print("OK")
+PY
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [[ "$output" == *OK* ]]
+}
+
+@test "validate-personas retries a refused standards download and prints the reason" {
+  _fetch_case '
+serve(429, {"agents": {}})
+assert vp._fetch_json_at("f.json", "main") == {"agents": {}}
+assert calls == [RAW, RAW] and slept == [5], (calls, slept)'
+  [[ "$output" == *"HTTP Error 429"* ]]
+}
+
+@test "validate-personas reads the contents API when the raw host refuses and a token is set" {
+  _fetch_case '
+os.environ["GITHUB_TOKEN"] = "t"
+serve(429, {"agents": {}})
+assert vp._fetch_json_at("f.json", "standards/v1-stable") == {"agents": {}}
+assert calls == [RAW, API] and slept == [], (calls, slept)'
+}
+
+@test "validate-personas gives up on a download after three rounds" {
+  _fetch_case '
+serve(503, 503, 503)
+assert vp._fetch_json_at("f.json", "main") is None
+assert len(calls) == 3 and slept == [5, 15], (calls, slept)'
+}
+
+@test "validate-personas does not retry a standards file that does not exist" {
+  _fetch_case '
+serve(404)
+assert vp._fetch_json_at("f.json", "main") is None
+assert calls == [RAW] and slept == [], (calls, slept)'
+}

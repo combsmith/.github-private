@@ -29,6 +29,9 @@ GITHUB_OUTPUT="${GITHUB_OUTPUT:-/dev/null}"
 # never picked up, regardless of the event that would otherwise route it.
 # shellcheck source=scripts/lib/hold-gate.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/hold-gate.sh"
+# pr-review's fix request: its login and marker shape (#2168).
+# shellcheck source=scripts/lib/pr-review-fix-request.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-review-fix-request.sh"
 
 # emit_hold_skip <blocking-label> [subject-number] — skip a held work item. The
 # hands-off label keeps its historical `hands-off-label` reason; every other hold
@@ -657,6 +660,37 @@ case "$EVENT_NAME" in
     # Skip self (BOT_USER) unless it's the rebase sentinel
     if [[ "$commenter" = "$BOT_USER" ]]; then
       emit_skip "self-comment"
+      exit 0
+    fi
+
+    # pr-review's fix request starts a fix-reviews pass. pr-review is not a
+    # registered reviewer bot, so without this arm its request was skipped as
+    # untrusted and waited for a person to dispatch the pass. Both the exact login
+    # and the marker at the body's start are required, before the trigger-phrase
+    # check, so a finding that quotes a trigger phrase is not read as a mention.
+    # The prefix test comes first: it spares every other comment the persona lookup.
+    # The context carries no comment text and no head: the pass resolves the live
+    # head and selects the request itself (export_pr_review_fix_request, #2168).
+    # A run lost in the per-PR lane is re-dispatched by dev-lead-retry.sh.
+    if [[ "$comment_body" == "<!-- pr-review-agent "* ]] \
+      && [[ "$commenter" = "$(prfr_pr_review_login "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)")" ]] \
+      && prfr_is_fix_request_body "$comment_body"; then
+      # Authorship gate (#1311): the PR's author, never its branch name.
+      if ! is_dev_lead_authored; then
+        emit_skip "not-dev-lead-authored"
+        exit 0
+      fi
+      case "$(pr_head_location "${pr_number:-0}")" in
+        same)
+          context=$(jq -nc --argjson pr_number "${pr_number:-0}" '{"pr_number":$pr_number,"head_sha":""}')
+          emit_intent "fix-reviews" "pr-review-fix-request" "$context"
+          ;;
+        cross) emit_skip "fork-pr" ;;
+        *)
+          echo "::warning::could not confirm that PR #${pr_number:-0} has its head in ${GITHUB_REPOSITORY:-this repository} — leaving the fix request to the retry sweep"
+          emit_skip "fix-request-head-unknown"
+          ;;
+      esac
       exit 0
     fi
 
