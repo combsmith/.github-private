@@ -1965,7 +1965,7 @@ fi
 DEEP_RC=0
 wait $DEEP_PID || DEEP_RC=$?
 
-# Every deep model left in the chain refused (#3000, ADR-0023): hand the PR to a
+# Every deep model left in the chain refused (#3000, ADR-0024): hand the PR to a
 # person. This runs before the checks below because a digit run in the envelope's
 # metadata can match the rate-limit pattern, and because a verdict file is no verdict
 # after a refusal. The exit code is part of the test: an answered call's stdout is

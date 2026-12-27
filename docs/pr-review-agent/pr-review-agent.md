@@ -122,7 +122,7 @@ and **Copilot**.
    A refusal (`stop_reason: "refusal"`) by the deep model tries the next model of the
    Claude deep chain. If the last model tried refuses too, the PR is escalated to a
    human with risk HIGH. It is never approved, tier 4 does not run, and the engine is
-   not switched (#3000, [ADR-0023](../architecture/adr/0023-deep-review-refusal-next-model-then-a-person.md)).
+   not switched (#3000, [ADR-0024](../architecture/adr/0024-deep-review-refusal-next-model-then-a-person.md)).
 
    ### Cross-engine adversarial review (Rubber Duck)
 

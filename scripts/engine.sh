@@ -1471,7 +1471,7 @@ _claude_hooks_settings_file() {
 # inherit). Sets _CLAUDE_CHAIN_REFUSED to 1 when that output is a refusal
 # (claude_result_refused; JSON-usage mode only, else 0): a refusal ends the chain
 # and its raw envelope is emitted, whatever the hop's exit code (#2117).
-# The deep tier differs (#3000, ADR-0023): its caller sets _ENGINE_REFUSAL_HOP_TIER
+# The deep tier differs (#3000, ADR-0024): its caller sets _ENGINE_REFUSAL_HOP_TIER
 # (dynamic scope), and then a refused hop is recorded under that tier, the verdict
 # file it may have written is removed, and the next model is tried. Only a refusal by
 # the last model tried leaves _CLAUDE_CHAIN_REFUSED at 1. _CLAUDE_CHAIN_CALL_START is
