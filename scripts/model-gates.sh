@@ -235,7 +235,7 @@ shadow_collect() {
   local since="$1" days f stats
   rm -rf "$D/raw" "$D/shadow" "$D/stats"; mkdir "$D/shadow"
   days=$(( ($(epoch "$TODAY") - $(epoch "${since:0:10}")) / 86400 + 1 ))
-  [ "$days" -le "$RETENTION_DAYS" ] || days="$RETENTION_DAYS"
+  [[ "$days" -le "$RETENTION_DAYS" ]] || days="$RETENTION_DAYS"
   # shadow triage runs only where its variables are set, which is here
   GH_TOKEN="$MODEL_GATES_PAT" LOOKBACK_DAYS="$days" COLLECT_REPOS="$REPO:$BRANCH" COLLECT_STATS_FILE="$D/stats" \
     collect_org_jsonl "$D/raw" >/dev/null || { error "could not collect the shadow records"; return 1; }
