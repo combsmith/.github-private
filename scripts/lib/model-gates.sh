@@ -213,8 +213,8 @@ mg_events() {
 }
 
 # mg_spend <jsonl dir> [model] [tier] — USD of the model's token records, or of every record
-# without one; with a tier, only that tier's records (a model already serving live traffic
-# also has ordinary triage and deep records that are not the shadow's spend). As token_report.sh prices them (source it first). Fails when a file is not
+# without one, as token_report.sh prices them (source it first). With a tier, only that
+# tier's records: a model that already serves live traffic has others. Fails when a file is not
 # valid JSONL or a counted record has no price: an unknown cost must never count as nothing.
 mg_spend() {
   local f

@@ -165,12 +165,6 @@ ab_check() {
   result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
   event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
     '{step: "ab-result", request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
-  if [[ -z "$why" && "$(jq -r .result <<<"$result")" = infra && -n "$evidence" ]] \
-     && jq -e 'any(.sets[]?; .candidate_scored or .incumbent_scored)' "$evidence" >/dev/null 2>&1; then
-    # Mixed run: some arms scored and others hit infra. A redispatch would rerun the scored
-    # arms (model-ab-dispatch.sh never retries once one has scored) and spend again.
-    event="$(jq -c '. + {pause: "infra_failure_after_retries", reason: "\(.reason); some arms were already scored, so the A/B is not rerun"}' <<<"$event")" || return 1
-  fi
   if [[ -n "$why" ]]; then
     # The verdict stands, so a pass is not paid for twice, but nothing more is started.
     event="$(jq -c --arg why "$why" --arg t "$trigger" '. + {pause: $t, reason: "\(.reason); \($why), so what it spent is unknown and is not counted"}' <<<"$event")" || return 1
@@ -268,6 +262,19 @@ shadow_collect() {
   COMPLETE="$(awk 'NF == 5 { ok = ($2 + $3 + $4 + $5 == 0) } END { print ok ? "true" : "false" }' <<<"$stats")"
 }
 
+# shadow_spend <since> — USD of the candidate's shadow calls in $D/shadow from <since> on.
+# A model that already serves live traffic has other records there; the rollout did not
+# cause those. A re-judged window starts later than its evidence, so nothing counts twice.
+shadow_spend() {
+  local f
+  rm -rf "$D/window"; mkdir "$D/window" || return 1
+  for f in "$D"/shadow/*.jsonl; do
+    [[ -e "$f" ]] || continue
+    jq -c --arg since "$1" 'select(.ts >= $since)' "$f" > "$D/window/${f##*/}" || return 1
+  done
+  mg_spend "$D/window" "$MODEL" triage-shadow
+}
+
 # shadow_end <event json> <numbers json|null> — switch the shadow off and record why.
 shadow_end() {
   shadow_off || return 1
@@ -295,28 +302,19 @@ shadow_unsure() {
 
 # shadow_evaluate <action json>
 shadow_evaluate() {
-  local result
+  local result spend
   # The window's evidence can start before its last restart; its spend cannot.
   if ! shadow_collect "$(jq -r .since <<<"$1")" || [[ "$COMPLETE" != true ]]; then
     shadow_unsure infra_failure_after_retries "some shadow records could not be read"
     return
   fi
-  # Reprice the final snapshot: records that arrived since advance's first read count
-  # toward spend, from this window's start only so earlier windows are not counted twice.
-  if [[ -n "${open:-}" ]]; then
-    local f spend
-    rm -rf "$D/window"; mkdir "$D/window"
-    for f in "$D"/shadow/*.jsonl; do
-      [[ -e "$f" ]] || continue
-      jq -c --arg o "$open" 'select(.ts >= $o)' "$f" > "$D/window/${f##*/}" || return 1
-    done
-    # LIVE keeps the first read's amount when this fails: the event needs a number.
-    if ! spend="$(mg_spend "$D/window" "$MODEL" triage-shadow)"; then
-      shadow_unsure price_missing_from_source "the final shadow records could not all be priced"
-      return
-    fi
-    LIVE="$spend"
+  # Records that arrived since advance's first read count toward the spend too.
+  # LIVE keeps the first read's amount when this fails: the event needs a number.
+  if ! spend="$(shadow_spend "$open")"; then
+    shadow_unsure price_missing_from_source "the final shadow records could not all be priced"
+    return
   fi
+  LIVE="$spend"
   shadow_summary "$D/shadow" true | jq '.input.complete = true' > "$D/summary.json" || { error "the shadow records could not be read"; return 1; }
   result="$(mg_shadow_result "$P" "$D/summary.json" "$MODEL" "$(jq -r .effort <<<"$1")" "$INCUMBENT")" || return 1
   shadow_end "$(shadow_event "$(jq -r .result <<<"$result")" "$(jq -r .reason <<<"$result")")" "$(jq -c .numbers <<<"$result")"
@@ -376,7 +374,7 @@ advance() {
   if [[ -n "$open" ]]; then
     COMPLETE=false
     shadow_collect "$open" || COMPLETE=false
-    if ! LIVE="$(mg_spend "$D/shadow" "$MODEL" triage-shadow)"; then LIVE=0; COMPLETE=false; fi
+    if ! LIVE="$(shadow_spend "$open")"; then LIVE=0; COMPLETE=false; fi
     if [[ "$has" -ne 0 ]]; then
       shadow_unsure price_missing_from_source "the model no longer has a merged price" || return 1
     elif [[ "$COMPLETE" != true ]]; then

@@ -92,6 +92,14 @@ _verdict() {
   [ "$(_verdict failure)" = infra ]
 }
 
+@test "A/B: a scored set next to a throttled one is infra, and a regression there still wins" {
+  _want false
+  _ab infra '.sets[0] |= (.outcome = "infra" | .incumbent_scored = false | .candidate_scored = true)'
+  [ "$(_verdict failure)" = infra ]
+  _ab regression '.sets[0].candidate_scored = true'
+  [ "$(_verdict failure)" = regression ]
+}
+
 @test "A/B: an accept with more false approves than the incumbent is a regression on a routing tier only" {
   _ab accept '.sets[0].candidate_confusion.false_approves = 2'
   [ "$(_verdict)" = regression ]
@@ -531,6 +539,16 @@ _scored='.sets = [{skill: "dev-lead", candidate_score: 1, incumbent_score: 1, ca
   jq -r '.[2].body' "$T/comments.json" | grep -q 'trigger `holdout_regression`'
 }
 
+@test "script: an A/B that scored only some arms is dispatched again in full, within the limit" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish failure infra "$_scored"' | .sets[0].incumbent_scored = false'
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:infra","ab-dispatch"]' ]
+  jq -r '.[2].body' "$T/comments.json" | grep -q '"sets":\["dev-lead","deep-review"\]'
+}
+
 @test "script: an A/B that scored nothing and left no token log is dispatched again" {
   _sonnet
   run bash "$SCRIPT"
@@ -793,6 +811,19 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","pause"]' ]
   [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
   jq -r '.[4].body' "$T/comments.json" | grep -qi 'budget exhausted'
+}
+
+@test "script: the model's live calls outside the shadow do not count toward the cap" {
+  _to_shadow
+  : > "$T/live.jsonl"
+  _tokens "$T/live.jsonl" "$MODEL" 60000000 2027-01-08T00:00:00Z   # 30 USD of live triage
+  jq -c '.tier = "triage"' "$T/live.jsonl" > "$T/l" && mv "$T/l" "$T/live.jsonl"
+  _shadow_artifact 3
+  python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "a").write(sys.argv[2], "live.jsonl")' "$T/shadow.zip" "$T/live.jsonl"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  grep -q 'in shadow. Spent so far: \$0.02' "$T/summary.md"
 }
 
 @test "script: a record paused by another stage has its shadow switched off" {

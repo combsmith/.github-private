@@ -193,12 +193,12 @@ cannot be read, the run fails and the shadow stays on until a later run succeeds
 | Step | What happens |
 |---|---|
 | A/B | Dispatches `model-ab.yml` with the union of the target tasks' sets (`quality_gate.sets_by_task`), both arms at the tasks' own effort: `high` for deep, audit and single, the CLI default for the rest. Tasks at different efforts get one A/B each. |
-| A/B result | Accept passes. A regression pauses. No verdict is run again up to `max_infra_retries` times, then pauses. |
+| A/B result | Accept passes. A regression pauses. No verdict is run again up to `max_infra_retries` times, then pauses. The whole comparison runs again, sets that scored included, and the new result replaces the old one. A regression on a fully scored set is never retried. |
 | Triage counts | For triage, the candidate also needs no more false approves than the incumbent. A `no_decision` that is not 0, or missing counts, is "no verdict", never a pass. |
 | Shadow (triage only) | Sets the `TRIAGE_SHADOW_*` variables for `shadow.window_cap_days`, at the effort the A/B passed at. The day after the window ends it judges the report. |
 | Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs opens another window. |
-| Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow records. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
-| Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read after three tries or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
+| Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow calls. The model's other live calls do not count. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
+| Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read (a failed listing or download is tried three times) or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
 
 What to know when reading a result:
 

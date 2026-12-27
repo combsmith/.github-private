@@ -39,6 +39,9 @@ set -euo pipefail
 #        when the previous attempt exited 2, up to `runs` attempts total, and
 #        NEVER re-runs a scored verdict (a scored number is final — re-running to
 #        "get a better number" is exactly what the maintainer decision forbids).
+#        This covers the attempts of one dispatch. The onboarding pipeline
+#        (scripts/model-gates.sh, #2127) dispatches a whole new comparison after
+#        an exit 2, as ADR-0022 decides, and its result replaces the old one.
 #      * the workflow's exit status is model-ab.sh's final verdict, unchanged.
 #
 # The generator/judge pinning, held-out immutability guard, and per-set scoring
