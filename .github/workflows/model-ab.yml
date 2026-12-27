@@ -22,7 +22,8 @@ name: Model A/B (non-regression)
 # EVAL SAFEGUARD (unchanged from #1897): frozen held-out sets, judge held fixed at
 # the AB_JUDGE_MODEL default, and each skill markdown at its incumbent file. There
 # is deliberately NO prompt or corpus override input — the corpus and judge are not
-# tunable from the dispatch.
+# tunable from the dispatch. The effort inputs (#2118) are a generator setting: they
+# reach the two arms only, never the judge.
 #
 # Class: org-private-automation (like skill-eval-report.yml), NOT a thin caller
 # stub. Third-party actions are SHA-pinned (pins copied from skill-eval-report.yml
@@ -40,6 +41,16 @@ on:
         description: "Incumbent (current) model id — the non-regression baseline"
         required: false
         default: "claude-opus-5-5"  # model-pin-ok: A/B test requires specific model versions for non-regression check (#1950, #1978, #1979)
+        type: string
+      candidate_effort:
+        description: "Candidate reasoning effort: low, medium, high, xhigh or max. Empty = CLI default"
+        required: false
+        default: ""
+        type: string
+      incumbent_effort:
+        description: "Incumbent reasoning effort, same levels. Deep, audit and single run at high: set both to high"
+        required: false
+        default: ""
         type: string
       sets:
         description: "Space-separated held-out sets; each must have evals/<set>/holdout (frozen sets only)"
@@ -101,6 +112,8 @@ jobs:
       CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION || 'latest' }}
       CANDIDATE: ${{ inputs.candidate }}
       INCUMBENT: ${{ inputs.incumbent }}
+      CANDIDATE_EFFORT: ${{ inputs.candidate_effort }}
+      INCUMBENT_EFFORT: ${{ inputs.incumbent_effort }}
       SETS: ${{ inputs.sets }}
       RUNS: ${{ inputs.runs }}
       # Per-call budget for the A/B matrix (every arm runs through run_triage). Pinned
@@ -151,6 +164,8 @@ jobs:
           bash scripts/evals/model-ab-dispatch.sh --validate-only \
             --candidate "$CANDIDATE" \
             --incumbent "$INCUMBENT" \
+            --candidate-effort "$CANDIDATE_EFFORT" \
+            --incumbent-effort "$INCUMBENT_EFFORT" \
             --sets "$SETS" \
             --runs "$RUNS"
 
@@ -293,6 +308,8 @@ jobs:
           bash scripts/evals/model-ab-dispatch.sh \
             --candidate "$CANDIDATE" \
             --incumbent "$INCUMBENT" \
+            --candidate-effort "$CANDIDATE_EFFORT" \
+            --incumbent-effort "$INCUMBENT_EFFORT" \
             --sets "$SETS" \
             --runs "$RUNS" \
             --out model-ab-evidence.json || rc=$?
@@ -306,20 +323,32 @@ jobs:
               judge=$(jq -r '.judge_model'    model-ab-evidence.json)
               echo "- **Verdict:** \`$verdict\` (candidate must MATCH OR BEAT incumbent on every set; bar is \`>=\`, not a strict improvement gate)"
               echo "- **Judge model (held fixed):** \`$judge\`"
+              jq -r '"- **Effort:** candidate `\(.candidate_effort // "CLI default")`, incumbent `\(.incumbent_effort // "CLI default")`"' model-ab-evidence.json
               echo "- **Attempts:** run budget \`$RUNS\` (clamped 1..3); only infra-classed attempts are retried, a scored arm is never re-run"
               echo ""
               echo "| set | candidate score | incumbent score | non-regression | outcome |"
               echo "|-----|-----------------|-----------------|----------------|---------|"
               jq -r '.sets[] | "| `\(.skill)` | \(.candidate_score) | \(.incumbent_score) | \(.non_regression) | \(.outcome) |"' model-ab-evidence.json
               echo ""
+              # Triage confusion counts (#2118): reported here, judged by
+              # config/model-rollout-policy.yml, never by the exit status.
+              jq -r '
+                def row($arm): if . == null then "| \($arm) | un-scored | un-scored | un-scored |"
+                  else "| \($arm) | \(.false_approves) | \(.false_escalates) | \(.no_decision) |" end;
+                .sets[] | select(.skill == "triage")
+                | "| triage arm | false-approves | false-escalates | no decision |",
+                  "|------------|----------------|-----------------|-------------|",
+                  (.candidate_confusion | row("candidate")),
+                  (.incumbent_confusion | row("incumbent")),
+                  ""' model-ab-evidence.json
             else
               echo "> :warning: model-ab.sh produced no parseable evidence JSON (rc=$rc) — likely a hard/usage error; see the step log."
               echo ""
             fi
             echo "### Caveats"
             echo "- **EVAL SAFEGUARD:** frozen held-out sets, judge held fixed (\`AB_JUDGE_MODEL\`), skill markdown at its incumbent file. No prompt/corpus override is accepted by this workflow."
-            echo -n "- **Effort NOT exercised in the A/B:** \`model-ab.sh\` drives the deep-review generator through \`run_triage\`, so it does **not** apply the deep tier's \`--effort high\` pin that #1898 added to \`run_agentic\`. "
-            echo "Do not over-read this A/B as covering the deep tier's effort setting — the effort finding above is a separate direct probe."
+            echo -n "- **Effort is per dispatch:** \`model-ab.sh\` drives the deep-review generator through \`run_triage\`, so it does **not** apply the deep tier's \`--effort high\` pin that #1898 added to \`run_agentic\`. "
+            echo "The A/B covers the deep, audit and single tiers' effort only when both effort inputs were \`high\`; the effort finding above is a separate direct probe."
           } >> "$GITHUB_STEP_SUMMARY"
 
           # Propagate model-ab.sh's verdict as the job's exit status (AC #2).
