@@ -100,6 +100,22 @@ succeeded with a guard.
 editing the body makes the next pass start over. The issue comment it posts first says which it did
 and why. The rules are in `docs/dev-lead/spec.md`.
 
+### dev-lead auto-merges only into the default branch — stacked PRs stay open (#3012)
+
+`gh pr merge --auto` on a PR whose base is a feature branch merges it **at once**: the base has no
+ruleset, so GitHub has no review or check to wait for. #3004, #3005 and #3008 (stacked PRs, one of
+them security-labelled redaction code) merged that way on 2026-12-27 with no approval. So dev-lead
+enables auto-merge (`try_enable_auto_merge`), restores it after a hold (`restore_auto_merge`) and
+`scripts/repair-pr-approvals.sh` arms it **only when the PR's base is the repository's default
+branch**, read from the live PR (`.base.ref` against `.base.repo.default_branch`,
+`auto_merge_base_gate` in `scripts/lib/pr-merge-gate.sh`). Any other base gets a `::notice::` and no
+`gh pr merge` call, in the strict `enable-auto-merge` intent too. A base or default branch it cannot
+read is never armed (fail closed; the strict intent fails its run). When the restore leaves off an
+auto-merge that was on before the hold (the PR was retargeted, or armed by hand), dev-lead says so in
+one PR comment (`<!-- dev-lead auto-merge-not-restored -->`). **Rule: stack PRs freely, but merge a
+stacked PR yourself after review, or retarget it to the default branch once its base has merged;
+auto-merge applies from then on.**
+
 ### Satisfying the maintainer-comment gate without dev-lead (#1910)
 
 `maintainer-comment-gate.sh` withholds pr-review's approval while any non-agent PR issue comment
