@@ -33,7 +33,8 @@ case "$*" in
   "pr view "*"--json mergeStateStatus,baseRefName"*)
     printf '{"mergeStateStatus":"%s","baseRefName":"%s"}' "$MERGE_STATE" "$PR_BASE" ;;
   "pr view "*"--json mergeStateStatus --jq"*)
-    if grep -q 'update-branch' "$GH_CALLS"; then echo CLEAN; else echo "$MERGE_STATE"; fi ;;
+    # STAY_BEHIND=1: an accepted update never lands within the polls.
+    if [ "${STAY_BEHIND:-0}" != 1 ] && grep -q 'update-branch' "$GH_CALLS"; then echo CLEAN; else echo "$MERGE_STATE"; fi ;;
   *"rules/branches/"*)
     # RULES_FAIL_ONCE=1: only the first rules read fails.
     if [ "${RULES_FAIL_ONCE:-0}" = 1 ] && [ "$(grep -c 'rules/branches' "$GH_CALLS")" -eq 1 ]; then
@@ -79,8 +80,22 @@ EOF
   RULES='not json'
   run base_has_merge_queue owner/repo main
   [ "$status" -eq 2 ]
+  # A null or false body is not a rules list either.
+  RULES='null'
+  run base_has_merge_queue owner/repo main
+  [ "$status" -eq 2 ]
+  RULES='false'
+  run base_has_merge_queue owner/repo main
+  [ "$status" -eq 2 ]
   run base_has_merge_queue owner/repo ""
   [ "$status" -eq 2 ]
+}
+
+@test "base_has_merge_queue: an empty 200 body reads as no rules (no queue)" {
+  source "$LIB"
+  RULES=''
+  run base_has_merge_queue owner/repo main
+  [ "$status" -eq 1 ]
 }
 
 @test "base_has_merge_queue: reads every page (a merge_queue rule on page two counts)" {
@@ -125,6 +140,15 @@ EOF
   run update_behind_branch_after_approval "$PR_URL" "$SHA"
   [ "$status" -eq 0 ]
   run ! grep -qE 'rules/branches|update-branch' "$GH_CALLS"
+}
+
+@test "an accepted update that is still BEHIND after every poll warns and never fails the run" {
+  source "$LIB"
+  export STAY_BEHIND=1
+  run update_behind_branch_after_approval "$PR_URL" "$SHA"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c -- '--json mergeStateStatus --jq' "$GH_CALLS")" -eq 6 ]
+  [[ "$output" == *"::warning::still BEHIND"* ]]
 }
 
 @test "a failed update never fails the run" {
