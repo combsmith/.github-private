@@ -238,7 +238,9 @@ _calls() { cat "$COUNTER"; }
     run bash "$DISPATCH" --candidate claude-opus-5-5 --incumbent claude-opus-5-5 \
       --candidate-effort high --incumbent-effort low \
       --sets "triage" --runs 1 --evals-dir "$TMP/evals"
+  [ "$status" -eq 0 ]
   [[ "$output" != *"identical"* ]]
+  [ "$(_calls)" -eq 1 ]
 }
 
 # ── set-matrix bounding: dedup, cap, multiline, engine-compat ─────────────────
