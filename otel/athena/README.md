@@ -869,7 +869,7 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `cpo`.`min_ratio_to_persona` | 2 | Cost per success at least this multiple of the persona's org-wide figure ... |
 | `cpo`.`min_attempts` | 20 | ... over at least this many attempts ... |
 | `cpo`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs. Each report carries a hidden `otel-anomaly-streaks` marker; the next week's run reads it. |
-| `nosuccess` | | Work items with no success (#2887). One roll-up, key `nosuccess:all`: the items span 30 days, so each week updates the open issue. An issue filed under the older `nosuccess:<YYYY-Www>` keys counts as this key (#3041). Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
+| `nosuccess` | | Work items with no success (#2887). One issue per work item, key `nosuccess:<repository>:<kind>-<number>`, kind `pr` or `issue`. The key names no week, because the items span 30 days: a later week updates the item's open issue, and a closed issue's cooldown holds back only that item (#3041). An issue filed under the older weekly roll-up keys (`nosuccess:<YYYY-Www>`) stands for each work item it links to. Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
 | `nosuccess`.`min_cost_usd` | 5 | Total spend of a work item with no successful attempt at least this. |
 | `iforest` | | Isolation Forest (#2888). |
 | `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |

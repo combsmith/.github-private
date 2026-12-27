@@ -66,10 +66,17 @@ LOOP_PATTERN = {
 }
 # changepoints.py series that are shares of runs, 0 to 1: their impact is the absolute change.
 RATE_SERIES = {"hold_rate", "failure_rate", "fallback_rate"}
-# The no-success roll-up's one key. It names no week, because the items span 30 days: next
-# week's run must find the open issue. Issues from before #3041 carry nosuccess:<YYYY-Www>.
-NOSUCCESS_KEY = "nosuccess:all"
+# No success: one key per work item, nosuccess:<repository>:<kind>-<number>. It names no
+# week, because the items span 30 days: next week's run must find the same issue, and a
+# closed one's cooldown must hold back only that item, not every other (#3041). Issues
+# from before #3041 carry one roll-up key, nosuccess:<YYYY-Www>; they stand for the work
+# items they link to.
 OLD_NOSUCCESS_RE = re.compile(r"nosuccess:\d{4}-W\d{2}")
+ITEM_LINK_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d+)")
+
+
+def nosuccess_key(repo, kind, num):
+    return f"{NOSUCCESS}:{key_part(repo)}:{'pr' if kind == 'pr' else 'issue'}-{key_part(num)}"
 # cost-per-outcome.sql's window, in days: its figures are 30-day sums.
 CPO_WINDOW_DAYS = 30
 # Rows listed per evidence table before "and N more".
@@ -708,34 +715,31 @@ def det_nosuccess(ctx, cfg, rows):
     if not items:
         return []
     items.sort(key=lambda x: (-x[0], x[1], x[2], x[3]))
-    total = sum(x[0] for x in items)
-    numbers = ["| Work item | Attempts | Failed | Held | Spend (list-price estimate) |", "|---|---|---|---|---|"]
-    for cost, repo, kind, num, row in items[:MAX_ROWS * 2]:
+    hyp = ("Spend that never turned into a successful attempt: the item was attempted, failed or was held, "
+           "and was not completed. Look for the cause (an issue too large for one run, a check that cannot "
+           "pass, a hold that is never cleared) and whether other items share it.")
+    out = []
+    for cost, repo, kind, num, row in items:
         path = "pull" if kind == "pr" else "issues"
         label = f"{'PR' if kind == 'pr' else 'issue'} #{num}"
         link = f"[{repo} {label}](https://github.com/{repo}/{path}/{num})" if num.isdigit() else f"{repo} {label}"
-        numbers.append(f"| {link} | {ar.clean(row.get('attempts'))} | {ar.clean(row.get('failed_attempts'))} | "
-                       f"{ar.clean(row.get('held_attempts'))} | {usd(cost)} |")
-    if len(items) > MAX_ROWS * 2:
-        numbers.append(f"\nand {len(items) - MAX_ROWS * 2} more work items.")
-    numbers += ["", f"Together: {len(items)} work items, {usd(total)} over cost-per-outcome.sql's "
-                f"{CPO_WINDOW_DAYS} days (list-price estimate). Private work items are folded into one "
-                "aggregate by the query and are not evaluated."]
-    wanted = {(repo, kind, num) for _, repo, kind, num, _ in items}
-    keys = []
-    for k, r in ctx.runs.items():
-        pr, issue = ar.clean(r.get("pr_number")), ar.clean(r.get("issue_number"))
-        item = (k[0], "pr", pr) if pr else (k[0], "issue", issue) if issue else None
-        if item in wanted:
-            keys.append(k)
-    personas = sorted({ctx.persona(k) for k in keys}) or ["(no run in the window)"]
-    hyp = ("Spend that never turned into a successful attempt: each item was attempted, failed or was held, "
-           "and was not completed. Look for a shared cause across the items (an issue too large for one run, "
-           "a check that cannot pass, a hold that is never cleared) before treating them one by one.")
-    return [candidate(ctx, NOSUCCESS, NOSUCCESS_KEY,
-                      f"{len(items)} work items with no success", total * 7 / CPO_WINDOW_DAYS,
-                      f"work item spend at least {usd(c['min_cost_usd'])} with no successful attempt "
-                      f"({len(items)} items)", numbers, keys, personas[0], hyp)]
+        numbers = ["| Work item | Attempts | Failed | Held | Spend (list-price estimate) |", "|---|---|---|---|---|",
+                   f"| {link} | {ar.clean(row.get('attempts'))} | {ar.clean(row.get('failed_attempts'))} | "
+                   f"{ar.clean(row.get('held_attempts'))} | {usd(cost)} |",
+                   "", f"Spend over cost-per-outcome.sql's {CPO_WINDOW_DAYS} days (list-price estimate)."]
+        want = (repo, "pr" if kind == "pr" else "issue", num)
+        keys = []
+        for k, r in ctx.runs.items():
+            pr, issue = ar.clean(r.get("pr_number")), ar.clean(r.get("issue_number"))
+            item = (k[0], "pr", pr) if pr else (k[0], "issue", issue) if issue else None
+            if item == want:
+                keys.append(k)
+        personas = sorted({ctx.persona(k) for k in keys}) or ["(no run in the window)"]
+        out.append(candidate(ctx, NOSUCCESS, nosuccess_key(repo, kind, num),
+                             f"{repo} {label}: no successful attempt", cost * 7 / CPO_WINDOW_DAYS,
+                             f"work item spend at least {usd(c['min_cost_usd'])} with no successful attempt",
+                             numbers, keys, personas[0], hyp))
+    return out
 
 
 def detect(d, start, end, week, cfg, public):
@@ -779,7 +783,21 @@ def key_of(body):
     m = KEY_RE.search(body or "")
     if not m:
         return None
-    return NOSUCCESS_KEY if OLD_NOSUCCESS_RE.fullmatch(m.group(1)) else m.group(1)
+    return m.group(1)
+
+
+def keys_for(body):
+    """The candidate keys an issue stands for: its own key, or for a pre-#3041 weekly
+    no-success roll-up, the per-item key of every work item it links to."""
+    k = key_of(body)
+    if not k or not OLD_NOSUCCESS_RE.fullmatch(k):
+        return [k] if k else []
+    out = []
+    for repo, path, num in ITEM_LINK_RE.findall(body or ""):
+        nk = nosuccess_key(repo, "pr" if path == "pull" else "issue", num)
+        if nk not in out:
+            out.append(nk)
+    return out
 
 
 def labels_of(issue):
@@ -914,9 +932,9 @@ def prev_streaks(reports, week):
 def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     by_key = {}
     for i in issues:
-        k = key_of(i.get("body"))
-        if k and LABEL in labels_of(i):
-            by_key.setdefault(k, []).append(i)
+        if LABEL in labels_of(i):
+            for k in keys_for(i.get("body")):
+                by_key.setdefault(k, []).append(i)
     prev = prev_streaks(reports, week)
     today_d = to_date(today)
     creates, updates, rows, streaks, closes = [], [], [], {}, []
@@ -932,15 +950,21 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         open_ = sorted((i for i in mine if (i.get("state") or "").upper() == "OPEN"), key=lambda i: i["number"])
         if open_:
             target = open_[0]
+            if any(u["number"] == target["number"] for u in updates):
+                # a pre-#3041 roll-up that lists several flagged items is updated once
+                rows.append((k, f"covered by #{target['number']}", c["impact_usd"]))
+                continue
             updates.append({"number": target["number"], "key": k,
                             "body": updated_body(target.get("body") or "", c, week, repo)})
             rows.append((k, f"evidence updated in #{target['number']}", c["impact_usd"]))
-            # Legacy weekly no-success issues all normalize to one key: keep the oldest, close the rest.
-            if k == NOSUCCESS_KEY:
-                for extra in open_[1:]:
+            # Another open issue for the same work item (pre-#3041 weekly roll-ups that linked only
+            # this item) is a duplicate: keep the oldest, close the rest. A roll-up that also links
+            # other items stays open for them.
+            for extra in open_[1:]:
+                if keys_for(extra.get("body")) == [k] and not any(x["number"] == extra["number"] for x in closes):
                     closes.append({"number": extra["number"], "key": k,
                                    "reason": f"Closed by the weekly OTel anomaly report: duplicate of "
-                                             f"#{target['number']}; weekly no-success issues are now one `{k}` issue."})
+                                             f"#{target['number']}, the open issue for `{k}`."})
                     rows.append((k, f"closed duplicate #{extra['number']} (kept #{target['number']})", None))
             continue
         if n < need:
@@ -1019,6 +1043,8 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             if linked_open_pr(i["number"], prs, repo):
                 rows.append((k, f"quiet {quiet} weeks; #{i['number']} kept open: an open PR references it", None))
                 continue
+            if any(x["number"] == i["number"] for x in closes):
+                continue  # a roll-up issue listed under several item keys closes once
             closes.append({"number": i["number"], "key": k,
                            "reason": f"Closed by the weekly OTel anomaly report: `{k}` was not flagged again "
                                      f"for {quiet} weekly runs (threshold {quiet_n}) and no open PR references it."})

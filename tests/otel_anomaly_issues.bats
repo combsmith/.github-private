@@ -274,7 +274,7 @@ loop:dev-lead:Bash:failure-streak
 changepoint:dev-lead:p90_cost_usd
 cpo:dev-lead:combsmith/markets
 mad:dev-lead:tool_failures
-nosuccess:all" ]
+nosuccess:combsmith/broodly:pr-51" ]
   jq -e '.candidates | all(.title | startswith("OTel anomaly: "))' <<< "$output"
 }
 
@@ -407,29 +407,32 @@ PY
   run ! has_key 'cpo:dev-lead:combsmith/markets'
 }
 
-@test "no success: \$5 with no successful attempt makes the weekly roll-up; \$4.99 does not" {
+@test "no success: \$5 with no successful attempt files for that work item; \$4.99 does not (#3041)" {
   detect
-  has_key 'nosuccess:all'
-  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:all") | .evidence' <<< "$output")"
+  has_key 'nosuccess:combsmith/broodly:pr-51'
+  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:combsmith/broodly:pr-51") | .evidence' <<< "$output")"
   [[ "$ev" == *"https://github.com/combsmith/broodly/pull/51"* ]]
   [[ "$ev" != *"pull/61"* ]]   # $1.00
+  # one candidate per work item: the $1.00 item has none of its own
+  run ! has_key 'nosuccess:combsmith/markets:pr-61'
+  [ "$(grep -c '^nosuccess:' <<< "$KEYS")" -eq 1 ]
   set_cell "${IN}/cost-per-outcome.csv" cost_usd 5.00 cost_usd 4.99
   detect
-  run ! has_key 'nosuccess:all'
+  run ! has_key 'nosuccess:combsmith/broodly:pr-51'
 }
 
 @test "no success: held-only attempts file; zero failed and zero held does not" {
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 failed_attempts 0
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 2
   detect
-  has_key 'nosuccess:all'
+  has_key 'nosuccess:combsmith/broodly:pr-51'
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 0
   detect
-  run ! has_key 'nosuccess:all'
+  run ! has_key 'nosuccess:combsmith/broodly:pr-51'
 }
 
-@test "no success: next week's run updates the open issue instead of filing again (#3041)" {
-  issue_json 40 'nosuccess:all' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+@test "no success: next week's run updates the work item's open issue instead of filing again (#3041)" {
+  issue_json 40 'nosuccess:combsmith/broodly:pr-51' 2026-12-14 | jq -s . > "$GH_ANOMALY"
   built
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -438,29 +441,53 @@ PY
   run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
 }
 
-@test "no success: an issue filed under an old weekly key is the same key (#3041)" {
-  issue_json 40 'nosuccess:2026-W51' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+@test "no success: a closed item's cooldown holds back only that item, not another (#3041)" {
+  # a second item over the floor
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 61 cost_usd 6.00
+  issue_json 40 'nosuccess:combsmith/broodly:pr-51' 2026-12-14 CLOSED 2026-12-15T10:00:00Z | jq -s . > "$GH_ANOMALY"
   built
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  grep -qx '<!-- otel-anomaly key=nosuccess:all -->' "${GH_BODIES}/edit-40.md"
+  # PR 51 is in its cooldown: no new issue for it; PR 61 files its own
+  run ! grep -q 'key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}"/create-*.md
+  grep -q 'key=nosuccess:combsmith/markets:pr-61 -->' "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: an issue filed under an old weekly roll-up key stands for the items it links (#3041)" {
+  old_issue() {
+    issue_json 40 'nosuccess:2026-W51' 2026-12-14 "$@" \
+      | jq '.body |= sub("OLD EVIDENCE"; "| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |")' \
+      | jq -s .
+  }
+  old_issue > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/edit-40.md"
   run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
-  # closed under 14 days ago: the cooldown holds across the rename
-  issue_json 40 'nosuccess:2026-W51' 2026-12-14 CLOSED 2026-12-15T10:00:00Z | jq -s . > "$GH_ANOMALY"
+  # closed under 14 days ago: the cooldown holds for the item it linked
+  old_issue CLOSED 2026-12-15T10:00:00Z > "$GH_ANOMALY"
   rm -f "${GH_BODIES}"/*
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
 }
 
-@test "no success: duplicate open legacy weekly issues collapse to one, the extras are closed (#3041)" {
-  { issue_json 40 'nosuccess:2026-W50' 2026-12-07; issue_json 41 'nosuccess:2026-W51' 2026-12-14; } | jq -s . > "$GH_ANOMALY"
+@test "no success: duplicate open legacy weekly issues for one item collapse to one, the extras are closed (#3041)" {
+  link='| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |'
+  other='| [combsmith/markets PR #61](https://github.com/combsmith/markets/pull/61) | 1 |'
+  { issue_json 40 'nosuccess:2026-W50' 2026-12-07 | jq --arg l "$link" '.body |= sub("OLD EVIDENCE"; $l)'
+    issue_json 41 'nosuccess:2026-W51' 2026-12-14 | jq --arg l "$link" '.body |= sub("OLD EVIDENCE"; $l)'
+    issue_json 42 'nosuccess:2026-W51' 2026-12-14 | jq --arg l "$link"$'\n'"$other" '.body |= sub("OLD EVIDENCE"; $l)'
+  } | jq -s . > "$GH_ANOMALY"
   built
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
-  grep -qx '<!-- otel-anomaly key=nosuccess:all -->' "${GH_BODIES}/edit-40.md"
+  grep -qx '<!-- otel-anomaly key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/edit-40.md"
   run ! grep -q "key=nosuccess:" "${GH_BODIES}"/create-*.md
+  # 41 linked only this item: a duplicate, closed. 42 also links PR 61: kept open.
   grep -q 'issue close 41' "$GH_LOG"
+  run ! grep -q 'issue close 42' "$GH_LOG"
 }
 
 @test "MAD: a key under mad.min_impact_usd a week files nothing; at it, it files (#3026)" {
@@ -581,7 +608,7 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -q 'key=mad:dev-lead:cost_usd -->' "${GH_BODIES}/create-101.md"
   grep -q 'key=loop:dev-lead:Bash:failure-streak -->' "${GH_BODIES}/create-102.md"
-  grep -q 'key=nosuccess:all -->' "${GH_BODIES}/create-105.md"
+  grep -q 'key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/create-105.md"
   r="${GH_BODIES}/edit-17.md"
   [ ! -e "$r" ]
   grep -q '^## Investigation issues (#2910)' "${OUT}/report-full.md"
@@ -709,11 +736,11 @@ PY
     --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private --config "${T}/cap.json"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '[.create[].key] | join(" ")' <<< "$output")" = "mad:dev-lead:cost_usd loop:dev-lead:Bash:failure-streak" ]
-  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:all" ]
+  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:combsmith/broodly:pr-51" ]
   sec="$(jq -r '.report_section' <<< "$output")"
   over="$(awk '/^### Over the cap/{p=1; next} /^### /{p=0} p' <<< "$sec")"
   [[ "$over" == *'- `mad:dev-lead:tool_failures` ($1.90 a week)'* ]]
-  [[ "$over" == *'- `nosuccess:all`'* ]]
+  [[ "$over" == *'- `nosuccess:combsmith/broodly:pr-51`'* ]]
   [[ "$over" != *'mad:dev-lead:cost_usd'* ]]
 }
 
