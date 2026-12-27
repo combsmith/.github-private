@@ -276,3 +276,60 @@ print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "cache-poor-sessions counts gaps over the cache lifetime in force: 5 minutes or 60 (#3041)" {
+  # The query runs in SQLite, with the Trino functions and Grafana macros it uses stubbed.
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, re, sqlite3, sys
+root = pathlib.Path(sys.argv[1])
+sql = (root / "otel/grafana/sql/cache-poor-sessions.sql").read_text()
+sql = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
+sql = sql.replace("$__rawTimeFrom('yyyy-MM-dd')", "'2026-12-01'").replace("$__rawTimeTo('yyyy-MM-dd')", "'2026-12-02'")
+sql = sql.replace("$__timeFilter(event_ts)", "1 = 1")
+sql = sql.replace("${source:singlequote}", "'ci','laptop'").replace("${persona:singlequote}", "'dev-lead'")
+sql = sql.replace("otel_agent.session_events", "session_events")
+sql = re.sub(r"\btry_cast\(", "CAST(", sql)
+assert "$" not in sql, sql
+
+class CountIf:
+    def __init__(self): self.n = 0
+    def step(self, x): self.n += bool(x)
+    def finalize(self): return self.n
+db = sqlite3.connect(":memory:")
+db.row_factory = sqlite3.Row
+db.create_aggregate("count_if", 1, CountIf)
+db.create_function("element_at", 2, lambda m, k: json.loads(m).get(k))
+db.create_function("date_parse", 2, lambda s, f: s)
+db.create_function("date_add", 3, lambda u, n, s: s)
+db.create_function("date_format", 2, lambda s, f: "2026-11-24")
+db.create_function("to_unixtime", 1, lambda t: t)
+db.execute("""CREATE TABLE session_events (session_id, raw_source, persona, repository, event_ts, cost_usd, agent_name,
+  input_tokens, cache_read_tokens, cache_creation_tokens, time_unix_nano, event_sequence, attributes, event_date, event_name)""")
+# every session: six main-thread requests, gaps of 1, 6, 6, 1 and 61 minutes
+MINUTES = [0, 1, 7, 13, 14, 75]
+def session(sid, split, agent=None, source="ci"):
+    for i, m in enumerate(MINUTES):
+        db.execute("INSERT INTO session_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (sid, source, "dev-lead", "r", m * 60, 0.1, agent, 10, 1000, 100, m * 60 * 10**9, i,
+                    json.dumps(split), "2026-12-01", "claude_code.api_request"))
+FIVE = {"cache_creation_5m_tokens": "100", "cache_creation_1h_tokens": "0"}
+HOUR = {"cache_creation_5m_tokens": "0", "cache_creation_1h_tokens": "100"}
+session("five", FIVE)
+session("hour", HOUR)
+session("nosplit", {})                                                             # before #3039
+session("zeros", {"cache_creation_5m_tokens": "0", "cache_creation_1h_tokens": "0"})  # API did not report it
+session("desk", FIVE, source="laptop")
+session("subagent", HOUR)
+session("subagent", FIVE, agent="Explore")   # subagents' 5-minute writes say nothing of the main thread
+session("subagent", FIVE, agent="Plan")
+got = {r["session_id"]: (r["cache_ttl_min"], r["gaps_over_ttl"]) for r in db.execute(sql)}
+want = {"five": (5, 3), "desk": (5, 3), "hour": (60, 1), "nosplit": (60, 1), "zeros": (60, 1), "subagent": (60, 1)}
+assert got == want, got
+panels = json.loads((root / "otel/grafana/dashboards/prompt-cache.json").read_text())["panels"]
+desc = next(p for p in panels if p["targets"][0]["sqlFile"].endswith("cache-poor-sessions.sql"))["description"]
+assert "gaps_over_ttl" in desc and "cache_ttl_min" in desc and "gaps_over_5m" not in desc, desc
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ok" ]
+}
