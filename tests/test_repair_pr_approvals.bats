@@ -21,7 +21,16 @@ case "$args" in
   *"--json comments"*) printf '%s\n' "<!-- pr-review-agent v1 sha=$SHA decision=approved risk=LOW -->" ;;
   *"--json reviews"*) echo 0 ;;
   *"--json headRefOid"*) echo "$HEAD_SHA" ;;
-  *"--json autoMerge"*) echo true ;;
+  *"--json autoMerge"*) echo "unknown JSON field: autoMerge" >&2; exit 1 ;;
+  "api repos/combsmith/example/pulls/7") jq -cn --argjson am "$AUTO_MERGE" '{auto_merge: $am, base: {ref: "main", repo: {default_branch: "main"}}}' ;;
+  *"api graphql"*"latestOpinionatedReviews"*)
+    printf '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","headRefOid":"%s","mergeQueueEntry":null,"latestOpinionatedReviews":{"nodes":[]}}}}}' "$HEAD_SHA" ;;
+  *"api graphql"*"REMOVED_FROM_MERGE_QUEUE_EVENT"*)
+    jq -cn --arg h "$HEAD_SHA" --argjson ev "$QUEUE_EVENTS" \
+      '{data: {repository: {pullRequest: {number: 7, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
+        labels: {nodes: []}, timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: $ev},
+        comments: {totalCount: 0, nodes: []}, reviews: {nodes: []}}}}}' ;;
+  "pr merge"*) ;;
   *"-X POST repos/combsmith/example/pulls/7/reviews"*) cat > "$POST_INPUT" ;;
   "pr review"*) echo "unexpected: approval must use the reviews API" >&2; exit 99 ;;
 esac
@@ -29,6 +38,8 @@ exit 0
 STUB
   chmod +x "$TEST_DIR/bin/gh"
   export PATH="$TEST_DIR/bin:$PATH" TARGET_ORG=combsmith BOT_USER=somebot
+  export AUTO_MERGE=null QUEUE_EVENTS='[]' DEV_LEAD_USER=don-petry PR_REVIEW_USER=somebot
+  export MQ_READ_ATTEMPTS=1 MQ_READ_RETRY_DELAY_SEC=0
 }
 
 @test "approves with commit_id when the marker's commit is the head" {
@@ -44,4 +55,27 @@ STUB
   echo "$output" >&2
   [ ! -e "$POST_INPUT" ]
   [[ "$output" == *"not for the current head"* ]]
+}
+
+@test "arms auto-merge, pinned to the head, when it is off and the queue gate allows it" {
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  grep -q "^pr merge https://github.com/combsmith/example/pull/7 --auto --squash --match-head-commit $SHA" "$CALLS"
+  [[ "$output" == *"Auto-merge enabled: 1"* ]]
+}
+
+@test "reads auto-merge from the PR object, never the invalid --json autoMerge field" {
+  export AUTO_MERGE='{"merge_method":"squash"}'
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  run ! grep -q -- "--json autoMerge" "$CALLS"
+  run ! grep -q "^pr merge" "$CALLS"
+}
+
+@test "does not re-arm auto-merge at the head the merge queue just removed the PR at" {
+  export QUEUE_EVENTS=$(jq -cn --arg h "$SHA" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}, actor: null}]')
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  [[ "$output" == *"removed from the merge queue"* ]]
+  run ! grep -q "^pr merge" "$CALLS"
 }
