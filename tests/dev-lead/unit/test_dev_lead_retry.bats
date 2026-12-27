@@ -1046,6 +1046,40 @@ _qu_marker() { printf '<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=%s statu
   [[ "$output" != *"DISPATCH"* ]]
 }
 
+@test "retry(queue-unreadable): a legacy human-pr hold does not bypass review-changes' queue hold" {
+  # human-pr is normalized to review-changes, which the loop has already handled
+  # (queue read, retry limit): the legacy name must not dispatch it again.
+  local legacy='<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->'
+  local done='<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=review-changes status=no-changes -->'
+  mq_pr_is_queued() { return 2; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$(_qu_marker review-changes)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  mq_pr_is_queued() { return 0; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$(_qu_marker review-changes)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  local m; m=$(_qu_marker review-changes)
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$m\",\"$m\",\"$m\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  # Readable and not queued: review-changes is dispatched once, not twice.
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$m\"]"
+  [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
+}
+
+@test "retry: a legacy human-pr hold does not bypass review-changes' backoff" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->","<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=review-changes status=blocked reason=blocked reset=2099-01-01T00:00:00Z -->"]'
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry: the canonical intent precedes its legacy alias in RETRYABLE_REVIEW_INTENTS" {
+  [[ " $RETRYABLE_REVIEW_INTENTS " == *" review-changes "*"human-pr "* ]]
+}
+
+@test "retry: a legacy human-pr hold alone still dispatches review-changes" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'
+  [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
+}
+
 @test "retry(queue-unreadable): other holds do not wait on the queue read" {
   mq_pr_is_queued() { echo "QUEUE-READ" >&2; return 2; }
   _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'

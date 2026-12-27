@@ -215,6 +215,8 @@ NEEDS_HUMAN_LABEL="${NEEDS_HUMAN_LABEL:-dev-lead:needs-human}"
 # Intents whose context can be fully reconstructed at retry time.
 # human-pr is included as a legacy alias for review-changes so that PRs already
 # marked status=rate-limited with the old intent name are retried during migration.
+# Order matters: a canonical intent comes before its legacy alias (review-changes
+# before human-pr), so the sweep skips the alias once the canonical one is handled.
 RETRYABLE_REVIEW_INTENTS="fix-reviews review-changes human-pr rebase"
 
 # get_now_epoch: current UTC time as unix epoch (overridable for tests)
@@ -743,9 +745,20 @@ scan_pr_for_rate_limits() {
   # Both hold tokens are retryable (#1568): status=rate-limited (genuine quota) and
   # status=blocked (non-quota PR blockers). Matching both keeps re-dispatch behaviour
   # unchanged and leaves pre-#1568 status=rate-limited blocked markers parseable.
+  # Canonical intents already handled this tick. A legacy alias (human-pr) that
+  # normalizes to one of them is skipped: the canonical pass already applied its
+  # backoff, queue read and retry limits, and dispatching it again would bypass them.
+  local handled_intents=" "
   for intent_type in $RETRYABLE_REVIEW_INTENTS; do
     local reviews_pattern="${REVIEWS_MARKER_PREFIX}${pr_number} sha=${head_sha} intent=${intent_type} status=(rate-limited|blocked|history-unavailable|queue-unreadable|partial)"
     if echo "$comments_json" | jq -e --arg pat "$reviews_pattern" '[.[] | select(. | test($pat))] | length > 0' >/dev/null 2>&1; then
+      local canonical_intent="${intent_type}"
+      [[ "$canonical_intent" = "human-pr" ]] && canonical_intent="review-changes"
+      if [[ "$canonical_intent" != "$intent_type" ]] && [[ "$handled_intents" == *" ${canonical_intent} "* ]]; then
+        echo "  [skip] ${intent_type} hold on PR ${pr_number}: handled as ${canonical_intent} this tick" >&2
+        continue
+      fi
+      handled_intents+="${canonical_intent} "
       local reset_time
       reset_time=$(echo "$comments_json" | jq -r \
         --arg pat "$reviews_pattern" \

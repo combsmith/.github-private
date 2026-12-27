@@ -217,6 +217,12 @@ push_with_merge_guard() {
     fi
     return "$reconcile_rc"
   fi
+  # Again after the reconcile, which can fetch and rebase: not to a PR that joined
+  # the queue meanwhile.
+  if ! mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" notice; then
+    echo "::notice::PR #${PR_NUMBER}: nothing pushed. Exiting cleanly."
+    exit 0
+  fi
 
   local errf publishing
   errf="$(mktemp)"

@@ -573,13 +573,15 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$status" -eq 1 ]
 }
 
-# A rejected push on rewritten history is retried with a pinned lease. A PR that
-# joined the queue between the pre-push gate and that retry gets no second push.
+# Each guard reads the queue before the reconcile, again before the first push
+# (the reconcile can fetch and rebase), and again before the pinned-lease retry
+# of a push rejected on rewritten history. REFUSE_FROM is the first read that
+# sees the PR queued.
 _diverged_push_stubs='
   calls="$BATS_TEST_TMPDIR/gate_calls"; : > "$calls"
   mq_push_gate() {
     echo "$1 $2" >> "$calls"
-    if [ "$(wc -l < "$calls" | tr -d " ")" -ge 2 ]; then MQ_PUSH_REFUSED_QUEUED=1; return 1; fi
+    if [ "$(wc -l < "$calls" | tr -d " ")" -ge "${REFUSE_FROM:-3}" ]; then MQ_PUSH_REFUSED_QUEUED=1; return 1; fi
     return 0
   }
   incorporate_remote_head() { return 0; }
@@ -600,7 +602,7 @@ _diverged_push_stubs='
   [[ "$output" != *"AFTER"* ]]
   [[ "$output" == *"! [rejected]"* ]]   # the rejection is still shown
   run ! grep -q '^PINNED' "$GH_CALLS"
-  [ "$(grep -c '^owner/repo 77$' "$BATS_TEST_TMPDIR/gate_calls")" -eq 2 ]
+  [ "$(grep -c '^owner/repo 77$' "$BATS_TEST_TMPDIR/gate_calls")" -eq 3 ]
 }
 
 @test "push_no_clobber: no pinned-lease retry on a PR queued after the pre-push check, and it fails" {
@@ -609,8 +611,22 @@ _diverged_push_stubs='
   [[ "$output" == *"rc=1 queued=1"* ]]
   [[ "$output" == *"! [rejected]"* ]]
   run ! grep -q '^PINNED' "$GH_CALLS"
-  # Both checks ask about this PR.
-  [ "$(grep -c '^owner/repo 77$' "$BATS_TEST_TMPDIR/gate_calls")" -eq 2 ]
+  # All three checks ask about this PR.
+  [ "$(grep -c '^owner/repo 77$' "$BATS_TEST_TMPDIR/gate_calls")" -eq 3 ]
+}
+
+@test "push guards: no push on a PR queued during the reconcile" {
+  REFUSE_FROM=2 run bash -c 'source "$1"; eval "$2"; git() { [ "$1" = push ] && echo "PUSHED" >> "$GH_CALLS"; return 0; }
+    push_with_merge_guard origin HEAD; echo AFTER' _ "$AM_LIB" "$_diverged_push_stubs"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"AFTER"* ]]
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/gate_calls" | tr -d ' ')" -eq 2 ]
+  run ! grep -q 'PUSHED' "$GH_CALLS"
+  REFUSE_FROM=2 run bash -c 'source "$1"; eval "$2"; git() { [ "$1" = push ] && echo "PUSHED" >> "$GH_CALLS"; return 0; }
+    rc=0; push_no_clobber origin HEAD || rc=$?; echo "rc=$rc queued=$MQ_PUSH_REFUSED_QUEUED"' _ "$AM_LIB" "$_diverged_push_stubs"
+  [[ "$output" == *"rc=1 queued=1"* ]]
+  [ "$(wc -l < "$BATS_TEST_TMPDIR/gate_calls" | tr -d ' ')" -eq 2 ]
+  run ! grep -q 'PUSHED' "$GH_CALLS"
 }
 
 @test "push guards: the pinned-lease retry still runs on an unqueued PR" {

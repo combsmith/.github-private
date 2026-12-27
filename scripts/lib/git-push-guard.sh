@@ -382,6 +382,9 @@ push_no_clobber() {
   # #1607: reconcile with the true remote head first — incorporate a concurrent
   # steering commit, or stop/escalate if it cannot be incorporated cleanly.
   incorporate_remote_head "$@" || return $?
+  # Again after the reconcile, which can fetch and rebase: not to a PR that joined
+  # the queue meanwhile.
+  mq_push_gate "${REPO:-}" "${PR_NUMBER:-}" || return 1
 
   local errf publishing
   errf="$(mktemp)"
