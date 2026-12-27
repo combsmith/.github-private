@@ -324,13 +324,13 @@ dlpb_build_body() {
   # footerless key header can only drop quoted text, never the closing line. A
   # failed redaction withholds the text; a withheld reason still says Refs.
   local quotable=1
-  title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
   title=$(_dlpb_strip_comments "$title")
+  title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
   body=$(_dlpb_strip_comments "$body")
   body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
   problem=$(dlpb_problem_line "$title" "$body")
-  # Second pass: dlpb_problem_line strips HTML comments, which can rejoin a token
-  # that a comment split, so the assembled line is redacted again.
+  # Second pass on the assembled line, in case dlpb_problem_line's own
+  # reshaping (collapsing lines and spaces) joins anything the first pass missed.
   problem=$(_dlpb_redact "$problem") || quotable=0
   if (( ! quotable )) || [[ -z "$(printf '%s' "$problem" | tr -d '[:space:]')" ]]; then
     problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
