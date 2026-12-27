@@ -959,7 +959,9 @@ Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/de
   fi
   if [[ -n "$refs_reason" ]]; then
     # The reason can quote dev-lead's own notes: redact it in the public log (#2965).
-    echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: $(printf '%s\n' "$refs_reason" | redact_secrets)"
+    local redacted_reason
+    redacted_reason=$(printf '%s\n' "$refs_reason" | redact_secrets)
+    echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: $redacted_reason"
   fi
   pr_body=$(dlpb_build_body "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" "$changed_files" "$refs_reason")
   if $resumed; then
