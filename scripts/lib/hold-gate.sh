@@ -40,13 +40,16 @@ hold_gate_labels() {
 # `needs-human` cannot match `needs-humanization` and a metachar in a configured
 # label is treated as a literal.
 hold_gate_first_match() {
-  local issue_labels="$1" hold
+  local issue_labels="$1" hold hold_labels
+  # Read the whole set first: returning early from a process substitution closes
+  # its pipe mid-write, which prints "Broken pipe" where SIGPIPE is ignored (CI).
+  hold_labels="$(hold_gate_labels)"
   while IFS= read -r hold; do
     [[ -z "$hold" ]] && continue
     if [[ $'\n'"${issue_labels}"$'\n' == *$'\n'"${hold}"$'\n'* ]]; then
       printf '%s\n' "$hold"
       return 0
     fi
-  done < <(hold_gate_labels)
+  done <<< "$hold_labels"
   return 1
 }
