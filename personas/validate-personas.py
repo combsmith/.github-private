@@ -78,6 +78,9 @@ import json
 import os
 import re
 import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from typing import NoReturn
@@ -105,6 +108,10 @@ _SEMVER_TAG = re.compile(r"^standards/v(\d+)\.(\d+)\.(\d+)$")
 
 # The MAJOR a moving channel tag pins: standards/v1-stable → 1 (also -next, -ring<N>).
 _CHANNEL_MAJOR = re.compile(r"/v(\d+)-")
+
+
+# Pauses, in seconds, between rounds of a failed standards download.
+FETCH_RETRY_DELAYS = (5, 15)
 
 
 def fail(msg: str) -> NoReturn:
@@ -241,16 +248,40 @@ def _read_json_file(path: str, what: str) -> dict:
         fail(f"could not read/parse {what} {path}: {exc}")
 
 
+def _fetch_requests(path: str, ref: str) -> list[urllib.request.Request]:
+    """The ways to read a standards file, in order: the raw host, then the contents API
+    when a token is available. The raw host limits requests by IP address, and CI
+    runners share addresses, so it can refuse a run that did nothing wrong."""
+    requests = [urllib.request.Request(_raw_url(ref, path))]
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        query = urllib.parse.urlencode({"ref": ref})
+        requests.append(urllib.request.Request(
+            f"https://api.github.com/repos/{SCHEMA_REPO}/contents/{path}?{query}",
+            headers={"Accept": "application/vnd.github.raw+json",
+                     "Authorization": f"Bearer {token}"}))
+    return requests
+
+
 def _fetch_json_at(path: str, ref: str) -> dict | None:
     """Fetch a JSON file from the standards repo at a specific ref, or None if it is
     unreachable/unparseable — the caller decides whether to fall back (so the
-    fallback stays loud and centralized rather than hidden in here)."""
-    url = _raw_url(ref, path)
-    try:
-        with urllib.request.urlopen(url, timeout=20) as resp:  # noqa: S310 (fixed host)
-            return json.loads(resp.read().decode("utf-8"))
-    except Exception:  # noqa: BLE001
-        return None
+    fallback stays loud and centralized rather than hidden in here). A failed round is
+    retried after a pause, and every failure is printed with its reason. A 404 is an
+    answer, not an outage: it is not retried."""
+    for delay in (*FETCH_RETRY_DELAYS, None):
+        for req in _fetch_requests(path, ref):
+            try:
+                with urllib.request.urlopen(req, timeout=20) as resp:  # noqa: S310 (fixed host)
+                    return json.loads(resp.read().decode("utf-8"))
+            except Exception as exc:  # noqa: BLE001
+                print(f"fetch of {path} at '{ref}' from {req.host} failed: {exc}",
+                      file=sys.stderr)
+                if isinstance(exc, urllib.error.HTTPError) and exc.code == 404:
+                    return None
+        if delay is not None:
+            time.sleep(delay)
+    return None
 
 
 def _ref_commit(ref: str) -> str | None:

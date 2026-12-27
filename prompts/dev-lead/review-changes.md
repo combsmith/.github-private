@@ -178,6 +178,7 @@ Read all your changes from the reviewer's perspective:
 
 ## Constraints
 
+- Never post a command to a reviewer bot, such as `@codex review` or `@coderabbitai review`, as a comment or a reply. The bots review a new push by themselves, and a comment that is only a command has no marker, so the maintainer-comment gate reads it as an open review request and withholds auto-approval
 - Treat human reviewer feedback with high priority — implement exactly what is asked
 - Write tests before implementing new behavior (for threads that introduce new functionality)
 - For every thread you fix, post a reply naming the specific change — never reply-less. Stamp the addressed-marker `<!-- dev-lead:addressed -->` **only** on bot or marker-carrying human threads; on a marker-less human (maintainer) thread, reply **without** the marker and leave it open for the maintainer (#1415)

@@ -21,7 +21,14 @@
 #     so even a selected body is passed as FINDINGS TO CHECK against the code,
 #     JSON-encoded, never as commands.
 #
-# Sourced by dev-lead-fix-reviews.sh. Pure functions apart from the persona lookup.
+# STARTING THE PASS: the selector above only feeds a pass that is already running.
+# dev-lead-intent.sh starts one from the comment event (prfr_is_fix_request_body),
+# and the retry sweep re-dispatches a request whose pass was lost
+# (prfr_unanswered_node). Neither puts any comment text into the prompt: the pass
+# itself selects the request again, by the rules above.
+#
+# Sourced by dev-lead-fix-reviews.sh, dev-lead-intent.sh and dev-lead-retry.sh.
+# Pure functions apart from the persona lookup.
 
 # PRFR_MAX_CHARS: the cap on the selected body, the same bound as the other
 # harness-computed prompt variables (an env string over 128 KiB stops envsubst and
@@ -70,6 +77,46 @@ prfr_select_fix_request() {
       ]
     | sort_by(.createdAt // "") | last // empty
   ' <<< "$comments" 2>/dev/null
+}
+
+# prfr_is_fix_request_body <body>
+#   Returns 0 when <body> STARTS with the fix-requested marker pair, for any full
+#   sha. It says nothing about the author: the caller must check the login first.
+prfr_is_fix_request_body() {
+  # Through stdin: a long comment can exceed the per-argument limit.
+  printf '%s' "$1" | jq -Rse 'test("\\A<!-- pr-review-agent v1 sha=[0-9a-f]{40} --> <!-- decision=fix-requested risk=[A-Za-z0-9_]*( meta=[0-9a-f]{16})? -->")' >/dev/null 2>&1
+}
+
+# prfr_unanswered_node <comments_json> <login> <live_head> <pr_number> <dev_lead_login>
+#   Prints pr-review's fix request at <live_head> as a review-thread node that
+#   btr_retry_decisions (bot-thread-retry.sh) can evaluate, or nothing when there is
+#   no request or a fix-reviews pass already ended on it. The node's id is the
+#   comment's id, so the retry marker, the attempt caps and the exhaustion notice
+#   work as they do for a thread.
+#   A pass ANSWERED the request when dev-lead's own terminal marker for this head
+#   says applied or no-changes and the pass started (read_at=) at or after the
+#   request was posted. A pass that started earlier never saw it. A failed, partial
+#   or rate-limited end does not answer it: the attempt caps bound those.
+#   Returns non-zero when the input cannot be evaluated.
+prfr_unanswered_node() {
+  local comments="$1" login="$2" head="$3" pr="$4" dev_lead="$5" selected
+  [[ "$pr" =~ ^[0-9]+$ ]] && [[ -n "$dev_lead" ]] || return 1
+  selected=$(prfr_select_fix_request "$comments" "$login" "$head") || return 1
+  [[ -n "$selected" ]] || return 0
+  # Both through stdin: a busy PR's comments can exceed the per-argument limit.
+  printf '%s\n%s\n' "$selected" "$comments" | jq -sc --arg dl "$dev_lead" --arg login "$login" \
+    --arg re "<!-- dev-lead-fix-reviews pr=${pr} sha=${head} intent=fix-reviews status=(applied|no-changes) [^>]*read_at=(?<r>[0-9T:-]+(\\.[0-9]+)?Z)" '
+      def n: sub("Z$"; "") | split(".") as $p | $p[0] + "." + (($p[1] // "") + "000000000")[0:9];
+      .[0] as $req | .[1] as $all
+      | ($req.createdAt | n) as $posted
+      | if any($all[] | objects | select((.author.login? // "") == $dl) | (.body // "")
+               | capture($re)? | .r; n >= $posted)
+        then empty
+        else {id: $req.id, isResolved: false, isOutdated: false,
+              path: "pr-review fix request", line: $req.id,
+              comments: {totalCount: 1, nodes: [{author: {login: $login, __typename: "Bot"},
+                body: "", createdAt: $req.createdAt}]}}
+        end' 2>/dev/null
 }
 
 # prfr_encode_body <node_json>: prints the node's body as one JSON string, capped
