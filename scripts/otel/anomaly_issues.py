@@ -931,8 +931,9 @@ def det_churn(settled, cfg):
         for k in span:
             personas[ctx.persona(k)] = personas.get(ctx.persona(k), 0) + 1
         ranked = sorted(personas.items(), key=lambda x: (-x[1], x[0]))
-        # The window ends 8 days before the run, so a later run is in the last 7 days.
-        recent = sum(day_of(ctx.runs[k]) > ctx.end for k in item_keys)
+        # The last 7 days are the 7 dates ending on the report date (ctx.week), inclusive.
+        recent_from = (to_date(ctx.week) - datetime.timedelta(days=6)).isoformat()
+        recent = sum(day_of(ctx.runs[k]) >= recent_from for k in item_keys)
         recent_text = f"{recent or 'no'} run{'s' if recent != 1 else ''} in the last 7 days"
         state = states.get(item, ar.UNKNOWN)
         impact = cost * 7 / c["within_days"]

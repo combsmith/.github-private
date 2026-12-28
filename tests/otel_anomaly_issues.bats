@@ -1493,6 +1493,26 @@ churn_of() {
   [[ "$EV" == *"The work item is **merged**"* && "$EV" == *"1 run in the last 7 days"* ]] || { echo "$EV"; false; }
 }
 
+@test "churn: the last 7 days are the 7 dates ending on the report date (boundaries)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  # 2026-12-14 is the eighth date back from the 2026-12-21 report: not recent
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-14 0
+  item_state combsmith/broodly pr 77 merged
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"no runs in the last 7 days"* ]] || { echo "$EV"; false; }
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+}
+
+@test "churn: a run on the first of the 7 dates counts as recent" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-15 0
+  item_state combsmith/broodly pr 77 merged
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"1 run in the last 7 days"* ]] || { echo "$EV"; false; }
+}
+
 @test "churn: a state that could not be read is unknown and counts in full (#3103)" {
   churn_runs 10 combsmith/broodly 77 "" 1.00
   item_state combsmith/broodly pr 77 'merged) @someone'
