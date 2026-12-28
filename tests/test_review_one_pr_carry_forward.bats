@@ -356,13 +356,30 @@ assert_paused() {
   assert_paused
 }
 
-@test "#3060: unreadable labels decline the carry-forward" {
+@test "#3060: unreadable labels pause the run: no approval, no model tier" {
   write_snapshot
   echo unreadable > "$TEST_DIR/live_labels"
   run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
-  assert_not_carried
-  [[ "$output" == *"carry-forward: declined (the PR's labels could not be read"* ]]
-  [[ "$output" == *"[tier1] triage"* ]]
+  assert_paused
+  [[ "$output" == *"labels could not be read"* ]]
+}
+
+@test "#3060: a hold wins over a head that moved at the same time" {
+  write_snapshot
+  echo '{"labels":[{"name":"needs-human-review"}]}' > "$TEST_DIR/live_labels"
+  touch "$TEST_DIR/head_moved"
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_paused
+}
+
+@test "#3060: the carried-forward verdict tells post-pr-review.sh that it is one" {
+  # post-pr-review.sh re-checks the hold before submitting only when it sees this flag.
+  write_snapshot
+  local verdict=/tmp/cascade/carry-forward-verdict.json
+  rm -f "$verdict"
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2
+  jq -e '.decision == "approve" and .carried_forward == true' "$verdict"
 }
 
 @test "#3060 control: once a person removed the label, the approval is carried forward as before" {

@@ -92,6 +92,9 @@ if [ "$sub1" = "api" ]; then
       fi
       exit 0 ;;
     */issues/*/events*)
+      # #3060: the first $EVENT_READS_FAIL reads fail.
+      echo x >> "$TEST_DIR/event_reads"
+      [ "$(wc -l < "$TEST_DIR/event_reads")" -gt "${EVENT_READS_FAIL:-0}" ] || exit 1
       cat "${LABEL_EVENTS_FILE:-/dev/null}"
       exit 0 ;;
     */pulls/*/reviews)
@@ -163,6 +166,10 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "edit" ]; then
         "$LABELS_FILE" > "$LABELS_FILE.tmp" && mv "$LABELS_FILE.tmp" "$LABELS_FILE" ;;
     *"--remove-label needs-human-review"*)
       echo "REMOVE_LABEL" >> "${EVENTS:-/dev/null}"
+      # #3060: a removal that does not take, during which another run sets a new hold.
+      if [ -f "$TEST_DIR/failed_removal_events.json" ]; then
+        mv "$TEST_DIR/failed_removal_events.json" "$LABEL_EVENTS_FILE"; exit 1
+      fi
       jq '.labels |= map(select(.name != "needs-human-review"))' \
         "$LABELS_FILE" > "$LABELS_FILE.tmp" && mv "$LABELS_FILE.tmp" "$LABELS_FILE" ;;
   esac
@@ -741,4 +748,33 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   [ "$status" -eq 100 ]
   run ! grep -q 'APPROVE' "$EVENTS" || false
+}
+
+@test "#3060: one failed read of the hold's history is retried, and the hold is cleared" {
+  held_by_automation
+  export EVENT_READS_FAIL=1
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'REMOVE_LABEL' "$EVENTS"
+}
+
+@test "#3060: a hold whose history could not be read at the decision fails the run, not silently" {
+  held_by_automation
+  export EVENT_READS_FAIL=3
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read which hold"* ]]
+}
+
+@test "#3060: a hold set again between two removal attempts is kept" {
+  held_by_automation
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/failed_removal_events.json"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$(grep -c 'REMOVE_LABEL' "$EVENTS")" -eq 1 ]
+  jq -e 'any(.labels[]; .name == "needs-human-review")' "$LABELS_FILE" >/dev/null
+  [[ "$output" == *"was not shown to predate"* ]]
 }

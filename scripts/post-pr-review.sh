@@ -516,31 +516,42 @@ hold_event_is_automated() {
 # verdict arrives, so the cleanup can tell the hold the verdict answers from one set
 # later (#3060). The `labeled` event identifies the hold, which avoids comparing the
 # runner's clock with GitHub's. A carried-forward approval is issued only on a PR
-# just read as not held, so any hold it meets is newer.
+# just read as not held, so any hold it meets is newer. The event read is retried:
+# without it the cleanup cannot tell an old hold from a new one.
 HOLD_AT_DECISION="unknown"
 HOLD_EVENT_AT_DECISION=""
 record_hold_at_decision() {
-  local pr_url="$1"
+  local pr_url="$1" attempt
   if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]]; then
     HOLD_AT_DECISION="false"
     return 0
   fi
   HOLD_AT_DECISION=$(read_hold_label "$pr_url") || HOLD_AT_DECISION="unknown"
   [[ "$HOLD_AT_DECISION" = "false" ]] && return 0
-  HOLD_EVENT_AT_DECISION=$(latest_hold_event "$pr_url") || HOLD_EVENT_AT_DECISION=""
+  for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
+    HOLD_EVENT_AT_DECISION=$(latest_hold_event "$pr_url") && return 0
+    HOLD_EVENT_AT_DECISION=""
+    [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
+  done
+  return 0
 }
 
 # hold_removable <pr_url> — may this run remove the hold now?
 #   0 yes: automation set it, before this run's decision, and the live head is still
 #     the commit this run reviewed
 #   1 no: a person's hold, a newer one, or one belonging to a newer head
-#   2 the live head could not be read, so the hold stays
+#   2 the hold stays because something could not be read: the live head, or which hold
+#     was there at the decision. Reporting success would hide a stale hold (#1754).
 hold_removable() {
   local pr_url="$1" event live_head
   event=$(latest_hold_event "$pr_url") || event=""
   if ! hold_event_is_automated "$event"; then
     echo "  needs-human-review not provably automation-set (human actor or undeterminable provenance) — leaving the hold in place (#926/#1754)"
     return 1
+  fi
+  if [[ "$HOLD_AT_DECISION" != "false" ]] && [[ -z "$HOLD_EVENT_AT_DECISION" ]]; then
+    echo "::warning::could not read which hold $pr_url carried when this run decided — leaving needs-human-review in place (#3060)"
+    return 2
   fi
   if [[ "$HOLD_AT_DECISION" = "false" ]] || [[ "$event" != "$HOLD_EVENT_AT_DECISION" ]]; then
     echo "  needs-human-review was not shown to predate this run's decision — leaving the hold in place (#3060)"
