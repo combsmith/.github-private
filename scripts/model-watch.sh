@@ -75,7 +75,7 @@ record_watch() {
 evaluate() {
   local streams inc cand result verdict
   # Only the tasks that still run it: another change can have moved some on.
-  streams="$(mo_traffic "$P" "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")")" \
+  streams="$(mo_traffic "$P" "${WATCH_TASKS:-$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")}")" \
     || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
   read_baseline && collect_rows "$1" || return 1
   mo_stats "$MODEL" "$streams" "$1" "$NOW" < "$D/rows.tsv" > "$D/candidate.json" || return 1
@@ -195,13 +195,14 @@ prior_release() {
 # config still runs the model on a target task. The last channel comes first: it has the most
 # consumers. `to` is null when no release from before the change exists.
 channels_to_move() {
-  local agent channel tag to sha moves='[]'
+  local agent channel tag to sha major moves='[]'
+  local -A target=()
   sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
   read_rings || return 1
   mo_rings "$WORK/rings.json" "$REPO" "$(mo_agents "$(mo_traffic "$P" "$TASKS")")" > "$D/rings.json" \
     || { error "the ring registry does not describe the agents of #$ISSUE"; return 1; }
   while IFS= read -r agent; do
-    to=""
+    target=()
     pat gh api --paginate --slurp "repos/$REPO/git/matching-refs/tags/$agent/v?per_page=100" | jq 'add // []' > "$D/refs.json" \
       || { error "could not read the tags of $agent"; return 1; }
     while IFS= read -r channel; do
@@ -209,7 +210,12 @@ channels_to_move() {
       [[ -n "$tag" ]] || { error "$agent has no $channel channel tag"; return 1; }
       config_at "$tag" "$D/channel.json" || return 1
       [[ "$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" != "[]" ]] || continue
-      [[ -n "$to" ]] || to="$(prior_release "$agent" "$tag" "$sha")" || return 1
+      # The target is a release of the channel's own major: one per major, not one per agent.
+      major="$(sed -E "s|^$agent/v([0-9]+)-.*|\\1|" <<<"$tag")"
+      if [[ -z "${target[$major]+set}" ]]; then
+        target[$major]="$(prior_release "$agent" "$tag" "$sha")" || return 1
+      fi
+      to="${target[$major]}"
       moves="$(jq -c --arg a "$agent" --arg c "$channel" --arg tag "$tag" --arg to "$to" \
         '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end)}]' <<<"$moves")" || return 1
     done < <(jq -r --arg a "$agent" '.[] | select(.agent == $a) | .channels | reverse[]' "$D/rings.json")
@@ -282,17 +288,28 @@ rollback() {
 
 # watch_record <record json>
 watch_record() {
-  local next rc=0
+  local next rc=0 running trigger
   load_record "$1" || return 1
   STATE="$(jq -r .state <<<"$1")"
+  running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""
+  # Another promotion on main does not end the watch while a channel still serves the model:
+  # then its traffic on every target task is still watched.
+  if [[ "$running" = "[]" && "$(jq -r .paused <<<"$1")" != true ]]; then
+    channels_to_move || return 1
+    if [[ "$(jq length "$D/moves.json")" -gt 0 ]]; then running="$TASKS"; WATCH_TASKS="$TASKS"; fi
+  fi
   next="$(jq -nc --slurpfile e "$D/events.json" --slurpfile p "$P" --arg now "$NOW" --argjson paused "$(jq .paused <<<"$1")" \
-    --argjson running "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" \
+    --argjson running "$running" \
     '{events: $e[0], paused: $paused, runs: ($running != []), now: $now} + $p[0].post_promotion_watch' | mw_next)" \
     || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
   case "$(jq -r .action <<<"$next")" in
     none) return 0 ;;
     wait) say "- \`$MODEL\` (#$ISSUE): not due, $(jq -r .reason <<<"$next")" ;;
-    rollback) rollback ;;
+    rollback)
+      # A family pause that failed earlier is retried here: it skips what is paused already.
+      trigger="$(jq -r '[.[] | select(.step == "pause")] | last | .trigger' "$D/events.json")"
+      pause_family "$trigger" || RC=1
+      rollback ;;
     evaluate)
       evaluate "$(jq -r .since <<<"$next")" || rc=$?
       [[ "$rc" -ne 3 ]] || { rc=0; rollback || rc=1; }
