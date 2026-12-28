@@ -333,7 +333,7 @@ case "$*" in
   *"/actions/artifacts/"*"/zip"*)
     [ ! -e "$T/zip-fails" ] || exit 1
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "s.jsonl")' "$T/calls.zip" "$T/calls.jsonl"; cat "$T/calls.zip" ;;
-  "pr list"*"--head"*) jq -c --arg h "$(arg --head "$@")" '[.[] | select(.headRefName == $h) | {number, url, createdAt, isCrossRepository}]' "$T/prs.json" ;;
+  "pr list"*"--head"*) [ ! -e "$T/pr-list-fails" ] || exit 1; jq -c --arg h "$(arg --head "$@")" '[.[] | select(.headRefName == $h) | {number, url, createdAt, isCrossRepository}]' "$T/prs.json" ;;
   "pr list"*) jq -c '[.[] | select(.state == "open")]' "$T/prs.json" ;;
   "pr create"*)
     [ ! -e "$T/create-fails" ] || exit 1
@@ -344,7 +344,7 @@ case "$*" in
   "pr merge"*"--disable-auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = null | .auto_merge = null else . end)' ;;
   "pr merge"*"--auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = {} | .auto_merge = {} else . end)' ;;
   "pr ready"*"--undo"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = true | .draft = true else . end)' ;;
-  "api repos/o/r/pulls/"*) jq -c --argjson n "${2##*/}" '.[] | select(.number == $n)' "$T/prs.json" ;;
+  "api repos/o/r/pulls/"*) [ ! -e "$T/pr-read-fails" ] || exit 1; jq -c --argjson n "${2##*/}" '.[] | select(.number == $n)' "$T/prs.json" ;;
   *timelineItems*) jq -c '.[-1] | {data: {repository: {pullRequest: {number, state: "OPEN", headRefOid: .head.sha, baseRefName: "main",
       timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: []}, comments: {totalCount: 0, nodes: []}, reviews: {nodes: []}}}}}' "$T/prs.json" ;;
   *mergeQueueEntry*) jq -c '.[-1] | {data: {repository: {pullRequest: {id: "PR_1", state: "OPEN", headRefOid: .head.sha, mergeQueueEntry: null, latestOpinionatedReviews: {nodes: []}}}}}' "$T/prs.json" ;;
@@ -848,6 +848,36 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   echo "$output"
   [ "$status" -eq 0 ]
   _untouched
+}
+
+@test "script: a restore pull request that cannot be read moves no channel, as a person can have closed it" {
+  _run_setup
+  jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-08T04:00:00Z"}'
+  echo '[{"number":80,"state":"closed","merged":false,"draft":false,"createdAt":"2027-01-08T04:01:00Z","headRefName":"model-rollback/41-claude-sonnet-5-6","isCrossRepository":false}]' > "$T/prs.json"
+  # not on record, and the search for it fails
+  touch "$T/pr-list-fails"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  ! grep -q 'command=rollback' "$GH_LOG" || false
+  # on record, and reading it fails
+  rm "$T/pr-list-fails"; touch "$T/pr-read-fails"
+  _event 41 '{"step":"rollback-pr","pr":80}'
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  ! grep -q 'command=rollback' "$GH_LOG" || false
+}
+
+@test "script: a pull request that cannot be read in the run that paused does not keep the channels waiting" {
+  _run_setup
+  _calls 60 13000
+  touch "$T/pr-read-fails"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  grep -q 'command=rollback' "$GH_LOG"
 }
 
 @test "script: a closed restore pull request stops the rollback even after main moved on" {

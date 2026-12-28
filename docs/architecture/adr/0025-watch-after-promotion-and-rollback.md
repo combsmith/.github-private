@@ -50,6 +50,7 @@ Three facts limit the design:
 
 - **A person's decision to keep the model holds.** Lifting the pause before the rollback is finished accepts
   that measure for this promotion: the watch does not pause for it again. The other measures still count.
+  When a later run cannot read whether that pull request was closed, it moves no channel and the next run retries.
 
 ## Consequences
 
