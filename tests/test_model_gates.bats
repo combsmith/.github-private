@@ -1234,6 +1234,29 @@ _to_killed_start() {
   [ "$(_steps)" = '["ab-dispatch","ab-result:pass"]' ]
 }
 
+@test "orphan: a new shadow waits while the last one of another issue has no spend on record" {
+  _haiku
+  run bash "$SCRIPT"
+  _finish success accept
+  # #40 is open, its window is over, and nothing could write its result yet
+  local owner='{"issue":40,"model":"claude-haiku-5-0","incumbent":"claude-haiku-4-5-20251001","end":"2027-01-05","at":"2026-12-22T08:30:00Z"}'
+  jq '.[0] | .number = 40 | .body |= sub("claude-haiku-5-5"; "claude-haiku-5-0")' "$T/issues.json" > "$T/issue-40.json"
+  jq -n '[{user: {login: "github-actions[bot]"}, body: "<!-- model-onboarding-step: {\"step\":\"shadow-start\",\"effort\":\"\",\"end\":\"2027-01-05\",\"at\":\"2026-12-22T08:30:00Z\"} -->"}]' > "$T/comments-40.json"
+  sed -i 's|^case "\$\*" in$|&\n  *"/issues/40/comments"*) jq -c "[.]" "$T/comments-40.json" ;;\n  *"/issues/40") cat "$T/issue-40.json" ;;|' "$T/bin/gh"
+  printf %s "$owner" > "$T/vars/TRIAGE_SHADOW_OWNER"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass"]' ]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  [ "$(_var TRIAGE_SHADOW_OWNER)" = "$owner" ]
+  grep -q 'waits, the spend of the shadow of `claude-haiku-5-0` is not on #40 yet' "$T/summary.md"
+  # once it is there, the new one starts
+  jq '. + [{user: {login: "github-actions[bot]"}, body: "<!-- model-onboarding-step: {\"step\":\"shadow-result\",\"result\":\"stopped\"} -->"}]' "$T/comments-40.json" > "$T/c" && mv "$T/c" "$T/comments-40.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_var TRIAGE_SHADOW_MODEL)" = "$MODEL" ]
+}
+
 @test "orphan: a failed read of the issue ends nothing yet, an issue that is gone ends the shadow" {
   _to_shadow
   _close
