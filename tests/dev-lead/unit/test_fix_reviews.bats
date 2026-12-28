@@ -9143,3 +9143,104 @@ DEOF
   [ "$status" -eq 0 ]
   [ ! -s "$POSTED" ]
 }
+
+# ── #3097: fix-bot-comment gets the failed checks' annotations ────────────────
+# On google-app-scripts PR 748 SonarCloud's "Quality Gate failed" comment named a
+# rating but no file or line, and the prompt said to infer the finding from the
+# diff. Each pass pushed a guess, the gate failed again and its next comment
+# started the next pass. The finding was in the check run's annotations all along.
+
+# _annotations_env <ci-status-json>: run export_failed_check_annotations against a
+# gh stub serving $ANN_DIR/<check-run id>.json (no file: the read fails). Prints
+# FAILED_CHECK_ANNOTATIONS; the ids asked for land in $ANN_DIR/calls.
+_annotations_env() {
+  cat > "$STUB_BIN_DIR/gh" <<'GHEOF'
+#!/usr/bin/env bash
+id=$(sed -nE 's#.*check-runs/([0-9]+)/annotations.*#\1#p' <<< "$*")
+echo "$id" >> "$ANN_DIR/calls"
+[ -f "$ANN_DIR/$id.json" ] || exit 1
+cat "$ANN_DIR/$id.json"
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+  CI_STATUS_JSON="$1" run bash -c "
+    set -euo pipefail
+    eval \"\$(sed -n '/^export_failed_check_annotations()/,/^}/p' '$FIX_REVIEWS_SCRIPT')\"
+    export_failed_check_annotations >/dev/null 2>&1
+    printenv FAILED_CHECK_ANNOTATIONS
+  "
+}
+
+@test "fix-reviews(#3097): a failed check's annotation reaches FAILED_CHECK_ANNOTATIONS; passing checks are not read" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  echo '[{"path":"src/index.js","start_line":2122,"annotation_level":"warning","title":"Remove this \"===\" check; it will always be false.","message":"\n```\nSee more"}]' > "$ANN_DIR/11.json"
+  _annotations_env '[{"id":11,"name":"SonarCloud Code Analysis","conclusion":"failure"},{"id":12,"name":"Lint","conclusion":"success"},{"name":"legacy","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ANN_DIR/calls")" = "11" ]
+  local row
+  row=$(grep '^\[{' <<< "$output")
+  [ "$(jq -r '.[0] | "\(.check)|\(.path)|\(.line)|\(.title)"' <<< "$row")" = 'SonarCloud Code Analysis|src/index.js|2122|Remove this "===" check; it will always be false.' ]
+  # Untrusted text stays inside one JSON line: it cannot close the prompt's fence.
+  [ "$(grep -c '^```' <<< "$output")" -eq 2 ]
+}
+
+@test "fix-reviews(#3097): an unreadable annotation list is reported as unreadable, never as none" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  _annotations_env '[{"id":11,"name":"SonarCloud Code Analysis","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "Could not be determined"*"SonarCloud Code Analysis"* ]]
+}
+
+@test "fix-reviews(#3097): one unreadable check does not hide another check's annotations" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  echo '[{"path":"a.js","start_line":3,"title":"bug","message":"m"}]' > "$ANN_DIR/12.json"
+  _annotations_env '[{"id":11,"name":"Gate","conclusion":"failure"},{"id":12,"name":"Sonar","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"path":"a.js"'* ]]
+  [[ "$output" == *"could not read"*"Gate"* ]]
+}
+
+@test "fix-reviews(#3097): no failed check, or one without annotations, says None" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  _annotations_env '[]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "None."* ]]
+  echo '[]' > "$ANN_DIR/11.json"
+  _annotations_env '[{"id":11,"name":"Sonar","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "None."* ]]
+}
+
+@test "fix-reviews(#3097): the annotation text is bounded below the exec limit and says it was cut" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  jq -nc '[range(100) | {path:"a.js", start_line:., title:("é" * 5000), message:("é" * 5000)}]' > "$ANN_DIR/11.json"
+  _annotations_env '[{"id":11,"name":"Sonar","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | wc -c)" -lt 100000 ]
+  [[ "$output" == *"first 50 of 100"* ]]
+}
+
+@test "fix-reviews(#3097): fix-bot-comment reads the failed check's annotations before the engine runs" {
+  export INTENT_TYPE="fix-bot-comment" COMMENT_BODY="Quality Gate failed"
+  local calls_file="$BATS_TEST_TMPDIR/calls"
+  _make_assessment_gh_stub "$calls_file"
+  sed -i -e 's/{"name":"Lint"/{"id":77,"name":"Lint"/' \
+    -e 's/^case "\$ARGS" in$/case "$ARGS" in\n  *"check-runs\/77\/annotations"*) echo "[]" ;;/' "$STUB_BIN_DIR/gh"
+  run bash "$FIX_REVIEWS_SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q "check-runs/77/annotations" "$calls_file"
+  local block
+  block="$(sed -n '/^  fix-bot-comment)$/,/build_and_run "fix-bot-comment"/p' "$FIX_REVIEWS_SCRIPT")"
+  [[ "$block" == *"fetch_pr_context"*"export_failed_check_annotations"*"build_and_run"* ]]
+}
+
+@test "fix-reviews(#3097): the prompt renders the annotations and forbids a guessed fix" {
+  local p="$SCRIPT_DIR/prompts/dev-lead/fix-bot-comment.md" vars out sec
+  vars=$(head -1 "$p" | sed 's/<!-- VARIABLES: //; s/ -->//' \
+    | tr ',' '\n' | awk '{gsub(/^ +| +$/, ""); if (length) printf "${%s}", $0}')
+  out=$(FAILED_CHECK_ANNOTATIONS='ANNOTATION_SENTINEL' envsubst "$vars" < "$p")
+  [[ "$out" == *'ANNOTATION_SENTINEL'* ]]
+  sec=$(awk '/^## SonarQube \/ SonarCloud comments$/{f=1; next} f && /^## /{exit} f' "$p")
+  [[ "$sec" == *'Failed Check Annotations'* ]]
+  [[ "$sec" == *'Never push a guess'* ]]
+  [[ "$sec" != *'you must infer'* ]]
+}
