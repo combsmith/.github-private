@@ -12,6 +12,10 @@
 #     shadow window: scripts/model-gates.sh (tests: tests/test_model_gates.bats). It is off
 #     unless the variable MODEL_ONBOARDING_GATES is `true`. It calls no model itself; it
 #     dispatches model-ab.yml, which honours the fleet pause.
+#   • The `promote` job (#2128) opens the pull request that makes a model that passed the
+#     current one, watches the channel tags, closes finished records and starts queued ones:
+#     scripts/model-promote.sh (tests: tests/test_model_promote.bats). It is off unless the
+#     variable MODEL_ONBOARDING_PROMOTION is `true`. It never moves a tag and never approves.
 #   • The retirement watcher (#2130) is part of `detect`; its decisions are in
 #     scripts/lib/model-retirement.sh. The `fallback` job opens the pull request that
 #     replaces a retiring fallback: scripts/model-fallback-pr.sh (tests of both:
@@ -22,12 +26,15 @@
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — opens one onboarding issue per line, for the newest newer model (#2125), a pull request with its prices (#2126), the A/B and shadow gates (#2127), and replaces retiring models (#2130)
+# readme-report: Daily model detection — one onboarding issue per line for a newer model (#2125), its prices (#2126), the A/B and shadow gates (#2127), the promotion through the rings (#2128), and the replacement of retiring models (#2130)
 
 on:
   schedule:
     # Daily at 08:11 UTC — off-peak, non-zero staggered minute (schedule standard).
     - cron: '11 8 * * *'
+    # Every 4 hours, only the `promote` job: it watches a merged promotion move through the
+    # rings. 18 minutes after the Release Manager's own sweep in combsmith/.github.
+    - cron: '51 */4 * * *'
   workflow_dispatch:
     inputs:
       model_id:
@@ -50,6 +57,7 @@ concurrency:
 
 jobs:
   detect:
+    if: ${{ github.event.schedule != '51 */4 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -81,7 +89,7 @@ jobs:
   price:
     needs: detect
     # Also after a failed detection: records opened earlier still need their price.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.schedule != '51 */4 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -108,7 +116,7 @@ jobs:
   fallback:
     needs: detect
     # Also after a failed detection: the list of retiring models may have been made.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.schedule != '51 */4 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -136,7 +144,7 @@ jobs:
   gate:
     needs: price
     # Also after a failed earlier job: rollouts already under way still need their results read.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.schedule != '51 */4 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
@@ -167,3 +175,43 @@ jobs:
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash scripts/model-gates.sh
+
+  promote:
+    needs: gate
+    # Also after a failed or skipped gate: a merged promotion is watched all the same.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write  # the steps, the pause label, closing and starting records
+      actions: read  # the preflight report of the A/B runs
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install Python jsonschema (validates the new chains)
+        run: pip install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-promote.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Promote, watch, close and start rollouts
+        env:
+          # The Actions token on purpose: only its comments are read back as state.
+          GH_TOKEN: ${{ github.token }}
+          # A PAT: checks do not run on a pull request opened with github.token, and the
+          # token records and channel registry are in other repositories.
+          MODEL_PROMOTE_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          # Lists the models when a queued record is rechecked. No model call.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          PROMOTION_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_PROMOTION }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          FULL_RUN: ${{ github.event.schedule != '51 */4 * * *' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/model-promote.sh

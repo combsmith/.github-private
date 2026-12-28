@@ -249,6 +249,35 @@ What to know when reading a result:
 - **A queued rollout is held like a paused one:** nothing new starts, and a shadow window it had open is ended.
 - **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.
 
+## The pipeline promotes a model that passed
+
+The `promote` job of `model-detection.yml` (`scripts/model-promote.sh`, #2128) takes a record from "every gate
+passed" to `stable`. It runs daily after the gates, and alone every 4 hours to follow a promotion that is open or
+merged. **It is off until the repository variable `MODEL_ONBOARDING_PROMOTION` is `true`.**
+
+| Step | What happens |
+|---|---|
+| Decide | Combines pricing, preflight, the held-out A/B, shadow (triage only) and cost. Any failure is PAUSE. Anything missing or insufficient is WAIT. Only all passed is PROMOTE. |
+| Cost before promotion | The incumbent's calls of the baseline window, priced under both models. More than `cost.max_increase_pct` in USD on any stream pauses. |
+| Pull request | One change to `config/ai-engines.json`: `[candidate]` for tasks where no fallback qualifies (shown as "none (one-model task)" in the PR), or `[candidate, fallback]` from `mc_select_chains` for tasks where one does. It needs pr-review's approval and green CI like any other, and has auto-merge on. If no fallback qualifies for any target, the rollout pauses. |
+| `next` | Each agent's `next` tag must hold the change within `rings.max_sweeps_to_next` sweeps of the Release Manager, or the rollout pauses. |
+| Rings | The Release Manager moves the tags; this job only watches. At each move the model's real calls since the merge are compared with the incumbent's baseline: cost, p50 and p95 latency, and the spike cap. Too few calls (`rings.min_calls`) waits. |
+| Finish | On `stable` for every agent, and judged there: a summary, and the issue is closed as completed. |
+| Queue | Daily, and after a close: queued records are checked again against today's chains and model list. One starts when nothing on its tasks is in flight. Of one line only the newest starts. |
+
+What to know when it runs:
+
+- **`dev-lead` waits on `ring1`** until a maintainer confirms its move to `stable` in the Release Manager. The issue says so.
+- **Pausing** (the label `model-onboarding:paused`), the kill switch, and switching the job off all hold an open
+  promotion pull request: the next run, at most 4 hours later, takes auto-merge off, removes it from the merge queue
+  and makes it a draft. To stop it at once, make it a draft yourself **and** set one of these three: the job marks
+  the draft of a record that is not on hold ready again.
+- **After a hold ends,** the job marks the pull request ready and arms auto-merge. If it had been in the merge
+  queue, a maintainer adds it back: auto-merge is not armed again on a commit that was removed from the queue.
+- **After the merge** a pause cannot take the change back. The issue hands over to the rollback (#2129).
+- **A paused record holds its tasks,** also when it is closed: no queued model of those tasks starts until the label is removed.
+- **The refusal and error rate** on real traffic is not judged here. That is part of the watch in #2129.
+
 ## From a disagreement to a held-out case
 
 A disagreement shows that two models differ. It does not show which one is right, so the

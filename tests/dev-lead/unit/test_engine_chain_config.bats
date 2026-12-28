@@ -14,6 +14,9 @@ setup() {
   cd "$BATS_TEST_TMPDIR"
   unset AI_ENGINES DEV_LEAD_ENGINES AI_DUCK_ENGINE AI_DUCK_MODEL
   unset CLAUDE_AVAILABLE GEMINI_AVAILABLE COPILOT_AVAILABLE REVIEW_ENGINE
+  # A frozen copy of config/ai-engines.json: a model promotion (#2128) changes the real
+  # file, and these cases are about the code, not about which model is current.
+  export AI_ENGINES_CONFIG="$SCRIPT_DIR/tests/dev-lead/fixtures/ai-engines.json"
   # shellcheck source=../../../scripts/lib/engine-chain.sh
   source "$LIB"
 }

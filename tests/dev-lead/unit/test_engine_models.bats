@@ -16,6 +16,9 @@ setup() {
   unset CLAUDE_ACTION_MODEL_CHAIN CLAUDE_SINGLE_MODEL_CHAIN CLAUDE_FABLE_MODEL_CHAIN
   unset GEMINI_FLASH_MODEL GEMINI_PRO_MODEL GEMINI_FLASH_MODEL_CHAIN GEMINI_PRO_MODEL_CHAIN
   unset COPILOT_API_MODEL COPILOT_API_MODEL_DEFAULTED AI_ENGINES AI_DUCK_ENGINE AI_DUCK_MODEL GEMINI_AVAILABLE
+  # A frozen copy of config/ai-engines.json: a model promotion (#2128) changes the real
+  # file, and these cases are about the code, not about which model is current.
+  export AI_ENGINES_CONFIG="$SCRIPT_DIR/tests/dev-lead/fixtures/ai-engines.json"
   # shellcheck source=../../../scripts/lib/engine-models.sh
   source "$LIB"
   # Sidecars go to this test's directory, not the /tmp every session shares (#2271).
