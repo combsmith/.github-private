@@ -271,7 +271,7 @@ links = [pr for o in sessions["fieldConfig"]["overrides"] if o["matcher"]["optio
          for pr in o["properties"] if pr["id"] == "links"]
 assert links and "/d/otel-session?var-session=" in links[0]["value"][0]["url"]
 kpis = (root / "otel/grafana/sql/cache-kpis.sql").read_text()
-assert "0.9 * sum(rd) - sum(write_premium)" in kpis and "estimate" in kpis
+assert "sum(read_saving) - sum(write_premium)" in kpis and "estimate" in kpis
 print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
