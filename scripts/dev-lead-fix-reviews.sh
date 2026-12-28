@@ -3033,6 +3033,7 @@ has_hard_blockers() {
 has_tier1_blockers() {
   local changes_requested unresolved_bot_threads
 
+  _BOT_THREADS_UNREADABLE=0  # read by clear_spent_hold_marker
   changes_requested=$(printf '%s' "${ALL_REVIEWS_JSON:-[]}" | \
     jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' \
     2>/dev/null || echo "0")
@@ -3059,6 +3060,7 @@ has_tier1_blockers() {
         -F owner="${REPO%%/*}" -F repo="${REPO##*/}" -F pr="$PR_NUMBER" \
         "${cursor_args[@]}" 2>/dev/null) || {
         echo "::warning::has_tier1_blockers: bot-thread query failed — treating as blocked"
+        _BOT_THREADS_UNREADABLE=1
         return 0
       }
       page_count=$(printf '%s' "$page_response" | jq \
@@ -3418,6 +3420,25 @@ expire_stale_rate_limited_marker() {
     gh api -X DELETE "repos/${REPO}/issues/comments/${comment_id}" 2>/dev/null || \
       echo "::warning::expire_stale_rate_limited_marker: failed to delete comment ${comment_id}" >&2
   done
+}
+
+# clear_spent_hold_marker <intent> <deferred_rc>: call when a no-commit pass ran to the
+# end and only bot review threads are left. The pass answered the hold it was retrying,
+# but that hold's reset= has passed and no terminal marker is posted here, so leaving it
+# makes dev-lead-retry.sh dispatch the same head again on every sweep (#3099).
+# Threads nobody answered still have their own bounded retry (bot-thread-retry.sh).
+# Keeps the hold when the thread list was unreadable, or when this pass left a
+# deferral or a comment disposition unresolved (it may be that failure's retry marker).
+clear_spent_hold_marker() {
+  local intent="$1" deferred_rc="${2:-0}"
+  [ "${_BOT_THREADS_UNREADABLE:-0}" -eq 0 ] || return 0
+  [ "$deferred_rc" -eq 0 ] || return 0
+  [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 0 ] || return 0
+  if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
+    echo "[dry-run] would clear the spent hold for intent=${intent} sha=${HEAD_SHA:-}"
+    return 0
+  fi
+  expire_stale_rate_limited_marker "$intent"
 }
 
 # has_reviews_rate_limited_marker: returns 0 if a hold marker with the same reason
@@ -5026,6 +5047,7 @@ case "$INTENT_TYPE" in
           post_reviews_rate_limited "fix-reviews" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"
+          clear_spent_hold_marker "fix-reviews" "$deferred_rc"
         elif [ "$deferred_rc" -eq 0 ]; then
           post_no_changes "fix-reviews"
         fi
@@ -5308,6 +5330,7 @@ case "$INTENT_TYPE" in
           post_reviews_rate_limited "review-changes" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"
+          clear_spent_hold_marker "review-changes" "$deferred_rc"
         elif [ "$deferred_rc" -eq 0 ]; then
           post_reviews_terminal "review-changes" "no-changes" "No changes were needed for this PR."
         fi

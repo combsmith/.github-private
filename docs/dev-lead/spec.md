@@ -483,6 +483,13 @@ accurate token for any new hold rather than reusing a convenient one (issue #156
   `status=blocked`, so quota dashboards/reports/breakers that count rate-limit markers are not
   polluted by holds that have nothing to do with provider quota, and a maintainer seeing the
   marker is pointed at the real cause (PR blockers) instead of investigating quota.
+- **A hold is cleared once a pass has answered it** (#3099). When a `fix-reviews` or
+  `review-changes` pass ends without a commit and only bot review threads are left, it posts no
+  terminal marker and deletes this head's `rate-limited`, `blocked` and `history-unavailable`
+  holds for its intent. Otherwise the expired hold would re-dispatch the same head on every sweep.
+  The hold stays when the thread list could not be read, or when the pass left a deferral or a
+  comment disposition unresolved. Unanswered threads are retried by
+  `scripts/lib/bot-thread-retry.sh`, which has its own attempt cap.
 - Prior to #1568 the blocked path reused `status=rate-limited reason=blocked` (a deliberate
   #461 deferral); the honest `reason=` field was already present, only the token was wrong.
 - **Back-compat / transition.** `dev-lead-retry.sh` matches both hold tokens
