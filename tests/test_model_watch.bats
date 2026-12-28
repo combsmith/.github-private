@@ -476,6 +476,26 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [ "$(mg_events < "$T/comments-42.json" | jq '[.[] | select(.step == "pause")] | length')" -eq 1 ]
 }
 
+@test "script: a rollback is not recorded as finished while a related rollout could not be paused" {
+  _run_setup
+  _issue 42 claude-sonnet-5-7 claude-sonnet-5-6 '["duck"]'
+  _calls 60 13000
+  touch "$T/edit-fails-42"
+  run bash "$SCRIPT"
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  jq 'map(.state = "closed" | .merged = true)' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$(_steps)" != *rolled-back* ]]
+  rm "$T/edit-fails-42"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  _paused 42
+  [[ "$(_steps)" == *rolled-back ]]
+}
+
 @test "script: a channel goes back to a release of its own major" {
   _run_setup
   echo '["v2-next", "v2.0.0", "v2.1.0"]' > "$T/more-dev-lead"

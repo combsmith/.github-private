@@ -102,15 +102,21 @@ start_rollback() {
 
 # pause_family <trigger> — the other started rollouts that share a task with this one.
 pause_family() {
-  local other n rc=0
+  local other n given rc=0
   while IFS= read -r other; do
     n="$(jq -r .number <<<"$other")"
     hold_prs "$n" || rc=1
     # The reason first, the label last: the selection below skips what is labelled, so a label
     # without a reason would never be retried.
-    { mg_event_marker "$(jq -c --arg t "$1" --arg at "$NOW" '{incumbent, step: "pause", trigger: $t, merged: false, at: $at}' <<<"$other")"
-      printf '\n'; mw_family_text "$ISSUE" "$MODEL" "$1"; } > "$D/family.md"
-    gh issue comment "$n" -R "$REPO" --body-file "$D/family.md" >/dev/null || { error "could not comment the reason on #$n; it is retried on the next run"; rc=1; continue; }
+    # A run whose label failed has left the reason already.
+    given="$(gh api --paginate --slurp "repos/$REPO/issues/$n/comments?per_page=100" | jq 'add // []' | mg_events \
+      | jq --argjson by "$ISSUE" --arg t "$1" 'last | .step == "pause" and .by == $by and .trigger == $t')" \
+      || { error "could not read the steps on #$n"; rc=1; continue; }
+    if [[ "$given" != true ]]; then
+      { mg_event_marker "$(jq -c --arg t "$1" --arg at "$NOW" --argjson by "$ISSUE" '{incumbent, step: "pause", trigger: $t, merged: false, by: $by, at: $at}' <<<"$other")"
+        printf '\n'; mw_family_text "$ISSUE" "$MODEL" "$1"; } > "$D/family.md"
+      gh issue comment "$n" -R "$REPO" --body-file "$D/family.md" >/dev/null || { error "could not comment the reason on #$n; it is retried on the next run"; rc=1; continue; }
+    fi
     gh issue edit "$n" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$n as paused"; rc=1; continue; }
     say "- #$n: paused, it shares a task with #$ISSUE"
   done < <(jq -c --argjson t "$TASKS" --arg p "$PROVIDER" --argjson n "$ISSUE" \
