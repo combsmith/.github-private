@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Advisory reader configuration",
+  "description": "The models of other families that read a PR for pr-review, with their limits and prices (config/advisory-readers.json, #3086, epic #3083). They are not engines: config/ai-engines.json and its two-model rule do not apply to them. scripts/validate-advisory-readers.py checks this schema and the rules it cannot express: every host is one scripts/advisory/transport.py knows; a Bedrock reader takes chat; a fallback is on another host family than the reader it stands in for; the readers' worst cases fit ceiling_usd_per_review.",
+  "type": "object",
+  "required": ["version", "ceiling_usd_per_review", "ceiling_usd_per_day", "readers"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": { "type": "string" },
+    "version": {
+      "description": "Format version. Bump it on an incompatible change to this schema.",
+      "const": 1
+    },
+    "ceiling_usd_per_review": {
+      "description": "The most one review may spend on its readers, in USD.",
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "ceiling_usd_per_day": {
+      "description": "The most all reviews may spend on readers in a UTC day, in USD.",
+      "type": "number",
+      "minimum": 0
+    },
+    "readers": {
+      "description": "The readers, keyed by the name their Results carry.",
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "$ref": "#/$defs/readerName" },
+      "additionalProperties": { "$ref": "#/$defs/reader" }
+    }
+  },
+  "$defs": {
+    "readerName": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "modelId": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/@-]*$" },
+    "effortLevel": { "enum": ["low", "medium", "high", "xhigh", "max"] },
+    "count": { "type": "integer", "minimum": 1 },
+    "price": { "type": "number", "exclusiveMinimum": 0 },
+    "reader": {
+      "type": "object",
+      "required": [
+        "host", "deployment", "model", "api", "paths", "effort", "output_tokens",
+        "prompt_characters", "seconds", "share", "usd_per_million"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "description": "The host asked. Its family (Azure or Bedrock) picks the header the key travels under, never a field here.",
+          "type": "string",
+          "minLength": 1
+        },
+        "deployment": { "$ref": "#/$defs/modelId", "description": "The name the request asks for." },
+        "model": {
+          "$ref": "#/$defs/modelId",
+          "description": "The model as the answer names it. scripts/lib/model-pricing.tsv has its price row under this name."
+        },
+        "api": { "description": "Responses, or Chat Completions.", "enum": ["responses", "chat"] },
+        "paths": {
+          "description": "The review paths this reader is asked on.",
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": { "enum": ["single", "deep"] }
+        },
+        "fallback_of": {
+          "$ref": "#/$defs/readerName",
+          "description": "The reader this one stands in for when that one cannot be reached. Left out: asked in its own right."
+        },
+        "effort": {
+          "description": "Reasoning effort, for a critical PR and for any other.",
+          "type": "object",
+          "required": ["critical", "elsewhere"],
+          "additionalProperties": false,
+          "properties": {
+            "critical": { "$ref": "#/$defs/effortLevel" },
+            "elsewhere": { "$ref": "#/$defs/effortLevel" }
+          }
+        },
+        "output_tokens": { "$ref": "#/$defs/count", "description": "The most tokens an answer may hold, reasoning included." },
+        "prompt_characters": { "$ref": "#/$defs/count", "description": "The longest prompt sent. A longer one is not asked." },
+        "seconds": { "$ref": "#/$defs/count", "description": "The limit on one request." },
+        "share": { "$ref": "#/$defs/count", "description": "The seconds of the advisory step this reader may use in all." },
+        "usd_per_million": {
+          "description": "USD per million tokens.",
+          "type": "object",
+          "required": ["input", "output"],
+          "additionalProperties": false,
+          "properties": {
+            "input": { "$ref": "#/$defs/price" },
+            "output": { "$ref": "#/$defs/price" }
+          }
+        }
+      }
+    }
+  }
+}
