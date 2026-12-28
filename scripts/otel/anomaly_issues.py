@@ -51,12 +51,14 @@ DUPLICATE = "duplicate"
 TITLE_PREFIX = "OTel anomaly: "
 
 CHANGEPOINT, MAD, LOOP, CPO, NOSUCCESS = "changepoint", "mad", "loop", "cpo", "nosuccess"
+CHURN = "churn"
 DETECTIONS = [
     (CHANGEPOINT, "Change point", "#2885"),
     (MAD, "Median/MAD outlier", "#2884"),
     (LOOP, "Tool loop", "#2886"),
     (CPO, "Cost per outcome", "#2887"),
     (NOSUCCESS, "Work items with no success", "#2887"),
+    (CHURN, "Work-item churn", "#3037"),
 ]
 DET_NAME = {k: n for k, n, _ in DETECTIONS}
 DET_ISSUE = {k: i for k, _, i in DETECTIONS}
@@ -182,6 +184,12 @@ def load_config(path=CONFIG):
     }
     ns = sect(NOSUCCESS)
     out[NOSUCCESS] = {"min_cost_usd": _num(ns.get("min_cost_usd"), "nosuccess.min_cost_usd")}
+    ch = sect(CHURN)
+    out[CHURN] = {
+        "min_runs": _num(ch.get("min_runs"), "churn.min_runs", 1, True),
+        "within_days": _num(ch.get("within_days"), "churn.within_days", 1, True),
+        "min_cost_usd": _num(ch.get("min_cost_usd"), "churn.min_cost_usd"),
+    }
     iff = sect("iforest")
     if iff.get("files_issues") is not False:
         die("config: detections.iforest.files_issues must be false (Isolation Forest never files on its own)")
@@ -745,6 +753,54 @@ def det_nosuccess(ctx, cfg, rows):
     return out
 
 
+def det_churn(ctx, cfg):
+    """Work items that took many runs, however each run concluded (#3037). It
+    reads the windowed run features alone. ctx.flagged is not set: the runs of
+    churning items are a large share of all runs by nature, so max_flag_share,
+    which is for detections that call a single run unusual, would always
+    suppress it; min_runs, min_cost_usd and the weekly cap bound it instead."""
+    c = cfg[CHURN]
+    out = []
+    for item, keys in sorted(ar.runs_by_item(ctx.runs).items()):
+        repo, kind, num = item
+        if not ar.is_public(repo, ctx.public):
+            continue  # a key per work item would name it; the report counts them
+
+        def ok(ks):
+            return len(ks) >= c["min_runs"] and ar.churn_stats(ks, ctx.runs)[0] + 1e-9 >= c["min_cost_usd"]
+        span = densest([(day_of(ctx.runs[k]), k) for k in keys], c["within_days"], ok)
+        if not span:
+            continue
+        cost, no_edit, short = ar.churn_stats(span, ctx.runs)
+        days = sorted(day_of(ctx.runs[k]) for k in span)
+        personas = {}
+        for k in span:
+            personas[ctx.persona(k)] = personas.get(ctx.persona(k), 0) + 1
+        ranked = sorted(personas.items(), key=lambda x: (-x[1], x[0]))
+        numbers = [
+            f"| Work item | First run | Last run | Runs | Cost | No edit | {ar.SHORT_RUN_TURNS} turns or fewer |",
+            "|---|---|---|---|---|---|---|",
+            f"| {ar.item_link(item)} | {days[0]} | {days[-1]} | {len(span)} | {usd(cost)} | {no_edit} | {short} |",
+            "",
+            "Runs by persona: " + ", ".join(f"{p} ({n})" for p, n in ranked) + ". Cost is a list-price estimate. "
+            "No edit: runs with no Edit or Write tool result; a run can still edit through Bash, which the "
+            "telemetry cannot see.",
+        ]
+        hyp = (f"{ar.item_label(item)} was picked up {len(span)} times in {c['within_days']} days, so each run left "
+               "something that started the next. Read the runs in order and name what triggered each one: a check "
+               "that keeps failing, a review thread that is answered but not resolved, two agents reacting to each "
+               "other, or a trigger that fires with nothing to do. A high no-edit or short-run share points to the "
+               "last two: the trigger should not have started an agent.")
+        out.append(candidate(
+            ctx, CHURN, f"{CHURN}:{key_part(repo)}:{kind}-{key_part(num)}",
+            f"{len(span)} runs on {ar.item_label(item)} in {c['within_days']} days",
+            cost * 7 / c["within_days"],
+            f"{len(span)} runs on one work item within {c['within_days']} days (at least {c['min_runs']}), "
+            f"together {usd(cost)} (at least {usd(c['min_cost_usd'])})",
+            numbers, span, ranked[0][0], hyp))
+    return out
+
+
 def detect(d, start, end, week, cfg, public):
     ctx = Ctx(d, start, end, week, public)
     cands, ran = [], {}
@@ -762,6 +818,8 @@ def detect(d, start, end, week, cfg, public):
         rows = _cpo_rows(ctx)
         cands += det_cpo(ctx, cfg, rows)
         cands += det_nosuccess(ctx, cfg, rows)
+    ran[CHURN] = True  # needs only the windowed run features, which Ctx requires
+    cands += det_churn(ctx, cfg)
     # Flag-rate guard (#2910 AC12): a detection that flags more than
     # max_flag_share of the window's settled runs is noise, so it files nothing. Flags
     # under the impact floor would not file anyway, so they do not count (#3041).

@@ -333,3 +333,36 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$output" = "ok" ]
 }
+
+@test "the outcomes dashboard ranks work items by runs, with the no-edit and short-run shares (#3037)" {
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+d = json.loads((root / "otel/grafana/dashboards/outcomes.json").read_text())
+ids = [p["id"] for p in d["panels"]]
+assert len(ids) == len(set(ids)), ids
+panel = next(p for p in d["panels"] if p["targets"][0]["sqlFile"].endswith("work-item-churn.sql"))
+assert panel["type"] == "table" and "list-price estimate" in panel["description"], panel
+sql = (root / panel["targets"][0]["sqlFile"]).read_text()
+final = sql.rsplit("\nSELECT", 1)[1]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final.split("\nFROM", 1)[0], re.M)
+assert cols == ["repository", "item", "runs", "cost", "no_edit_share", "short_run_share"], cols
+assert "ORDER BY runs DESC" in final, final
+assert "tool_name IN ('Edit', 'Write')" in sql and "model_turns <= 2" in sql
+assert "${persona:singlequote}" in sql and "raw_source = 'ci'" in sql
+units = {o["matcher"]["options"]: pr["value"] for o in panel["fieldConfig"]["overrides"]
+         for pr in o["properties"] if pr["id"] == "unit"}
+assert any(re.search(k.strip("/"), "no_edit_share") and re.search(k.strip("/"), "short_run_share")
+           and v == "percentunit" for k, v in units.items()), units
+# no two panels overlap
+cells = {}
+for p in d["panels"]:
+    g = p["gridPos"]
+    for x in range(g["x"], g["x"] + g["w"]):
+        for y in range(g["y"], g["y"] + g["h"]):
+            assert (x, y) not in cells, (p["title"], cells[(x, y)])
+            cells[(x, y)] = p["title"]
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
