@@ -369,6 +369,15 @@ AD='["action","duck"]'
   [ "$(_plan)" = 41:supersede ]
 }
 
+@test "recheck: a queued model that is itself being retired is superseded, also as the successor of another" {
+  local r='{"number":41,"provider":"claude","model":"claude-sonnet-5-6","line":"sonnet","tasks":["triage"],"incumbent":"claude-haiku-4-5-20251001","retirement":{"models":["claude-haiku-4-5-20251001"],"tasks":["triage"],"deadline":"2027-03-01","pause":null}}'
+  _models "$S6"
+  [ "$(mqu_recheck "$AI_ENGINES_CONFIG" "$T/models.json" "$r" | jq -r .action)" = start ]
+  # still "active", with a retirement date
+  jq 'map(if .id == "claude-sonnet-5-6" then .retiring = true else . end)' "$T/models.json" > "$T/m" && mv "$T/m" "$T/models.json"
+  [ "$(mqu_recheck "$AI_ENGINES_CONFIG" "$T/models.json" "$r" | jq -c '[.action, (.reason | contains("retiring"))]')" = '["superseded",true]' ]
+}
+
 @test "recheck: a line no task runs any more becomes a needs-task record" {
   jq '.tasks |= map_values(if .claude then .claude |= map(if startswith("claude-sonnet") then "claude-opus-4-8" else . end) else . end)' "$AI_ENGINES_CONFIG" > "$T/cfg.json"
   _models "$S6"

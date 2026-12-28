@@ -27,7 +27,7 @@ mqu_records() {
 # {number, action, reason, released, record}. action:
 #   start       still newer than its line's current model; record holds today's facts
 #   needs-task  the same, but no task runs the line any more
-#   superseded  not offered any more, or no longer newer
+#   superseded  not offered any more, on its way out itself, or no longer newer
 #   error       the comparison could not be made: the record must stay queued
 # A record that replaces a retiring model (#2130) keeps the tasks that model still runs,
 # whatever line they are on, and starts for them even when it is not newer in its own line.
@@ -36,7 +36,7 @@ mqu_recheck() {
   p="$(jq -r .provider <<<"$3")"; m="$(jq -r .model <<<"$3")"
   model="$(jq -c --arg m "$m" '[.[] | select(.id == $m)][0]' "$2")" || return 1
   line="$(jq -r '.line // ""' <<<"$model")"
-  if [[ "$(jq -r '.lifecycle // "gone"' <<<"$model")" != active ]]; then
+  if [[ "$(jq -r 'if .retiring then "retiring" else .lifecycle // "gone" end' <<<"$model")" != active ]]; then
     detected='{"candidates":[],"errors":[],"gone":true}'
   elif [[ -z "$line" || "$(jq -r .released <<<"$model")" = null ]]; then
     detected='{"candidates":[],"errors":["the provider gives no line or release date for the model"]}'
@@ -59,7 +59,7 @@ mqu_recheck() {
         elif $c != null then
           {action: (if $c.tasks == [] then "needs-task" else "start" end), reason: null,
            record: ($c | {provider, model, line, tasks, incumbent})}
-        elif $d.gone then {action: "superseded", reason: "the provider no longer offers it as an active model", record: null}
+        elif $d.gone then {action: "superseded", reason: "the provider no longer offers it as an active model, or is retiring it", record: null}
         elif $d.errors != [] then {action: "error", reason: ($d.errors | join("; ")), record: null}
         else {action: "superseded", reason: "it is not newer than the current model of its line", record: null} end'
 }

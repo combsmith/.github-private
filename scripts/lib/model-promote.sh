@@ -159,7 +159,8 @@ mo_stats() {
 }
 
 # Shared jq. Rates are "input cache_read cache_write output", the base price in USD per
-# MTok: large prompts are reported and never gated on (large_prompts.gate).
+# MTok, so the higher price of a large prompt never decides (large_prompts.gate). The record
+# itself still counts: it sums a whole run, so leaving it out would drop the long runs.
 # shellcheck disable=SC2016  # a jq program
 _MO_JQ='
   def rates: split(" ") | map(tonumber) | if length == 4 then . else error("a model has no price") end;
@@ -368,7 +369,7 @@ mo_canary_text() {
     "| Check | Result | Detail |", "|---|---|---|",
     ($s[] | "| \(.stage) | \(.status) | \(.reason) |"), "",
     ($n[0] | to_entries[] | select(.key | startswith($a + "/"))
-     | "`\(.key)`: \(.value.n) calls" + (if .value.large > 0 then ", \(.value.large) of them over the large-prompt threshold (reported, not judged)" else "" end) + ".")'
+     | "`\(.key)`: \(.value.n) calls" + (if .value.large > 0 then ", \(.value.large) of them over the large-prompt threshold (judged at the base price)" else "" end) + ".")'
 }
 
 # mo_pause_text <trigger> <reason> <model> <merged pr|"">
