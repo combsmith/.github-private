@@ -3953,6 +3953,13 @@ commit_and_push() {
       pnc_pushed=true
       push_no_clobber || pnc_pushed=false
       if [[ "$pnc_pushed" = "true" ]]; then break; fi
+      # A queued PR is final: the first refusal stops the loop, even when the branch
+      # moved too (a retry would only ask the queue again).
+      if [[ "${MQ_PUSH_REFUSED_QUEUED:-0}" = "1" ]]; then
+        echo "::error::not pushed: PR #${PR_NUMBER} is in the merge queue (dev-lead never pushes to a queued branch); this pass's claims are retracted" >&2
+        retract_unlanded_claims "$intent" failed || true
+        exit 1
+      fi
       # Try again only when the branch really moved past the head that was checked.
       if [[ "${DEV_LEAD_PHASE:-}" = "push" ]] && [[ "$pnc_try" -lt 3 ]] && [[ "$pnc_rc" -eq 0 ]] \
         && pnc_now=$(cl_remote_head) && [[ "$pnc_now" != "$pnc_remote" ]]; then
@@ -3961,11 +3968,7 @@ commit_and_push() {
         if git merge-base --is-ancestor "$pnc_remote" HEAD 2>/dev/null; then pnc_from="$pnc_remote"; fi
         continue
       fi
-      if [[ "${MQ_PUSH_REFUSED_QUEUED:-0}" = "1" ]]; then
-        echo "::error::not pushed: PR #${PR_NUMBER} is in the merge queue (dev-lead never pushes to a queued branch); this pass's claims are retracted" >&2
-      else
-        echo "::error::git push failed — check remote access and branch permissions" >&2
-      fi
+      echo "::error::git push failed — check remote access and branch permissions" >&2
       retract_unlanded_claims "$intent" failed || true
       exit 1
     done

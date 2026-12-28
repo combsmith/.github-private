@@ -38,7 +38,9 @@ mq_gh_shim_install() {
           "${MQ_SHIM_HEAD:-0000000000000000000000000000000000000000}" "$mqe"
         return 0 ;;
       *"api graphql"*"REMOVED_FROM_MERGE_QUEUE_EVENT"*)
-        printf '{"data":{"repository":{"pullRequest":{"timelineItems":{"nodes":[]}}}}}'
+        # The queue-timeline read (mqe_read_pr): no queue events.
+        printf '{"data":{"repository":{"pullRequest":{"number":1,"state":"OPEN","headRefOid":"%s","baseRefName":"main","mergeQueueEntry":null,"labels":{"nodes":[]},"timelineItems":{"pageInfo":{"hasPreviousPage":false},"nodes":[]},"comments":{"totalCount":0,"nodes":[]},"reviews":{"nodes":[]}}}}}' \
+          "${MQ_SHIM_HEAD:-0000000000000000000000000000000000000000}"
         return 0 ;;
     esac
     command gh "$@"

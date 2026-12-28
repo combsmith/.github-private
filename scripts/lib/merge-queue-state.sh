@@ -32,7 +32,9 @@ set -euo pipefail
 #   - an approval stands on the current head (_mq_read_state's `approved`);
 #   - a second timeline read, after those, still shows the same removal (a
 #     person who enqueued and dequeued it meanwhile is not overridden).
-# Classifying an ejection and acting on it is a separate change.
+# The second exception is the one re-enqueue after a timeout that dev-lead's
+# ejection handling authorised (merge-queue-ejection.sh mqe_reenqueue_allowed_pure,
+# on the same read). Both libraries read the queue timeline through mqe_read_pr.
 #
 # Read failures:
 #   - the queued state, at pass start: bounded retry, then skip the pass with a
@@ -55,6 +57,11 @@ _MQS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 if ! declare -F _mq_read_state_retry >/dev/null 2>&1; then
   # shellcheck source=scripts/lib/merge-queue-dequeue.sh
   source "$_MQS_LIB_DIR/merge-queue-dequeue.sh"
+fi
+# mqe_read_pr (the one queue-timeline read) and mqe_reenqueue_allowed_pure.
+if ! declare -F mqe_read_pr >/dev/null 2>&1; then
+  # shellcheck source=scripts/lib/merge-queue-ejection.sh
+  source "$_MQS_LIB_DIR/merge-queue-ejection.sh"
 fi
 # prfr_pr_review_login: pr-review's own login.
 if ! declare -F prfr_pr_review_login >/dev/null 2>&1; then
@@ -80,34 +87,33 @@ mq_pr_is_queued() {
 }
 
 # _mqs_read_last_queue_event <owner/repo> <pr>
-#   Prints {removal: null | {at, before, reason, actor}}: removal is set only when the
-#   PR's LATEST merge-queue timeline event is a RemovedFromMergeQueueEvent.
+#   Prints {removal: null | {at, before, reason, actor}, pr}: removal is set only
+#   when the PR's LATEST merge-queue timeline event is a RemovedFromMergeQueueEvent;
+#   pr is the whole read (mqe_read_pr: the one queue-timeline reader, shared with
+#   merge-queue-ejection.sh), for the re-enqueue check.
 #   Non-zero when the read fails or is not a readable PR timeline.
 _mqs_read_last_queue_event() {
-  local repo="$1" pr="$2" raw
-  [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
-  raw=$(gh api graphql -F owner="${repo%%/*}" -F name="${repo##*/}" -F number="$pr" -f query='
-    query($owner:String!, $name:String!, $number:Int!) {
-      repository(owner:$owner, name:$name) {
-        pullRequest(number:$number) {
-          timelineItems(last: 1, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
-            nodes {
-              __typename
-              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } actor { login } }
-            }
-          }
-        }
-      }
-    }' 2>/dev/null) || return 1
-  printf '%s' "$raw" | jq -ce '
-    .data.repository.pullRequest.timelineItems
-    | select(. != null and (.nodes | type) == "array")
-    | (.nodes | last) as $ev
-    | {removal: (if ($ev.__typename // "") == "RemovedFromMergeQueueEvent"
-                 then {at: ($ev.createdAt // ""), before: ($ev.beforeCommit.oid // ""),
-                       reason: ($ev.reason // ""), actor: ($ev.actor.login // "")}
-                 else null end)}
-  ' 2>/dev/null
+  local pr_json
+  pr_json=$(mqe_read_pr "$1" "$2") || return 1
+  jq -ce '(.events | last) as $ev
+    | {removal: (if ($ev.type // "") == "removed"
+                 then {at: ($ev.at // ""), before: ($ev.before // ""), reason: ($ev.reason // ""), actor: ($ev.actor // "")}
+                 else null end),
+       pr: .}' <<<"$pr_json" 2>/dev/null
+}
+
+# _mqs_dev_lead_login — dev-lead's login, whose ejection markers are trusted:
+#   dev_lead_identity when the caller defines it, else DEV_LEAD_USER, else
+#   personas/dev-lead/persona.yml. Empty when none resolves.
+_mqs_dev_lead_login() {
+  if declare -F dev_lead_identity >/dev/null 2>&1; then
+    dev_lead_identity 2>/dev/null || true
+  elif [[ -n "${DEV_LEAD_USER:-}" ]]; then
+    printf '%s' "$DEV_LEAD_USER"
+  else
+    bash "$_MQS_LIB_DIR/resolve-persona-identity.sh" dev-lead \
+      "${_MQS_PERSONAS_DIR:-$_MQS_LIB_DIR/../../personas}" account 2>/dev/null || true
+  fi
 }
 
 # mq_last_queue_event <owner/repo> <pr> — _mqs_read_last_queue_event with the
@@ -222,6 +228,13 @@ mq_pr_review_dequeue_exempt() {
 #      exemption path, the live approval or the marker comments (fail closed)
 #      — ::warning::
 #   3  no: the queue removed the PR at <head> (the re-enqueue stop) — ::notice::
+#      Lifted (0) for the one re-enqueue after a timeout: mqe_reenqueue_allowed_pure
+#      on the same read (dev-lead's own action=reenqueue marker for that removal,
+#      the only one at <head>, under the bound, no hold label). The lift holds
+#      while that removal is the latest queue event, so a maintainer who turns
+#      auto-merge off to hold the PR is re-armed by the next pass: a hold label
+#      (needs-human-review, dev-lead:needs-human, dev-lead:hands-off) is what
+#      stops it.
 mq_auto_merge_gate() {
   local repo="$1" pr="$2" head="${3:-}" st="" ev reason
   if ! st=$(mq_pr_state "$repo" "$pr"); then
@@ -280,6 +293,12 @@ mq_auto_merge_gate() {
         return 2
       fi
     fi
+  fi
+  local dl_login
+  dl_login=$(_mqs_dev_lead_login)
+  if [[ -n "$dl_login" ]] && mqe_reenqueue_allowed_pure "$(jq -c '.pr' <<<"$ev")" "$dl_login" "$head"; then
+    echo "::notice::PR #${pr}: the merge queue timed it out at ${head:0:12}, and dev-lead's one re-enqueue for that removal is authorised — arming auto-merge so it rejoins the queue once"
+    return 0
   fi
   reason=$(jq -r '.removal.reason // ""' <<<"$ev")
   reason="${reason//[^A-Za-z0-9_ -]/?}"
@@ -372,7 +391,7 @@ This pass was skipped: the merge-queue state of this PR could not be read, and d
 #   by default; notice where the caller then exits cleanly). No PR (an issue
 #   pass pushing a new branch) is not checked. An unreadable state warns and
 #   pushes. Sets MQ_PUSH_REFUSED_QUEUED=1 on a refusal, for the caller's message.
-# shellcheck disable=SC2034 # read by dev-lead-fix-reviews.sh's push-failure message
+# shellcheck disable=SC2034 # read by dev-lead-fix-reviews.sh's push loop, which stops on a refusal
 MQ_PUSH_REFUSED_QUEUED=0
 mq_push_gate() {
   local repo="$1" pr="$2" level="${3:-error}" rc=0

@@ -176,6 +176,16 @@ reenq_pr() {  # [extra comments json array] [labels] [events]
   run ! mqe_reenqueue_allowed_pure "$(reenq_pr)" "$DL" "not-a-sha"
 }
 
+@test "reenqueue_allowed: refused on a closed or queued PR" {
+  local m ev
+  m=$(mqe_marker 2026-12-27T10:00:00Z "$H1" timeout reenqueue)
+  ev="[$(removed 2026-12-27T10:00:00Z CI_TIMEOUT)]"
+  local c; c="[$(comment "$DL" 2026-12-27T10:01:00Z "$m")]"
+  run ! mqe_reenqueue_allowed_pure "$(pr_json "$ev" "$c" | jq -c '.state = "CLOSED"')" "$DL" "$H1"
+  run ! mqe_reenqueue_allowed_pure "$(pr_json "$ev" "$c" '[]' '[]' "$H1" true)" "$DL" "$H1"
+  run ! mqe_reenqueue_allowed_pure "$(pr_json "$ev" "$c" | jq -c 'del(.queued)')" "$DL" "$H1"
+}
+
 @test "reenqueue_allowed: refused when the marker is someone else's, edited, or created before the removal" {
   local m; m=$(mqe_marker 2026-12-27T10:00:00Z "$H1" timeout reenqueue)
   local ev; ev="[$(removed 2026-12-27T10:00:00Z CI_TIMEOUT)]"

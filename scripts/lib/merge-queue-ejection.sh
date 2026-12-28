@@ -46,10 +46,11 @@ set -euo pipefail
 #
 # PR #3021 (scripts/lib/merge-queue-state.sh) adds a re-enqueue stop: no
 # auto-merge at the head the queue just removed the PR at (mq_auto_merge_gate
-# rc 3). Whichever of #3021 and this change lands second makes rc 3 lift when
-# mqe_reenqueue_allowed holds, and folds the two timeline readers into one.
+# rc 3). rc 3 lifts when mqe_reenqueue_allowed_pure holds on the same read, and
+# merge-queue-state.sh reads the queue timeline through mqe_read_pr below.
 #
-# Sourced by scripts/dev-lead-retry.sh and scripts/dev-lead-intent.sh.
+# Sourced by scripts/dev-lead-retry.sh, scripts/dev-lead-intent.sh and
+# scripts/lib/merge-queue-state.sh.
 
 _MQE_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # _PR_BUDGET_JQ_DEFS, PR_BUDGET_AGENT_MARKER_RE, AUTOMATION_BOT_LOGINS.
@@ -77,7 +78,7 @@ mqe_classify_reason() {
 #   One GraphQL read: the PR's head, state, queued state, labels, merge-queue
 #   timeline and recent comments and reviews, normalised to
 #   {state, head, base, queued, labels:[..],
-#    events:[{type: added|removed, at, reason, before}], events_truncated,
+#    events:[{type: added|removed, at, reason, before, actor}], events_truncated,
 #    comments:[{login, at, edited, minimized, body}],
 #    reviews:[{login, at, body}]}
 #   Non-zero when the read fails or is not a readable PR.
@@ -96,7 +97,7 @@ mqe_read_pr() {
             nodes {
               __typename
               ... on AddedToMergeQueueEvent { createdAt }
-              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } }
+              ... on RemovedFromMergeQueueEvent { createdAt reason beforeCommit { oid } actor { login } }
             }
           }
           comments(last: 100) { totalCount nodes { author { login } authorAssociation createdAt lastEditedAt isMinimized body } }
@@ -116,7 +117,7 @@ mqe_read_pr() {
                 | if .__typename == "AddedToMergeQueueEvent" then {type: "added", at: (.createdAt // "")}
                   elif .__typename == "RemovedFromMergeQueueEvent"
                   then {type: "removed", at: (.createdAt // ""), reason: (.reason // ""),
-                        before: (.beforeCommit?.oid // "")}
+                        before: (.beforeCommit?.oid // ""), actor: (.actor?.login // "")}
                   else empty end],
        # Earlier queue events than the read holds. No page info: assume so.
        events_truncated: (.timelineItems.pageInfo?.hasPreviousPage | if . == false then false else true end),
@@ -218,6 +219,7 @@ mqe_decide() {
 
 # mqe_reenqueue_allowed_pure <pr_json> <dev_lead_login> <head>
 #   Pure. 0 when the one post-timeout re-enqueue at <head> is authorised:
+#     - the PR is open and not queued;
 #     - the latest queue event is a removal at <head>, classified timeout;
 #     - dev-lead's action=reenqueue marker for that removal and head exists
 #       (its login, unedited, not minimized, at the start of the body), created
@@ -237,7 +239,8 @@ mqe_reenqueue_allowed_pure() {
     | ($pr.events | last) as $ev
     | ($pr | last_human($bots; $re)) as $since
     | [$pr | trusted_markers($login)[] | select(.sha == $head and .action == "reenqueue")] as $re_marks
-    | $pr.comments_truncated != true and ($pr | events_complete($since))
+    | $pr.state == "OPEN" and $pr.queued == false
+      and $pr.comments_truncated != true and ($pr | events_complete($since))
       and $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
       and ($ev.reason | mqe_class) == "timeout"
       and ($re_marks | length) == 1

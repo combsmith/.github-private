@@ -14,6 +14,10 @@ set -euo pipefail
 # auto_merge_base_gate: auto-merge only into the default branch (#3012).
 # shellcheck source=scripts/lib/pr-merge-gate.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-merge-gate.sh"
+# mq_auto_merge_gate: never arm a queued PR, nor one at the head the merge queue
+# just removed it at (the re-enqueue stop, lib/merge-queue-state.sh).
+# shellcheck source=scripts/lib/merge-queue-state.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-state.sh"
 
 # Default to dry-run (true) unless explicitly set to false
 DRY_RUN="${1:-true}"
@@ -74,19 +78,28 @@ while IFS= read -r repo; do
         echo "    ✓ Posted approval review"
         approved=$((approved + 1))
 
-        # Check if auto-merge is enabled, enable if needed
-        automerge=$(gh pr view "$pr_url" --json autoMerge --jq '.autoMerge != null' 2>/dev/null || echo false)
-        # Never into a base other than the default branch: GitHub would merge it at once (#3012).
+        # One PR read: is auto-merge on (the REST auto_merge object), and is the
+        # base the default branch? Never into another base: GitHub would merge it
+        # at once (#3012). An unreadable PR fails the base gate.
         pr_json=$(gh api "repos/$repo/pulls/$pr_num" 2>/dev/null || true)
-        if [[ "$automerge" = "false" ]] && ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
-          echo "    - base is not the default branch (or unreadable) — not enabling auto-merge (#3012)"
-        elif [[ "$automerge" = "false" ]]; then
-          echo "    → Enabling auto-merge..."
-          if gh pr merge "$pr_url" --auto --squash --match-head-commit "$head_sha" 2>&1; then
-            echo "    ✓ Auto-merge enabled"
-            automerge_enabled=$((automerge_enabled + 1))
+        automerge=$(jq -r 'if type == "object" then (.auto_merge != null | tostring) else "unknown" end' <<<"${pr_json:-null}" 2>/dev/null || echo unknown)
+        if [[ "$automerge" != "true" ]]; then
+          mq_rc=0
+          if ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
+            echo "    - base is not the default branch (or unreadable) — not enabling auto-merge (#3012)"
           else
-            echo "    ✗ Failed to enable auto-merge"
+            mq_auto_merge_gate "$repo" "$pr_num" "$head_sha" || mq_rc=$?
+            if [[ "$mq_rc" -ne 0 ]]; then
+              echo "    - merge queue: the PR is queued, was just removed at this head, or its queue state is unreadable (gate rc ${mq_rc}) — not enabling auto-merge"
+            else
+              echo "    → Enabling auto-merge..."
+              if gh pr merge "$pr_url" --auto --squash --match-head-commit "$head_sha" 2>&1; then
+                echo "    ✓ Auto-merge enabled"
+                automerge_enabled=$((automerge_enabled + 1))
+              else
+                echo "    ✗ Failed to enable auto-merge"
+              fi
+            fi
           fi
         fi
       else

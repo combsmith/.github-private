@@ -221,9 +221,10 @@ pr_json() {
   [ -n "$gate_line" ]
   [ -n "$merge_line" ]
   [ "$gate_line" -lt "$merge_line" ]
-  # The enable sits in the elif after the gate, so a refused base never reaches it.
+  # The enable sits in the gate's else branch, behind the merge-queue gate, so a
+  # refused base never reaches it.
   run sed -n "${gate_line},${merge_line}p" "$REPAIR_SCRIPT"
-  [[ "$output" == *'elif [[ "$automerge" = "false" ]]; then'* ]]
+  [[ "$output" == *'else'*'mq_auto_merge_gate "$repo" "$pr_num" "$head_sha" || mq_rc=$?'*'if [[ "$mq_rc" -ne 0 ]]; then'*'else'* ]]
 }
 
 @test "restore_auto_merge: retries one failed PR read before giving up" {
