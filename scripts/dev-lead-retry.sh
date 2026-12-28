@@ -617,7 +617,8 @@ fetch_pr_comment_nodes() {
     [[ -n "$cursor" ]] || has_next="false"
     cursor_args=(-f "cursor=${cursor}")
   done
-  printf '%s' "$all"
+  # #3100: record whether a Codex summary's findings are all resolved.
+  maintainer_gate_mark_codex_threads "$repo" "$pr_number" "$all"
 }
 
 # stale_disposition_needs_dispatch <comment_nodes_json> <pr_number>
@@ -643,15 +644,23 @@ fetch_pr_comment_nodes() {
 #   read_at, so a pass that posts both a start and a terminal marker counts once.
 #   Only a marker from a trusted author (OWNER/MEMBER/COLLABORATOR, as dev-lead's
 #   own markers are) counts, so an outside commenter cannot exhaust the cap.
+#   A Codex summary whose review is still running is left out until it was last
+#   edited CODEX_RUNNING_MAX_SEC (default 1800) ago (#3100): Codex edits it again
+#   when the review ends, so a pass now would only write another stale disposition.
 #   1 otherwise, including unreadable input (never dispatch on a guess). Pure
 #   apart from reading the reviewer registry.
 stale_disposition_needs_dispatch() {
-  local nodes="$1" pr_number="$2" stale latest_edit later_runs
+  local nodes="$1" pr_number="$2" stale latest_edit later_runs running
+  local running_max="${CODEX_RUNNING_MAX_SEC:-1800}"
+  [[ "$running_max" =~ ^[0-9]+$ ]] || running_max=1800
   local max_passes="${STALE_DISPOSITION_MAX_PASSES:-2}"
   [[ "$max_passes" =~ ^[0-9]+$ ]] || max_passes=2
   [[ "$pr_number" =~ ^[0-9]+$ ]] || return 1
   stale=$(maintainer_gate_stale_dispositions "$nodes" "${BOT_USER:-donpetry-bot}") || return 1
-  latest_edit=$(jq -r 'map(.lastEditedAt) | max // ""' <<< "$stale" 2>/dev/null) || return 1
+  # An unreadable clock or state skips nothing.
+  running=$(maintainer_gate_codex_running_ids "$nodes" "$(get_now_epoch || true)" "$running_max") || running='[]'
+  latest_edit=$(jq -r --argjson running "$running" \
+    'map(select(.id as $id | $running | index($id) | not) | .lastEditedAt) | max // ""' <<< "$stale" 2>/dev/null) || return 1
   [[ -n "$latest_edit" ]] || return 1
   later_runs=$(jq -r --arg e "$latest_edit" \
     --arg re "<!-- dev-lead-fix-reviews pr=${pr_number} [^>]*intent=fix-reviews status=" \
@@ -1282,6 +1291,19 @@ scan_pr_for_undispositioned_bot_comments() {
   local info_patterns now_epoch
   info_patterns=$(_maintainer_gate_info_patterns_json) || true
   now_epoch=$(get_now_epoch) || true
+  # #3100: a Codex summary whose review is still running is left out, as the
+  # stale-disposition scan does, until it was last edited CODEX_RUNNING_MAX_SEC
+  # ago: Codex edits it again when the review ends. Other comments still run.
+  # An unreadable clock or state leaves every comment in.
+  local running_max="${CODEX_RUNNING_MAX_SEC:-1800}" running_ids filtered
+  [[ "$running_max" =~ ^[0-9]+$ ]] || running_max=1800
+  if running_ids=$(maintainer_gate_codex_running_ids "$comments" "$now_epoch" "$running_max" 2>/dev/null) \
+     && jq -e 'length > 0' <<< "$running_ids" >/dev/null 2>&1 \
+     && filtered=$(jq -c --argjson r "$running_ids" \
+          'map(select((type != "object") or ((.id // "") as $id | $r | index($id) | not)))' <<< "$comments" 2>/dev/null); then
+    echo "  [skip] bot-comment retry: Codex review still running on PR ${pr_number} — leaving its summary out" >&2
+    comments="$filtered"
+  fi
   # #2262: an earlier retry's run can be cancelled in the PR's lane before it
   # starts. Read the runs recorded on the retry markers whose state could change
   # a decision. Every unreadable step leaves the map without that run, which is
