@@ -75,7 +75,8 @@ Scheduled workflows post reports and dashboards as issues or run summaries for m
 | [`docs-health-check.yml`](.github/workflows/docs-health-check.yml) | Docs health check — flags stale/broken docs as an issue |
 | [`engine-token-liveness.yml`](.github/workflows/engine-token-liveness.yml) | Engine-token liveness monitor — asserts dev-lead/pr-review caller stubs are not failing at the "Engine token preflight" step, and escalates a sustained fleet-wide outage that would otherwise go unalerted (#1587) |
 | [`hooks-probe.yml`](.github/workflows/hooks-probe.yml) | Manually dispatched probe of whether and how Claude Code hooks load and fire in CI |
-| [`model-ab.yml`](.github/workflows/model-ab.yml) | Manually dispatched Opus 5.5 vs 4.8 held-out A/B + liveness/effort probe |
+| [`model-ab.yml`](.github/workflows/model-ab.yml) | Manually dispatched candidate vs incumbent (default Opus 5.6 vs 5.5) held-out A/B + liveness/effort probe |
+| [`model-detection.yml`](.github/workflows/model-detection.yml) | Daily model detection — one onboarding issue per line for a newer model (#2125), its prices (#2126), the A/B and shadow gates (#2127), the promotion through the rings (#2128), and the replacement of retiring models (#2130) |
 | [`premature-closure-audit.yml`](.github/workflows/premature-closure-audit.yml) | Premature-closure audit — flags issues closed as completed with no merged closing PR, and OPEN issues carrying an unbacked completion claim (#1445) |
 | [`reviewer-report.yml`](.github/workflows/reviewer-report.yml) | Reviewer scorecard (per workflow-run summary) — per-reviewer PR-review activity |
 | [`skill-eval-report.yml`](.github/workflows/skill-eval-report.yml) | Skill-eval results report — agent skill pass/fail trends (self-improving-skills pipeline) |
