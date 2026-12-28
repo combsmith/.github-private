@@ -122,12 +122,12 @@ SELECT
   count_if(is_first),
   CASE WHEN count_if(is_first) >= 20 THEN approx_percentile(CASE WHEN is_first THEN wr END, 0.5) END,
   NULL, NULL, NULL, NULL,
-  count_if(gap_s <= 300),
-  count_if(gap_s > 300 AND gap_s <= 3600),
+  count_if(gap_s < 300),
+  count_if(gap_s >= 300 AND gap_s <= 3600),
   count_if(gap_s IS NULL OR gap_s > 3600),
   sum(rd + wr),
-  sum(CASE WHEN gap_s <= 300 THEN reusable ELSE 0 END),
-  sum(CASE WHEN gap_s > 300 AND gap_s <= 3600 THEN reusable ELSE 0 END),
+  sum(CASE WHEN gap_s < 300 THEN reusable ELSE 0 END),
+  sum(CASE WHEN gap_s >= 300 AND gap_s <= 3600 THEN reusable ELSE 0 END),
   round(sum(p_in * (rd + wr)) / nullif(sum(CASE WHEN p_in IS NOT NULL THEN rd + wr END), 0), 4)
 FROM g
 GROUP BY g.persona

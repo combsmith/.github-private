@@ -34,13 +34,47 @@ def aggregate(func):
     return Agg
 
 
+class MaxByAggregate:
+    def __init__(self):
+        self.pairs = []
+
+    def step(self, value, score):
+        if value is not None and score is not None:
+            self.pairs.append((value, score))
+
+    def finalize(self):
+        if not self.pairs:
+            return None
+        return max(self.pairs, key=lambda x: x[1])[0]
+
+
+class ApproxPercentileAggregate:
+    def __init__(self):
+        self.values = []
+        self.percentile = None
+
+    def step(self, value, percentile):
+        if value is not None:
+            self.values.append(value)
+            self.percentile = percentile
+
+    def finalize(self):
+        if not self.values:
+            return None
+        if self.percentile is None:
+            return statistics.median_low(self.values)
+        sorted_values = sorted(self.values)
+        index = int(self.percentile * (len(sorted_values) - 1))
+        return sorted_values[min(index, len(sorted_values) - 1)]
+
+
 def connect():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
     db.create_aggregate("count_if", 1, aggregate(lambda v: sum(map(bool, v))))
     db.create_aggregate("bool_or", 1, aggregate(lambda v: any(v) if v else None))
-    db.create_aggregate("max_by", 2, aggregate(lambda v: v[-1] if v else None))
-    db.create_aggregate("approx_percentile", 2, aggregate(lambda v: statistics.median_low(v) if v else None))
+    db.create_aggregate("max_by", 2, MaxByAggregate)
+    db.create_aggregate("approx_percentile", 2, ApproxPercentileAggregate)
     db.create_function("least", 2, lambda a, b: None if a is None or b is None else min(a, b))
     db.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
     db.execute(f"CREATE TABLE session_events ({', '.join(COLUMNS)})")
@@ -76,7 +110,7 @@ def translate(name):
                  lambda m: f"'{TODAY - datetime.timedelta(days=int(m[1]))}'", sql)
     sql = re.sub(r"CAST\(CAST\((\S+) AS date\) \+ INTERVAL '1' DAY AS varchar\)", r"date(\1, '+1 day')", sql)
     sql = re.sub(r"array_join\(array_sort\(array_distinct\(filter\(array_agg\((\S+)\), v -> v IS NOT NULL\)\)\), ';'\)",
-                 r"max(\1)", sql)
+                 r"group_concat(DISTINCT \1, ';')", sql)
     return sql.replace("otel_agent.", "")
 
 
