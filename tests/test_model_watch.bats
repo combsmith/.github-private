@@ -219,9 +219,9 @@ _issue() {
 }
 # _calls <n> [input tokens] [ms] — that many real calls of Sonnet 5.6 in every stream.
 _calls() {
-  jq -nc --argjson n "$1" --argjson i "${2:-10000}" --argjson ms "${3:-1000}" '
+  jq -nc --argjson n "$1" --argjson i "${2:-10000}" --argjson ms "${3:-1000}" --arg ts "${4:-2027-01-07T12:00:00Z}" '
     ["dev-lead/writer", "pr-review/action", "pr-review/duck"][] | split("/") as $s | range($n)
-    | {ts: "2027-01-07T12:00:00Z", workflow: $s[0], tier: $s[1], engine: "claude", model: "claude-sonnet-5-6", input_tokens: $i, cache_read_tokens: 0, cache_creation_tokens: 0,
+    | {ts: $ts, workflow: $s[0], tier: $s[1], engine: "claude", model: "claude-sonnet-5-6", input_tokens: $i, cache_read_tokens: 0, cache_creation_tokens: 0,
        output_tokens: 0, duration_ms: $ms, context: "x", provenance: {trusted: true, run_id: 5}}' >> "$T/calls.jsonl"
 }
 # _on <channel>=<release>... — both agents' channels. v1.2.0 and later hold the new model.
@@ -335,6 +335,7 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   MODEL_GATES_NOW=2027-01-08T12:51:00Z run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "$(grep -c 'orgs/o/repos' "$GH_LOG")" -eq 1 ]
+  _calls 60 10000 1000 2027-01-08T20:00:00Z
   MODEL_GATES_NOW=2027-01-09T08:20:00Z run bash "$SCRIPT"
   echo "$output"
   [ "$status" -eq 0 ]
@@ -421,7 +422,7 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   echo "$output"
   [ "$status" -eq 0 ]
   [ "$(_steps)" = "watch=insufficient" ]
-  _calls 60 13000
+  _calls 60 13000 1000 2027-01-09T01:00:00Z
   touch "$T/zip-fails"
   MODEL_GATES_NOW=2027-01-09T08:30:00Z run bash "$SCRIPT"
   [[ "$(_steps)" != *pause* ]]

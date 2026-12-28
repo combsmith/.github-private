@@ -217,7 +217,7 @@ prior_release() {
 # consumers. `to` is null when no usable release from before the change exists. `channel` names the
 # major (`v1-stable`): the Release Manager reads a bare `stable` as the newest major's.
 channels_to_move() {
-  local agent channel tag tags to sha major gone serves rc moves='[]' mine'
+  local agent channel tag tags to sha major gone serves rc moves='[]' mine
   local -A target=()
   sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
   read_rings || return 1
