@@ -50,9 +50,7 @@ need_aws() {
 
 # store <name> <value> — set a repository secret, the value on stdin.
 store() {
-  [[ -n "$2" ]] && [[ "$2" != None ]] || die "no value for $1; the secret was not set"
-  printf '%s' "$2" | gh secret set "$1" --repo "$REPO" >/dev/null \
-    || die "GitHub did not take $1"
+  printf '%s' "$2" | gh secret set "$1" --repo "$REPO" >/dev/null || return 1
   say "set $1 on $REPO"
 }
 
@@ -64,7 +62,7 @@ answers() {
   [[ -z "$body" ]] || data=(-H 'content-type: application/json' --data "$body")
   for ((n = 1; n <= VERIFY_TRIES; n++)); do
     code="$(printf 'header = "%s"\n' "$header" \
-      | curl -sS -o /dev/null -w '%{http_code}' --max-time 60 -K - ${data[@]+"${data[@]}"} "$url" 2>/dev/null)" || true
+      | curl -sS -o /dev/null -w '%{http_code}' --max-time 60 -K - ${data[@]+"${data[@]}"} "$url")" || true
     [[ "$code" != 200 ]] || return 0
     [[ "$n" -eq "$VERIFY_TRIES" ]] || sleep "$VERIFY_WAIT"
   done
@@ -114,11 +112,12 @@ azure_key() {
   fi
   if [[ "$DRY_RUN" = true ]]; then say "would set ADVISORY_AZURE_KEY on $REPO"; return 0; fi
   key="$(az cognitiveservices account keys list -g "$AZ_GROUP" -n "$AZ_ACCOUNT" --query key1 -o tsv)"
-  store ADVISORY_AZURE_KEY "$key"
-  # Lists models: free, and it proves the key and the host.
+  [[ -n "$key" ]] || die "Azure gave no key; the secret was not changed"
+  # Lists models: free, and it proves the key and the host. A key is stored only once it answers.
   answers "api-key: $key" "https://$AZ_ACCOUNT.services.ai.azure.com/openai/v1/models" \
-    || die "the Azure key is stored but did not answer; run 'keys.sh azure' again in a few minutes"
+    || die "the Azure key did not answer, so the secret was not changed; run 'keys.sh azure' again in a few minutes"
   say "Azure key answers at $AZ_ACCOUNT.services.ai.azure.com"
+  store ADVISORY_AZURE_KEY "$key" || die "GitHub did not take ADVISORY_AZURE_KEY"
 }
 
 # policy <account id> — invoke the one reader model, by API key, from one region.
@@ -146,6 +145,13 @@ drop_id() {
   aws_admin iam delete-service-specific-credential --user-name "$IAM_USER" --service-specific-credential-id "$1"
 }
 
+# abandon <id> <why> — delete a key that was made but not put to use, and stop.
+abandon() {
+  if drop_id "$1"; then say "deleted the unused key" >&2
+  else say "could not delete the unused key $1 of $IAM_USER: delete it by hand" >&2; fi
+  die "$2; the secret and any earlier key are as they were"
+}
+
 bedrock_key() {
   need_gh; need_aws
   local account old="" made id key one body
@@ -169,15 +175,13 @@ bedrock_key() {
   id="$(jq -r '.ServiceSpecificCredential.ServiceSpecificCredentialId // empty' <<< "$made")"
   key="$(jq -r '.ServiceSpecificCredential.ServiceCredentialSecret // empty' <<< "$made")"
   made=""
-  if ! ( store ADVISORY_BEDROCK_KEY "$key" ); then
-    [[ -z "$id" ]] || drop_id "$id" || say "delete the unused key $id of $IAM_USER by hand" >&2
-    die "the secret was not set, so the new Bedrock key was deleted"
-  fi
+  [[ -n "$id" ]] && [[ -n "$key" ]] || die "AWS gave no key; look at the keys of $IAM_USER before trying again"
   # One short chat: well under a cent, and it proves the key, the policy and the model.
   body="$(jq -nc --arg m "$BEDROCK_PROFILE" '{model: $m, max_completion_tokens: 16, messages: [{role: "user", content: "Reply with: ready"}]}')"
   answers "Authorization: Bearer $key" "https://bedrock-runtime.$BEDROCK_REGION.amazonaws.com/openai/v1/chat/completions" "$body" \
-    || die "the Bedrock key is stored but did not answer; any earlier key was kept"
+    || abandon "$id" "the new Bedrock key did not answer"
   say "Bedrock key answers for $BEDROCK_PROFILE"
+  store ADVISORY_BEDROCK_KEY "$key" || abandon "$id" "GitHub did not take ADVISORY_BEDROCK_KEY"
   for one in $old; do
     drop_id "$one"
     say "deleted the earlier Bedrock key"
@@ -216,7 +220,7 @@ main() {
     azure) azure_key ;;
     bedrock) bedrock_key ;;
     all) azure_key; bedrock_key ;;
-    *) sed -n '2,18p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
+    *) sed -n '2,16p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 2 ;;
   esac
 }
 

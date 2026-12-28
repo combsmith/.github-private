@@ -86,12 +86,20 @@ teardown() { rm -rf "$T"; }
   [[ "$(tail -1 "$T/log")" == *delete-service-specific-credential*OLDID* ]]
 }
 
-@test "bedrock: a new key that does not answer leaves the old one in place" {
+@test "bedrock: a new key that does not answer is deleted; the secret and the old key stay" {
   export USER_EXISTS=1 OLD_IDS=OLDID CODE=403
   run "$SCRIPT" bedrock --rotate
   [ "$status" -ne 0 ]
-  run grep -c delete-service-specific "$T/log"
+  [ ! -e "$T/secret.ADVISORY_BEDROCK_KEY" ]
+  grep -q 'delete-service-specific-credential.*NEWID' "$T/log"
+  run grep -c 'delete-service-specific-credential.*OLDID' "$T/log"
   [ "$output" = 0 ]
+}
+
+@test "azure: a key that does not answer is not stored" {
+  CODE=401 run "$SCRIPT" azure
+  [ "$status" -ne 0 ]
+  [ ! -e "$T/secret.ADVISORY_AZURE_KEY" ]
 }
 
 @test "bedrock: when the secret cannot be set the new key is deleted" {
