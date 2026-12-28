@@ -340,6 +340,8 @@ case "$*" in
     cp "$(arg --body-file "$@")" "$T/sent/pr.md"
     edit "$T/prs.json" --arg h "$(arg --head "$@")" --arg b "$(arg --base "$@")" --arg s "$SHA" '(80 + length) as $n | . + [{number: $n, url: "https://github.com/o/r/pull/\($n)", state: "open", headRefName: $h,
       isCrossRepository: false, isDraft: false, draft: false, autoMergeRequest: null, auto_merge: null, merged: false, head: {sha: $s}, base: {ref: $b, repo: {default_branch: "main"}}}]'
+    # created, but the answer got lost
+    [ ! -e "$T/create-lost" ] || exit 1
     jq -r '.[-1].url' "$T/prs.json" ;;
   "pr merge"*"--disable-auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = null | .auto_merge = null else . end)' ;;
   "pr merge"*"--auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = {} | .auto_merge = {} else . end)' ;;
@@ -994,6 +996,17 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [[ "$(_steps)" == *rollback-pr* ]]
 }
 
+@test "script: a restore pull request that was opened although its creation reported an error is kept" {
+  _run_setup
+  _calls 60 13000
+  touch "$T/create-lost"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  ! grep -q 'git/refs/heads/.*DELETE' "$GH_LOG" || false
+  [[ "$(_steps)" == *rollback-pr* ]]
+}
+
 @test "script: a restore branch left over from a failed run is taken over, anyone else's is not" {
   _run_setup
   _calls 60 13000
@@ -1030,6 +1043,19 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [ "$status" -eq 0 ]
   [ "$(_steps)" = "pause:cost_beyond_tolerance rollback-stopped" ]
   ! grep -qE 'pr create|workflow run' "$GH_LOG" || false
+}
+
+@test "script: a rollback that needs a person moves no channel when its comment fails" {
+  _run_setup
+  jq '.models["claude-sonnet-5-5"].status = "retired"' "$T/cfg.json" > "$T/x" && mv "$T/x" "$T/cfg.json"
+  jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-08T04:00:00Z"}'
+  touch "$T/comment-fails"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  [[ "$output" != *"channel"* ]]
+  ! grep -q 'matching-refs' "$GH_LOG" || false
 }
 
 @test "script: a rollback that stops after a ring paused the record is marked for a person too" {

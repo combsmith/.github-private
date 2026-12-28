@@ -205,6 +205,10 @@ create_config_pr() {
       || { error "could not create the branch $1, and it is not left over from this step. If it exists without a pull request, delete it"; return 1; }
   fi
   if ! url="$(pat gh pr create -R "$REPO" --base "$BRANCH" --head "$1" --title "$3" --body-file "$D/pr.md")"; then
+    # A create that reports an error can still have worked. Deleting the branch would close that
+    # pull request, which reads as a person's decision, so look before.
+    find_config_pr "$1" || return 1
+    [[ -z "$PR" ]] || return 0
     error "could not open the pull request on $1"
     pat gh api "repos/$REPO/git/refs/heads/$1" -X DELETE >/dev/null || error "could not delete the branch $1"
     return 1

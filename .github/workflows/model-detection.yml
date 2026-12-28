@@ -223,6 +223,7 @@ jobs:
         run: bash scripts/model-promote.sh
 
   watch:
+    # Two of these never overlap: the workflow's own `concurrency` group above covers every job.
     needs: promote
     # Also after a failed promote job: a rollback must not wait for it.
     if: ${{ !cancelled() }}

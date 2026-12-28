@@ -222,7 +222,7 @@ restore_chains() {
       config_at "$parent" "$D/before.json" || return 1
       restore="$(mw_restore "$CONFIG" "$D/before.json" "$PROVIDER" "$TASKS" "$MODEL" "$RETIREMENT" "$TODAY")" || return 1
       stop="$(jq -r '.stop // ""' <<<"$restore")"
-      [[ -z "$stop" ]] || { mark_for_analysis; stop_rollback "$stop" "Nothing was changed. Choose other models for these tasks in \`$CONFIG_PATH\`." || return 1; return 3; }
+      [[ -z "$stop" ]] || { mark_for_analysis; stop_rollback "$stop" "Nothing was changed. Choose other models for these tasks in \`$CONFIG_PATH\`." || RC=1; return 3; }
       chains="$(jq -c .chains <<<"$restore")"
       entry="$(jq -c --arg m "$MODEL" '.models[$m]' "$CONFIG")"
       mo_edit_config "$CONFIG" "$MODEL" "$PROVIDER" "$entry" "$chains" > "$D/config.json" || { error "the previous chains could not be written"; return 1; }
