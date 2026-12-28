@@ -257,7 +257,7 @@
       "id": 4,
       "type": "stat",
       "title": "Input tokens saved (est.)",
-      "description": "Net input tokens saved by the cache, priced as plain input: 0.9 x cache read - 0.25 x cache write (a read costs 0.1x input, a 5-minute cache write 1.25x). An estimate: a 1-hour cache write costs 2x, and the events don't say which lifetime was used.",
+      "description": "Net input tokens saved by the cache, priced as plain input: 0.9 x cache read - the write premium (a read costs 0.1x input; a 5-minute cache write costs 1.25x, premium 0.25x; a 1-hour write 2x, premium 1.0x). The lifetime is the one the event reports, or for older events the one its cost implies. An estimate.",
       "gridPos": {
         "x": 18,
         "y": 0,
@@ -408,7 +408,7 @@
       "id": 7,
       "type": "table",
       "title": "Cache use by persona, model and thread",
-      "description": "Largest token volume first. thread is main or the subagent type. reuse = reads per written token; saved_input_equiv is the estimate described on the tile above. Costs are list-price estimates, not billed amounts. hit_ratio is red under 80%, orange under 90%.",
+      "description": "Largest token volume first. thread is main or the subagent type. reuse = reads per written token; saved_input_equiv is an estimate that prices every cache write at the 5-minute rate, so it is higher than the tile above when 1-hour writes were used. Costs are list-price estimates, not billed amounts. hit_ratio is red under 80%, orange under 90%.",
       "gridPos": {
         "x": 0,
         "y": 13,

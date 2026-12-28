@@ -24,7 +24,7 @@ workspace ID, URL or ARN is committed.
 | Workspace and its role | An admin-deployed stack, [`../aws/grafana.yaml`](../aws/grafana.yaml), which also holds the deploy-on-merge role. The workspace uses `CUSTOMER_MANAGED` permissions with a role that can run queries in the `otel` workgroup, read `parquet/*`, `raw/source=factory/*` (the `factory_runs` table reads the factory Run results in place, #2755: codes and counts only) and the `otel_agent` Glue catalog, and write `athena-results/*`. It cannot read the CI or laptop `raw/` prefixes or `state/`. The provisioner role gets no Identity Center permissions. |
 | Data source | [`datasource.json`](datasource.json): Athena, workgroup `otel`, database `otel_agent`, the workspace IAM role. |
 | Dashboards | [`dashboards/`](dashboards/). A panel target may name an `sqlFile` instead of `rawSQL`; the apply script inlines it, so the tables run exactly the saved queries in [`../athena/queries/`](../athena/queries/). Dashboard-only queries live in [`sql/`](sql/). |
-| Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. A query variable may name an `sqlFile` too. |
+| Apply | [`scripts/otel-grafana-apply.py`](../../scripts/otel-grafana-apply.py) upserts the data source and every dashboard. A query variable may name an `sqlFile` too. `${claude_prices}` in an `sqlFile` becomes the Claude rows of [`model-pricing.tsv`](../../scripts/lib/model-pricing.tsv), best match first (#3039). |
 | Plugins | `grafana-athena-datasource` and `netsage-sankey-panel`, installed once per workspace (Administration, Plugins, or `POST /api/plugins/<id>/install`). |
 
 ## Dashboards

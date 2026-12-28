@@ -4,7 +4,8 @@
 -- time range prunes partitions on event_date. Token counts per API request from session_events.
 -- hit_ratio = cache read / (input + cache read + cache write): the share of the prompt served
 -- from cache. reuse = cache read / cache write: how many times each written token was read back.
--- saved_input_equiv: 0.9 x cache read - 0.25 x cache write, an estimate (see cache-kpis.sql).
+-- saved_input_equiv: 0.9 x cache read - 0.25 x cache write, an estimate that prices every write at
+-- the 5-minute rate. cache-kpis.sql uses the real lifetime, so its total is lower.
 WITH r AS (
   SELECT coalesce(persona, 'desk') AS persona, coalesce(model, '(none)') AS model,
     coalesce(agent_name, 'main') AS thread, cost_usd,
