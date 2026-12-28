@@ -912,6 +912,18 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -q 'rolled-back' "$GH_LOG" || false
 }
 
+@test "script: a closed restore pull request that is on no record stops the rollback after main moved on" {
+  _run_setup
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-08T04:00:00Z"}'
+  echo '[{"number":80,"state":"closed","merged":false,"draft":false,"headRefName":"model-rollback/41-claude-sonnet-5-6","isCrossRepository":false}]' > "$T/prs.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  ! grep -qE 'command=rollback|pr create' "$GH_LOG" || false
+}
+
 @test "script: a task that main has moved on is watched while a channel still serves the model on it" {
   _run_setup
   # main moved duck on; only the duck calls regress

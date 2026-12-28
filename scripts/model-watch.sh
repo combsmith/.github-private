@@ -196,9 +196,10 @@ restore_chains() {
   CLOSED_UNREAD=false; RESTORE_PR=""
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
   n="$(jq -r '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[$p:][] | select(.step == "rollback-pr") | .pr] | last // ""' "$D/events.json")" || return 1
-  [[ "$running" != "[]" || -n "$n" ]] || return 0
   at="$(jq -r '[.[] | select(.step == "pause") | .at] | last // ""' "$D/events.json")" || return 1
   [[ "$at" = "$NOW" ]] || CLOSED_UNREAD=true
+  # With nothing to restore, an earlier run can still have opened one that is on no record.
+  [[ "$running" != "[]" || -n "$n" || "$CLOSED_UNREAD" = true ]] || return 0
   if [[ -z "$n" ]]; then
     # A model that was kept after a lifted pause can regress again: that is a new pull request.
     earlier="$(jq '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[:$p][] | select(.step == "rollback-pr" or .was == "rollback-pr")] | length' "$D/events.json")" || return 1
@@ -214,6 +215,7 @@ restore_chains() {
     done
     if [[ -z "$PR" ]]; then
       CLOSED_UNREAD=false
+      [[ "$running" != "[]" ]] || return 0
       merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
       parent="$(pat gh api "repos/$REPO/commits/$(jq -r .sha <<<"$merged")" --jq '.parents[0].sha')" && [[ -n "$parent" ]] \
         || { error "could not read the commit that promoted $MODEL"; return 1; }
