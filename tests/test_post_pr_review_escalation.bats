@@ -83,7 +83,9 @@ if [ "$sub1" = "api" ]; then
       # #3060: something happens on the PR after this run posted its verdict and
       # before it cleans up the hold. The hook runs once, on the first listing.
       if [ -f "$TEST_DIR/before_cleanup.sh" ] && [ ! -f "$TEST_DIR/hook_ran" ]; then
-        touch "$TEST_DIR/hook_ran"; bash "$TEST_DIR/before_cleanup.sh" # nosonar S4830 test fixture, not user-controlled
+        touch "$TEST_DIR/hook_ran"
+        # nosonar S4830 test fixture, not user-controlled
+        bash "$TEST_DIR/before_cleanup.sh"
       fi
       if [ "$slurp" = "true" ]; then
         jq -s '.' "${EXISTING_COMMENTS_FILE:-/dev/null}"
