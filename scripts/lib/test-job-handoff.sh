@@ -32,8 +32,9 @@
 #                    has no credential to check the private scripts repo out)
 #
 # PURITY / TESTABILITY (ADR-0004)
-#   tjh_verdict is PURE. tjh_write, tjh_run_suite, tjh_restore and tjh_apply_result
-#   are the gatherers. Sourced under `set -euo pipefail`; helpers only `return`.
+#   tjh_verdict is PURE; tjh_publish only reads the one file it is given. tjh_write,
+#   tjh_run_suite, tjh_restore and tjh_apply_result are the gatherers. Sourced
+#   under `set -euo pipefail`; helpers only `return`.
 
 set -euo pipefail
 
@@ -69,6 +70,37 @@ tjh_write() {
   rm -rf -- "$stage"
   (( rc == 0 )) || { echo "Test-job handoff: could not write the handoff (#2143)" >&2; return 1; }
   sha256sum "$out/handoff.tar" | cut -d' ' -f1
+}
+
+# tjh_publish <outputs_file> <run_intent> <run_context_json> — work job, after the
+# pass. Echoes the outputs file dlh_hand_off wrote, for $GITHUB_OUTPUT, only when its
+# intent and PR are the ones this run was dispatched for. The agent session shares the
+# handoff directory's path, so a file there can be something else's: a test fixture's
+# handoff for PR #54 was published by issue runs (#3059). Returns 1, with nothing on
+# stdout, on a mismatch, a run with no PR, or a repeated, unknown or malformed line
+# (a repeated key would let a later value replace the one checked here).
+tjh_publish() {
+  local file="$1" run_intent="${2:-}" context="${3:-}" run_pr key line
+  local -A got=()
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    key="${line%%=*}"
+    case "$key" in
+      handoff|handoff_sha256|intent|pr_number|base_sha|pass_start_iso) ;;
+      *) echo "::error::handoff refused: unexpected line in ${file} (#3059)" >&2; return 1 ;;
+    esac
+    if [[ "$line" != *=* || -n "${got[$key]+x}" ]]; then
+      echo "::error::handoff refused: malformed or repeated ${key} in ${file} (#3059)" >&2
+      return 1
+    fi
+    got[$key]="${line#*=}"
+  done < "$file" || return 1
+  run_pr=$(jq -r '.pr_number // "" | tostring' <<<"$context" 2>/dev/null) || run_pr=""
+  if [[ -z "$run_intent" || -z "$run_pr" ]] \
+     || [[ "${got[intent]:-}" != "$run_intent" || "${got[pr_number]:-}" != "$run_pr" ]]; then
+    echo "::error::handoff refused: it is for intent '${got[intent]:-}' on PR '${got[pr_number]:-}', but this run is intent '${run_intent}' on PR '${run_pr:-none}' — nothing is published and the push job will not run (#3059)" >&2
+    return 1
+  fi
+  cat "$file"
 }
 
 # tjh_run_suite <handoff_tar> <workdir> — test job. Rebuilds a throwaway repo from

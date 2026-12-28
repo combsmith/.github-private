@@ -880,14 +880,22 @@ jobs:
       # A guarded pass stopped before its push and wrote the handoff. Publish its
       # digest as a job output: the test-suite job runs PR code and cannot change
       # this job's outputs, so the push job only accepts the tarball this job wrote.
+      # A handoff for another intent or PR is not this run's: tjh_publish refuses it
+      # and the job fails (#3059). The run's own intent comes from the classify step's
+      # outputs, not env.INTENT_*, which a later step can change through GITHUB_ENV.
       - name: Hand off to the test-suite job
         id: handoff
         if: always()
         env:
           ARTIFACT: dev-lead-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_INTENT: ${{ steps.intent.outputs.intent_type }}
+          RUN_CONTEXT: ${{ steps.intent.outputs.intent_context }}
         run: |
           if [ -f "$DEV_LEAD_HANDOFF_DIR/outputs" ]; then
-            cat "$DEV_LEAD_HANDOFF_DIR/outputs" >> "$GITHUB_OUTPUT"
+            # shellcheck source=/dev/null
+            source .dev-lead/scripts/lib/test-job-handoff.sh
+            published="$(tjh_publish "$DEV_LEAD_HANDOFF_DIR/outputs" "$RUN_INTENT" "$RUN_CONTEXT")"
+            printf '%s\n' "$published" >> "$GITHUB_OUTPUT"
             echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
             echo "::notice::handed off to test-suite: $(grep '^handoff_sha256=' "$DEV_LEAD_HANDOFF_DIR/outputs")"
           fi
