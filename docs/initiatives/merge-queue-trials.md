@@ -78,8 +78,9 @@ The T4 result below predicts that the queue drops the fixed Dependabot body (#15
 - **What follows:**
   - Under a queue, any path that relies on `--subject` / `--body` loses them:
     - dev-lead's auto-merge restore (`scripts/lib/auto-merge.sh`);
-    - the fixed Dependabot body (#1572). The commit messages become the body, and
-      Dependabot's commit messages carry the upstream release notes.
+    - the fixed Dependabot body (#1572). On a `COMMIT_MESSAGES` repo the commit messages
+      become the body; Dependabot's carry only links and a YAML block (combsmith/.github#1820).
+      On a `PR_BODY` repo the body would be the PR body, which holds the upstream release notes.
   - The message the queue writes is the one the repository settings produce
     (`squash_merge_commit_title`, `squash_merge_commit_message`).
   - A fixed body under a queue therefore needs another mechanism.
