@@ -6,22 +6,19 @@
       "provider": "claude",
       "status": "active",
       "rate_limit_group": "haiku-4.5",
-      "notes": ["Current model of triage; the dated id is the published one."]
+      "notes": ["The dated id is the published one."]
     },
     "claude-sonnet-5-5": {
       "provider": "claude",
       "status": "active",
       "rate_limit_group": "sonnet-5.5-5.6",
-      "notes": [
-        "Current model of action and duck, fallback of triage (#1978)."
-      ]
+      "notes": ["In service since #1978. The chains under tasks say where it runs now."]
     },
     "claude-sonnet-5": {
       "provider": "claude",
       "status": "active",
       "rate_limit_group": "sonnet-5",
       "notes": [
-        "Fallback of action, behind claude-sonnet-5-5.",
         "The id is bare claude-sonnet-5: the claude-sonnet-5-0 spelling shipped by #1100 returns 404, so every hop to it fell through (#1957)."
       ]
     },
@@ -30,7 +27,6 @@
       "status": "active",
       "rate_limit_group": "opus-5.5-5.6",
       "notes": [
-        "Current model of deep, audit and single.",
         "Its default reasoning effort is medium; engine.sh pins --effort high for deep, audit and single."
       ]
     },
@@ -47,7 +43,7 @@
       "provider": "claude",
       "status": "active",
       "rate_limit_group": "opus-4.x",
-      "notes": ["Fallback of deep, audit and single, behind claude-opus-5-6 (#1957). Min cacheable prefix 4096 tokens."]
+      "notes": ["In service since #1957. Min cacheable prefix 4096 tokens."]
     },
     "claude-opus-4-7": {
       "provider": "claude",

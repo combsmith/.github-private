@@ -5,6 +5,7 @@ set -euo pipefail
 #
 #   model-detection.sh policy   print `kill_switch=<repository variable>` from the
 #                               policy file, for the workflow to look the value up
+#   model-detection.sh models   print the provider's model list, normalised (#2128)
 #   model-detection.sh          run the detection
 #
 # The daily run also looks for configured models that are retiring (#2130). For a current
@@ -266,7 +267,19 @@ main() {
   return "$rc"
 }
 
+# print_models — the list as md_normalize_anthropic gives it.
+print_models() {
+  local dir rc=0
+  dir="$(mktemp -d)"
+  # shellcheck disable=SC2064  # expand now: $dir is local
+  trap "rm -rf '$dir'" EXIT
+  fetch_anthropic "$dir"
+  md_normalize_anthropic < "$dir/pages.json" || rc=$?
+  [[ "$rc" -eq 0 ]] || die "the Anthropic model list could not be understood."
+}
+
 case "${1:-}" in
+  models) print_models ;;
   policy) name="$(kill_switch_name)"; printf 'kill_switch=%s\n' "$name" ;;
   "")     main ;;
   *)      die "unknown argument: $1" ;;

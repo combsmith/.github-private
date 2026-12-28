@@ -24,6 +24,10 @@ default:
   # promotion stops for a human. mc_select_chains in scripts/lib/model-chain.sh
   # implements it.
   fallback_order: previous_current_then_existing_fallback_then_other_task
+  # Where a provider publishes which models share a rate limit (#2128). A promotion takes
+  # the new model's rate_limit_group from here; the fallback rule needs it.
+  rate_limit_source:
+    claude: https://platform.claude.com/docs/en/api/rate-limits.md
 
 # Stage 5: held-out quality. Pass is non-regression, not proof of improvement.
 quality_gate:
@@ -93,6 +97,23 @@ shadow:
 rings:
   # Ring spike cap: the existing default in standards/canary-rings.json.
   spike_cap_multiplier: 3
+  # Which agent makes the calls of each task, as <agent>/<tier in its token records>
+  # (#2128). The agents are the ones whose channels a rollout is followed through, and
+  # the streams are what the canary compares. dev-lead's writer takes its tier from the
+  # intent (tier_for_intent in scripts/engine.sh) and records all of them as `writer`.
+  traffic_by_task:
+    triage: [pr-review/triage, dev-lead/writer]
+    deep: [pr-review/deep, dev-lead/writer]
+    single: [pr-review/single]
+    audit: [pr-review/audit]
+    action: [dev-lead/writer, pr-review/action]
+    duck: [pr-review/duck]
+  # Calls of the new model a stream needs before it is judged (#2128): as many as the
+  # incumbent made in the baseline window, but no more than this. Fewer is INSUFFICIENT.
+  min_calls: 50
+  # The promotion pauses when `next` still lacks the merged change after this many
+  # finished sweeps of the Release Manager.
+  max_sweeps_to_next: 2
   # Where ring dwell and sample rules live. Read them there.
   dwell_and_sample_from:
     - release/registry.yml#reusables.dev-lead.gate
@@ -147,8 +168,9 @@ concurrency:
 # The only reasons the pipeline pauses for a human (discussion #2095, plus the
 # refinements on #2116). #2126 added price_missing_from_source: without a price there is
 # no cost evidence, so it extends trigger 5 of ADR-0022. #2127 added
-# shadow_regression: the same finding as trigger 1, on real PRs. #2130 added the
-# two retirement_* reasons: a model about to go dark needs a person when the pipeline
+# shadow_regression: the same finding as trigger 1, on real PRs. #2128 added
+# no_fallback_qualifies: the stop for a human that ADR-0023 decided. #2130 added the
+# three retirement_* reasons: a model about to go dark needs a person when the pipeline
 # cannot replace it in time. #3062 added shadow_inconclusive_after_windows, which bounds the
 # waiting below. INSUFFICIENT data waits and retries within its limit; it never passes.
 pause_triggers:
@@ -166,6 +188,7 @@ pause_triggers:
   - price_change_invalidates_cost_evidence
   - price_missing_from_source
   - data_retention_not_acceptable
+  - no_fallback_qualifies
   - retirement_without_successor
   - retirement_deadline_too_close
   - retirement_several_incumbents

@@ -86,6 +86,20 @@ readonly _ACV_NOCHANGE_RE_UPPER='(NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY
 # never clobbered.
 readonly _ACV_NOCHANGE_NEGATION_RE_UPPER='(CANNOT|CAN.?T|COULD ?NOT|COULDN.?T|WILL NOT|WON.?T|WOULD ?NOT|WOULDN.?T|SHOULD ?NOT|SHOULDN.?T|IS ?NOT|ISN.?T|ARE ?NOT|AREN.?T|WAS ?NOT|WASN.?T|WERE ?NOT|WEREN.?T|DOES ?NOT|DOESN.?T|DO ?NOT|DON.?T|DID ?NOT|DIDN.?T|NEVER|NOT)[,[:space:]—-]+([^[:space:]]+[[:space:]]+){0,6}(FALSE[ -]?POSITIVE|WON.?T ?FIX|WONTFIX|WORKING AS INTENDED|BY DESIGN|INTENDED BEHAVIOU?R|NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY|WARRANTED|IS NEEDED|ARE NEEDED)|NOT A (REAL )?(BUG|ISSUE|PROBLEM|CONCERN|DEFECT)|NOT APPLICABLE)'
 
+# A maintainer decline in plain words (#3035): "Not changing this here.", "Keeping this
+# on purpose." These words also turn up inside ordinary findings, so unlike the phrases
+# above they count only when they OPEN the reply and the clause then ends or gives its
+# reason ("Not changing this here would be a mistake" does not match).
+readonly _ACV_DECLINE_OPEN='^[[:space:]*_]*'
+readonly _ACV_DECLINE_END='[*_]*([.,:;!]|—|–|[[:space:]]+(-|—|–|[(]|BECAUSE[[:space:]]|SINCE[[:space:]])|[[:space:]]*$|[[:space:]]*'$'\n'')'
+readonly _ACV_DECLINE_INTENT='(ON PURPOSE|INTENTIONALLY|DELIBERATELY)'
+readonly _ACV_DECLINE_RE_UPPER="${_ACV_DECLINE_OPEN}((WE ARE |WE.{1,3}RE |I AM |I.{1,3}M )?NOT (CHANGING|FIXING) (THIS|THAT|IT)( HERE| IN THIS PR| ${_ACV_DECLINE_INTENT})?|(KEEPING|LEAVING) (THIS|THAT|IT) (AS[ -]IS|AS IT IS|UNCHANGED|${_ACV_DECLINE_INTENT})|NOT CHANGED[[:space:]]*(,|:|;|—|–|-)[[:space:]]*${_ACV_DECLINE_INTENT})${_ACV_DECLINE_END}"
+# "No code change" alone only reports a fact, so it needs a stated intent after it.
+readonly _ACV_DECLINE_NOCODE_RE_UPPER="${_ACV_DECLINE_OPEN}NO (CODE )?CHANGES?[*_]*[[:space:]]*(\\.|,|:|;|—|–|-)(.*[^A-Z])${_ACV_DECLINE_INTENT}${_ACV_DECLINE_END}"
+# A postponed, conditional, redirected or retracted decline is not a decision to close
+# the thread.
+readonly _ACV_DECLINE_HEDGE_RE_UPPER='(^|[^A-Z])(YET|FOR NOW|UNTIL|UNLESS|IF|ONCE|PROVIDED|ASSUMING|REVISIT|TOMORROW|LATER|SOON|(WE|I)([^A-Z ]| WI)LL|PLEASE|SCRATCH THAT|NEVER ?MIND|ACTUALLY|(IS|ARE|[A-Z]+[^A-Z ]RE)( [A-Z]+)? RIGHT|GOOD (CATCH|POINT|FIND)|WILL FIX|FIXING NOW|FIX THE|NEEDS? (A|THE) (FIX|CHANGE)|NEEDS? (FIXING|CHANGING)|(FIX|CHANGE|ADDRESS) (THIS|THAT|IT)|(SHOULD|MUST|NEEDS? TO) BE (FIXED|CHANGED|ADDRESSED)|HOWEVER|(WE|YOU|IT|THIS|THAT) (MUST|SHOULD|NEEDS? TO)|BLOCK(S|ING)? (THE |THIS )?MERGE|BEFORE (THE |THIS )?MERG(E|ING)|VALID (FINDING|POINT|CONCERN)|(NEXT|LATER|ANOTHER|SEPARATE|FOLLOW.?UP) (PR|PULL REQUEST|COMMIT)|STILL (MISSING|WRONG|BROKEN|A (BUG|PROBLEM)))([^A-Z]|$)'
+
 # Post-marker BOT-comment classification (#1735 AC2/AC4). A review bot that replies
 # AFTER our addressed-marker either ACKNOWLEDGES (accepts our refutation / records a
 # custom rule — the codeant-ai "✅ Customized review instruction saved!" shape) or
@@ -235,8 +249,11 @@ acv_bot_comment_is_acknowledgement() {
 #   Assert nothing UNADDRESSED has landed since our marker reply (#1735 AC2/AC3/AC4).
 #   Scans every comment AFTER <marker_index> and classifies it, reusing the SAME
 #   discriminators the rest of the gate uses (no second classifier, #1735 AC3):
+#     - a marked advisory-review finding (#3035)               -> classified as a bot
+#       comment, whichever account posted it;
 #     - our own account (login == bot_user / stripped)         -> ours, ignored;
-#     - an agent-marker-bearing comment (review_thread_is_agent_authored) -> ours;
+#     - an agent-marker-bearing comment (review_thread_is_agent_authored) -> ours,
+#       unless it is a User's without write access (a missing association counts as none);
 #     - a bot comment (author __typename Bot, or login endswith [bot]) -> classified
 #       by acv_bot_comment_is_acknowledgement: ack clears, finding blocks (rc1),
 #       undeterminable fails closed (rc2);
@@ -249,30 +266,43 @@ acv_post_marker_clear() {
   local comments_json="${1:-}" marker_index="${2:-0}" bot_user="${3:-}"
   local bot_user_stripped="${bot_user%\[bot\]}"
 
-  # Single jq pass extracts the three fields of every post-marker comment as one TSV
-  # row (login, typename, base64(body)). Body is base64-encoded so embedded tabs and
+  # Single jq pass extracts four fields of every post-marker comment as one TSV row
+  # (login, typename, trusted association, base64(body)); an advisory-review finding (#3035) gets the
+  # typename "Advisory". Body is base64-encoded so embedded tabs and
   # newlines survive the row split; the loop then decodes it and runs the SAME shared
   # discriminators (review_thread_is_agent_authored, acv_bot_comment_is_acknowledgement)
   # — no jq is spawned inside the loop and no second classifier is introduced (#1735 AC3).
   local rows
-  rows=$(jq -r --argjson mi "$marker_index" '
+  rows=$(jq -r --argjson mi "$marker_index" --arg advisory "$_ADVISORY_REVIEW_MARKER" \
+      "${_REVIEW_COMMENT_ORIGIN_JQ_DEFS}"'
       if type == "array" then
         to_entries[]
         | select(.key > $mi)
-        | [ (.value.author.login // ""), (.value.author.__typename // ""), ((.value.body // "") | @base64) ]
+        | [ (.value.author.login // ""),
+            (if (.value | marked_advisory) then "Advisory" else (.value.author.__typename // "") end),
+            ((.value.authorAssociation // "") as $a
+             | if ["OWNER","MEMBER","COLLABORATOR"] | index($a) != null then "yes" else "no" end),
+            ((.value.body // "") | @base64) ]
         | @tsv
       else empty end
     ' <<<"$comments_json" 2>/dev/null) || { echo "unparseable"; return 2; }
   [[ -z "$rows" ]] && { echo "clear"; return 0; }
 
-  local login typename body_b64 body ack_rc
-  while IFS=$'\t' read -r login typename body_b64; do
+  local login typename trusted body_b64 body ack_rc
+  while IFS=$'\t' read -r login typename trusted body_b64; do
     body=$(base64 --decode <<<"$body_b64" 2>/dev/null || printf '')
-    # Our own account is never an unaddressed comment.
-    [[ "$login" == "$bot_user" || "$login" == "$bot_user_stripped" ]] && continue
-    # An agent-marker-bearing comment is ours by the shared discriminator.
-    review_thread_is_agent_authored "$body" && continue
-    if [[ "$typename" == "Bot" || "$login" == *"[bot]" ]]; then
+    # An advisory finding carries a marker of ours, so test it before the two "ours"
+    # checks below: it is a review finding, never our own note.
+    if [[ "$typename" != "Advisory" ]]; then
+      # Our own account is never an unaddressed comment.
+      [[ "$login" == "$bot_user" || "$login" == "$bot_user_stripped" ]] && continue
+      # An agent-marker-bearing comment is ours by the shared discriminator, unless a
+      # User without write access posted it: anyone can type a marker on a public repo.
+      if [[ "$typename" != "User" || "$trusted" == "yes" ]]; then
+        review_thread_is_agent_authored "$body" && continue
+      fi
+    fi
+    if [[ "$typename" == "Bot" || "$typename" == "Advisory" || "$login" == *"[bot]" ]]; then
       acv_bot_comment_is_acknowledgement "$body" && ack_rc=0 || ack_rc=$?
       if [[ "$ack_rc" -eq 0 ]]; then
         continue
@@ -426,6 +456,81 @@ acv_latest_maintainer_disposition() {
   return 1
 }
 
+# _acv_is_plain_decline <upper_cased_body>
+#   0 when the reply opens with a plain-worded decline (#3035) and nothing in it
+#   postpones, conditions, redirects or retracts it. Pure.
+_acv_is_plain_decline() {
+  local up="${1:-}"
+  [[ "$up" =~ $_ACV_DECLINE_HEDGE_RE_UPPER ]] && return 1
+  [[ "$up" =~ $_ACV_DECLINE_RE_UPPER ]] && return 0
+  [[ "$up" =~ $_ACV_DECLINE_NOCODE_RE_UPPER ]] || return 1
+  # Group 3 is the text between "no code change" and the stated intent: "that was
+  # NOT done on purpose" denies the intent.
+  [[ ! "${BASH_REMATCH[3]}" =~ (^|[^A-Z])(NOT|NEVER|CANNOT|[A-Z]+N.{1,3}T)([^A-Z]|$) ]]
+}
+
+# Our own later comment that settles a maintainer reply: a claim, a deferral, or the notice.
+readonly _ACV_REPLY_SETTLED_RE='<!--[[:space:]]*dev-lead:(addressed|deferred|unrecognized-reply)[[:space:]]'
+
+# acv_unrecognized_maintainer_reply <comments_json> <epoch_iso>
+#   Does the newest maintainer reply on this open thread still wait for a decision we
+#   can read (#3035 AC2)? 0 = yes, tell the maintainer; 1 = no. The caller has already
+#   found no no-change verdict. A maintainer reply is a marker-less User comment from an
+#   OWNER/MEMBER/COLLABORATOR; one older than <epoch_iso> may be dev-lead's own
+#   unstamped note, so it never counts. It needs no notice when:
+#     - it asserts a required disposition, which is a decision (the thread stays open);
+#     - a later comment of ours claims the fix, defers the finding, or is the notice.
+#   Pure.
+acv_unrecognized_maintainer_reply() {
+  local comments_json="${1:-}" epoch="${2:-}" rows
+  [[ -n "$epoch" ]] || return 1
+  rows=$(jq -r '
+      if type == "array" then
+        .[1:][] | select((.author.__typename // "") == "User")
+        | select((.authorAssociation // "") as $a | ["OWNER","MEMBER","COLLABORATOR"] | index($a) != null)
+        | [ (.createdAt // ""), ((.body // "") | @base64) ] | join("\u001f")
+      else empty end' <<<"$comments_json" 2>/dev/null) || return 1
+
+  local pending=1 created body_b64 body
+  while IFS=$'\x1f' read -r created body_b64; do
+    [[ -z "$created" ]] && continue
+    body=$(base64 --decode <<<"$body_b64" 2>/dev/null || printf '')
+    if review_thread_is_agent_authored "$body"; then
+      [[ "$body" =~ $_ACV_REPLY_SETTLED_RE ]] && pending=1
+      continue
+    fi
+    if [[ "$created" < "$epoch" || "${body^^}" =~ $_ACV_DISPOSITION_RE_UPPER ]]; then
+      pending=1
+    else
+      pending=0
+    fi
+  done <<<"$rows"
+  return "$pending"
+}
+
+# acv_unrecognized_reply_notice
+#   The in-thread notice for a reply acv_unrecognized_maintainer_reply reported. Each
+#   listed wording must satisfy acv_latest_nochange_disposition (a test checks it). The
+#   marker keeps the notice from being read as a maintainer verdict.
+acv_unrecognized_reply_notice() {
+  cat <<'NOTICE'
+Dev-Lead did not read the latest maintainer reply as a decision, so this thread stays open and still blocks merge.
+
+If no change is wanted, reply with one of these, and add the reason after it. The next Dev-Lead pass then closes the thread:
+
+- `No change needed.`
+- `Won't fix.`
+- `False positive.`
+- `By design.`
+- `Not changing this here.`
+- `Keeping this on purpose.`
+
+A reply that asks a question or sounds unsure keeps the thread open. You can also resolve the thread yourself.
+
+<!-- dev-lead:unrecognized-reply -->
+NOTICE
+}
+
 # acv_latest_nochange_disposition <comments_json> [epoch_iso]
 #   The optional [epoch_iso] (production callers pass the DEV_LEAD_NOCHANGE_EPOCH cutoff) makes any
 #   comment created before it non-authorizing; omitted, no cutoff applies.
@@ -436,8 +541,9 @@ acv_latest_maintainer_disposition() {
 #   A comment counts as a no-change disposition when it is: a User (not a Bot), from
 #   a repo maintainer (authorAssociation OWNER|MEMBER|COLLABORATOR — anything else,
 #   including missing, fails closed), MARKER-LESS per review_thread_is_agent_authored,
-#   and asserts an affirmative no-change disposition (_ACV_NOCHANGE_RE_UPPER, with
-#   negated and question forms rejected).
+#   and asserts an affirmative no-change disposition (_ACV_NOCHANGE_RE_UPPER, or a
+#   plain-worded decline per _acv_is_plain_decline, with negated and question forms
+#   rejected).
 #   Authorship is decided by MARKER, never by login: dev-lead posts as the same
 #   account the maintainer uses, so skipping that login would discard the
 #   maintainer's own verdict (the #1799 defect), while the marker is what makes the
@@ -499,7 +605,9 @@ acv_latest_nochange_disposition() {
     # A negated phrase ("this is not a false positive") is not an affirmative
     # disposition -> fail closed.
     [[ "$up" =~ $_ACV_NOCHANGE_NEGATION_RE_UPPER ]] && affirms=0
-    [[ "$affirms" -eq 1 && "$up" =~ $_ACV_NOCHANGE_RE_UPPER ]] || affirms=0
+    if [[ "$affirms" -eq 1 && ! "$up" =~ $_ACV_NOCHANGE_RE_UPPER ]]; then
+      _acv_is_plain_decline "$up" || affirms=0
+    fi
     # A question or an expression of doubt/disagreement is not an affirmative verdict
     # ("Could this be a false positive?", "I disagree with calling this a false
     # positive") -> fail closed.

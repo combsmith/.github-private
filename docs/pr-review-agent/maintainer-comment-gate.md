@@ -284,7 +284,8 @@ coupled halves:
   **skip** any marker-less thread — a maintainer finding — logging a visible
   `::warning::` rather than silently resolving it. The agent may only resolve threads
   carrying one of our markers (`<!-- pr-review-agent … -->`, `<!-- persona:… -->`,
-  `<!-- dev-lead … -->`, `<!-- dependency-advisory -->`).
+  `<!-- dev-lead … -->`, `<!-- dependency-advisory -->`,
+  `<!-- org-pr-review:v1 <head sha> -->`).
 - **The approval gate (pr-review side).** `check_maintainer_review_threads` withholds
   pr-review's automated approval while an **unresolved maintainer review thread
   postdates the last push**, wired into
@@ -297,6 +298,37 @@ thread as cleared (AC #4: "a human resolving the thread also clears it"), and th
 safe **only because** the resolve-guard prevents the agent from resolving marker-less
 threads. Resolution therefore becomes a human-only signal — a reset the runaway
 cannot reach.
+
+### Advisory reviews posted from a person's account (#3035)
+
+Some AI-assisted advisory reviews are posted from `donpetry-bot`, which is a GitHub
+`User` account that people also use. The login cannot tell the two apart, so the poster
+must stamp this marker, with the full 40-character head SHA, as the **last line** of the
+review body **and of every inline comment**:
+
+```text
+<!-- org-pr-review:v1 206becc934d571a98857f7adf7ac2c379883fe97 -->
+```
+
+dev-lead then treats the thread like a bot thread: it closes once the fix is verified,
+the finding is deferred to a tracking issue, or a maintainer declines it. The marker
+counts only from an `OWNER`, `MEMBER` or `COLLABORATOR`. A marker on the review body
+alone does not cover its inline comments: an unmarked inline comment is a person's
+finding and is never closed automatically.
+
+### Declining a bot finding
+
+A maintainer closes a bot thread, or a marked advisory thread, by replying that no change
+is wanted. dev-lead recognizes phrases such as "No change needed", "Won't fix", "False
+positive" and "By design" anywhere in the reply. It recognizes "Not changing this here",
+"Keeping this on purpose", "Leaving this as is" and "Not changed, on purpose" when they
+**open** the reply, and an opening "No code change." when the reply goes on to say it is
+on purpose. A reply that asks a question, sounds unsure, or postpones, conditions or
+takes back the decline leaves the thread open.
+
+When the newest maintainer reply is none of these, dev-lead answers once in the thread
+and lists wording that closes it. It stays silent while the no-change path is off
+(`DEV_LEAD_NOCHANGE_EPOCH` unset, or a dev-lead reply that could not be stamped).
 
 ### Clears the #1290 way, fails closed the #1290 way
 

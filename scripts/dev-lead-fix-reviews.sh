@@ -951,6 +951,12 @@ resolve_actor_outdated_threads() {
   while IFS=$'\t' read -r id body_b64; do
     [[ -z "$id" ]] && continue
     body=$(printf '%s' "$body_b64" | base64 --decode 2>/dev/null || printf '%s' "$body_b64" | base64 -d 2>/dev/null || echo "")
+    # An advisory finding closes only on a verified fix, a deferral or a decline (#3035),
+    # never because its lines moved.
+    if [[ "$body" =~ (^|$'\n')${_ADVISORY_REVIEW_MARKER}[[:space:]]*$ ]]; then
+      echo "::notice::skipping outdated thread ${id} — an advisory finding needs a fix, a deferral or a decline (#3035)"
+      continue
+    fi
     # Resolve-guard (#1415): for a maintainer-capable ACTOR, only resolve a thread
     # whose originating comment carries one of our automation markers. A marker-less
     # thread authored as `don-petry` is a maintainer finding the agent must NOT clear
@@ -1315,9 +1321,10 @@ resolve_bot_outdated_threads() {
 }
 
 # list_unresolved_bot_thread_ids: prints the ids of PR_NUMBER's unresolved review
-# threads whose ORIGINATING comment is from a bot (__typename Bot, or a login with
-# the [bot] suffix), one per line. Candidates only — callers re-read each thread
-# before resolving it. Paginated via cursor (GraphQL 100/page max). Shared by
+# threads whose ORIGINATING comment is automated (automated_author: a GitHub Bot, or an
+# advisory-review finding marked as such, #3035), one per line. Candidates only —
+# callers re-read each thread before resolving it. Paginated via cursor (GraphQL
+# 100/page max). Shared by
 # resolve_addressed_bot_threads and resolve_deferred_bot_threads.
 list_unresolved_bot_thread_ids() {
   local ids=""
@@ -1330,7 +1337,7 @@ list_unresolved_bot_thread_ids() {
           pageInfo{hasNextPage endCursor}
           nodes{
             id isResolved
-            origin: comments(first:1){nodes{author{login __typename}}}
+            origin: comments(first:1){nodes{author{login __typename} authorAssociation body}}
           }
         }
       }
@@ -1355,11 +1362,10 @@ list_unresolved_bot_thread_ids() {
       echo "::error::review-thread page for PR #${PR_NUMBER} returned an error or malformed response" >&2
       return 1
     fi
-    page_ids=$(printf '%s' "$page_response" | jq -r \
-      '.data?.repository?.pullRequest?.reviewThreads?.nodes // []
-       | map(select(.isResolved == false
-                    and (((.origin.nodes?[0]?.author?.login // "") | endswith("[bot]"))
-                         or ((.origin.nodes?[0]?.author?.__typename // "") == "Bot"))))
+    page_ids=$(printf '%s' "$page_response" | jq -r --arg advisory "$_ADVISORY_REVIEW_MARKER" \
+      "${_REVIEW_COMMENT_ORIGIN_JQ_DEFS}"'
+       .data?.repository?.pullRequest?.reviewThreads?.nodes // []
+       | map(select(.isResolved == false and ((.origin.nodes?[0]? // {}) | automated_author)))
        | .[] | .id' 2>/dev/null || true)
     [[ -n "$page_ids" ]] && ids=$(printf '%s\n%s' "$ids" "$page_ids")
     has_next_page=$(printf '%s' "$page_response" | jq -r \
@@ -1391,8 +1397,9 @@ list_unresolved_bot_thread_ids() {
 # reply instead of on outdated status, so a non-outdated but already-addressed thread is
 # resolved. A *skip* reply carries no marker, so it is never auto-resolved.
 #
-# Scope guard (#1415): only BOT-originated threads are touched (originating comment
-# author is a Bot). A marker-less human/maintainer finding is never resolved here — the
+# Scope guard (#1415): only automated threads are touched (originating comment by a
+# Bot, or an advisory-review finding carrying its marker, #3035). A marker-less
+# human/maintainer finding is never resolved here — the
 # #1415 resolve-guard applies to the owner-account ambiguity on human threads, and this
 # net deliberately stays clear of them.
 #
@@ -1416,8 +1423,9 @@ list_unresolved_bot_thread_ids() {
 # `lastEditedAt` cannot be ordered and counts too; null means never edited. An
 # unreadable snapshot prints 1.
 nochange_bot_newer_count() {
-  printf '%s' "$1" | jq -r --arg t "$2" \
-    'map(select(((.author.__typename // "") == "Bot" or ((.author.login // "") | endswith("[bot]")))
+  printf '%s' "$1" | jq -r --arg t "$2" --arg advisory "$_ADVISORY_REVIEW_MARKER" \
+    "${_REVIEW_COMMENT_ORIGIN_JQ_DEFS}"'
+    map(select(automated_author
                 and (((.createdAt // "") == "") or (.createdAt > $t)
                      or (has("lastEditedAt") | not)
                      or (.lastEditedAt != null and ((.lastEditedAt | type) != "string" or .lastEditedAt > $t))))) | length' \
@@ -1509,6 +1517,16 @@ resolve_addressed_bot_threads() {
     # forever (the regression #1691 exposed). A marker from any other account still
     # does not authorize resolution (acv_latest_marker_index checks the author).
     comments_json=$(printf '%s' "$node_json" | jq -c '.data.node.comments.nodes // []' 2>/dev/null || echo "[]")
+    # A candidate was automated when it was listed. Since then an edit can remove an
+    # advisory finding's marker, or its author can lose write access. Either makes it a
+    # person's thread that is never ours to resolve (#1415, #3035), so re-check every User
+    # finding on the fresh read.
+    if printf '%s' "$comments_json" | jq -e --arg advisory "$_ADVISORY_REVIEW_MARKER" \
+        "${_REVIEW_COMMENT_ORIGIN_JQ_DEFS}"'
+         (.[0] // {}) | (.author?.__typename? == "User") and (automated_author | not)' >/dev/null 2>&1; then
+      echo "::notice::skipping thread ${id} — its finding carries no automation marker; leaving unresolved (#1415)"
+      continue
+    fi
 
     # ── No-change disposition path (#2079): a maintainer may authorize resolution ──
     # without an addressed-marker by asserting "no changes needed" or a false-positive
@@ -1516,7 +1534,7 @@ resolve_addressed_bot_threads() {
     local nochange_disposition nochange_rc
     # A truncated comment page may hide a later neutral maintainer comment that
     # supersedes the affirmation -> fail closed (skip this path) unless fully read.
-    if [ "$stamp_ok" -eq 1 ] && [[ "$(printf '%s' "$node_json" | jq -r 'if .data.node.comments.pageInfo.hasNextPage == false then "false" else "true" end' 2>/dev/null || echo true)" = "false" ]]; then
+    if [[ "$stamp_ok" -eq 1 ]] && [[ "$(printf '%s' "$node_json" | jq -r 'if .data.node.comments.pageInfo.hasNextPage == false then "false" else "true" end' 2>/dev/null || echo true)" = "false" ]]; then
       nochange_disposition=$(acv_latest_nochange_disposition "$comments_json" "$nochange_epoch") && nochange_rc=0 || nochange_rc=$?
     else
       nochange_disposition="" nochange_rc=1
@@ -1871,6 +1889,19 @@ _dtv_fetch_and_verify_tracker() {
   dtv_verify_tracking_issue "$issue_json" "$issue_comments" "$thread_id" "$origin_db_id" "$REPO" "$PR_NUMBER"
 }
 
+# notify_unrecognized_reply <thread_id>: replies in the thread that the newest
+# maintainer reply was not read as a decision, and which wording closes it (#3035 AC2).
+# acv_unrecognized_maintainer_reply sees the reply's marker, so each maintainer reply
+# gets one notice. A failed post is retried by the next pass; it changes no thread
+# state, so it does not fail this one.
+notify_unrecognized_reply() {
+  local id="$1"
+  echo "::warning::thread ${id} — the newest maintainer reply was not recognized as a decision; leaving unresolved (#3035)"
+  gh api graphql -f query='mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{id}}}' \
+    -f id="$id" -f body="$(acv_unrecognized_reply_notice)" >/dev/null 2>&1 \
+    || echo "::warning::could not post the unrecognized-reply notice on thread ${id} (#3035)"
+}
+
 # resolve_deferred_bot_threads <intent_type>
 #   Resolve deferred review threads from bot reviewers on the PR.
 resolve_deferred_bot_threads() {
@@ -1952,11 +1983,11 @@ resolve_deferred_bot_threads() {
     fi
     comments_json=$(printf '%s' "$node_json" | jq -c '.data.node.comments.nodes' 2>/dev/null || echo "[]")
 
-    # Re-check the bot origin on the fresh read: a maintainer thread is never ours
+    # Re-check the automated origin on the fresh read: a maintainer thread is never ours
     # to resolve (#1415), even if the enumeration snapshot said otherwise.
-    origin_bot=$(printf '%s' "$comments_json" | jq -r \
-      '.[0].author as $a | if (($a.__typename // "") == "Bot") or (($a.login // "") | endswith("[bot]"))
-       then "yes" else "no" end' 2>/dev/null || echo "no")
+    origin_bot=$(printf '%s' "$comments_json" | jq -r --arg advisory "$_ADVISORY_REVIEW_MARKER" \
+      "${_REVIEW_COMMENT_ORIGIN_JQ_DEFS}"'
+       if (.[0] // {}) | automated_author then "yes" else "no" end' 2>/dev/null || echo "no")
     [[ "$origin_bot" = "yes" ]] || continue
 
     # A maintainer's "no change needed" verdict can resolve the thread without a
@@ -1965,7 +1996,7 @@ resolve_deferred_bot_threads() {
     # a thread with none never reached this branch. This resolver runs on every pass,
     # including a no-commit one, where resolve_addressed_bot_threads does not.
     local nochange_disposition nochange_rc
-    if [ "$stamp_ok" -eq 1 ]; then
+    if [[ "$stamp_ok" -eq 1 ]]; then
       nochange_disposition=$(acv_latest_nochange_disposition "$comments_json" "$nochange_epoch") && nochange_rc=0 || nochange_rc=$?
     else
       nochange_disposition="" nochange_rc=1
@@ -2019,6 +2050,13 @@ resolve_deferred_bot_threads() {
     elif [ "${nochange_rc:-0}" -eq 2 ]; then
       echo "::notice::skipping thread ${id} — a no-change disposition could not be parsed; leaving unresolved (fail closed) (#2079)"
       continue
+    fi
+
+    # No verdict was read. If a maintainer did reply, say so in the thread (#3035 AC2).
+    # Skipped while the no-change path is off: the reply could be our own unstamped
+    # note, and no wording would close the thread anyway.
+    if [[ "$stamp_ok" -eq 1 ]] && acv_unrecognized_maintainer_reply "$comments_json" "$nochange_epoch"; then
+      notify_unrecognized_reply "$id"
     fi
 
     # Expected nonzero returns are captured via `||` so `set -e` never aborts the pass.

@@ -291,6 +291,12 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   off unless the repository variable `MODEL_ONBOARDING_GATES` is `true` (pure logic in `scripts/lib/model-gates.sh`,
   I/O in `scripts/model-gates.sh`, tests in `tests/test_model_gates.bats`; see
   [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates)).
+  Its `promote` job (#2128) opens the pull request that makes a model that passed every gate the current one,
+  watches it through the rings, closes the finished record and starts the next queued one. It also runs alone
+  every 4 hours (`51 */4 * * *`). It is off unless the repository variable `MODEL_ONBOARDING_PROMOTION` is
+  `true`, and it never moves a channel tag (pure logic in `scripts/lib/model-promote.sh` and
+  `scripts/lib/model-queue.sh`, I/O in `scripts/model-promote.sh`, tests in `tests/test_model_promote.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
   The same daily run also watches for
   retiring models (#2130): a retiring current model starts or links its successor's onboarding with the
   deadline, and the `fallback` job opens a pull request that replaces a retiring fallback (see
