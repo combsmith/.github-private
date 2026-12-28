@@ -521,16 +521,32 @@ hold_event_is_automated() {
 HOLD_AT_DECISION="unknown"
 HOLD_EVENT_AT_DECISION=""
 record_hold_at_decision() {
-  local pr_url="$1" attempt
+  local pr_url="$1" attempt boundary ev at
   if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]]; then
     HOLD_AT_DECISION="false"
     return 0
   fi
+  # The decision boundary is fixed here and never moves: a retry must not adopt a
+  # hold set after it.
+  boundary=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   HOLD_AT_DECISION=$(read_hold_label "$pr_url") || HOLD_AT_DECISION="unknown"
   [[ "$HOLD_AT_DECISION" = "false" ]] && return 0
   for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
-    HOLD_EVENT_AT_DECISION=$(latest_hold_event "$pr_url") && return 0
-    HOLD_EVENT_AT_DECISION=""
+    if ev=$(latest_hold_event "$pr_url"); then
+      if [[ "$attempt" -eq 1 ]]; then
+        HOLD_EVENT_AT_DECISION="$ev"
+        return 0
+      fi
+      # A recovered read may be of a later hold: keep it only if it provably predates
+      # the boundary (a missing timestamp does not prove it).
+      at=$(jq -r '.at // ""' <<<"$ev" 2>/dev/null) || at=""
+      if [[ -n "$at" ]] && [[ "$at" < "$boundary" ]]; then
+        HOLD_EVENT_AT_DECISION="$ev"
+        return 0
+      fi
+      echo "::warning::hold event on $pr_url was read after the decision boundary and is not shown to predate it (#3060)"
+      return 0
+    fi
     [[ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ]] && sleep "$LABEL_RETRY_DELAY"
   done
   return 0
@@ -542,6 +558,7 @@ record_hold_at_decision() {
 #   1 no: a person's hold, a newer one, or one belonging to a newer head
 #   2 the hold stays because something could not be read: who set it, the live head, or
 #     which hold was there at the decision. Reporting success would hide a stale hold (#1754).
+CHECKED_HOLD_EVENT=""
 hold_removable() {
   local pr_url="$1" event live_head rc=0
   event=$(latest_hold_event "$pr_url") || rc=$?
@@ -570,7 +587,35 @@ hold_removable() {
     echo "  head moved from $PR_HEAD_SHA to $live_head — leaving needs-human-review for the new head's review (#3060)"
     return 1
   fi
+  # A person can replace the hold during the head read: look once more, right before
+  # the removal. This narrows the race; the label removal itself is not conditional.
+  local again arc=0
+  again=$(latest_hold_event "$pr_url") || arc=$?
+  if [[ "$arc" -ne 0 ]]; then
+    echo "::warning::could not re-read who set needs-human-review on $pr_url before removing it — leaving the hold in place (#3060)"
+    return 2
+  fi
+  if [[ "$again" != "$event" ]]; then
+    echo "  needs-human-review was set again while the head was read — leaving the hold in place (#3060)"
+    return 1
+  fi
+  CHECKED_HOLD_EVENT="$event"
   return 0
+}
+
+# hold_unchanged_since_check <pr_url> — after a removal, the latest hold event must
+# still be the one hold_removable checked; otherwise a newer hold may have been removed.
+hold_unchanged_since_check() {
+  local now rc=0
+  now=$(latest_hold_event "$1") || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "::error::could not read the hold history of $1 after removing needs-human-review — cannot confirm only this run's hold was removed (#3060)"
+    return 1
+  fi
+  if [[ "$now" != "$CHECKED_HOLD_EVENT" ]]; then
+    echo "::error::needs-human-review on $1 was set again around its removal — a newer hold may have been removed; a maintainer must check (#3060)"
+    return 1
+  fi
 }
 
 # clear_automated_hold_label <pr_url> — remove needs-human-review and CONFIRM it is
@@ -589,7 +634,10 @@ clear_automated_hold_label() {
     if [[ "$rc" -eq 0 ]]; then
       gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
       present=$(read_hold_label "$pr_url") || present="unknown"
-      [[ "$present" = "false" ]] && return 0
+      if [[ "$present" = "false" ]]; then
+        hold_unchanged_since_check "$pr_url" || return 1
+        return 0
+      fi
     fi
     [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
   done
@@ -769,6 +817,16 @@ if [[ "$DECISION" = "approve" ]]; then
     # existed only in a comment (PRs #1788/#1858/#1860).
     echo "::error::pr-review approval WRITE FAILED on $PR_URL as '$BOT_USER' (credential $POSTING_CREDENTIAL): the reviews API call exited $rc and created NO review object. API said: $(echo "$review_err" | head -3 | tr '\n' ' '). The PR is stranded at REVIEW_REQUIRED — do NOT announce an approval that did not land (#1874)."
     exit 1
+  fi
+
+  # A hold set between the pre-submit read and the write must not stand beside a
+  # carried-forward approval: read it again and withdraw the approval if present or
+  # unreadable. This narrows the window; the review write takes no label condition.
+  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]] \
+     && [[ "$(read_hold_label "$PR_URL" 2>/dev/null || echo unknown)" != "false" ]]; then
+    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) after the carried-forward approval was posted — withdrawing it (exit 100) (#3060)"
+    withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "needs-human-review present after the carried-forward approval was posted" || exit 1
+    exit 100
   fi
 
   # A write can succeed and still not leave a usable approval, so check the

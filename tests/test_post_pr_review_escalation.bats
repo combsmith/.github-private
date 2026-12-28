@@ -96,7 +96,10 @@ if [ "$sub1" = "api" ]; then
     */issues/*/events*)
       # #3060: the first $EVENT_READS_FAIL reads fail.
       echo x >> "$TEST_DIR/event_reads"
-      [ "$(wc -l < "$TEST_DIR/event_reads")" -gt "${EVENT_READS_FAIL:-0}" ] || exit 1
+      n="$(wc -l < "$TEST_DIR/event_reads")"
+      [ "$n" -gt "${EVENT_READS_FAIL:-0}" ] || exit 1
+      # EVENT_READS_FAIL_FROM=N: every read from the Nth on fails.
+      [ -z "${EVENT_READS_FAIL_FROM:-}" ] || [ "$n" -lt "$EVENT_READS_FAIL_FROM" ] || exit 1
       cat "${LABEL_EVENTS_FILE:-/dev/null}"
       exit 0 ;;
     */pulls/*/reviews)
@@ -150,7 +153,12 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "view" ]; then
     prev="$a"
   done
   case "$json" in
-    *labels*)          _labels_init; data="$(cat "${LABELS_FILE:-/dev/null}")" ;;
+    *labels*)          _labels_init
+      # #3060: a hold that lands once the approval has been submitted.
+      if [ -n "${HOLD_AFTER_SUBMIT:-}" ] && [ -s "${REVIEW_OUT:-/dev/null}" ]; then
+        echo '{"labels":[{"name":"needs-human-review"}]}' > "$LABELS_FILE"
+      fi
+      data="$(cat "${LABELS_FILE:-/dev/null}")" ;;
     *mergeStateStatus*) data="{\"mergeStateStatus\":\"${MERGE_STATE:-UNKNOWN}\",\"baseRefName\":\"main\"}" ;;
     *)                 data='{}' ;;
   esac
@@ -543,7 +551,8 @@ export NEW_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
 # hold_event <id> <actor>  — a `labeled` event for needs-human-review
 hold_event() {
   jq -nc --argjson id "$1" --arg a "$2" \
-    '{id:$id, event:"labeled", label:{name:"needs-human-review"}, actor:{login:$a}}'
+    '{id:$id, event:"labeled", created_at:(if $id == 1 then "2020-01-01T00:00:00Z" else "2099-01-01T00:00:00Z" end),
+      label:{name:"needs-human-review"}, actor:{login:$a}}'
 }
 
 # held_by_automation — the PR already carries an automation-set hold.
@@ -749,7 +758,51 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   [ "$status" -eq 100 ]
-  run ! grep -q 'APPROVE' "$EVENTS" || false
+  [ ! -s "$REVIEW_OUT" ]
+  [ "$(cat "$POSTED_REVIEWS_FILE")" = "[]" ]
+}
+
+@test "#3060: a carried-forward approval is withdrawn when a hold lands after it was submitted" {
+  local vf; vf=$(approve_verdict_at_head)
+  jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
+  # The hold appears once the approval has been submitted.
+  export HOLD_AFTER_SUBMIT=1
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *"after the carried-forward approval was posted"* ]]
+}
+
+@test "#3060: a recovered history read does not adopt a hold set after the decision" {
+  held_by_automation
+  export EVENT_READS_FAIL=1
+  # The hold is replaced between the failed read and the retry.
+  jq -s '.' <<<"$(hold_event 2 donpetry-bot)" > "$LABEL_EVENTS_FILE"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  ! grep -q 'REMOVE_LABEL' "$EVENTS" || false
+  jq -e 'any(.labels[]; .name == "needs-human-review")' "$LABELS_FILE" >/dev/null
+}
+
+@test "#3060: history that cannot be read after the removal fails the cleanup" {
+  held_by_automation
+  # Reads 1-3 (decision, hold_removable, re-read) succeed; the read after the removal fails.
+  export EVENT_READS_FAIL_FROM=4
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"after removing needs-human-review"* ]]
+}
+
+@test "#3060: a cleanup read that fails after a good decision-time read fails the run" {
+  held_by_automation
+  export EVENT_READS_FAIL_FROM=2
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read who set"* ]]
 }
 
 @test "#3060: one failed read of the hold's history is retried, and the hold is cleared" {
