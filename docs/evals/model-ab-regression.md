@@ -288,7 +288,7 @@ after the `promote` job, from the merge until `post_promotion_watch.days_after_s
 
 | Step | What happens |
 |---|---|
-| Evaluate | Every `post_promotion_watch.interval_hours` hours, the model's real calls are compared with the previous model's recorded ones: cost, p50 and p95 latency, the spike cap and the refusal rate. The last interval counts first; with too few calls in it, all calls since the merge do. The result is one comment on the issue, which is edited each time. |
+| Evaluate | Every `post_promotion_watch.interval_hours` hours, the model's real calls are compared with the previous model's recorded ones: cost, p50 and p95 latency, the spike cap and the refusal rate. The last interval counts first; with too few calls in it, all calls since the merge do. A late check starts where the previous one stopped, and a last check covers the calls up to the end of the watch. The result is one comment on the issue, which is edited each time. |
 | INSUFFICIENT | Too few calls, or records that could not be read. It never rolls back. |
 | Pause | On a regression: the label `model-onboarding:paused` and the reason. A closed issue is reopened. Other started rollouts with a task in common are paused too. |
 | Restore | A pull request puts both models of every changed pair back. It needs pr-review's approval and green CI, and has auto-merge on. |
