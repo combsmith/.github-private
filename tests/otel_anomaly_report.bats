@@ -871,7 +871,7 @@ PY
   section="$(awk '/^## /{p=0} /^## Churn/{p=1} p' "$r")"
   [ -n "$section" ] || { cat "$r"; false; }
   first="$(grep '^| \[' <<< "$section" | head -n 1)"
-  [ "$first" = "| [combsmith/markets PR #500](https://github.com/combsmith/markets/pull/500) | 8 | \$2.00 | 75% | 50% |" ] || { echo "$section"; false; }
+  [ "$first" = "| [combsmith/markets PR #500](https://github.com/combsmith/markets/pull/500) | 8 | \$2.00 | 75% | 50% | unknown |" ] || { echo "$section"; false; }
   # the fixture's private PR #9 run joins the 12
   [[ "$section" == *"Plus 1 work item in private repositories (13 runs), not named."* ]] || { echo "$section"; false; }
   [[ "$section" == *"list-price estimate"* ]]
@@ -908,4 +908,82 @@ PY
   grep -q '^No flags for 2026-11-30 .. 2026-12-13' "${OUT}/report.md"
   grep -q '^## Churn' "${OUT}/report.md"
   grep -q 'pull/500) | 8 |' "${OUT}/report.md"
+}
+
+@test "report: the Churn table has a State column (#3103)" {
+  churn_input 8 0
+  printf 'combsmith/markets\tpr\t500\tmerged\n' > "${T}/churn/work-item-states.tsv"
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qxF '| Work item | Runs | Cost | No edit | 2 turns or fewer | State |' "${OUT}/report.md"
+  grep -qF 'pull/500) | 8 | $2.00 | 75% | 50% | merged |' "${OUT}/report.md"
+}
+
+@test "build: an unsettled run reaches the churn cut and no other analysis (#3103)" {
+  build_fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '"7006"' "${OUT}/run-features-churn.csv"
+  run ! grep -q '"7006"' "${OUT}/run-features-window.csv"
+  # before the window: in neither
+  run ! grep -q '"7008"' "${OUT}/run-features-churn.csv"
+}
+
+@test "live: the churn lookups read the state and the triggers of public items only (#3103)" {
+  churn_input 12 12
+  # nearly every run changes nothing
+  python3 - "${T}/churn/run-features.csv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+for r in rows:
+    r["edit_calls"] = "0"
+    if r["repository"] in ("combsmith/markets", "combsmith/secret-app"):
+        r["cost_usd"] = "1.00"
+with open(sys.argv[1], "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(rows)
+PY
+  # a gh that applies --jq to a canned response, as the real one does
+  cat > "${T}/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GH_LOG:?}"
+[[ "$1" == api ]] || exit 0
+q=.
+for ((i = 1; i <= $#; i++)); do [[ "${!i}" != --jq ]] || { j=$((i + 1)); q="${!j}"; }; done
+case "$2" in
+  */issues/500) echo '{"state":"closed","pull_request":{"merged_at":"2026-12-06T00:00:00Z"}}' ;;
+  */issues/*) echo '{"state":"open"}' ;;
+  */runs/80000/attempts/1) exit 1 ;;
+  */attempts/1) echo '{"event":"issue_comment","display_title":"a PR title"}' ;;
+  */attempts/1/jobs*) echo '{"jobs":[{"id":1,"name":"dev-lead / resume","conclusion":"success"},{"id":2,"name":"dev-lead / dispatch","conclusion":"success"},{"id":3,"name":"x","conclusion":"skipped"}]}' ;;
+  */check-runs/2/annotations*) echo '[{"message":"other"},{"message":"intent=rebase reason=rebase-conflict-sentinel"}]' ;;
+  *) echo '[]' ;;
+esac | jq -r "$q"
+EOF
+  export AWS_FIXTURES="${T}/churn"
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qF 'pull/500) | 12 | $12.00 | 100% | 50% | merged |' "${OUT}/report.md" || { cat "${OUT}/report.md"; false; }
+  ev="$(jq -r '.candidates[] | select(.key == "churn:combsmith/markets:pr-500") | .evidence' "${OUT}/candidates.json")"
+  grep -qxF '| `issue_comment` | rebase-conflict-sentinel | 11 | 11 |' <<< "$ev" || { echo "$ev"; false; }
+  [[ "$ev" == *"11 of the 12 runs"* ]]
+  run ! grep -q 'secret-app' "$GH_LOG"
+  # reads only
+  run ! grep -Eq -- '-X|--method|-f |-F ' "$GH_LOG"
+}
+
+@test "live: with every GitHub lookup failing, the report and the candidates still stand (#3103)" {
+  churn_input 12 0
+  printf '#!/usr/bin/env bash\nexit 1\n' > "${T}/bin/gh"
+  export AWS_FIXTURES="${T}/churn"
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qF 'pull/500) | 12 | $3.00 | 75% | 50% | unknown |' "${OUT}/report.md"
+  [ -s "${OUT}/candidates.json" ]
+  [[ "$output" == *"GitHub lookups"*"failed"* ]] || { echo "$output"; false; }
+}
+
+@test "offline: the build makes no GitHub call (#3103)" {
+  churn_input 12 0
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -s "$GH_LOG" ] || { cat "$GH_LOG"; false; }
 }

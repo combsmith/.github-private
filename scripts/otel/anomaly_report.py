@@ -7,6 +7,11 @@ scripts/otel-anomaly-report.sh collects them in one directory:
 
   run-features.csv          otel/athena/queries/run-features.sql (#2883)
   run-features-window.csv   the same, cut by the `window` command below
+  run-features-churn.csv    the same, cut with --include-unsettled up to today, for
+                            the churn detection only (#3103; anomaly_issues.py)
+  work-item-states.tsv      repository, pr or issue, number, state (open, merged
+                            or closed) of the churning work items, from GitHub
+                            (#3103); an item without a row is "unknown"
   run-outliers-mad.csv      otel/athena/queries/run-outliers-mad.sql (#2884)
   changepoints.tsv          scripts/otel/changepoints.py over
                             persona-daily-series.sql (#2885)
@@ -23,7 +28,7 @@ scripts/otel-anomaly-report.sh collects them in one directory:
 An analysis whose file is missing, or that left <name>.error beside it, is
 reported as "not run" with the error's first line.
 
-Except in the Laptop sessions section, only settled CI runs (unsettled = false) whose first event falls in the
+Except in the Laptop sessions section and by the churn detection, only settled CI runs (unsettled = false) whose first event falls in the
 window, START..END, are analysed; every flag on any other run is dropped.
 
 Privacy (#2882; the report is a public issue). A repository is public only when
@@ -44,11 +49,12 @@ Investigation issues (#2910): the `detect` and `plan` commands are in
 anomaly_issues.py, which reads the thresholds from otel/anomaly-thresholds.json.
 
 Usage:
-  anomaly_report.py window --start S --end E IN.csv OUT.csv
+  anomaly_report.py window [--include-unsettled] --start S --end E IN.csv OUT.csv
   anomaly_report.py render --dir D --start S --end E --week W
   anomaly_report.py results --dir D --start S --end E
   anomaly_report.py scrub            (standard input to standard output)
   anomaly_report.py detect ...       (anomaly_issues.py detect)
+  anomaly_report.py lookups ...      (anomaly_issues.py lookups)
   anomaly_report.py plan ...         (anomaly_issues.py plan)
 
 Exit status: 0 on success; 2 on bad input.
@@ -105,6 +111,9 @@ CHURN_TOP = 10
 CHURN_MIN_RUNS = 2
 # A run this short did little more than look (the issue's own cut).
 SHORT_RUN_TURNS = 2
+# What GitHub can say of a work item (#3103); anything else reads as UNKNOWN.
+STATES = ("open", "merged", "closed")
+UNKNOWN = "unknown"
 # Isolation Forest rows listed per persona (run_anomalies.py --top).
 IFOREST_TOP = 5
 # Run links listed per cluster before "and N more".
@@ -179,8 +188,12 @@ def run_key(row):
     return (clean(row.get("repository")), clean(row.get("run_id")), clean(row.get("run_attempt")))
 
 
-def in_window(row, start, end):
-    if (row.get("unsettled") or "").strip().lower() != "false":
+def is_unsettled(row):
+    return (row.get("unsettled") or "").strip().lower() != "false"
+
+
+def in_window(row, start, end, include_unsettled=False):
+    if is_unsettled(row) and not include_unsettled:
         return False
     day = (row.get("first_event_ts") or "").strip()[:10]
     return start <= day <= end
@@ -535,35 +548,68 @@ def number(row, col):
         return None
 
 
+def share_at_most(keys, runs, col, limit):
+    """The share, 0 to 1, of the runs whose `col` is at most `limit`, over the
+    runs that carry the measure. None when none does (run features from before
+    the edit_calls column)."""
+    values = [v for v in (number(runs[k], col) for k in keys) if v is not None]
+    return sum(v <= limit for v in values) / len(values) if values else None
+
+
+def no_edit_share(keys, runs):
+    return share_at_most(keys, runs, "edit_calls", 0)
+
+
 def churn_stats(keys, runs):
     """(cost, no-edit share, short-run share) of a work item's runs, the shares
-    as text. A share is over the runs that carry the measure: n/a when none does
-    (run features from before the edit_calls column)."""
-    def share(col, limit):
-        values = [v for v in (number(runs[k], col) for k in keys) if v is not None]
-        return f"{sum(v <= limit for v in values) / len(values) * 100:.0f}%" if values else "n/a"
+    as text."""
+    def text(share):
+        return "n/a" if share is None else f"{share * 100:.0f}%"
     cost = sum(number(runs[k], "cost_usd") or 0 for k in keys)
-    return cost, share("edit_calls", 0), share("model_turns", SHORT_RUN_TURNS)
+    return cost, text(no_edit_share(keys, runs)), text(share_at_most(keys, runs, "model_turns", SHORT_RUN_TURNS))
 
 
-def churn_section(runs, start, end, public):
-    """The report's Churn section: the work items with the most runs. Empty when
-    no work item had CHURN_MIN_RUNS runs."""
+def load_states(d):
+    """{(repository, kind, number): state} from work-item-states.tsv."""
+    path = os.path.join(d, "work-item-states.tsv")
+    states = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) == 4 and cols[3] in STATES:
+                    states[tuple(cols[:3])] = cols[3]
+    return states
+
+
+def churn_ranked(runs):
+    """[(item, run keys, cost, no-edit, short)] of the work items with
+    CHURN_MIN_RUNS runs, most runs first."""
     ranked = [(item, keys) + churn_stats(keys, runs) for item, keys in runs_by_item(runs).items()
               if len(keys) >= CHURN_MIN_RUNS]
+    return sorted(ranked, key=lambda x: (-len(x[1]), -x[2], x[0]))
+
+
+def churn_section(runs, start, end, public, states):
+    """The report's Churn section: the work items with the most runs. Empty when
+    no work item had CHURN_MIN_RUNS runs."""
+    ranked = churn_ranked(runs)
     if not ranked:
         return []
-    ranked.sort(key=lambda x: (-len(x[1]), -x[2], x[0]))
     pub = [x for x in ranked if is_public(x[0][0], public)]
     priv = [x for x in ranked if not is_public(x[0][0], public)]
     out = ["", "## Churn", "",
            f"Work items with the most runs in {start} .. {end}, whatever each run concluded (#3037). "
            "No edit: runs with no Edit or Write tool result; a run can still edit through Bash, which is not "
-           "visible here. Costs are list-price estimates."]
+           "visible here. State: the item's state on GitHub when this report was built. Costs are list-price "
+           "estimates. The current, unsettled week is not in this table; the churn investigation issues count it "
+           "(#3103)."]
     if pub:
-        out += ["", f"| Work item | Runs | Cost | No edit | {SHORT_RUN_TURNS} turns or fewer |", "|---|---|---|---|---|"]
+        out += ["", f"| Work item | Runs | Cost | No edit | {SHORT_RUN_TURNS} turns or fewer | State |",
+                "|---|---|---|---|---|---|"]
         for item, keys, cost, no_edit, short in pub[:CHURN_TOP]:
-            out.append(f"| {item_link(item)} | {len(keys)} | ${cost:,.2f} | {no_edit} | {short} |")
+            out.append(f"| {item_link(item)} | {len(keys)} | ${cost:,.2f} | {no_edit} | {short} | "
+                       f"{states.get(item, UNKNOWN)} |")
     rest = len(pub) - CHURN_TOP
     if rest > 0:
         out += ["", f"and {rest} more work item{'s' if rest != 1 else ''} with {CHURN_MIN_RUNS} or more runs."]
@@ -617,7 +663,8 @@ def render(d, start, end, week, public):
 
     head = [MARKER.format(week=week), ""]
     # the sections that do not depend on a flag
-    extra = cache_section(d, start, end) + mix_section(d, start, end) + churn_section(runs, start, end, public) + laptop_section(d, start, end)
+    extra = (cache_section(d, start, end) + mix_section(d, start, end)
+             + churn_section(runs, start, end, public, load_states(d)) + laptop_section(d, start, end))
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)
@@ -758,7 +805,7 @@ def cmd_window(a):
             for col in ("unsettled", "first_event_ts", "repository", "run_id", "run_attempt", "persona"):
                 if col not in header:
                     die(f"{a.input}: missing column {col} (expected run-features.sql output)")
-            rows = [r for r in reader if in_window(r, a.start, a.end)]
+            rows = [r for r in reader if in_window(r, a.start, a.end, a.include_unsettled)]
     except OSError as e:
         die(f"cannot read {a.input}: {e.strerror}")
     with open(a.output, "w", newline="", encoding="utf-8") as f:
@@ -868,7 +915,7 @@ def valid_date(s):
 
 
 def main(argv):
-    if argv[:1] in (["detect"], ["plan"], ["precision"]):
+    if argv[:1] in (["detect"], ["lookups"], ["plan"], ["precision"]):
         import anomaly_issues
         return anomaly_issues.main(argv)
     p = argparse.ArgumentParser(description="Weekly OTel anomaly report (#2889).")
@@ -876,6 +923,7 @@ def main(argv):
     w = sub.add_parser("window", help="keep settled run-features rows in the window")
     w.add_argument("--start", type=valid_date, required=True)
     w.add_argument("--end", type=valid_date, required=True)
+    w.add_argument("--include-unsettled", action="store_true", help="keep unsettled rows too (churn, #3103)")
     w.add_argument("input")
     w.add_argument("output")
     r = sub.add_parser("render", help="render the report as Markdown")

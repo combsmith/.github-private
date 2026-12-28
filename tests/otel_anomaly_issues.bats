@@ -203,7 +203,7 @@ OLD EVIDENCE
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
-  [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5}' ]
+  [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5,"trigger_min_no_edit_share":0.8}' ]
   [ "$(jq -c '.detections.laptop' "$CONFIG")" = '{"enabled":false,"min_cost_usd":200,"min_ratio_to_median":3,"min_baseline_weeks":3,"min_baseline_sessions":20}' ]
   [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
 }
@@ -1031,6 +1031,9 @@ assert on["workflow_dispatch"]["inputs"]["issues_dry_run"]["type"] == "boolean"
 a, p = wf["jobs"]["analyse"], wf["jobs"]["publish"]
 up = [s for s in a["steps"] if "upload-artifact" in s.get("uses", "")][0]
 assert "candidates.json" in up["with"]["path"], up
+# the churn lookups (#3103) read public repositories with the job's own token
+build = [s for s in a["steps"] if "otel-anomaly-report.sh build" in s.get("run", "")][0]
+assert build["env"]["GH_TOKEN"] == "${{ github.token }}", build["env"]
 assert p["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "read", "actions": "read"}, p["permissions"]
 assert p["timeout-minutes"] >= 25, p["timeout-minutes"]
 step = [s for s in p["steps"] if "publish" in s.get("run", "")][0]
@@ -1372,4 +1375,193 @@ PY
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -q 'issue close 40 ' "$GH_LOG"
+}
+
+# ---------------------------------------------------------------------------
+# churn: the current week, the item's state, the triggers (#3103)
+# ---------------------------------------------------------------------------
+
+# current_runs <n> <repository> <pr> <cost each> <first day> <edits>: the runs
+# of the window plus n unsettled ones on one PR, over 7 days from <first day>,
+# in run-features-churn.csv, as `window --include-unsettled` writes it. The
+# first <edits> runs made an edit. Run IDs are 60000 and up. A second call adds
+# to the first's rows.
+current_runs() {
+  [[ -f "${IN}/run-features-churn.csv" ]] || cp "${IN}/run-features-window.csv" "${IN}/run-features-churn.csv"
+  python3 - "${IN}/run-features-churn.csv" "$@" <<'PY'
+import csv, datetime, sys
+path, n, repo, pr, cost, day, edits = sys.argv[1:8]
+day = datetime.date.fromisoformat(day)
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys())
+if "edit_calls" not in fields:
+    fields.append("edit_calls")
+base = 60000 + sum(r["run_id"].startswith("6") for r in rows)
+for i in range(int(n)):
+    r = dict(rows[0])
+    r.update(persona="dev-lead", repository=repo, run_id=str(base + i), run_attempt="1", pr_number=pr, issue_number="",
+             cost_usd=cost, unsettled="true", model_turns="3", edit_calls="1" if i < int(edits) else "0",
+             first_event_ts=f"{day + datetime.timedelta(days=i % 7)} 09:00:00.000")
+    rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+# item_state <repository> <kind> <number> <state>: the state the build looked up
+item_state() { printf '%s\t%s\t%s\t%s\n' "$@" >> "${IN}/work-item-states.tsv"; }
+
+# churn_of <key>: that candidate; its evidence in $EV
+churn_of() {
+  C="$(jq --arg k "$1" '.candidates[] | select(.key == $k)' <<< "$output")"
+  [ -n "$C" ] || { echo "no candidate $1 in: $KEYS"; return 1; }
+  EV="$(jq -r '.evidence' <<< "$C")"
+}
+
+@test "churn: an open item churning in the current week files, and the issue says the week is not settled (#3103)" {
+  current_runs 12 combsmith/broodly 77 1.00 2026-12-14 6
+  item_state combsmith/broodly pr 77 open
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 12.0 ]
+  [[ "$EV" == *"The current week is not settled"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"12 of these runs"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"The work item is **open**"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"| 12 | \$12.00 | 50% | 0% | open |"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"actions/runs/60006/attempts/1"* ]]
+  [[ "$EV" != *"Window: settled CI runs"* ]]
+}
+
+@test "churn: the current week joins the settled window's runs, and only for churn (#3103)" {
+  detect
+  before="$(jq -c '[.candidates[] | select(.detection != "churn")]' <<< "$output")"
+  churn_runs 5 combsmith/broodly 77 "" 1.00 2026-12-10
+  # 5 settled runs on 2026-12-10..14 and 5 unsettled from 2026-12-14: no 10 without both
+  detect
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  current_runs 5 combsmith/broodly 77 1.00 2026-12-12 0
+  cp "$FIX/run-features-window.csv" "${IN}/run-features-window.csv"
+  detect
+  has_key 'churn:combsmith/broodly:pr-77'
+  [ "$(jq -c '[.candidates[] | select(.detection != "churn")]' <<< "$output")" = "$before" ]
+}
+
+@test "churn: settled runs alone do not call the week unsettled (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  current_runs 1 combsmith/broodly 78 1.00 2026-12-14 0
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" != *"not settled"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a merged item with no run in the last 7 days still files, with no impact and ranked last (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 9.00
+  churn_runs 10 combsmith/broodly 78 "" 0.50
+  churn_runs 10 combsmith/broodly "" 79 9.00
+  item_state combsmith/broodly pr 77 merged
+  item_state combsmith/broodly pr 78 open
+  item_state combsmith/broodly issue 79 closed
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+  [[ "$EV" == *"The work item is **merged**"* && "$EV" == *"no runs in the last 7 days"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"| 10 | \$90.00 |"*"| merged |"* ]] || { echo "$EV"; false; }
+  churn_of 'churn:combsmith/broodly:issue-79'
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+  [[ "$EV" == *"The work item is **closed**"* ]]
+  churn_of 'churn:combsmith/broodly:pr-78'
+  [ "$(jq '.impact_usd' <<< "$C")" = 5.0 ]
+  [ "$(grep '^churn:' <<< "$KEYS" | head -n 1)" = 'churn:combsmith/broodly:pr-78' ]
+  # it still gets an issue (the churn candidates alone, so the weekly cap has room)
+  built
+  jq '.candidates |= map(select(.detection == "churn"))' "${OUT}/candidates.json" > "${T}/c.json"
+  mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -lq 'otel-anomaly key=churn:combsmith/broodly:pr-77 ' "${GH_BODIES}"/create-*.md
+}
+
+@test "churn: a merged item with a run in the last 7 days keeps its impact (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  # one later run, outside the 7 days that hold the ten
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-16 0
+  item_state combsmith/broodly pr 77 merged
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 10.0 ]
+  [[ "$EV" == *"The work item is **merged**"* && "$EV" == *"1 run in the last 7 days"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a state that could not be read is unknown and counts in full (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  item_state combsmith/broodly pr 77 'merged) @someone'
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 10.0 ]
+  [[ "$EV" == *"could not be read"* && "$EV" == *"| unknown |"* && "$EV" != *"@someone"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a no-edit share of 0.8 lists the triggers by event and reason; under it, none (#3103)" {
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 2
+  current_runs 10 combsmith/broodly 78 1.00 2026-12-14 3
+  for i in 0 1 2 3 4 5; do
+    printf 'combsmith/broodly\t6000%s\t1\tpull_request_review\tbot-review-commented\n' "$i"
+  done > "${IN}/run-triggers.tsv"
+  {
+    printf 'combsmith/broodly\t60006\t1\tcheck_run\t\n'
+    printf 'combsmith/broodly\t60007\t1\tissue_comment\t@don-petry [x](http://evil.example) `rm`\n'
+    printf 'combsmith/broodly\t60010\t1\tpush\tnot-this-item\n'
+  } >> "${IN}/run-triggers.tsv"
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"### Triggers"* ]] || { echo "$EV"; false; }
+  grep -qxF '| `pull_request_review` | bot-review-commented | 6 | 4 |' <<< "$EV" || { echo "$EV"; false; }
+  grep -qxF '| `check_run` | not recorded | 1 | 1 |' <<< "$EV" || { echo "$EV"; false; }
+  # 8 of the 10 runs were read
+  [[ "$EV" == *"8 of the 10 runs"* ]] || { echo "$EV"; false; }
+  [[ "$EV" != *"@don-petry"* && "$EV" != *"http://evil"* && "$EV" != *"not-this-item"* ]]
+  churn_of 'churn:combsmith/broodly:pr-78'
+  [[ "$EV" != *"### Triggers"* ]]
+  # the cut is the config's
+  detect "$IN" "$(config_with '.detections.churn.trigger_min_no_edit_share = 0.7')"
+  churn_of 'churn:combsmith/broodly:pr-78'
+  [[ "$EV" == *"### Triggers"* ]]
+}
+
+@test "churn: triggers that could not be read are said to be missing, not left out (#3103)" {
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 0
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"### Triggers"*"could not be read"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn lookups: public items and the runs of the no-edit ones, never a private repository (#3103)" {
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 2
+  current_runs 10 combsmith/broodly 78 1.00 2026-12-14 5
+  current_runs 20 combsmith/secret-app 9 2.00 2026-12-14 0
+  run python3 "$PY" lookups --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 --config "$CONFIG"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qxF $'item\tcombsmith/broodly\tpr\t77' <<< "$output"
+  grep -qxF $'item\tcombsmith/broodly\tpr\t78' <<< "$output"
+  [ "$(grep -c $'^run\t' <<< "$output")" -eq 10 ]
+  grep -qxF $'run\tcombsmith/broodly\t60000\t1' <<< "$output"
+  run ! grep -q 'secret-app' <<< "$output"
+}
+
+@test "churn: a closed issue's key is not filed again on the runs it was closed on (#3103)" {
+  # closed the day it was filed, 14 days ago: the cooldown is over, the runs are still in the window
+  churn_runs 10 combsmith/broodly 77 "" 1.00 2026-12-01
+  issue_json 40 'churn:combsmith/broodly:pr-77' 2026-12-07 CLOSED 2026-12-07T12:00:00Z | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
+  grep -qF 'none: 0 runs since #40 closed on 2026-12-07, under 10' "${OUT}/report-full.md"
+  # with later runs it does file
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 0
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
 }
