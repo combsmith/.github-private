@@ -45,6 +45,9 @@ PAUSE_TRIGGERS = (
     "price_change_invalidates_cost_evidence",
     "price_missing_from_source",
     "data_retention_not_acceptable",
+    "retirement_without_successor",
+    "retirement_deadline_too_close",
+    "retirement_several_incumbents",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
 
@@ -133,6 +136,9 @@ SCHEMA = {
     "data_retention": {
         "max_required_days": integer(0),
         "required_days_by_model": mapof(integer(0), optional=True),
+    },
+    "retirement": {
+        "min_lead_days": integer(0),
     },
     "kill_switch": {
         "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*\Z"),

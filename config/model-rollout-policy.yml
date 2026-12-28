@@ -122,6 +122,12 @@ data_retention:
   # documented requirement is longer than that, because the provider's model list has
   # no such field. A model that is not listed is not a mismatch (#2948).
 
+# A configured model gets a retirement date (#2130). Its successor's rollout pauses for a
+# human when fewer days than this are left and it has not been promoted. Anthropic
+# gives at least 60 days' notice.
+retirement:
+  min_lead_days: 30
+
 # One repository variable stops detection and promotion: set it to `true` (like
 # AGENTS_PAUSED). A paused pipeline cuts and merges nothing.
 kill_switch:
@@ -134,7 +140,9 @@ concurrency:
 # The only reasons the pipeline pauses for a human (discussion #2095, plus the
 # refinements on #2116). #2126 added price_missing_from_source: without a price there is
 # no cost evidence, so it extends trigger 5 of ADR-0022. #2127 added
-# shadow_regression: the same finding as trigger 1, on real PRs. INSUFFICIENT data waits and retries; it never passes.
+# shadow_regression: the same finding as trigger 1, on real PRs. #2130 added the
+# two retirement_* reasons: a model about to go dark needs a person when the pipeline
+# cannot replace it in time. INSUFFICIENT data waits and retries; it never passes.
 pause_triggers:
   - holdout_regression
   - shadow_regression
@@ -149,4 +157,7 @@ pause_triggers:
   - price_change_invalidates_cost_evidence
   - price_missing_from_source
   - data_retention_not_acceptable
+  - retirement_without_successor
+  - retirement_deadline_too_close
+  - retirement_several_incumbents
 insufficient_data: wait

@@ -291,6 +291,10 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   off unless the repository variable `MODEL_ONBOARDING_GATES` is `true` (pure logic in `scripts/lib/model-gates.sh`,
   I/O in `scripts/model-gates.sh`, tests in `tests/test_model_gates.bats`; see
   [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates)).
+  The same daily run also watches for
+  retiring models (#2130): a retiring current model starts or links its successor's onboarding with the
+  deadline, and the `fallback` job opens a pull request that replaces a retiring fallback (see
+  [`docs/engine-configuration.md`](../engine-configuration.md#when-a-configured-model-is-retiring)).
   It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +
