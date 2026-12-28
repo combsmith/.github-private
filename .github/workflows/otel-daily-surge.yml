@@ -65,7 +65,9 @@ jobs:
     # From the conversion, only a scheduled run that succeeded on the default
     # branch: a dispatched backfill or a failed run is not a new day.
     if: >-
-      vars.AGENTS_PAUSED != 'true' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == github.event.repository.default_branch))
+      vars.AGENTS_PAUSED != 'true' && (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: otel-anomaly-report
@@ -175,7 +177,9 @@ jobs:
   # scripts/lib/fleet-pause-registry.tsv.
   fleet-paused:
     if: >-
-      vars.AGENTS_PAUSED == 'true' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == github.event.repository.default_branch))
+      vars.AGENTS_PAUSED == 'true' && (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 2
