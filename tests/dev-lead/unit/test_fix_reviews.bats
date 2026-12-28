@@ -1964,7 +1964,7 @@ case "\$ARGS" in
     # Later listings return the retry marker this pass posted.
     echo '[{"id":7002,"body":"<!-- dev-lead-fix-reviews pr=54 sha=${base_sha} intent=fix-reviews status=blocked reason=resolve-failed -->"}]' > "$fx/pr-comments.json"
     exit 0 ;;
-  *"issues/54/comments"*) if [ -s "$fx/pr-comments.json" ]; then cat "$fx/pr-comments.json"; else echo "{}"; fi ;;
+  *"issues/54/comments"*) if [ -s "$fx/pr-comments.json" ]; then cat "$fx/pr-comments.json"; else echo "[]"; fi ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
