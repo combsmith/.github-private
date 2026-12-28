@@ -23,7 +23,10 @@
 #   FIX_REVIEWS_START_SPENT_SEC (9000): the start marker's reader has no window;
 #   this outlasts the pass's 120-minute job timeout.
 #
-# This file is meant to be SOURCED, not executed.
+# This file is meant to be SOURCED, not executed. It does not set shell options
+# (set -euo pipefail) because doing so would change the calling script's options,
+# which violates the principle that a library should not modify its caller's state.
+# Callers are responsible for their own shell-option configuration.
 
 # retry_marker_comment_body <marker> <visible text>
 #   The comment body: the marker first, since readers match it there, then one

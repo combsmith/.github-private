@@ -2340,7 +2340,7 @@ minimize_spent_retry_markers() {
   fi
   while IFS= read -r id; do
     [[ -n "$id" ]] || continue
-    [ $(( hidden + failed )) -lt "$max" ] || break
+    (( hidden + failed < max )) || break
     if [[ "$DRY_RUN" = "true" ]]; then
       echo "  [dry-run] would minimize spent marker comment ${id} on PR ${pr_number} in ${repo}" >&2
       hidden=$(( hidden + 1 ))
@@ -2351,10 +2351,10 @@ minimize_spent_retry_markers() {
       failed=$(( failed + 1 ))
     fi
   done <<< "$ids"
-  if [ "$hidden" -gt 0 ] && [[ "$DRY_RUN" != "true" ]]; then
+  if (( hidden > 0 )) && [[ "$DRY_RUN" != "true" ]]; then
     echo "  [cleanup] minimized ${hidden} spent marker comment(s) on PR ${pr_number} in ${repo}" >&2
   fi
-  if [ "$failed" -gt 0 ]; then
+  if (( failed > 0 )); then
     echo "  ::warning::spent markers: could not minimize ${failed} marker comment(s) on PR ${pr_number} in ${repo}" >&2
   fi
   return 0
