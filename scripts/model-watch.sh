@@ -256,8 +256,11 @@ channels_to_move() {
         if [[ -n "$to" ]]; then
           rc=0; config_at "$agent/$to" "$D/dest.json" may-lack || rc=$?
           case "$rc" in
-            # Moving a channel restores the whole release: check every task and provider of it.
-            0) gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "" "$(jq -c '.tasks | keys' "$D/dest.json")" "$RETIREMENT" "$TODAY")" || return 1
+            # Moving a channel restores the whole release: check every task and provider of it. A
+            # chain the channel runs already is not changed by the move, so it is no reason to stop.
+            0) jq --slurpfile on "$D/channel.json" '.tasks |= with_entries(.key as $t | .value |= with_entries(select(.value != $on[0].tasks[$t][.key])))' \
+                 "$D/dest.json" > "$D/changed.json" || return 1
+               gone="$(mw_unavailable "$CONFIG" "$D/changed.json" "" "$(jq -c '.tasks | keys' "$D/changed.json")" "$RETIREMENT" "$TODAY")" || return 1
                [[ "$gone" = "[]" ]] || to="" ;;
             # Its models cannot be checked: a person picks the release. The watch goes on.
             4) to="" ;;

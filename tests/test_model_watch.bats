@@ -715,6 +715,24 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -q 'workflow run.*agent=dev-lead' "$GH_LOG" || false
 }
 
+@test "script: a retired model on another task stops a channel move that brings it back, not one that leaves it as it is" {
+  _run_setup
+  _calls 60 13000
+  local with='.tasks.deep.gemini = ["gemini-gone"]'
+  jq "$with" "$OLD_CONFIG" > "$T/old.json"; export OLD_CONFIG="$T/old.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$(_at pr-review stable)" = v1.2.0 ]
+  [[ "$(_steps)" == *rollback-stopped* ]]
+  jq -r '.[-1].body' "$T/comments-41.json" | grep -q 'gemini-gone'
+  # the channels run it as well
+  jq "$with" "$T/cfg.json" > "$T/cfg-new.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_at pr-review stable)" = v1.1.0 ]
+}
+
 @test "script: an open restore pull request is not merged once main has moved on" {
   _run_setup
   cp "$OLD_CONFIG" "$T/cfg.json"
