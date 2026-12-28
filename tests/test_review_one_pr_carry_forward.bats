@@ -70,6 +70,12 @@ if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   if [[ "$*" == *"--json headRefOid --jq"* ]] && [ -f "$TEST_DIR/head_moved" ]; then
     cat "$TEST_DIR/head_moved"; exit 0
   fi
+  # The live label read before a carry (#3060): a test can stage labels that differ
+  # from the snapshot, or "unreadable" to fail the read.
+  if [[ "$*" == *"--json labels --jq"* ]] && [ -f "$TEST_DIR/live_labels" ]; then
+    grep -q unreadable "$TEST_DIR/live_labels" && exit 1
+    jq -r "${@: -1}" "$TEST_DIR/live_labels"; exit 0
+  fi
   jqf=""; prev=""
   for a in "$@"; do
     [ "$prev" = "--jq" ] && jqf="$a"
@@ -300,4 +306,81 @@ write_snapshot() {
   # or emit a carried-forward verdict for a fix-request.
   [[ "$output" != *"carry-forward:"* ]]
   [[ "$output" != *'"reason":"carried-forward"'* ]]
+}
+
+# ── #3060: a held PR never gets an earlier approval reissued ─────────────────
+
+# hold_snapshot [escalated] — put needs-human-review on the PR; with `escalated`,
+# also the note pr-review leaves when it set the hold itself (after the approval).
+hold_snapshot() {
+  write_snapshot
+  jq --arg how "${1:-}" '.labels += [{name:"needs-human-review"}]
+    | if $how == "escalated" then .comments += [{author:{login:"donpetry-bot"}, createdAt:"2026-08-19T13:00:00Z",
+        body:"<!-- pr-review-agent human-escalation v1 -->\n<!-- pr-review-agent human-escalation reset=2026-08-19T13:00:00Z -->\n## Automated review — escalated to human"}]
+      else . end' "$SNAPSHOT" > "$SNAPSHOT.tmp"
+  mv "$SNAPSHOT.tmp" "$SNAPSHOT"
+}
+
+# assert_not_carried — no approval was reissued, by any wording.
+assert_not_carried() {
+  echo "status=$status" >&2
+  echo "$output" >&2
+  [[ "$output" != *'"reason":"carried-forward"'* ]] || return 1
+  [[ "$output" != *"decision=approved risk="* ]] || return 1
+}
+
+# assert_paused — the run stopped at the hold without starting a model tier.
+assert_paused() {
+  assert_not_carried || return 1
+  [ "$status" -eq 100 ] || return 1
+  [[ "$output" == *'"reason":"human-escalated"'* ]] || return 1
+  [[ "$output" != *"[tier1] triage"* ]]
+}
+
+@test "#3060: an escalated PR (hold set by automation) is not carried forward" {
+  hold_snapshot escalated
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_paused
+}
+
+@test "#3060: a hold set by a person, with no escalation note, is not carried forward" {
+  hold_snapshot
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_paused
+}
+
+@test "#3060: a hold set after the run read the PR is not carried forward" {
+  write_snapshot
+  echo '{"labels":[{"name":"needs-human-review"}]}' > "$TEST_DIR/live_labels"
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_paused
+}
+
+@test "#3060: unreadable labels decline the carry-forward" {
+  write_snapshot
+  echo unreadable > "$TEST_DIR/live_labels"
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_not_carried
+  [[ "$output" == *"carry-forward: declined (the PR's labels could not be read"* ]]
+  [[ "$output" == *"[tier1] triage"* ]]
+}
+
+@test "#3060 control: once a person removed the label, the approval is carried forward as before" {
+  hold_snapshot escalated
+  jq '.labels |= map(select(.name != "needs-human-review"))' "$SNAPSHOT" > "$SNAPSHOT.tmp"
+  mv "$SNAPSHOT.tmp" "$SNAPSHOT"
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *'"reason":"carried-forward"'* ]]
+}
+
+@test "#3060 control: a forced run on a held PR still runs the cascade" {
+  hold_snapshot escalated
+  export FORCE_REVIEW="true"
+  run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2
+  [[ "$output" == *"re-engaging cascade"* ]]
+  [[ "$output" == *"[tier1] triage"* ]]
+  [[ "$output" != *"carry-forward:"* ]]
 }

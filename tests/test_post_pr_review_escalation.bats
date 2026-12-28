@@ -80,6 +80,11 @@ if [ "$sub1" = "api" ]; then
   case "$path" in
     *contents/*) exit 1 ;;                                   # no CODEOWNERS
     */issues/*/comments)
+      # #3060: something happens on the PR after this run posted its verdict and
+      # before it cleans up the hold. The hook runs once, on the first listing.
+      if [ -f "$TEST_DIR/before_cleanup.sh" ] && [ ! -f "$TEST_DIR/hook_ran" ]; then
+        touch "$TEST_DIR/hook_ran"; bash "$TEST_DIR/before_cleanup.sh"
+      fi
       if [ "$slurp" = "true" ]; then
         jq -s '.' "${EXISTING_COMMENTS_FILE:-/dev/null}"
       else
@@ -104,7 +109,14 @@ if [ "$sub1" = "api" ]; then
       fi
       exit 0 ;;
     */pulls/[0-9]*)
-      case "$path" in */pulls/*/*) ;; *) printf '%s\n' "$SHA"; exit 0 ;; esac ;;
+      case "$path" in
+        */update-branch) echo "UPDATE_BRANCH" >> "$EVENTS"; echo "$NEW_HEAD" > "$TEST_DIR/live_head"; exit 0 ;;
+        */pulls/*/*) ;;
+        *) # The live head: $SHA unless a test staged another; "unreadable" fails.
+          head=$(cat "$TEST_DIR/live_head" 2>/dev/null || echo "$SHA")
+          [ "$head" = "unreadable" ] && exit 1
+          printf '%s\n' "$head"; exit 0 ;;
+      esac ;;
   esac
   if [ "$method" = "PATCH" ]; then
     case "$path" in
@@ -134,7 +146,7 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "view" ]; then
   done
   case "$json" in
     *labels*)          _labels_init; data="$(cat "${LABELS_FILE:-/dev/null}")" ;;
-    *mergeStateStatus*) data='{"mergeStateStatus":"UNKNOWN"}' ;;
+    *mergeStateStatus*) data="{\"mergeStateStatus\":\"${MERGE_STATE:-UNKNOWN}\",\"baseRefName\":\"main\"}" ;;
     *)                 data='{}' ;;
   esac
   if [ -n "$jqf" ]; then printf '%s' "$data" | jq -r "$jqf"; else printf '%s' "$data"; fi
@@ -513,6 +525,124 @@ fix_request_setup() {
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
   [ "$status" -eq 0 ]
+  grep -q 'REMOVE_LABEL' "$EVENTS"
+}
+
+# ── #3060: cleanup removes only the hold this run's decision answers ─────────
+export NEW_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+
+# hold_event <id> <actor>  — a `labeled` event for needs-human-review
+hold_event() {
+  jq -nc --argjson id "$1" --arg a "$2" \
+    '{id:$id, event:"labeled", label:{name:"needs-human-review"}, actor:{login:$a}}'
+}
+
+# held_by_automation — the PR already carries an automation-set hold.
+held_by_automation() {
+  export LABELS_JSON='{"labels":[{"name":"needs-human-review"}]}'
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot)" > "$LABEL_EVENTS_FILE"
+}
+
+# before_cleanup <shell> — run once the verdict is posted, before the hold cleanup.
+before_cleanup() { printf '%s\n' "$1" > "$TEST_DIR/before_cleanup.sh"; }
+
+# new_hold_before_cleanup — another run sets the hold in that window.
+new_hold_before_cleanup() {
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/new_events.json"
+  before_cleanup 'cp "$TEST_DIR/new_events.json" "$LABEL_EVENTS_FILE"
+echo "{\"labels\":[{\"name\":\"needs-human-review\"}]}" > "$LABELS_FILE"'
+}
+
+approve_verdict_at_head() {
+  write_approve_verdict "<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
+
+## Automated review — APPROVED"
+}
+
+# assert_hold_kept — the window was really exercised, and the label survived it.
+assert_hold_kept() {
+  echo "$output" >&2
+  [ -f "$TEST_DIR/hook_ran" ] || return 1
+  if grep -q 'REMOVE_LABEL' "$EVENTS"; then return 1; fi
+  jq -e 'any(.labels[]; .name == "needs-human-review")' "$LABELS_FILE" >/dev/null
+}
+
+@test "#3060: approve keeps the hold when the head moved before the cleanup" {
+  held_by_automation
+  before_cleanup 'echo "$NEW_HEAD" > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: approve keeps the hold, and fails the run, when the head cannot be read" {
+  held_by_automation
+  before_cleanup 'echo unreadable > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+}
+
+@test "#3060: approve keeps a hold first set after its decision" {
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: approve keeps a hold removed and set again after its decision" {
+  held_by_automation
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: a carried-forward approval never removes a hold" {
+  # Carry-forward runs only on a PR read as not held, so any hold is newer.
+  held_by_automation
+  local vf; vf=$(approve_verdict_at_head)
+  jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: fix-request keeps the hold when the head moved before the cleanup" {
+  fix_request_setup
+  held_by_automation
+  before_cleanup 'echo "$NEW_HEAD" > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(write_escalate_verdict)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: fix-request keeps the hold, and fails the run, when the head cannot be read" {
+  fix_request_setup
+  held_by_automation
+  before_cleanup 'echo unreadable > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(write_escalate_verdict)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+}
+
+@test "#3060: fix-request keeps a hold set after its decision" {
+  fix_request_setup
+  export LABELS_JSON='{"labels":[]}'
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$(write_escalate_verdict)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060 control: approve still clears the hold when its own branch update moves the head" {
+  held_by_automation
+  export MERGE_STATE="BEHIND" PR_UPDATE_RETRY_DELAY_SEC=0 PR_UPDATE_POLL_DELAY_SEC=0
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'UPDATE_BRANCH' "$EVENTS"
   grep -q 'REMOVE_LABEL' "$EVENTS"
 }
 

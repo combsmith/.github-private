@@ -1078,6 +1078,8 @@ fi
 # falls through to the normal cascade below. Scoped to prior==approved: an
 # escalation or fix-request is not a standing verdict to re-issue, and forced
 # re-reviews (human @mention or the orphan-rescue sweep) always run the cascade.
+# A PR carrying needs-human-review is waiting for a person, whoever set the label,
+# so a carry that would otherwise apply pauses there instead (#3060).
 if [[ -n "${EXISTING_MARKER_SHA:-}" ]] \
    && [[ "$EXISTING_MARKER_SHA" != "$PR_HEAD_SHA" ]] \
    && [[ "${FORCE_REVIEW:-false}" != "true" ]] \
@@ -1091,8 +1093,17 @@ if [[ -n "${EXISTING_MARKER_SHA:-}" ]] \
   # (or can't be re-confirmed), decline and let the next trigger re-evaluate the new head.
   CF_HEAD_NOW=""
   [[ "$CF_RESULT" = "carry" ]] && CF_HEAD_NOW=$(gh pr view "$PR_URL" --json headRefOid --jq '.headRefOid' 2>/dev/null || echo "")
+  # Read the hold live too: another run can set it after this run's snapshot (#3060).
+  CF_HELD=""
+  [[ "$CF_RESULT" = "carry" ]] && CF_HELD=$(gh pr view "$PR_URL" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || echo "")
   if [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HEAD_NOW" != "$PR_HEAD_SHA" ]]; then
     echo "    carry-forward: declined (head is now '${CF_HEAD_NOW:-unknown}', evaluated '$PR_HEAD_SHA' — a commit landed mid-evaluation or the head could not be re-confirmed; running the full review cascade so no approval is stamped for unreviewed content) (#1870)"
+  elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" = "true" ]]; then
+    echo "    noop: needs-human-review label present — not re-issuing the approval of $EXISTING_MARKER_SHA; remove the label or mention the bot to re-engage (#3060)"
+    emit_verdict noop human-escalated "a human removes the needs-human-review label, or @mentions the bot to re-engage the cascade"
+    exit 100
+  elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" != "false" ]]; then
+    echo "    carry-forward: declined (the PR's labels could not be read, so a needs-human-review hold cannot be ruled out) — running the full review path (#3060)"
   elif [[ "$CF_RESULT" = "carry" ]]; then
     echo "    carry-forward: every commit since $EXISTING_MARKER_SHA is a conflict-free base merge with a byte-identical diff-vs-merge-base — re-issuing the prior approval at $PR_HEAD_SHA without running any model tier (#1865)"
     CF_RISK=$(cf_prior_risk "$LATEST_MARKER_BODY")
@@ -1107,7 +1118,7 @@ Re-issuing the prior approval from \`$EXISTING_MARKER_SHA\` unchanged. Every com
 
 _Carried forward automatically by the PR-review cascade (issue #1865)._"
     jq -n --arg risk "$CF_RISK" --arg body "$CF_BODY" \
-      '{decision:"approve", risk:$risk, summary:"carried forward", findings:[], body:$body, metadata_only:false}' \
+      '{decision:"approve", risk:$risk, summary:"carried forward", findings:[], body:$body, metadata_only:false, carried_forward:true}' \
       > "$CF_VERDICT_JSON"
     bash "$REVIEW_OUTPUT_CHANNEL" "$PR_URL" "$CF_VERDICT_JSON" "${DRY_RUN:-false}"
     # emit_verdict LAST so review-batch's reason parser reads carried-forward as
