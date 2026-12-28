@@ -25,6 +25,8 @@ set -euo pipefail
 #   prompt-cache.sql (#3040)          the Prompt cache section and its TTL
 #                                     recommendation (scripts/otel/prompt_cache.py)
 #   model-mix.sql (#3044)             the Model mix section (scripts/otel/model_mix.py)
+#   laptop-sessions.sql (#3043)       the Laptop sessions section and its
+#                                     detection (scripts/otel/laptop_sessions.py)
 #
 # The window: a run is settled once its newest partition is older than the
 # 7-day rewrite window (run-features `unsettled`), so the 14 newest settled
@@ -56,7 +58,8 @@ set -euo pipefail
 #             output location; the bucket is never named here.
 #   offline   ANOMALY_INPUT_DIR=<dir> holding the seven query results as CSV
 #             (run-features.csv, run-outliers-mad.csv, persona-daily-series.csv,
-#             tool-loops.csv, cost-per-outcome.csv, prompt-cache.csv, model-mix.csv; downloaded from the console,
+#             tool-loops.csv, cost-per-outcome.csv, prompt-cache.csv, model-mix.csv,
+#             laptop-sessions.csv; downloaded from the console,
 #             or test fixtures). It may also hold a precomputed iforest.tsv or
 #             changepoints.tsv. No AWS call.
 #   dry-run   otherwise (the default): print the window and the queries; no AWS
@@ -95,7 +98,7 @@ REPORT_PY="${SCRIPT_DIR}/otel/anomaly_report.py"
 LABEL="otel-anomaly-report"
 ISSUE_LABEL="otel-anomaly"
 OUTCOMES=(fixed wont-fix false-positive not-seen-again)
-QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix)
+QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix laptop-sessions)
 MAD_WINDOW_DAYS=21
 IFOREST_TOP=5
 MIB=1048576

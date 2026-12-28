@@ -204,6 +204,7 @@ OLD EVIDENCE
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5}' ]
+  [ "$(jq -c '.detections.laptop' "$CONFIG")" = '{"enabled":false,"min_cost_usd":200,"min_ratio_to_median":3,"min_baseline_weeks":3,"min_baseline_sessions":20}' ]
   [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
 }
 

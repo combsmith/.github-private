@@ -77,6 +77,7 @@ csv_for() {
     *longest_same_tool_run*) echo tool-loops ;;
     *rebuilds_over_ttl*) echo prompt-cache ;;
     *persona_median_run_cost_usd*) echo model-mix ;;
+    *session_hash*) echo laptop-sessions ;;
     *public_repositories*) echo cost-per-outcome ;;
     *too_few_runs*) echo run-outliers-mad ;;
     *outcome_runs*) echo persona-daily-series ;;
@@ -176,7 +177,7 @@ build_fixture() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"DRY-RUN"* ]]
   [[ "$output" == *"2026-11-30 .. 2026-12-13"* ]]
-  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix; do
+  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix laptop-sessions; do
     [[ "$output" == *"${q}.sql"* ]] || { echo "missing $q"; false; }
   done
   [ ! -s "$AWS_LOG" ]
@@ -324,7 +325,7 @@ PY
 
 @test "no flags: the report body is one line" {
   mkdir -p "${T}/empty"
-  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series prompt-cache model-mix; do
+  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series prompt-cache model-mix laptop-sessions; do
     head -n 1 "${FIX}/${f}.csv" > "${T}/empty/${f}.csv"
   done
   # settled runs that nothing flagged

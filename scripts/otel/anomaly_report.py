@@ -17,11 +17,13 @@ scripts/otel-anomaly-report.sh collects them in one directory:
                             Prompt cache section (prompt_cache.py)
   model-mix.csv             otel/athena/queries/model-mix.sql (#3044), for the
                             Model mix section (model_mix.py)
+  laptop-sessions.csv       otel/athena/queries/laptop-sessions.sql (#3043), for the
+                            Laptop sessions section (laptop_sessions.py)
 
 An analysis whose file is missing, or that left <name>.error beside it, is
 reported as "not run" with the error's first line.
 
-Only settled CI runs (unsettled = false) whose first event falls in the
+Except in the Laptop sessions section, only settled CI runs (unsettled = false) whose first event falls in the
 window, START..END, are analysed; every flag on any other run is dropped.
 
 Privacy (#2882; the report is a public issue). A repository is public only when
@@ -61,6 +63,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model_mix  # noqa: E402
+import laptop_sessions  # noqa: E402
 import prompt_cache  # noqa: E402
 
 PUBLIC_SQL = os.path.join(HERE, "..", "..", "otel", "athena", "queries", "cost-per-outcome.sql")
@@ -585,6 +588,13 @@ def mix_section(d, start, end):
     return model_mix.section([] if err else read_csv(path), err, start, end)
 
 
+def laptop_section(d, start, end):
+    """The report's Laptop sessions section (#3043)."""
+    path = os.path.join(d, "laptop-sessions.csv")
+    err = error_of(d, "laptop-sessions") or (None if os.path.exists(path) else "no result")
+    return laptop_sessions.section([] if err else read_csv(path), err, start, end, THRESHOLDS)
+
+
 # ---------------------------------------------------------------------------
 # render
 # ---------------------------------------------------------------------------
@@ -606,8 +616,8 @@ def render(d, start, end, week, public):
     cp_err, changes, cp_short = load_changepoints(d, start, end)
 
     head = [MARKER.format(week=week), ""]
-    # the three sections that do not depend on a flag
-    extra = cache_section(d, start, end) + mix_section(d, start, end) + churn_section(runs, start, end, public)
+    # the sections that do not depend on a flag
+    extra = cache_section(d, start, end) + mix_section(d, start, end) + churn_section(runs, start, end, public) + laptop_section(d, start, end)
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)

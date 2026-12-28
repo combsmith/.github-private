@@ -439,6 +439,7 @@ jobs:
             tests/otel_grafana_smoke.bats \
             tests/otel_laptop.bats \
             tests/otel_model_mix.bats \
+            tests/otel_laptop_sessions.bats \
             tests/alert_adapters.bats \
             tests/maintainer_guard.bats \
             tests/otel_parquet.bats \
