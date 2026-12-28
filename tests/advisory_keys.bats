@@ -1,0 +1,110 @@
+#!/usr/bin/env bats
+# scripts/advisory/keys.sh (epic #3083), with az, aws, gh and curl stubbed: no network.
+
+setup() {
+  T="$(mktemp -d)"; export T
+  SCRIPT="${BATS_TEST_DIRNAME}/../scripts/advisory/keys.sh"
+  export ADVISORY_VERIFY_TRIES=1 ADVISORY_VERIFY_WAIT=0
+  export OLD_IDS="" USER_EXISTS=0 KIMI_USED=100 CODE=200 GH_FAIL=0
+  mkdir "$T/bin"
+  cat > "$T/bin/az" <<'E'
+#!/usr/bin/env bash
+echo "az $*" >> "$T/log"
+case "$*" in
+  "group exists"*) echo false ;;
+  *"deployment show"* | *"account show -g"*) exit 1 ;;
+  *"usage list"*) echo "[{\"name\":{\"value\":\"AIServices.GlobalStandard.Kimi-K3.1-Pro\"},\"currentValue\":$KIMI_USED,\"limit\":100.0}]" ;;
+  *"keys list"*) echo AZKEY-secret ;;
+esac
+E
+  cat > "$T/bin/aws" <<'E'
+#!/usr/bin/env bash
+echo "aws $*" >> "$T/log"
+case "$*" in
+  *"--query Account"*) echo 111122223333 ;;
+  *get-user\ *) [ "$USER_EXISTS" = 1 ] ;;
+  *list-service-specific*) echo "$OLD_IDS" ;;
+  *create-service-specific*) echo '{"ServiceSpecificCredential":{"ServiceSpecificCredentialId":"NEWID","ServiceCredentialSecret":"BRKEY-secret"}}' ;;
+esac
+E
+  cat > "$T/bin/gh" <<'E'
+#!/usr/bin/env bash
+echo "gh $*" >> "$T/log"
+if [ "$1 $2" = "secret set" ]; then [ "$GH_FAIL" = 0 ] || exit 1; cat > "$T/secret.$3"; fi
+E
+  cat > "$T/bin/curl" <<'E'
+#!/usr/bin/env bash
+echo "curl $*" >> "$T/log"; cat > "$T/curl.stdin"; printf '%s' "$CODE"
+E
+  chmod +x "$T"/bin/*
+  export PATH="$T/bin:$PATH"
+}
+
+teardown() { rm -rf "$T"; }
+
+@test "azure: makes the resource and Astra, stores key1, and shows the key nowhere" {
+  run "$SCRIPT" azure
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/secret.ADVISORY_AZURE_KEY")" = AZKEY-secret ]
+  grep -q 'account create .*combsmith-pr-review' "$T/log"
+  grep -q 'deployment create .*gpt-6.2-astra' "$T/log"
+  grep -q 'api-key: AZKEY-secret' "$T/curl.stdin"
+  [[ "$output" != *AZKEY* ]]
+  run grep -c AZKEY "$T/log"
+  [ "$output" = 0 ]
+}
+
+@test "azure: with no free quota Kimi is left out; with some it is deployed at what is free" {
+  run "$SCRIPT" azure
+  [[ "$output" == *"no free Azure quota for Kimi"* ]]
+  run grep -c 'deployment create .*Kimi' "$T/log"
+  [ "$output" = 0 ]
+  KIMI_USED=60 run "$SCRIPT" azure
+  [ "$status" -eq 0 ]
+  grep -q 'deployment create .*Kimi-K3.1-Pro .*--sku-capacity 40' "$T/log"
+}
+
+@test "bedrock: makes the user, its policy and a key, stores it, and shows it nowhere" {
+  run "$SCRIPT" bedrock
+  [ "$status" -eq 0 ]
+  [ "$(cat "$T/secret.ADVISORY_BEDROCK_KEY")" = BRKEY-secret ]
+  grep -q 'iam create-user --user-name pr-review-advisory-reader' "$T/log"
+  grep -q 'inference-profile/global.moonshotai.kimi-k3.1' "$T/log"
+  [[ "$output" != *BRKEY* ]]
+  run grep -c BRKEY "$T/log"
+  [ "$output" = 0 ]
+}
+
+@test "bedrock: an existing key stops it unless --rotate, which deletes the old one last" {
+  export USER_EXISTS=1 OLD_IDS=OLDID
+  run "$SCRIPT" bedrock
+  [ "$status" -ne 0 ]
+  run grep -c create-service-specific "$T/log"
+  [ "$output" = 0 ]
+  run "$SCRIPT" bedrock --rotate
+  [ "$status" -eq 0 ]
+  [[ "$(tail -1 "$T/log")" == *delete-service-specific-credential*OLDID* ]]
+}
+
+@test "bedrock: a new key that does not answer leaves the old one in place" {
+  export USER_EXISTS=1 OLD_IDS=OLDID CODE=403
+  run "$SCRIPT" bedrock --rotate
+  [ "$status" -ne 0 ]
+  run grep -c delete-service-specific "$T/log"
+  [ "$output" = 0 ]
+}
+
+@test "bedrock: when the secret cannot be set the new key is deleted" {
+  export GH_FAIL=1
+  run "$SCRIPT" bedrock
+  [ "$status" -ne 0 ]
+  grep -q 'delete-service-specific-credential.*NEWID' "$T/log"
+}
+
+@test "dry run changes nothing" {
+  run "$SCRIPT" all --dry-run
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"would set ADVISORY_AZURE_KEY"* ]]
+  run grep -cE ' create|put-user-policy|secret set|keys list|curl' "$T/log"
+  [ "$output" = 0 ]
+}
