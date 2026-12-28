@@ -167,12 +167,12 @@ select_chains() {
   [[ "$rc" -eq 0 ]] || { error "could not choose the chains of $MODEL"; return 1; }
 }
 
-# find_config_pr <branch> — sets PR to {number, url} of the newest pull request on that
+# find_config_pr <branch> — sets PR to {number, url, createdAt} of the newest pull request on that
 # branch, in any state; empty when there is none. One that is there but not on record: the
 # comment failed. Never open a second one.
 find_config_pr() {
   local prs
-  prs="$(pat gh pr list -R "$REPO" --head "$1" --state all --json number,url,isCrossRepository)" \
+  prs="$(pat gh pr list -R "$REPO" --head "$1" --state all --json number,url,createdAt,isCrossRepository)" \
     || { error "could not look for an existing pull request on $1"; return 1; }
   PR="$(jq -c '[.[] | select(.isCrossRepository | not)] | max_by(.number) // empty' <<<"$prs")"
 }

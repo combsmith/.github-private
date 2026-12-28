@@ -293,7 +293,7 @@ after the `promote` job, from the merge until `post_promotion_watch.days_after_s
 | Pause | On a regression: the label `model-onboarding:paused` and the reason. A closed issue is reopened. Other started rollouts with a task in common are paused too. |
 | Restore | A pull request puts both models of every changed pair back. It needs pr-review's approval and green CI, and has auto-merge on. |
 | Channels | The Release Manager is asked (`Canary Rollout`, `command=rollback`) to move every channel that runs the model back to the newest release without the change, one after the other. |
-| Finish | When neither `main` nor a channel runs the model, the issue says so. It stays open and labelled for a person. |
+| Finish | When neither `main` nor a channel has it as the current model, the issue says so. It stays open and labelled for a person. |
 
 What to know when it runs:
 

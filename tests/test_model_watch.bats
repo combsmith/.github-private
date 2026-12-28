@@ -289,7 +289,7 @@ case "$*" in
   *"/actions/artifacts/"*"/zip"*)
     [ ! -e "$T/zip-fails" ] || exit 1
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "s.jsonl")' "$T/calls.zip" "$T/calls.jsonl"; cat "$T/calls.zip" ;;
-  "pr list"*"--head"*) jq -c --arg h "$(arg --head "$@")" '[.[] | select(.headRefName == $h) | {number, url, isCrossRepository}]' "$T/prs.json" ;;
+  "pr list"*"--head"*) jq -c --arg h "$(arg --head "$@")" '[.[] | select(.headRefName == $h) | {number, url, createdAt, isCrossRepository}]' "$T/prs.json" ;;
   "pr list"*) jq -c '[.[] | select(.state == "open")]' "$T/prs.json" ;;
   "pr create"*)
     [ ! -e "$T/create-fails" ] || exit 1
@@ -315,6 +315,8 @@ case "$*" in
   *"/compare/"*) l="${all#*/compare/}"; r="${l#*...}"; if [ "$(release "${l%%...*}")" = "$(release "${r%%\?*}")" ]; then echo identical; else echo ahead; fi ;;
   "workflow run canary-rollout.yml"*)
     [ ! -e "$T/dispatch-fails" ] || { echo "HTTP 403" >&2; exit 1; }
+    # a release that somebody moves forward while the others go back
+    [ ! -e "$T/meddle" ] || [ "$(field agent "$@")" = dev-lead ] || { echo v1.2.0 > "$T/tags/dev-lead-v1-stable"; unlink "$T/meddle"; }
     [ -e "$T/no-move" ] || field to "$@" > "$T/tags/$(field agent "$@")-$(field ring "$@")" ;;
   *git/trees*)   cat > "$T/sent/tree.json"; echo "$SHA" ;;
   *"git/commits/"*) jq -r .message "$T/branch-${2##*/}" ;;
@@ -415,6 +417,38 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   _untouched
+}
+
+@test "script: a channel that is moved forward again during the rollback keeps it open" {
+  _run_setup
+  _calls 60 13000
+  # main has the previous chains already
+  jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-08T04:00:00Z"}'
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  touch "$T/meddle"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_at dev-lead stable)" = v1.2.0 ]
+  [[ "$(_steps)" != *rolled-back* ]]
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_at dev-lead stable)" = v1.1.0 ]
+  [[ "$(_steps)" == *rolled-back ]]
+}
+
+@test "script: a closed restore pull request of an earlier regression does not stop the next one" {
+  _run_setup
+  _calls 60 13000
+  # its comment failed, so it is on no record; a person closed it and lifted that pause
+  echo '[{"number":80,"url":"https://github.com/o/r/pull/80","createdAt":"2027-01-07T01:00:00Z","state":"closed","merged":false,"headRefName":"model-rollback/41-claude-sonnet-5-6","isCrossRepository":false}]' > "$T/prs.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.[-1].headRefName' "$T/prs.json")" = model-rollback/41-claude-sonnet-5-6-2 ]
+  [[ "$(_steps)" == *"rollback-pr $ALL_BACK" ]]
 }
 
 @test "script: a promotion that paused on its way through the rings is rolled back on the channels it reached" {

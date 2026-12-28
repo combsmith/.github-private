@@ -157,7 +157,7 @@ config_at() {
 # restore_chains — the pull request with the previous pairs: open it, or follow it. Returns
 # 0 done or waiting, 1 failed, 3 a person decided or has to decide, so nothing is moved.
 restore_chains() {
-  local running merged parent restore chains stop n pr earlier branch entry
+  local running merged parent restore chains stop n pr earlier branch base entry at
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
   n="$(jq -r '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[$p:][] | select(.step == "rollback-pr") | .pr] | last // ""' "$D/events.json")" || return 1
   [[ "$running" != "[]" || -n "$n" ]] || return 0
@@ -172,9 +172,17 @@ restore_chains() {
     chains="$(jq -c .chains <<<"$restore")"
     # A model that was kept after a lifted pause can regress again: that is a new pull request.
     earlier="$(jq '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[:$p][] | select(.step == "rollback-pr" or .was == "rollback-pr")] | length' "$D/events.json")" || return 1
-    branch="$RESTORE_PREFIX$ISSUE-$(tr -c 'A-Za-z0-9._\n-' '-' <<<"$MODEL")"
-    [[ "$earlier" -eq 0 ]] || branch="$branch-$((earlier + 1))"
-    find_config_pr "$branch" || return 1
+    base="$RESTORE_PREFIX$ISSUE-$(tr -c 'A-Za-z0-9._\n-' '-' <<<"$MODEL")"
+    at="$(jq -r '[.[] | select(.step == "pause") | .at] | last // ""' "$D/events.json")" || return 1
+    # One from before this pause answered an earlier regression, also when its comment failed and
+    # it is on no record: what a person decided about it does not count for this one.
+    while :; do
+      branch="$base"
+      [[ "$earlier" -eq 0 ]] || branch="$base-$((earlier + 1))"
+      find_config_pr "$branch" || return 1
+      [[ -n "$PR" ]] && jq -e --arg at "$at" '(.createdAt // $at) < $at' <<<"$PR" >/dev/null || break
+      earlier=$((earlier + 1))
+    done
     if [[ -z "$PR" ]]; then
       entry="$(jq -c --arg m "$MODEL" '.models[$m]' "$CONFIG")"
       mo_edit_config "$CONFIG" "$MODEL" "$PROVIDER" "$entry" "$chains" > "$D/config.json" || { error "the previous chains could not be written"; return 1; }
@@ -336,8 +344,12 @@ rollback() {
   rollback_channels || rc=1
   [[ "$rc" -eq 0 ]] || return 1
   [[ "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" = "[]" ]] || return 0
+  # This record ends the retries. A channel can have been moved forward again while the others
+  # were moved, so look at all of them once more. The next run goes on with what is left.
+  channels_to_move || return 1
+  [[ "$(jq length "$D/moves.json")" -eq 0 ]] || { say "- \`$MODEL\` (#$ISSUE): a channel runs it again, so the next run goes on"; return 0; }
   [[ "${FAMILY_PENDING:-0}" -eq 0 ]] || { error "#$ISSUE is not recorded as rolled back: a family pause is unfinished, so the next run retries it"; return 1; }
-  record_event '{"step":"rolled-back"}' "**Rolled back.** Neither \`$BRANCH\` nor a channel runs \`$MODEL\` on $(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS") any more."$'\n\n'"This issue stays open and labelled, so no other rollout starts on these tasks. Look at the numbers above. When newer models may go on, remove the label \`$MPP_PAUSED_LABEL\` and close this issue." || return 1
+  record_event '{"step":"rolled-back"}' "**Rolled back.** Neither \`$BRANCH\` nor a channel has \`$MODEL\` as the current model of $(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS") any more."$'\n\n'"This issue stays open and labelled, so no other rollout starts on these tasks. Look at the numbers above. When newer models may go on, remove the label \`$MPP_PAUSED_LABEL\` and close this issue." || return 1
   say "- \`$MODEL\` (#$ISSUE): rolled back"
 }
 
