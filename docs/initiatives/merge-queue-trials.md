@@ -104,8 +104,10 @@ The T4 result below predicts that the queue drops the fixed Dependabot body (#15
   `RemovedFromMergeQueueEvent.beforeCommit` as the PR head, but `beforeCommit` is the
   merge-group commit (`256e2616`; for #3049 it was the merge commit `7b32d94a`).
 - **The impact.** Every real ejection is ignored. The re-enqueue stop in
-  `merge-queue-state.sh` (`removed_at_head`) never fires, so it fails open. Filed as
-  #3072.
+  `merge-queue-state.sh` (`mq_removed_at_head`) treats a removal with no
+  `beforeCommit` as at every head (fail closed). But a real removal does carry one:
+  the group commit, which never equals the head. So for real ejections the stop never
+  fires and fails open. Filed as #3072.
 - **The rerun.** Rerun T5 on a fresh PR once #3072 is fixed. The hook stays until then.
 - **Cron latency.** The sweep's 2-hour cron fired late or not at all during the trial
   (no run between 02:40Z and 04:43Z). Both sweeps used here were dispatched by hand.
