@@ -599,11 +599,11 @@ assert_hold_kept() {
 }
 
 @test "#3060: a carried-forward approval never removes a hold" {
-  # Carry-forward runs only on a PR read as not held, so any hold is newer.
-  held_by_automation
+  # Carry-forward runs only on a PR read as not held, so any hold is newer: it lands
+  # after the approval is submitted (a hold present at submission is refused, #3060).
   local vf; vf=$(approve_verdict_at_head)
   jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
-  before_cleanup ':'
+  new_hold_before_cleanup
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   assert_hold_kept
   [ "$status" -eq 0 ]
@@ -732,4 +732,13 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   [ "$status" -eq 101 ]
   ! grep -q 'Tier 4' "$COMMENT_OUT" || false
+}
+
+@test "#3060: a carried-forward approval is not submitted onto a PR already held" {
+  held_by_automation
+  local vf; vf=$(approve_verdict_at_head)
+  jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  [ "$status" -eq 100 ]
+  run ! grep -q 'APPROVE' "$EVENTS" || false
 }

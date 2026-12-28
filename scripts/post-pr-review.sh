@@ -694,6 +694,13 @@ if [[ "$DECISION" = "approve" ]]; then
     exit 100
   fi
 
+  # A carried-forward approval skipped the cascade, so nothing else re-checks the hold:
+  # read it again right before submitting. An unreadable label fails closed (#3060).
+  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]] \
+     && [[ "$(read_hold_label "$PR_URL" 2>/dev/null || echo unknown)" != "false" ]]; then
+    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) — not submitting the carried-forward approval (exit 100) (#3060)"
+    exit 100
+  fi
 
   # Tier 4 (#2495): record that adjudication produced this approval. Appended
   # after the marker checks above, so it cannot affect them.

@@ -1096,14 +1096,16 @@ if [[ -n "${EXISTING_MARKER_SHA:-}" ]] \
   # Read the hold live too: another run can set it after this run's snapshot (#3060).
   CF_HELD=""
   [[ "$CF_RESULT" = "carry" ]] && CF_HELD=$(gh pr view "$PR_URL" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || echo "")
-  if [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HEAD_NOW" != "$PR_HEAD_SHA" ]]; then
-    echo "    carry-forward: declined (head is now '${CF_HEAD_NOW:-unknown}', evaluated '$PR_HEAD_SHA' — a commit landed mid-evaluation or the head could not be re-confirmed; running the full review cascade so no approval is stamped for unreviewed content) (#1870)"
-  elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" = "true" ]]; then
+  if [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" = "true" ]]; then
     echo "    noop: needs-human-review label present — not re-issuing the approval of $EXISTING_MARKER_SHA; remove the label or mention the bot to re-engage (#3060)"
     emit_verdict noop human-escalated "a human removes the needs-human-review label, or @mentions the bot to re-engage the cascade"
     exit 100
   elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" != "false" ]]; then
-    echo "    carry-forward: declined (the PR's labels could not be read, so a needs-human-review hold cannot be ruled out) — running the full review path (#3060)"
+    echo "    noop: the PR's labels could not be read, so a needs-human-review hold cannot be ruled out — failing closed, not carrying or running the cascade; the next trigger retries (#3060)"
+    emit_verdict noop human-escalated "the PR's labels become readable so the needs-human-review hold can be checked"
+    exit 100
+  elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HEAD_NOW" != "$PR_HEAD_SHA" ]]; then
+    echo "    carry-forward: declined (head is now '${CF_HEAD_NOW:-unknown}', evaluated '$PR_HEAD_SHA' — a commit landed mid-evaluation or the head could not be re-confirmed; running the full review cascade so no approval is stamped for unreviewed content) (#1870)"
   elif [[ "$CF_RESULT" = "carry" ]]; then
     echo "    carry-forward: every commit since $EXISTING_MARKER_SHA is a conflict-free base merge with a byte-identical diff-vs-merge-base — re-issuing the prior approval at $PR_HEAD_SHA without running any model tier (#1865)"
     CF_RISK=$(cf_prior_risk "$LATEST_MARKER_BODY")
