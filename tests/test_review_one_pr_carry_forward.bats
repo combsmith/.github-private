@@ -360,7 +360,10 @@ assert_paused() {
   write_snapshot
   echo unreadable > "$TEST_DIR/live_labels"
   run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
-  assert_paused
+  assert_not_carried
+  [ "$status" -eq 100 ]
+  [[ "$output" == *'"reason":"labels-unreadable"'* ]]
+  [[ "$output" != *"[tier1] triage"* ]]
   [[ "$output" == *"labels could not be read"* ]]
 }
 

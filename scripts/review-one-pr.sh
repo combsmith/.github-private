@@ -1102,7 +1102,7 @@ if [[ -n "${EXISTING_MARKER_SHA:-}" ]] \
     exit 100
   elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" != "false" ]]; then
     echo "    noop: the PR's labels could not be read, so a needs-human-review hold cannot be ruled out — failing closed, not carrying or running the cascade; the next trigger retries (#3060)"
-    emit_verdict noop human-escalated "the PR's labels become readable so the needs-human-review hold can be checked"
+    emit_verdict noop labels-unreadable "the PR's labels become readable so the needs-human-review hold can be checked"
     exit 100
   elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HEAD_NOW" != "$PR_HEAD_SHA" ]]; then
     echo "    carry-forward: declined (head is now '${CF_HEAD_NOW:-unknown}', evaluated '$PR_HEAD_SHA' — a commit landed mid-evaluation or the head could not be re-confirmed; running the full review cascade so no approval is stamped for unreviewed content) (#1870)"
