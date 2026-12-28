@@ -1020,6 +1020,18 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -qE 'pr create|workflow run' "$GH_LOG" || false
 }
 
+@test "script: a rollback that stops after a ring paused the record is marked for a person too" {
+  _run_setup
+  jq '.models["claude-sonnet-5-5"].status = "retired"' "$T/cfg.json" > "$T/x" && mv "$T/x" "$T/cfg.json"
+  jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-08T04:00:00Z"}'
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *rollback-stopped ]]
+  jq -e '.[] | select(.number == 41) | any(.labels[]; .name == "for-human-analysis")' "$T/issues.json"
+}
+
 @test "script: a final evaluation that is days late is still made, once" {
   _run_setup
   _event 41 '{"step":"watch","verdict":"ok","at":"2027-01-19T08:30:00Z"}'
