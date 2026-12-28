@@ -159,6 +159,10 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "view" ]; then
   done
   case "$json" in
     *labels*)          _labels_init
+      # #3060: the first label read after a removal fails.
+      if [ -f "$TEST_DIR/blind_after_removal" ] && grep -q REMOVE_LABEL "$EVENTS"; then
+        unlink "$TEST_DIR/blind_after_removal"; exit 1
+      fi
       # #3060: a hold that lands once the approval has been submitted.
       if [ -n "${HOLD_AFTER_SUBMIT:-}" ] && [ -s "${REVIEW_OUT:-/dev/null}" ]; then
         echo '{"labels":[{"name":"needs-human-review"}]}' > "$LABELS_FILE"
@@ -185,6 +189,8 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "edit" ]; then
       if [ -f "$TEST_DIR/failed_removal_events.json" ]; then
         mv "$TEST_DIR/failed_removal_events.json" "$LABEL_EVENTS_FILE"; exit 1
       fi
+      # #3060: another run sets a new hold just before the removal, which takes it away.
+      [ ! -f "$TEST_DIR/raced_events.json" ] || mv "$TEST_DIR/raced_events.json" "$LABEL_EVENTS_FILE"
       jq '.labels |= map(select(.name != "needs-human-review"))' \
         "$LABELS_FILE" > "$LABELS_FILE.tmp" && mv "$LABELS_FILE.tmp" "$LABELS_FILE" ;;
   esac
@@ -500,7 +506,7 @@ fix_request_setup() {
 
 @test "fix-request clears an automation-set hold" {
   fix_request_setup
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
   local vf; vf=$(write_escalate_verdict)
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
@@ -510,7 +516,7 @@ fix_request_setup() {
 
 @test "fix-request leaves a human-set hold in place" {
   fix_request_setup
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"a-maintainer"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"a-maintainer"}}]' > "$LABEL_EVENTS_FILE"
   local vf; vf=$(write_escalate_verdict)
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
@@ -528,7 +534,7 @@ fix_request_setup() {
 
 @test "fix-request does not clear the hold when the comment fails to post" {
   fix_request_setup
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
   export COMMENT_FAILS=1
   local vf; vf=$(write_escalate_verdict)
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
@@ -539,7 +545,7 @@ fix_request_setup() {
 
 @test "approve clears an automation-set hold with confirmation" {
   export LABELS_JSON='{"labels":[{"name":"needs-human-review"}]}'
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"donpetry-bot"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"donpetry-bot"}}]' > "$LABEL_EVENTS_FILE"
   local body="<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
 
 ## Automated review — APPROVED"
@@ -779,6 +785,25 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   grep -q 'DISMISS .*/reviews/1/dismissals' "$EVENTS"
   [ "$(jq -r '.[0].state' "$POSTED_REVIEWS_FILE")" = "DISMISSED" ]
   [ "$(jq -r '[.labels[].name] | index("needs-human-review") != null' "$LABELS_FILE")" = "true" ]
+}
+
+@test "#3060: a first history read does not adopt a hold set after the decision" {
+  held_by_automation
+  jq -s '.' <<<"$(hold_event 2 donpetry-bot)" > "$LABEL_EVENTS_FILE"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  ! grep -q 'REMOVE_LABEL' "$EVENTS" || false
+}
+
+@test "#3060: a newer hold taken away by an unconfirmed removal is reported by the next attempt" {
+  held_by_automation
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/raced_events.json"
+  touch "$TEST_DIR/blind_after_removal"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"a newer hold may have been removed"* ]]
 }
 
 @test "#3060: a recovered history read does not adopt a hold set after the decision" {
