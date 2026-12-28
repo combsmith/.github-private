@@ -950,6 +950,21 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -qE 'pr create|workflow run' "$GH_LOG" || false
 }
 
+@test "script: a final evaluation that is days late is still made, once" {
+  _run_setup
+  _event 41 '{"step":"watch","verdict":"ok","at":"2027-01-19T08:30:00Z"}'
+  _calls 60 10000 1000 2027-01-20T12:00:00Z
+  # stable on January 7, so the watch ended on the 21st
+  MODEL_GATES_NOW=2027-01-26T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(mg_events < "$T/comments-41.json" | jq -r 'last | "\(.step) \(.at)"')" = "watch 2027-01-26T08:30:00Z" ]
+  : > "$GH_LOG"
+  MODEL_GATES_NOW=2027-01-27T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  _untouched
+}
+
 @test "script: an issue closed before the watch window is not read" {
   _run_setup
   MODEL_GATES_NOW=2027-02-20T08:30:00Z run bash "$SCRIPT"

@@ -442,8 +442,9 @@ run_watch() {
   yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
   read_issues && mqu_records < "$WORK/issues.json" > "$WORK/all.json" || die "could not read the onboarding issues"
   # A record is closed when it reaches `stable`, which is also when its last days of watching
-  # begin; the extra day is for a close that came late.
-  oldest="$(date -u -d "$NOW - $(( $(jq .post_promotion_watch.days_after_stable "$P") + 1 )) days" +%Y-%m-%dT%H:%M:%SZ)" || return 1
+  # begin. The extra week is for a close that came late and for runs that were missed at the
+  # end: the final evaluation is still made then. After it, `mw_next` finds nothing to do.
+  oldest="$(date -u -d "$NOW - $(( $(jq .post_promotion_watch.days_after_stable "$P") + 7 )) days" +%Y-%m-%dT%H:%M:%SZ)" || return 1
   jq -c --arg o "$oldest" --slurpfile i "$WORK/issues.json" '
     ([$i[0][] | select(.state == "open" or (.closed_at // "") >= $o) | .number]) as $recent
     | [.[] | select((.number | IN($recent[])) and (.queued | not) and .provider == "claude" and .incumbent != null and (.tasks // []) != [])] | sort_by(.number)[]' \
