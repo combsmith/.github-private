@@ -1492,10 +1492,15 @@ _claude_hooks_settings_file() {
 # rules (an explicit non-529 5xx and a timeout keep their class) (#2934). With no
 # hooks loaded nothing writes the file. The model sandbox resets the environment, so
 # hooks there do not see it.
+# The caller names its task tier in _ENGINE_OTEL_TIER (dynamic scope). With telemetry
+# on, every hop's records then carry it as the `tier` resource attribute (#3044).
 _claude_chain_invoke() {
   local chain_csv="$1" prompt_file="$2" timeout_sec="$3"
   shift 3
   local extra_args=("$@")
+  if [[ -n "${OTEL_RESOURCE_ATTRIBUTES:-}" ]] && [[ "${_ENGINE_OTEL_TIER:-}" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+    local -x OTEL_RESOURCE_ATTRIBUTES="${OTEL_RESOURCE_ATTRIBUTES},tier=${_ENGINE_OTEL_TIER}"
+  fi
 
   if [[ -z "$chain_csv" ]]; then
     echo "::error::_claude_chain_invoke called with empty chain" >&2
@@ -1917,6 +1922,7 @@ _mcp_review_flags() {
 # any other value is ignored with a warning (#2118).
 run_triage() {
   local prompt_file="$1"
+  local _ENGINE_OTEL_TIER=triage
   local attempt=1 rc=0
   # Copilot has no way to ignore repository configuration (#2966): no call at all.
   if [[ "$REVIEW_ENGINE" = "copilot" ]] && _copilot_project_config_skip triage; then
@@ -2109,6 +2115,7 @@ _run_agentic_direct() {
   local prompt_file="$1"
   local model="$2"
   local tier="${3:-deep}"
+  local _ENGINE_OTEL_TIER="$tier"
   local _allowed_tools="${4:-Bash,Read,Grep,Glob}"
   local _skip_mcp="${5:-}"
   local _tok_tmp="" rc=0
@@ -2334,6 +2341,7 @@ run_writer() {
     "${ENGINE_AUDIT_MODEL:-}")  _writer_tier=audit ;;
     "${ENGINE_SINGLE_MODEL:-}") _writer_tier=single ;;
   esac
+  local _ENGINE_OTEL_TIER="$_writer_tier"
 
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "  [dry-run] run_writer: would invoke $REVIEW_ENGINE with prompt $(wc -l < "$prompt_file") lines"
@@ -3054,6 +3062,7 @@ run_duck() {
 _run_duck_direct() {
   local prompt_file="$1"
   local model="$2"
+  local _ENGINE_OTEL_TIER=duck
   local _tok_tmp="" rc=0
   local _t_start _t_end _dur=""
   if [[ -n "${TOKEN_LOG_FILE:-}" ]]; then

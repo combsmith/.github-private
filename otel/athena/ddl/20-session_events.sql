@@ -16,7 +16,8 @@
 -- Resource columns (source .. issue_number) come from scripts/lib/otel-attrs.sh
 -- and join this table to metrics and run_outcomes on run_id and run_attempt.
 -- attributes keeps every allowlisted record attribute as text, so a field
--- that has no column yet can still be queried.
+-- that has no column yet can still be queried. It also holds one resource
+-- attribute, tier: the engine's task tier (#3044).
 --
 -- Add a new column LAST. CREATE ... IF NOT EXISTS leaves an existing table as it
 -- is, so `otel-parquet.sh ddl` adds the columns it lacks with ALTER TABLE, which

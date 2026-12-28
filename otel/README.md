@@ -12,7 +12,7 @@ file paths, prompts and user emails **before** any telemetry leaves the machine.
 | [`collector.yaml`](./collector.yaml) | Receiver (OTLP/HTTP, loopback only), the allowlist redaction chain, delta temporality, batch, and the default `file/logs` and `file/metrics` exporters. Each signal has its own exporter: a shared one lost the logs on shutdown |
 | [`exporter-s3.yaml`](./exporter-s3.yaml) | Overlay that swaps the exporters for `awss3/logs` and `awss3/metrics`. The redaction chain is unchanged |
 | [`../scripts/otelcol-install.sh`](../scripts/otelcol-install.sh) | Installs `otelcol-contrib`, pinned by version and sha256 |
-| [`../scripts/lib/otel-attrs.sh`](../scripts/lib/otel-attrs.sh) | Builds `OTEL_RESOURCE_ATTRIBUTES` (`source`, `persona`, `ring`, `github.*`) |
+| [`../scripts/lib/otel-attrs.sh`](../scripts/lib/otel-attrs.sh) | Builds `OTEL_RESOURCE_ATTRIBUTES` (`source`, `persona`, `ring`, `github.*`, `tier`) |
 | [`athena/`](./athena/README.md) | Athena DDL, the daily Parquet conversion SQL and the saved held-run skill-and-cost query (#2710). Run by [`../scripts/otel-parquet.sh`](../scripts/otel-parquet.sh) from `.github/workflows/otel-parquet.yml` |
 | [`../scripts/otel-laptop-setup.sh`](../scripts/otel-laptop-setup.sh) | Maintainer laptops (#2712): writes the Claude Code managed-settings `env` block, guards against any non-loopback OTLP endpoint, and runs this config with the S3 overlay under the `otel-laptop-ingest` role. See [docs/otel-laptop-setup.md](../docs/otel-laptop-setup.md) |
 
@@ -34,7 +34,7 @@ the allowlist:
   (one slash, backslash) are dropped. `error` is replaced on resources and datapoints too.
 - `effort`, `speed` and `request_status` keep only the values Claude Code documents, and
   `query_source` only a plain identifier (#3039). A new documented value is dropped until
-  it is added to its pattern.
+  it is added to its pattern. `tier`, the engine's task tier (#3044), must be a short lowercase word.
 - A metric datapoint carrying exemplars is dropped (`filter/exemplars`), because
   exemplar attributes bypass the allowlist. Claude Code emits none.
 - There is no traces pipeline, so spans are refused.
@@ -79,7 +79,7 @@ flushes the batch.
 | `OTELCOL_FILE_DIR` | `collector.yaml` | Directory for `otel-logs.jsonl` and `otel-metrics.jsonl` (default: the cwd). It must exist |
 | `OTELCOL_S3_BUCKET`, `OTELCOL_S3_REGION`, `OTELCOL_S3_PREFIX` | `exporter-s3.yaml` | S3 target. Set them from Actions secrets or variables. Never commit the values |
 | `OTELCOL_CACHE_DIR` | `otelcol-install.sh` | Tarball and binary cache |
-| `OTEL_SOURCE`, `OTEL_PERSONA`, `OTEL_JOB_WORKFLOW_REF`, `PR_NUMBER`, `ISSUE_NUMBER`, `GITHUB_*` | `otel-attrs.sh` | Resource attributes (see the lib header for the ring fallback) |
+| `OTEL_SOURCE`, `OTEL_PERSONA`, `OTEL_TIER`, `OTEL_JOB_WORKFLOW_REF`, `PR_NUMBER`, `ISSUE_NUMBER`, `GITHUB_*` | `otel-attrs.sh` | Resource attributes (see the lib header for the ring fallback) |
 
 ## Workflow wiring and timeouts (story 5, #2708)
 

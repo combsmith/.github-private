@@ -27,7 +27,7 @@ setup() {
   # cannot leak into an expectation.
   unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_REF \
     GITHUB_RUN_ID GITHUB_RUN_ATTEMPT PR_NUMBER ISSUE_NUMBER \
-    OTEL_SOURCE OTEL_PERSONA OTEL_JOB_WORKFLOW_REF OTEL_RESOURCE_ATTRIBUTES
+    OTEL_SOURCE OTEL_PERSONA OTEL_TIER OTEL_JOB_WORKFLOW_REF OTEL_RESOURCE_ATTRIBUTES
 }
 
 # Percent-decode with Python, the reference decoder (same rules as the SDKs).
@@ -276,7 +276,7 @@ _decode() {
 
 @test "resource attributes: every key the builder emits is on the collector allowlist" {
   export GITHUB_ACTIONS=true GITHUB_REPOSITORY=r GITHUB_WORKFLOW=w GITHUB_RUN_ID=1 \
-    GITHUB_RUN_ATTEMPT=1 PR_NUMBER=1 ISSUE_NUMBER=1 OTEL_PERSONA=p \
+    GITHUB_RUN_ATTEMPT=1 PR_NUMBER=1 ISSUE_NUMBER=1 OTEL_PERSONA=p OTEL_TIER=deep \
     GITHUB_WORKFLOW_REF="o/r/.github/workflows/x.yml@refs/heads/main"
   run otel_resource_attributes
   [ "$status" -eq 0 ]

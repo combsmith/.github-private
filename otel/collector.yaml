@@ -100,6 +100,7 @@ processors:
       - github.run_attempt
       - github.pr_number
       - github.issue_number
+      - tier
       # session order (ADR-0019 decision 5: rebuilt from events, not traces)
       - event.name
       - event.timestamp
@@ -292,13 +293,16 @@ processors:
       - delete_key(log.attributes, "success") where log.attributes["success"] != nil and not (IsBool(log.attributes["success"]) or (IsString(log.attributes["success"]) and IsMatch(log.attributes["success"], "^(true|false)$")))
       # API request enums (#3039): only the values Claude Code documents, so a new
       # one is dropped until it is added here. query_source is open-ended (it can
-      # name a subagent), so any plain identifier is kept.
+      # name a subagent), so any plain identifier is kept. tier (#3044) is the
+      # engine's task tier, a short lowercase word.
       - delete_key(resource.attributes, "query_source") where resource.attributes["query_source"] != nil and not (IsString(resource.attributes["query_source"]) and IsMatch(resource.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - delete_key(resource.attributes, "effort") where resource.attributes["effort"] != nil and not (IsString(resource.attributes["effort"]) and IsMatch(resource.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(resource.attributes, "tier") where resource.attributes["tier"] != nil and not (IsString(resource.attributes["tier"]) and IsMatch(resource.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
       - delete_key(resource.attributes, "speed") where resource.attributes["speed"] != nil and not (IsString(resource.attributes["speed"]) and IsMatch(resource.attributes["speed"], "^(fast|normal)$"))
       - delete_key(resource.attributes, "request_status") where resource.attributes["request_status"] != nil and not (IsString(resource.attributes["request_status"]) and IsMatch(resource.attributes["request_status"], "^(cancelled|failed)$"))
       - delete_key(log.attributes, "query_source") where log.attributes["query_source"] != nil and not (IsString(log.attributes["query_source"]) and IsMatch(log.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - delete_key(log.attributes, "effort") where log.attributes["effort"] != nil and not (IsString(log.attributes["effort"]) and IsMatch(log.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(log.attributes, "tier") where log.attributes["tier"] != nil and not (IsString(log.attributes["tier"]) and IsMatch(log.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
       - delete_key(log.attributes, "speed") where log.attributes["speed"] != nil and not (IsString(log.attributes["speed"]) and IsMatch(log.attributes["speed"], "^(fast|normal)$"))
       - delete_key(log.attributes, "request_status") where log.attributes["request_status"] != nil and not (IsString(log.attributes["request_status"]) and IsMatch(log.attributes["request_status"], "^(cancelled|failed)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
@@ -424,13 +428,16 @@ processors:
       - delete_key(datapoint.attributes, "success") where datapoint.attributes["success"] != nil and not (IsBool(datapoint.attributes["success"]) or (IsString(datapoint.attributes["success"]) and IsMatch(datapoint.attributes["success"], "^(true|false)$")))
       # API request enums (#3039): only the values Claude Code documents, so a new
       # one is dropped until it is added here. query_source is open-ended (it can
-      # name a subagent), so any plain identifier is kept.
+      # name a subagent), so any plain identifier is kept. tier (#3044) is the
+      # engine's task tier, a short lowercase word.
       - delete_key(resource.attributes, "query_source") where resource.attributes["query_source"] != nil and not (IsString(resource.attributes["query_source"]) and IsMatch(resource.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - delete_key(resource.attributes, "effort") where resource.attributes["effort"] != nil and not (IsString(resource.attributes["effort"]) and IsMatch(resource.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(resource.attributes, "tier") where resource.attributes["tier"] != nil and not (IsString(resource.attributes["tier"]) and IsMatch(resource.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
       - delete_key(resource.attributes, "speed") where resource.attributes["speed"] != nil and not (IsString(resource.attributes["speed"]) and IsMatch(resource.attributes["speed"], "^(fast|normal)$"))
       - delete_key(resource.attributes, "request_status") where resource.attributes["request_status"] != nil and not (IsString(resource.attributes["request_status"]) and IsMatch(resource.attributes["request_status"], "^(cancelled|failed)$"))
       - delete_key(datapoint.attributes, "query_source") where datapoint.attributes["query_source"] != nil and not (IsString(datapoint.attributes["query_source"]) and IsMatch(datapoint.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
       - delete_key(datapoint.attributes, "effort") where datapoint.attributes["effort"] != nil and not (IsString(datapoint.attributes["effort"]) and IsMatch(datapoint.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(datapoint.attributes, "tier") where datapoint.attributes["tier"] != nil and not (IsString(datapoint.attributes["tier"]) and IsMatch(datapoint.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
       - delete_key(datapoint.attributes, "speed") where datapoint.attributes["speed"] != nil and not (IsString(datapoint.attributes["speed"]) and IsMatch(datapoint.attributes["speed"], "^(fast|normal)$"))
       - delete_key(datapoint.attributes, "request_status") where datapoint.attributes["request_status"] != nil and not (IsString(datapoint.attributes["request_status"]) and IsMatch(datapoint.attributes["request_status"], "^(cancelled|failed)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the

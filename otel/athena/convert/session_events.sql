@@ -109,7 +109,9 @@ events AS (
     try_cast(try_cast(element_at(att, 'output_tokens') AS double) AS bigint) AS output_tokens,
     try_cast(try_cast(element_at(att, 'cache_read_tokens') AS double) AS bigint) AS cache_read_tokens,
     try_cast(try_cast(element_at(att, 'cache_creation_tokens') AS double) AS bigint) AS cache_creation_tokens,
-    att AS attributes,
+    -- the task tier (#3044) is a resource attribute with no column of its own
+    CASE WHEN element_at(res, 'tier') IS NULL THEN att
+      ELSE map_concat(coalesce(att, CAST(MAP() AS map(varchar, varchar))), MAP(ARRAY['tier'], ARRAY[element_at(res, 'tier')])) END AS attributes,
     raw_dt AS raw_dt,
     try_cast(try_cast(element_at(att, 'cache_creation_5m_tokens') AS double) AS bigint) AS cache_creation_5m_tokens,
     try_cast(try_cast(element_at(att, 'cache_creation_1h_tokens') AS double) AS bigint) AS cache_creation_1h_tokens,
