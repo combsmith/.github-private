@@ -8,13 +8,17 @@
 #     scripts/model-detection.sh (tests: tests/test_model_detection.bats).
 #   • The `price` job (#2126) opens the pricing pull request of each started rollout:
 #     scripts/model-price-pr.sh (tests: tests/test_model_price_pr.bats).
-#   • No model call: it lists models, opens issues and reads a price page. Keep it that way; it is
+#   • The retirement watcher (#2130) is part of `detect`; its decisions are in
+#     scripts/lib/model-retirement.sh. The `fallback` job opens the pull request that
+#     replaces a retiring fallback: scripts/model-fallback-pr.sh (tests of both:
+#     tests/test_model_retirement.bats).
+#   • No model call: it lists models, opens issues and pull requests, and reads a price page. Keep it that way; it is
 #     exempt from the fleet pause for that reason.
 #   • The kill switch's name comes from config/model-rollout-policy.yml. Do not
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125), and a pull request with its prices (#2126)
+# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125), and a pull request with its prices (#2126); starts the successor's onboarding, or replaces the fallback, when a configured model is retiring (#2130)
 
 on:
   schedule:
@@ -47,6 +51,8 @@ jobs:
     permissions:
       contents: read
       issues: write
+    outputs:
+      retiring: ${{ steps.detect.outputs.retiring }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -57,7 +63,8 @@ jobs:
         id: policy
         run: bash scripts/model-detection.sh policy >> "$GITHUB_OUTPUT"
 
-      - name: Detect new models
+      - name: Detect new and retiring models
+        id: detect
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -93,3 +100,31 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
         run: bash scripts/model-price-pr.sh open
+
+  fallback:
+    needs: detect
+    # Also after a failed detection: the list of retiring models may have been made.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # every write uses the PAT below
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-fallback-pr.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Replace the retiring fallbacks
+        env:
+          # A PAT: checks do not run on a pull request opened with github.token.
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          RETIRING: ${{ needs.detect.outputs.retiring }}
+        run: bash scripts/model-fallback-pr.sh open

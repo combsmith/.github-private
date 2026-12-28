@@ -223,6 +223,25 @@ limits may be shared more widely.
 
 **Retirement dates.** Set `retirement_date` when the provider announces one. A
 "not sooner than" date on Anthropic's deprecations page is not an announcement.
+The pull request that replaces a retiring fallback sets it for you.
+For a retiring current model, set it by hand. Without it, `mc_select_chains` can keep
+that model as the fallback when its successor is promoted, and the next daily run then
+opens a pull request to replace it.
+
+### When a configured model is retiring
+
+`model-detection.yml` checks every model in the Claude chains each day (#2130). A
+model counts as retiring when the provider's model list no longer calls it `active`,
+or gives it a `deprecated_at` or `retires_at` date.
+
+| Retiring model | What happens |
+|---|---|
+| Current model, with a newer active model in its line | The `model-onboarding` issue of the newest one is opened. If it exists, it gets a comment (and is reopened if closed). The issue carries the deadline. |
+| Current model, no newer model in its line | An issue "Model retirement: … has no successor", labelled `model-onboarding:paused`. A person chooses. |
+| Current model, fewer than `retirement.min_lead_days` days left | The onboarding issue is also labelled `model-onboarding:paused`. Remove the label to let the rollout go on; it is not paused again for the same date. |
+| Fallback | A pull request replaces it with the model `mc_select_chains` chooses. If none qualifies, the run fails until a person chooses one. |
+
+Gemini and Copilot chains are not watched yet (#2131).
 
 **Retired models.** Mark a model `retired` when no chain, pin, eval judge, A/B
 default or baseline uses it. Keep its price rows, so old token records can still be
