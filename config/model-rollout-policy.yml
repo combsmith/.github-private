@@ -119,12 +119,20 @@ rings:
     - release/registry.yml#reusables.dev-lead.gate
     - combsmith/.github:standards/canary-rings.json
 
+# The watch after a promotion is merged (#2129, ADR-0025): the same tolerances, on real
+# traffic, against the previous default's records. A regression restores the previous chains.
+post_promotion_watch:
+  # Hours between two evaluations. The job runs every 4 hours, so less is not possible.
+  interval_hours: 24
+  # The watch ends this long after the model reached `stable` for every agent.
+  days_after_stable: 14
+
 refusal:
   # A refusal at triage escalates the PR to deep review; it does not fall back
   # to the next hop and does not fail the review.
   at_triage: escalate_to_deep
   # Pause when the refusal rate on real traffic is above 2x the incumbent's,
-  # or above 1% absolute.
+  # or above 1% absolute. The watch (#2129) never acts on a single refused call.
   pause_above_incumbent_multiplier: 2
   pause_above_absolute_pct: 1
 
