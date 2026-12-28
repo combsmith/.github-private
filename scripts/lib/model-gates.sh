@@ -18,7 +18,10 @@
 #   Either result can also hold pause: "<trigger>": its spend is not known in full, so
 #   the rollout pauses with that trigger whatever the result is.
 #   {step: "pause", trigger}
-#   {step: "gates-passed"}
+#   {step: "gates-passed", tasks}
+# Every event also holds incumbent: the model the rollout was measured against then. A
+# retirement can reopen a record against another one, and what was measured before that
+# is no evidence for the new comparison.
 # An effort of "" is the CLI default.
 
 _MG_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -135,18 +138,20 @@ mg_shadow_result() {
       else r("pass"; "every shadow bar is met") end' "$2"
 }
 
-# mg_next   (stdin: {paused, routing, cap, max_infra_retries, live_spend_usd, today, plan, events})
+# mg_next   (stdin: {incumbent, paused, routing, cap, max_infra_retries, live_spend_usd, today, plan, events})
 # Prints the next action of one rollout. live_spend_usd is the spend of the open shadow
 # window, which no event holds yet.
 #   ab-dispatch {effort, sets} | ab-check {request, …} | shadow-start {effort}
 #   shadow-wait | shadow-evaluate {since, …} | shadow-stop | pause {trigger, reason}
 #   done | none
 # A lifted pause restarts the step that failed: only events after the last pause count
-# against the retry limit or as a regression. Passes and spend are never forgotten.
+# against the retry limit or as a regression. Passes and spend are never forgotten, but a
+# result against another incumbent is no evidence, for or against.
 mg_next() {
   jq -c '
     . as $s
-    | ([.events | to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
+    | def mine: (.incumbent // $s.incumbent) == $s.incumbent;
+    ([.events | to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
     | .events[$p + 1:] as $new
     | (([.events[].spend_usd // 0] | add // 0) + .live_spend_usd) as $spent
     | (.cap == null or $spent >= .cap) as $broke
@@ -155,13 +160,14 @@ mg_next() {
     | ([.events[] | select(.step == "shadow-start" or .step == "shadow-result")] | last
        | if .step == "shadow-start" then . else null end) as $open
     | ([.plan[] | . as $g
-        | select(any($s.events[]; .step == "ab-result" and .result == "pass" and .effort == $g.effort and ($g.sets - .sets) == []) | not)]
+        | select(any($s.events[]; mine and .step == "ab-result" and .result == "pass" and .effort == $g.effort and ($g.sets - .sets) == []) | not)]
        | first) as $todo
-    | ([$new[] | select(.result == "regression" or .result == "refusal")] | last) as $bad
+    | ([$new[] | select(mine and (.result == "regression" or .result == "refusal"))] | last) as $bad
     | ([$new[] | select(.pause)] | last) as $unsure
     | def budget: {action: "pause", trigger: "budget_exhausted",
         reason: (if $s.cap == null then "none of the target tasks has a spend cap in the policy" else "the spend cap is reached" end)};
       if .paused then {action: (if $open then "shadow-stop" else "none" end)}
+      elif $open != null and ($open | mine | not) then {action: "shadow-stop", reason: "the incumbent of this rollout changed"}
       elif $pending then $ab + {action: "ab-check"}
       elif $bad != null then
         {action: "pause", reason: $bad.reason,
@@ -169,29 +175,30 @@ mg_next() {
                    elif $bad.step == "ab-result" then "holdout_regression" else "shadow_regression" end)}
       elif $unsure != null then {action: "pause", trigger: $unsure.pause, reason: $unsure.reason}
       elif $todo != null then
-        if ([$new[] | select(.step == "ab-result" and .result == "infra" and .effort == $todo.effort)] | length) > .max_infra_retries then
+        if ([$new[] | select(mine and .step == "ab-result" and .result == "infra" and .effort == $todo.effort)] | length) > .max_infra_retries then
           {action: "pause", trigger: "infra_failure_after_retries", reason: "the A/B still has no verdict after \(.max_infra_retries) retries"}
         elif $broke then budget
         else {action: "ab-dispatch", effort: $todo.effort, sets: $todo.sets} end
-      elif .routing and (any(.events[]; .step == "shadow-result" and .result == "pass") | not) then
+      elif .routing and (any(.events[]; mine and .step == "shadow-result" and .result == "pass") | not) then
         if $open and .today > $open.end then
           $open + {action: "shadow-evaluate",
-                   since: ([$new[] | select(.step == "shadow-start" and .effort == $open.effort) | .at] | first // $open.at)}
-        elif $broke then (if $open then {action: "shadow-stop"} else budget end)
+                   since: ([$new[] | select(mine and .step == "shadow-start" and .effort == $open.effort) | .at] | first // $open.at)}
+        elif $broke then (if $open then {action: "shadow-stop", reason: "the spend cap is reached"} else budget end)
         elif $open then {action: "shadow-wait"}
         else {action: "shadow-start", effort: ([.plan[] | select(.tasks | index("triage"))][0].effort)} end
-      elif any(.events[]; .step == "gates-passed") then {action: "none"}
+      elif any(.events[]; mine and .step == "gates-passed" and ([$s.plan[].tasks[]] - (.tasks // [])) == []) then {action: "none"}
       elif $broke then budget
       else {action: "done"} end'
 }
 
-# mg_records <ready|paused>   (stdin: a JSON array of REST issues)
+# mg_records <ready|held>   (stdin: a JSON array of REST issues)
 # The open onboarding records of that kind, as md_records prints them. ready: not queued,
-# waiting for a task, or paused.
+# waiting for a task, or paused. held: paused or queued. A record that is queued while its
+# shadow runs must have that shadow ended too, because nothing else enforces its spend cap.
 mg_records() {
   case "$1" in
     ready)  mpp_ready ;;
-    paused) jq --arg l "$MPP_PAUSED_LABEL" '[.[] | select(.state == "open") | select(any(.labels[]?; .name == $l))]' | md_records ;;
+    held)   jq --arg p "$MPP_PAUSED_LABEL" --arg q "$MD_LABEL:queued" '[.[] | select(.state == "open") | select(any(.labels[]?; .name == $p or .name == $q))]' | md_records ;;
     *)      return 1 ;;
   esac
 }

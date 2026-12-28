@@ -308,7 +308,21 @@ _next() {
 @test "next: a routing tier needs shadow, another rollout is done after its A/B" {
   [ "$(_next '.events = ab("a"; "pass")' '[.action, .effort]')" = '["shadow-start",""]' ]
   [ "$(_next '.routing = false | .events = ab("a"; "pass")')" = '"done"' ]
-  [ "$(_next '.routing = false | .events = ab("a"; "pass") + [{step: "gates-passed"}]')" = '"none"' ]
+  [ "$(_next '.routing = false | .events = ab("a"; "pass") + [{step: "gates-passed", tasks: ["triage"]}]')" = '"none"' ]
+}
+
+@test "next: what was measured against another incumbent is no evidence, for or against" {
+  [ "$(_next '.incumbent = "new" | .routing = false | .events = (ab("a"; "pass") + [{step: "gates-passed", tasks: ["triage"]}] | map(.incumbent = "old"))')" = '"ab-dispatch"' ]
+  [ "$(_next '.incumbent = "old" | .routing = false | .events = (ab("a"; "pass") + [{step: "gates-passed", tasks: ["triage"]}] | map(.incumbent = "old"))')" = '"none"' ]
+  [ "$(_next '.incumbent = "new" | .events = (ab("a"; "regression") | map(.incumbent = "old"))')" = '"ab-dispatch"' ]
+  [ "$(_next '.incumbent = "new" | .events = (ab("a"; "pass") + [start("2027-01-10"), sres("pass")] | map(.incumbent = "old")) + (ab("b"; "pass") | map(.incumbent = "new"))')" = '"shadow-start"' ]
+  # what it spent still counts, and a shadow against the old incumbent ends first
+  [ "$(_next '.incumbent = "new" | .cap = 1 | .events = (ab("a"; "pass") | map(.incumbent = "old"))' .trigger)" = '"budget_exhausted"' ]
+  [ "$(_next '.incumbent = "new" | .events = (ab("a"; "pass") + [start("2027-01-30")] | map(.incumbent = "old"))' '[.action, .reason]')" = '["shadow-stop","the incumbent of this rollout changed"]' ]
+}
+
+@test "next: a rollout that gains a task passes its gates again" {
+  [ "$(_next '.routing = false | .plan[0].tasks = ["action", "duck"] | .events = ab("a"; "pass") + [{step: "gates-passed", tasks: ["action"]}]')" = '"done"' ]
 }
 
 @test "next: shadow carries the effort the triage A/B passed at" {
@@ -845,6 +859,40 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   [ "$status" -eq 0 ]
   [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
   [ "$(_dispatches)" -eq 1 ]
+}
+
+@test "script: a record queued while its shadow runs has the shadow switched off" {
+  _to_shadow
+  jq '.[0].labels += [{name: "model-onboarding:queued"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ ! -e "$T/vars/TRIAGE_SHADOW_MODEL" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+  [ "$(_dispatches)" -eq 1 ]
+}
+
+@test "script: a finished record reopened against another incumbent is measured again" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish success accept '.sets = [{skill: "dev-lead"}, {skill: "deep-review"}]'
+  run bash "$SCRIPT"
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","gates-passed"]' ]
+  sed -i 's/claude-sonnet-5-5/claude-sonnet-5/' "$T/issues.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_dispatches)" -eq 2 ]
+  grep '^workflow run' "$GH_LOG" | tail -1 | grep -q 'incumbent=claude-sonnet-5 '
+}
+
+@test "script: an A/B that ends after the incumbent changed is judged against the one it ran with" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish success accept '.sets = [{skill: "dev-lead"}, {skill: "deep-review"}]'
+  sed -i 's/claude-sonnet-5-5/claude-sonnet-5/' "$T/issues.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","ab-dispatch"]' ]
+  jq -r '.[1].body' "$T/comments.json" | head -1 | grep -q '"incumbent":"claude-sonnet-5-5"'
 }
 
 @test "script: switching the gates off, or the kill switch, ends the shadow this pipeline started" {

@@ -66,10 +66,13 @@ run_url() {
 
 # post_event <event json> <text file> — appends one step to the issue and to $D/events.json.
 post_event() {
-  { mg_event_marker "$1"; printf '\n'; cat "$2"; } > "$D/comment.md" || return 1
+  local event
+  # an A/B result already names the incumbent its run was dispatched with
+  event="$(jq -c --arg i "$INCUMBENT" '{incumbent: $i} + .' <<<"$1")" || return 1
+  { mg_event_marker "$event"; printf '\n'; cat "$2"; } > "$D/comment.md" || return 1
   gh issue comment "$ISSUE" -R "$REPO" --body-file "$D/comment.md" >/dev/null \
     || { error "could not write the result of a step to #$ISSUE"; return 1; }
-  jq -c --argjson e "$1" '. + [$e]' "$D/events.json" > "$D/events.new" && mv "$D/events.new" "$D/events.json"
+  jq -c --argjson e "$event" '. + [$e]' "$D/events.json" > "$D/events.new" && mv "$D/events.new" "$D/events.json"
 }
 
 # spend_line [more usd] — the total so far, events plus <more>, against the cap.
@@ -164,11 +167,12 @@ ab_check() {
     fi
   fi
 
+  # the incumbent of the dispatch: a retirement can change the one of the record meanwhile
   jq -c --arg c "$MODEL" --arg i "$INCUMBENT" --argjson r "$ROUTING" \
-    '{candidate: $c, incumbent: $i, effort, sets, routing: ($r and (.sets | index("triage") != null))}' <<<"$a" > "$D/want.json" || return 1
+    '{candidate: $c, incumbent: (.incumbent // $i), effort, sets, routing: ($r and (.sets | index("triage") != null))}' <<<"$a" > "$D/want.json" || return 1
   result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
   event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
-    '{step: "ab-result", request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
+    '{step: "ab-result", incumbent, request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)} | del(.incumbent | nulls)' <<<"$a")" || return 1
   if [[ -n "$why" ]]; then
     # The verdict stands, so a pass is not paid for twice, but nothing more is started.
     event="$(jq -c --arg why "$why" --arg t "$trigger" '. + {pause: $t, reason: "\(.reason); \($why), so what it spent is unknown and is not counted"}' <<<"$event")" || return 1
@@ -246,10 +250,10 @@ shadow_start() {
   say "- \`$MODEL\` (#$ISSUE): shadow started, through $end"
 }
 
-# shadow_collect <since> — this repository's trusted records from <since> on, in
+# shadow_collect <since> [incumbent] — this repository's trusted records from <since> on, in
 # $D/shadow, and whether every read worked, in COMPLETE.
 shadow_collect() {
-  local since="$1" days f stats
+  local since="$1" inc="${2:-$INCUMBENT}" days f stats
   rm -rf "$D/raw" "$D/shadow" "$D/stats"; mkdir "$D/shadow"
   days=$(( ($(epoch "$TODAY") - $(epoch "${since:0:10}")) / 86400 + 1 ))
   [[ "$days" -le "$RETENTION_DAYS" ]] || days="$RETENTION_DAYS"
@@ -258,8 +262,8 @@ shadow_collect() {
     collect_org_jsonl "$D/raw" >/dev/null || { error "could not collect the shadow records"; return 1; }
   for f in "$D"/raw/*.jsonl; do
     [[ -e "$f" ]] || continue
-    # only comparisons against this rollout's incumbent are its evidence
-    jq -c --arg since "$since" --arg inc "$INCUMBENT" "$_TRUSTED_RECORD_JQ"' select(trusted and (.ts | type) == "string" and .ts >= $since)
+    # only comparisons against the window's incumbent are its evidence
+    jq -c --arg since "$since" --arg inc "$inc" "$_TRUSTED_RECORD_JQ"' select(trusted and (.ts | type) == "string" and .ts >= $since)
       | select(.kind != "triage_shadow" or .incumbent_model == $inc)' "$f" > "$D/shadow/${f##*/}" || return 1
   done
   stats="$(cat "$D/stats" 2>/dev/null || true)"
@@ -342,7 +346,7 @@ pause() {
 
 # advance <record json> <paused: true|false> — take one record as far as it can go.
 advance() {
-  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint=""
+  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint="" open_inc
   PAUSED="$paused"
   ISSUE="$(jq -r .number <<<"$record")"; MODEL="$(jq -r .model <<<"$record")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$record")"
   tasks="$(jq -c '.tasks // []' <<<"$record")"
@@ -377,7 +381,8 @@ advance() {
   LIVE=0
   if [[ -n "$open" ]]; then
     COMPLETE=false
-    shadow_collect "$open" || COMPLETE=false
+    open_inc="$(jq -r '[.[] | select(.step == "shadow-start")] | last | .incumbent // ""' "$D/events.json")" || return 1
+    shadow_collect "$open" "$open_inc" || COMPLETE=false
     if ! LIVE="$(shadow_spend "$open")"; then LIVE=0; COMPLETE=false; fi
     if [[ "$has" -ne 0 ]]; then
       shadow_unsure price_missing_from_source "the model no longer has a merged price" || return 1
@@ -387,9 +392,9 @@ advance() {
   fi
 
   for ((step = 0; step < MAX_STEPS; step++)); do
-    action="$(jq -nc --argjson paused "$paused" --argjson routing "$ROUTING" --argjson cap "$CAP" --argjson live "$LIVE" \
+    action="$(jq -nc --arg incumbent "$INCUMBENT" --argjson paused "$paused" --argjson routing "$ROUTING" --argjson cap "$CAP" --argjson live "$LIVE" \
         --argjson plan "$plan" --arg today "$TODAY" --slurpfile events "$D/events.json" --slurpfile p "$P" \
-        '{paused: $paused, routing: $routing, cap: $cap, max_infra_retries: $p[0].quality_gate.max_infra_retries,
+        '{incumbent: $incumbent, paused: $paused, routing: $routing, cap: $cap, max_infra_retries: $p[0].quality_gate.max_infra_retries,
           live_spend_usd: $live, today: $today, plan: $plan, events: $events[0]}' | mg_next)" \
       || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
     kind="$(jq -r .action <<<"$action")"; rc=0
@@ -400,11 +405,11 @@ advance() {
       ab-check) ab_check "$action" || rc=$? ;;
       shadow-start) shadow_start "$(jq -r .effort <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
       shadow-evaluate) shadow_evaluate "$action" || rc=$? ;;
-      shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "${OFF:-the rollout is paused}" || echo "the spend cap is reached")")" null || rc=$? ;;
+      shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "${OFF:-the rollout is paused or queued}" || jq -r .reason <<<"$action")")" null || rc=$? ;;
       pause) pause "$(jq -r .trigger <<<"$action")" "$(jq -r .reason <<<"$action")" || return 1; return 0 ;;
       done)
         printf '**Quality gates passed.** %s\n\nThe next stage is promotion.\n' "$(spend_line)" > "$D/text.md"
-        post_event '{"step":"gates-passed"}' "$D/text.md" || return 1
+        post_event "$(jq -nc --argjson t "$tasks" '{step: "gates-passed", tasks: $t}')" "$D/text.md" || return 1
         say "- \`$MODEL\` (#$ISSUE): every quality gate passed"
         return 0 ;;
       *) error "unknown step $kind"; return 1 ;;
@@ -442,13 +447,13 @@ run_gates() {
   yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
   gh api --paginate --slurp "repos/$REPO/issues?labels=$MD_LABEL&state=open&per_page=100" | jq 'add // []' > "$WORK/issues.json" \
     || die "could not read the onboarding issues"
-  # Paused records first: a shadow that must stop frees the slot for another one.
-  for kind in paused ready; do
+  # Held records (paused or queued) first: a shadow that must stop frees the slot for another one.
+  for kind in held ready; do
     mg_records "$kind" < "$WORK/issues.json" > "$WORK/records.json" || die "could not read the onboarding issues"
     while IFS= read -r record; do
       n=$((n + 1))
-      # off: every record is handled as a paused one, which only ends its open shadow
-      advance "$record" "$([[ "$kind" = paused || -n "$OFF" ]] && echo true || echo false)" || rc=1
+      # off: every record is handled as a held one, which only ends its open shadow
+      advance "$record" "$([[ "$kind" = held || -n "$OFF" ]] && echo true || echo false)" || rc=1
     done < <(jq -c 'sort_by(.number)[]' "$WORK/records.json")
   done
   [[ "$n" -gt 0 ]] || say "No started rollout."
