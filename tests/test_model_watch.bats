@@ -337,6 +337,7 @@ case "$*" in
     edit "$T/prs.json" --arg h "$(arg --head "$@")" --arg b "$(arg --base "$@")" --arg s "$SHA" '(80 + length) as $n | . + [{number: $n, url: "https://github.com/o/r/pull/\($n)", state: "open", headRefName: $h,
       isCrossRepository: false, isDraft: false, draft: false, autoMergeRequest: null, auto_merge: null, merged: false, head: {sha: $s}, base: {ref: $b, repo: {default_branch: "main"}}}]'
     jq -r '.[-1].url' "$T/prs.json" ;;
+  "pr merge"*"--disable-auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = null | .auto_merge = null else . end)' ;;
   "pr merge"*"--auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = {} | .auto_merge = {} else . end)' ;;
   "pr ready"*"--undo"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = true | .draft = true else . end)' ;;
   "api repos/o/r/pulls/"*) jq -c --argjson n "${2##*/}" '.[] | select(.number == $n)' "$T/prs.json" ;;
@@ -708,7 +709,9 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   _calls 60 13000
   run bash "$SCRIPT"
   echo "$output"
+  [ "$status" -eq 0 ]
   [ "$(jq -c '.[] | select(.number == 90) | [.isDraft]' "$T/prs.json")" = '[true]' ]
+  [ "$(jq -c '.[] | select(.number == 90) | .autoMergeRequest' "$T/prs.json")" = null ]
   grep -q 'pr merge 90 .*--disable-auto' "$GH_LOG"
   [ ! -e "$T/comments-42.json" ]
 }
