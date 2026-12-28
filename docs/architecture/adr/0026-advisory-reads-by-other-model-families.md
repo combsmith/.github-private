@@ -71,8 +71,9 @@ The links are pinned to software-factory commit `edc4a4ad2`.
 ### Where this repository differs
 
 - **Astra reads the deep path only.** The factory does not limit Astra by the kind of review.
-- **The switch is an Actions variable.** The factory's switch is a field of its committed configuration,
-  so changing it takes a pull request. Here a maintainer can turn the reads on or off without a release.
+- **One Actions variable sets the mode.** The factory's readers are on by configuration, and its repo
+  variable `FACTORY_ADVISORY_OFF` can only turn named readers off (factory decision 2512). Here the reads
+  are off until a maintainer sets `PR_REVIEW_ADVISORY_READS` to `shadow` or `on`, with no release.
 - **Private repositories are excluded.** The factory lets a diff go to both vendors for every repository it
   serves.
 
