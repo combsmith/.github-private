@@ -178,7 +178,8 @@ _resource_attr() {
   allowed="$(yq -r '.processors.redaction.allowed_keys[]' "$CONFIG")"
   for key in skill.name skill_name agent.name tool_name mcp_server.name mcp_server_name mcp_tool_name mcp_tool.name \
     session.id event.sequence event.name prompt.id duration_ms tool_result_size_bytes prompt_length \
-    input_tokens output_tokens cost_usd success error status_code model \
+    input_tokens output_tokens cost_usd success error status_code attempt model \
+    cache_creation_5m_tokens cache_creation_1h_tokens ttft_ms query_source effort speed request_status \
     source persona ring github.repository github.workflow github.run_id github.run_attempt \
     github.pr_number github.issue_number service.name; do
     grep -qxF -- "$key" <<< "$allowed" || { echo "missing from allowlist: $key"; false; }
@@ -389,6 +390,14 @@ _resource_attr() {
   [ "$(_log_attr 4 mcp_server.name)" = "github" ]
   [ "$(_log_attr 7 status_code)" = "529" ]
   [ "$(_log_attr 7 attempt)" = "2" ]
+  # cache and latency attributes of api_request (#3039)
+  [ "$(_log_attr 6 cache_creation_5m_tokens)" = "20" ]
+  [ "$(_log_attr 6 cache_creation_1h_tokens)" = "30" ]
+  [ "$(_log_attr 6 ttft_ms)" = "640" ]
+  [ "$(_log_attr 6 query_source)" = "agent:builtin:general-purpose" ]
+  [ "$(_log_attr 6 effort)" = "high" ]
+  [ "$(_log_attr 6 speed)" = "normal" ]
+  [ "$(_log_attr 6 request_status)" = "cancelled" ]
 }
 
 @test "collector: the error field is kept as a flag, its free text replaced" {
@@ -455,6 +464,11 @@ with zipfile.ZipFile(sys.argv[1], "w") as z:
   run jq -r '.resourceLogs[]?.scopeLogs[]?.logRecords[]? | .attributes[]?
     | select(.key == "skill.name") | .value.stringValue' "$out/otel-logs.jsonl"
   [[ "$output" == *probe-hello* ]]
+  # A failed request ships too (#3039): api_error with its status code and attempt.
+  run jq -r '.resourceLogs[]?.scopeLogs[]?.logRecords[]?
+    | (.attributes | map({key, value: (.value | to_entries[0].value | tostring)}) | from_entries)
+    | select(."event.name" == "api_error") | [.status_code, .attempt, .error] | join(" ")' "$out/otel-logs.jsonl"
+  [ "$output" = "529 2 redacted" ]
 }
 
 @test "collector: an email inside an allowlisted value is masked" {
@@ -765,6 +779,35 @@ _case_key_count() {
   [ "$(_case_key_count attempt)" = "4" ]
   run grep -F MAPNUMSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
   [ "$status" -eq 1 ]
+}
+
+@test "collector: the api_request numbers drop text and maps, and keep numbers (#3039)" {
+  _require_collector
+  _send_attrs '[{"key":"cache_creation_5m_tokens","value":{"stringValue":"TEXTSECRET"}},{"key":"cache_creation_1h_tokens","value":{"kvlistValue":{"values":[{"key":"k","value":{"stringValue":"TEXTSECRET"}}]}}},{"key":"ttft_ms","value":{"stringValue":"TEXTSECRET 5"}}]'
+  [ "$(_case_key_count cache_creation_5m_tokens)" = "0" ]
+  [ "$(_case_key_count cache_creation_1h_tokens)" = "0" ]
+  [ "$(_case_key_count ttft_ms)" = "0" ]
+  run grep -F TEXTSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  _send_attrs '[{"key":"cache_creation_5m_tokens","value":{"intValue":"0"}},{"key":"cache_creation_1h_tokens","value":{"stringValue":"9"}},{"key":"ttft_ms","value":{"doubleValue":1.5}}]'
+  [ "$(_case_key_count cache_creation_5m_tokens)" = "4" ]
+  [ "$(_case_key_count cache_creation_1h_tokens)" = "4" ]
+  [ "$(_case_key_count ttft_ms)" = "4" ]
+}
+
+@test "collector: effort, speed and request_status keep only their documented values; query_source only an identifier (#3039)" {
+  _require_collector
+  _send_attrs '[{"key":"effort","value":{"stringValue":"ENUMSECRET"}},{"key":"speed","value":{"stringValue":"fast ENUMSECRET"}},{"key":"request_status","value":{"stringValue":"failed: ENUMSECRET"}},{"key":"query_source","value":{"stringValue":"free text ENUMSECRET"}}]'
+  local key
+  for key in effort speed request_status query_source; do
+    [ "$(_case_key_count "$key")" = "0" ] || { echo "$key kept"; false; }
+  done
+  run grep -F ENUMSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  _send_attrs '[{"key":"effort","value":{"stringValue":"xhigh"}},{"key":"speed","value":{"stringValue":"fast"}},{"key":"request_status","value":{"stringValue":"failed"}},{"key":"query_source","value":{"stringValue":"repl_main_thread"}}]'
+  for key in effort speed request_status query_source; do
+    [ "$(_case_key_count "$key")" = "4" ] || { echo "$key dropped"; false; }
+  done
 }
 
 @test "collector: a word on success is deleted; a bool and true/false survive" {

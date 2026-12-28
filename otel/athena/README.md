@@ -121,6 +121,12 @@ confirmation on #2710:
      scripts/otel-parquet.sh ddl
    ```
 
+   Run the same command again whenever a DDL file gains a column (last: #3039, seven
+   `session_events` columns). It adds the columns an existing table lacks; rows written
+   earlier read NULL. It is safe to run before the change is merged: the older insert
+   names its columns. Until it is run, the daily conversion fails for that table without
+   dropping any partition, and a dashboard query that uses a new column fails.
+
 3. Register the saved query:
 
    ```sh
