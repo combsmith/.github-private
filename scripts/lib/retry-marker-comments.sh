@@ -71,7 +71,7 @@ retry_marker_spent_ids() {
         | select(.isMinimized == false)
         | select((.author?.login // "" | bare) as $l | $auto | index($l) != null)
         | select((.authorAssociation // "") as $a | ["OWNER","MEMBER","COLLABORATOR"] | index($a) != null)
-        | ((.body // "") | capture("\\A\\s*<!-- (?<name>[a-z-]+) [^>]*-->\\s*(_dev-lead: [^\\n]*_)?\\s*\\z")) as $m
+        | ((.body // "") | select(type == "string") | capture("\\A\\s*<!-- (?<name>[a-z-]+) [^>]*-->\\s*(_dev-lead: [^\\n]*_)?\\s*\\z")) as $m
         | ($windows[$m.name] // empty) as $window
         | ((.createdAt // "") | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch null) as $t
         | select($t != null and ($now - $t) >= $window)
