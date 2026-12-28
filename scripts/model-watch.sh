@@ -197,8 +197,8 @@ restore_chains() {
   if [[ -z "$n" ]]; then
     merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
     parent="$(pat gh api "repos/$REPO/commits/$(jq -r .sha <<<"$merged")" --jq '.parents[0].sha')" && [[ -n "$parent" ]] \
-      || { error "could not read the commit that promoted $MODEL"; return 1; }
-    config_at "$parent" "$D/before.json" || return 1
+      || { error "could not read the commit that promoted $MODEL"; return "$unread"; }
+    config_at "$parent" "$D/before.json" || return "$unread"
     restore="$(mw_restore "$CONFIG" "$D/before.json" "$PROVIDER" "$TASKS" "$MODEL" "$RETIREMENT" "$TODAY")" || return 1
     stop="$(jq -r '.stop // ""' <<<"$restore")"
     [[ -z "$stop" ]] || { stop_rollback "$stop" "Nothing was changed. Choose other models for these tasks in \`$CONFIG_PATH\`." || return 1; return 3; }
@@ -225,7 +225,7 @@ restore_chains() {
     fi
     n="$(jq -r .number <<<"$PR")"
     record_event "$(jq -c '{step: "rollback-pr", pr: .number, url}' <<<"$PR")" \
-      "**Rollback: the previous chains.** $(jq -r .url <<<"$PR") puts both models of every pair back. It merges through normal review once CI is green." || return 1
+      "**Rollback: the previous chains.** $(jq -r .url <<<"$PR") puts both models of every pair back. It merges through normal review once CI is green." || return "$unread"
   fi
   pr="$(pat gh api "repos/$REPO/pulls/$n")" || { error "could not read the pull request #$n"; return "$unread"; }
   # Closed without a merge is a person's decision, also when $BRANCH has moved on since.
