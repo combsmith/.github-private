@@ -34,6 +34,9 @@ lists in [`scripts/lib/engine-models.sh`](../scripts/lib/engine-models.sh).
 `claude,gemini`. Start the value with an engine name (no leading space): the
 workflows read the primary from the start of the value.
 
+The prompt-cache lifetime of each agent's Claude sessions is set in the
+workflows, not by a variable: see [Prompt-cache TTL per agent](prompt-cache-ttl.md).
+
 ## Model lists (AI_MODELS_*)
 
 Each provider's default chains come from `config/ai-engines.json`. One variable
