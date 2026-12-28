@@ -381,10 +381,15 @@ _marked() { _advisory "$(printf 'minor: x.\n\n%s' "$MARK")" "${1:-}"; }
 }
 
 @test "resolver (#3035): a conditional decline closes nothing and gets the notice" {
-  _resolve deferred "$(_thread "$(_bot)" "$(_maint "Not changing this here. We will revisit this tomorrow.")")"
-  [ "$status" -eq 0 ]
-  [ ! -s "$RESOLVED" ]
-  [ -s "$REPLIES" ]
+  local reply
+  for reply in "Not changing this here. We will revisit this tomorrow." \
+               "Not changing this here, if the tests pass." \
+               "Not changing this here. You're absolutely right."; do
+    _resolve deferred "$(_thread "$(_bot)" "$(_maint "$reply")")"
+    [ "$status" -eq 0 ]
+    [ ! -s "$RESOLVED" ] || { echo "closed on: $reply"; return 1; }
+    [ -s "$REPLIES" ] || { echo "no notice on: $reply"; return 1; }
+  done
 }
 
 @test "resolver (#3035): an unedited finding that lost its write access after listing stays open" {

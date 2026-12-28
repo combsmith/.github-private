@@ -1519,7 +1519,7 @@ resolve_addressed_bot_threads() {
     local nochange_disposition nochange_rc
     # A truncated comment page may hide a later neutral maintainer comment that
     # supersedes the affirmation -> fail closed (skip this path) unless fully read.
-    if [ "$stamp_ok" -eq 1 ] && [[ "$(printf '%s' "$node_json" | jq -r 'if .data.node.comments.pageInfo.hasNextPage == false then "false" else "true" end' 2>/dev/null || echo true)" = "false" ]]; then
+    if [[ "$stamp_ok" -eq 1 ]] && [[ "$(printf '%s' "$node_json" | jq -r 'if .data.node.comments.pageInfo.hasNextPage == false then "false" else "true" end' 2>/dev/null || echo true)" = "false" ]]; then
       nochange_disposition=$(acv_latest_nochange_disposition "$comments_json" "$nochange_epoch") && nochange_rc=0 || nochange_rc=$?
     else
       nochange_disposition="" nochange_rc=1
@@ -1981,7 +1981,7 @@ resolve_deferred_bot_threads() {
     # a thread with none never reached this branch. This resolver runs on every pass,
     # including a no-commit one, where resolve_addressed_bot_threads does not.
     local nochange_disposition nochange_rc
-    if [ "$stamp_ok" -eq 1 ]; then
+    if [[ "$stamp_ok" -eq 1 ]]; then
       nochange_disposition=$(acv_latest_nochange_disposition "$comments_json" "$nochange_epoch") && nochange_rc=0 || nochange_rc=$?
     else
       nochange_disposition="" nochange_rc=1
@@ -2040,7 +2040,7 @@ resolve_deferred_bot_threads() {
     # No verdict was read. If a maintainer did reply, say so in the thread (#3035 AC2).
     # Skipped while the no-change path is off: the reply could be our own unstamped
     # note, and no wording would close the thread anyway.
-    if [ "$stamp_ok" -eq 1 ] && acv_unrecognized_maintainer_reply "$comments_json" "$nochange_epoch"; then
+    if [[ "$stamp_ok" -eq 1 ]] && acv_unrecognized_maintainer_reply "$comments_json" "$nochange_epoch"; then
       notify_unrecognized_reply "$id"
     fi
 
