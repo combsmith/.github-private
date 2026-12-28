@@ -545,13 +545,13 @@ record_hold_at_decision() {
 hold_removable() {
   local pr_url="$1" event live_head
   event=$(latest_hold_event "$pr_url") || event=""
-  if ! hold_event_is_automated "$event"; then
-    echo "  needs-human-review not provably automation-set (human actor or undeterminable provenance) — leaving the hold in place (#926/#1754)"
-    return 1
-  fi
   if [[ "$HOLD_AT_DECISION" != "false" ]] && [[ -z "$HOLD_EVENT_AT_DECISION" ]]; then
     echo "::warning::could not read which hold $pr_url carried when this run decided — leaving needs-human-review in place (#3060)"
     return 2
+  fi
+  if ! hold_event_is_automated "$event"; then
+    echo "  needs-human-review not provably automation-set (human actor or undeterminable provenance) — leaving the hold in place (#926/#1754)"
+    return 1
   fi
   if [[ "$HOLD_AT_DECISION" = "false" ]] || [[ "$event" != "$HOLD_EVENT_AT_DECISION" ]]; then
     echo "  needs-human-review was not shown to predate this run's decision — leaving the hold in place (#3060)"
