@@ -25,6 +25,7 @@ rule_line() {
 @test "history rewrite: each PR-fix prompt says to report a rewrite-only blocker, not claim it fixed (#3101)" {
   for p in "${FIX_PROMPTS[@]}"; do
     run rule_line "$p"
+    [ "$status" -eq 0 ] || { echo "prompts/dev-lead/$p lacks the rule"; return 1; }
     [[ "$output" == *'needs a person'* ]] || { echo "$p does not hand the blocker to a person"; return 1; }
     [[ "$output" == *'do not claim it fixed'* ]] || { echo "$p does not forbid the fixed claim"; return 1; }
   done
