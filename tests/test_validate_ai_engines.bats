@@ -248,7 +248,8 @@ _validate() {
 }
 
 @test "two chain models with no rate-limit group fail as unknown, not as shared" {
-  _mutate 'del(.models[].rate_limit_group)'
+  # The frozen file: a model promotion (#2128) changes the real one.
+  CONFIG="$ROOT/tests/dev-lead/fixtures/ai-engines.json" _mutate 'del(.models[].rate_limit_group)'
   _validate
   [ "$status" -ne 0 ]
   [[ "$output" == *"tasks.deep.claude: claude-opus-5-6 has no rate_limit_group"* ]]

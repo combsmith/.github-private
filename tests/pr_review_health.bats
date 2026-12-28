@@ -131,6 +131,8 @@ _unset_engine_overrides() {
 
 @test "overrides: a differing AI_MODELS_* key and AI_ENGINES are listed and warned" {
   _unset_engine_overrides
+  # Frozen: a model promotion (#2128) changes the real file.
+  export AI_ENGINES_CONFIG="${BATS_TEST_DIRNAME}/dev-lead/fixtures/ai-engines.json"
   export AI_MODELS_CLAUDE="deep=claude-opus-4-8"
   export AI_ENGINES="gemini,claude"
   make_claude 0 "### 1. Executive Summary"

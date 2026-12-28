@@ -14,6 +14,9 @@ setup() {
   export GITHUB_OUTPUT="$(mktemp)"
   # Sidecars go to this test's directory, not the /tmp every session shares (#2271).
   export DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR"
+  # A frozen copy of config/ai-engines.json: a model promotion (#2128) changes the real
+  # file, and these cases are about the code, not about which model is current.
+  export AI_ENGINES_CONFIG="$SCRIPT_DIR/tests/dev-lead/fixtures/ai-engines.json"
 
   # Clear any pre-set chain vars from the runner environment so engine.sh
   # defaults are evaluated fresh for every test.

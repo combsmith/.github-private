@@ -24,6 +24,10 @@ setup() {
   unset CLAUDE_TRIAGE_MODEL_CHAIN CLAUDE_DEEP_MODEL_CHAIN CLAUDE_AUDIT_MODEL_CHAIN
   unset CLAUDE_ACTION_MODEL_CHAIN CLAUDE_SINGLE_MODEL_CHAIN
 
+  # A frozen copy of config/ai-engines.json: a model promotion (#2128) changes the real
+  # file, and these cases are about the code, not about which model is current.
+  export AI_ENGINES_CONFIG="$SCRIPT_DIR/tests/dev-lead/fixtures/ai-engines.json"
+
   STUB_BIN_DIR="$(mktemp -d)"
   cp "$STUB_ENGINES_DIR/stub-claude" "$STUB_BIN_DIR/claude"
   cp "$STUB_ENGINES_DIR/stub-gemini" "$STUB_BIN_DIR/gemini"
