@@ -159,6 +159,15 @@ _stays_open() { _verdict "$1"; [ "$status" -eq 1 ] || { echo "wrongly recognized
   [ "$status" -ne 0 ]
 }
 
+@test "advisory marker (#3035): an untrusted commenter ending in the marker still blocks" {
+  local t
+  t=$(_thread "$(_bot)" "$(_maint "Fixed. <!-- dev-lead:addressed -->")" \
+        "$(_c stranger User NONE "$(printf 'still broken.\n%s' "$MARK")" 2026-12-03T00:00:00Z)")
+  run acv_post_marker_clear "$t" 1 donpetry-bot
+  [ "$status" -eq 1 ]
+  [ "$output" = "human" ]
+}
+
 # ── The resolvers, end to end against a gh stub ──────────────────────────────
 
 # _resolve <deferred|addressed> <thread comments json> [enumerated origin json] — run the

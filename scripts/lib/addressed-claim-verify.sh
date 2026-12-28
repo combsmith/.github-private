@@ -294,7 +294,14 @@ acv_post_marker_clear() {
       # Our own account is never an unaddressed comment.
       [[ "$login" == "$bot_user" || "$login" == "$bot_user_stripped" ]] && continue
       # An agent-marker-bearing comment is ours by the shared discriminator.
-      review_thread_is_agent_authored "$body" && continue
+      # A User comment that merely ends in the advisory marker failed marked_advisory
+      # (not OWNER/MEMBER/COLLABORATOR), so the marker is untrusted: it is a person's
+      # comment and must block, not be skipped as ours (#3035).
+      if [[ "$typename" == "User" && "$body" =~ (^|$'\n')${_ADVISORY_REVIEW_MARKER}[[:space:]]*$ ]]; then
+        :
+      else
+        review_thread_is_agent_authored "$body" && continue
+      fi
     fi
     if [[ "$typename" == "Bot" || "$typename" == "Advisory" || "$login" == *"[bot]" ]]; then
       acv_bot_comment_is_acknowledgement "$body" && ack_rc=0 || ack_rc=$?
