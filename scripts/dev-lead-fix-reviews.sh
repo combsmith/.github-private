@@ -5299,7 +5299,7 @@ case "$INTENT_TYPE" in
   rebase)
     export PR_NUMBER="${PR_NUMBER:-}"
     export PR_URL="https://github.com/${REPO}/pull/${PR_NUMBER}"
-    export REPO BASE_REF="${BASE_REF:-main}" HEAD_REF="${HEAD_REF:-}" CONFLICTING_FILES="${CONFLICTING_FILES:-}"
+    export REPO BASE_REF="${BASE_REF:-}" HEAD_REF="${HEAD_REF:-}" CONFLICTING_FILES="${CONFLICTING_FILES:-}"
     if [[ "$DEV_LEAD_DRY_RUN" = "true" ]]; then
       echo "[dry-run] would run rebase for PR $PR_NUMBER"
       exit 0
@@ -5307,6 +5307,16 @@ case "$INTENT_TYPE" in
     if [[ -z "$PR_NUMBER" ]]; then
       echo "::error::PR_NUMBER is required for rebase"
       exit 1
+    fi
+    # The workflow's rebase step passes no BASE_REF: read the PR's own base, so a
+    # PR that targets another branch is never rebased onto main (#3079). A failed
+    # read is discarded whole: gh prints an API error's body on stdout.
+    if [[ -z "$BASE_REF" ]]; then
+      BASE_REF="$(gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.base.ref // empty' 2>/dev/null)" || BASE_REF=""
+      if [[ -z "$BASE_REF" ]]; then
+        echo "::warning::rebase: could not read the base branch of PR #${PR_NUMBER} — falling back to main (#3079)"
+        BASE_REF="main"
+      fi
     fi
     # Per-PR exhaustion guard (#865): a stuck conflict must not generate repeated
     # full-timeout runs from auto-rebase-conflict sentinel re-fires. If this PR's

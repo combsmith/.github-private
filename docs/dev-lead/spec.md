@@ -450,6 +450,8 @@ emit_env_vars()
 
 **Additional behavior for `rebase` intent:**
 
+The base is the PR's own base branch, read from the PR when `BASE_REF` is not set. `main` is used only when that read fails, and the log carries a `::warning::` saying so (#3079).
+
 Follows the existing `claude-rebase` logic: `git fetch origin`, `git rebase origin/<base>`, conflict resolution strategy (workflow YAML SHA version comparison; abort on application code conflicts), `git push --force-with-lease`.
 
 **Additional behavior for `human` intent:**
