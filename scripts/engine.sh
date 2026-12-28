@@ -1665,7 +1665,9 @@ _claude_chain_invoke() {
     case "$last_cls" in
       refusal)
         # Triage, and every tier but deep: the refusal ends the chain.
-        [[ -n "$_refusal_tier" ]] || break
+        if [[ -z "$_refusal_tier" ]]; then
+          break
+        fi
         _call_end="$(_now_ms)"
         # The chain parses usage on exit 0 only; a refused call is billed too. No
         # output file: the capture holds the envelope, not text the model wrote.
@@ -2193,6 +2195,8 @@ _run_agentic_direct() {
           ${_effort_args[@]+"${_effort_args[@]}"} \
           ${_MCP_FLAGS[@]+"${_MCP_FLAGS[@]}"} \
           || rc=$?
+        # Deep: one record per call, so time only the attempt that answered.
+        _t_start="${_CLAUDE_CHAIN_CALL_START:-$_t_start}"
       fi
       ;;
     gemini)
