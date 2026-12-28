@@ -527,8 +527,9 @@ record_hold_at_decision() {
     return 0
   fi
   # The decision boundary is fixed here and never moves: a retry must not adopt a
-  # hold set after it.
-  boundary=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  # hold set after it. Subtract clock skew tolerance to account for runner clock
+  # potentially being ahead of GitHub's clock.
+  boundary=$(date -u -d '2 seconds ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || boundary=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   HOLD_AT_DECISION=$(read_hold_label "$pr_url") || HOLD_AT_DECISION="unknown"
   [[ "$HOLD_AT_DECISION" = "false" ]] && return 0
   for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
