@@ -112,7 +112,7 @@ def config_of(raw):
         with open(raw, encoding="utf-8") as f:
             c = json.load(f)["detections"]["laptop"]
         keys = ("min_cost_usd", "min_ratio_to_median", "min_baseline_weeks", "min_baseline_sessions")
-        if isinstance(c["enabled"], bool) and all(isinstance(c[k], (int, float)) for k in keys):
+        if isinstance(c["enabled"], bool) and all(isinstance(c[k], (int, float)) and not isinstance(c[k], bool) for k in keys):
             return c
     except (OSError, ValueError, KeyError, TypeError):
         pass
