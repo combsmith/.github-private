@@ -24,6 +24,7 @@ Every failure is printed as a ::error:: line. Exit 0 when the file is valid,
 """
 import argparse
 import json
+import math
 import sys
 from decimal import Decimal
 from pathlib import Path
@@ -44,7 +45,7 @@ def error(msg: str) -> None:
 def finite(text: str) -> Decimal:
     """A JSON number as an exact Decimal, never rounded through a float; NaN and Infinity are refused."""
     value = Decimal(text)
-    if not value.is_finite():
+    if not value.is_finite() or not math.isfinite(float(text)):  # 1e999 overflows a float: still refused
         raise ValueError(f"{text} is not a finite number")
     return value
 
