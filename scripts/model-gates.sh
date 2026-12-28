@@ -249,6 +249,12 @@ shadow_start() {
     say "- \`$MODEL\` (#$ISSUE): waits, \`$other\` is in shadow until $end"
     return 2
   fi
+  # The owner record is how a later run finds a window whose issue was closed, so it stays
+  # until the spend of that window is on its issue.
+  if owner="$(mg_owner "$(variable TRIAGE_SHADOW_OWNER)")" && [[ "$(jq -r .issue <<<"$owner")" != "$ISSUE" ]]; then
+    say "- \`$MODEL\` (#$ISSUE): waits, the spend of the shadow of \`$(jq -r .model <<<"$owner")\` is not on #$(jq -r .issue <<<"$owner") yet"
+    return 2
+  fi
   end="$(date -u -d "$TODAY +$(jq .shadow.window_cap_days "$P") days" +%Y-%m-%d)" || return 1
   owner="$(jq -nc --argjson n "$ISSUE" --arg m "$MODEL" --arg i "$INCUMBENT" --arg end "$end" --arg at "$NOW" \
     '{issue: $n, model: $m, incumbent: $i, end: $end, at: $at}')" || return 1
