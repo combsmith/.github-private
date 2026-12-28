@@ -130,6 +130,10 @@ SCHEMA = {
         "max_sweeps_to_next": integer(1),
         "dwell_and_sample_from": listof(NONEMPTY, unique=True),
     },
+    "post_promotion_watch": {
+        "interval_hours": integer(4),  # model-detection.yml runs the watch every 4 hours
+        "days_after_stable": integer(1),
+    },
     "refusal": {
         "at_triage": string(one_of=("escalate_to_deep",)),
         "pause_above_incumbent_multiplier": number(1),

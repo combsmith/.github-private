@@ -142,8 +142,9 @@ mo_traffic() {
 mo_agents() { jq -c 'map(split("/")[0]) | unique' <<<"$1"; }
 
 # mo_stats <model> <streams json> <since> <until>   (stdin: canary_annotate rows)
-# Prints {<stream>: {n, tokens: {in, cr, cw, out}, large, timed, p50, p95, days: [{n, timed, tokens, p50}]}},
-# with every stream present. Percentiles are nearest-rank.
+# Prints {<stream>: {n, tokens: {in, cr, cw, out}, large, timed, p50, p95, outcomes, refused,
+# days: [{n, timed, tokens, p50}]}}, with every stream present. Percentiles are nearest-rank.
+# outcomes: calls that recorded one; refused: those of them that were not `ok` (#2129).
 mo_stats() {
   jq -Rnc --arg m "$1" --argjson streams "$2" --arg since "$3" --arg until "$4" '
     def pct($q): sort | if length == 0 then null else .[((length * $q | ceil) - 1)] end;
@@ -151,9 +152,10 @@ mo_stats() {
     def core: [.[] | .ms | numbers] as $ms | {n: length, tokens: sums, timed: ($ms | length), p50: ($ms | pct(0.5))};
     [inputs | split("\t") | select(.[3] == $m and .[0] >= $since and .[0] < $until)
      | {day: .[0][:10], key: "\(.[1])/\(.[2])", in: (.[4] | tonumber), cr: (.[5] | tonumber), cw: (.[6] | tonumber),
-        out: (.[7] | tonumber), ms: (if .[9] == "" then null else (.[9] | tonumber) end), large: ((.[13] | tonumber) > 0)}] as $rows
+        out: (.[7] | tonumber), ms: (if .[9] == "" then null else (.[9] | tonumber) end), large: ((.[13] | tonumber) > 0), outcome: (.[16] // "")}] as $rows
     | [$streams[] as $k | [$rows[] | select(.key == $k)]
-       | {key: $k, value: (core + {large: (map(select(.large)) | length), p95: ([.[].ms | numbers] | pct(0.95)),
+       | {key: $k, value: (core + {large: (map(select(.large)) | length), outcomes: (map(select(.outcome != "")) | length),
+                                   refused: (map(select(.outcome | IN("", "ok") | not)) | length), p95: ([.[].ms | numbers] | pct(0.95)),
                                    days: (group_by(.day) | map(core))})}]
     | from_entries'
 }
@@ -375,7 +377,7 @@ mo_canary_text() {
 # mo_pause_text <trigger> <reason> <model> <merged pr|"">
 mo_pause_text() {
   mg_pause_text "$1" "$2" "$3"
-  [[ -z "$4" ]] || printf '\n**The change is already merged** (#%s). This rollout is handed over to the rollback (#2129). Until that exists, a maintainer reverts #%s, and rolls the channels back with the Release Manager.\n' "$4" "$4"
+  [[ -z "$4" ]] || printf '\n**The change is already merged** (#%s). The watch after promotion (#2129) rolls back a regression in cost, latency, refusals or a spike, when the variable `MODEL_ONBOARDING_WATCH` is `true`: it opens a pull request that restores the previous chains, and has the channels rolled back. For any other trigger, or when it is off, a maintainer reverts #%s, and rolls the channels back with the Release Manager. To keep the model, close that pull request before you remove the label.\n' "$4" "$4"
 }
 
 # mo_pr_body <model> <incumbent> <issue> <chains json> <stages json>

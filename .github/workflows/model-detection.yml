@@ -16,6 +16,12 @@
 #     current one, watches the channel tags, closes finished records and starts queued ones:
 #     scripts/model-promote.sh (tests: tests/test_model_promote.bats). It is off unless the
 #     variable MODEL_ONBOARDING_PROMOTION is `true`. It never moves a tag and never approves.
+#   • The `watch` job (#2129) compares a promoted model's real traffic with the previous one's
+#     records. On a regression it pauses, opens the pull request that restores the previous
+#     chains, and dispatches the channel rollback in combsmith/.github: scripts/model-watch.sh
+#     (tests: tests/test_model_watch.bats). It is off unless the variable
+#     MODEL_ONBOARDING_WATCH is `true`. Its pace is post_promotion_watch.interval_hours in the
+#     policy; the cron below only has to run at least that often.
 #   • The retirement watcher (#2130) is part of `detect`; its decisions are in
 #     scripts/lib/model-retirement.sh. The `fallback` job opens the pull request that
 #     replaces a retiring fallback: scripts/model-fallback-pr.sh (tests of both:
@@ -26,14 +32,14 @@
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — one onboarding issue per line for a newer model (#2125), its prices (#2126), the A/B and shadow gates (#2127), the promotion through the rings (#2128), and the replacement of retiring models (#2130)
+# readme-report: Daily model detection — one onboarding issue per line for a newer model (#2125), prices (#2126), A/B and shadow gates (#2127), promotion (#2128), the watch and rollback after it (#2129), and retiring models (#2130)
 
 on:
   schedule:
     # Daily at 08:11 UTC — off-peak, non-zero staggered minute (schedule standard).
     - cron: '11 8 * * *'
-    # Every 4 hours, only the `promote` job: it watches a merged promotion move through the
-    # rings. 18 minutes after the Release Manager's own sweep in combsmith/.github.
+    # Every 4 hours, only the `promote` and `watch` jobs: they follow a merged promotion
+    # through the rings and after. 18 minutes after the Release Manager's own sweep in combsmith/.github.
     - cron: '51 */4 * * *'
   workflow_dispatch:
     inputs:
@@ -215,3 +221,40 @@ jobs:
           FULL_RUN: ${{ github.event.schedule != '51 */4 * * *' }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: bash scripts/model-promote.sh
+
+  watch:
+    needs: promote
+    # Also after a failed promote job: a rollback must not wait for it.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    # A rollback waits for each channel to move, one after the other.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write  # the evaluations, the pause label, reopening
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install Python jsonschema (validates the restored chains)
+        run: pip install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-watch.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Watch promoted models and roll back a regression
+        env:
+          # The Actions token on purpose: only its comments are read back as state.
+          GH_TOKEN: ${{ github.token }}
+          # A PAT: checks do not run on a pull request opened with github.token, and the
+          # token records, the channel registry and the Release Manager are in other repositories.
+          MODEL_PROMOTE_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          WATCH_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_WATCH }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/model-watch.sh

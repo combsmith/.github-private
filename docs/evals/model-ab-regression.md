@@ -274,9 +274,42 @@ What to know when it runs:
   the draft of a record that is not on hold ready again.
 - **After a hold ends,** the job marks the pull request ready and arms auto-merge. If it had been in the merge
   queue, a maintainer adds it back: auto-merge is not armed again on a commit that was removed from the queue.
-- **After the merge** a pause cannot take the change back. The issue hands over to the rollback (#2129).
+- **After the merge** a pause cannot take the change back. The [watch](#the-pipeline-watches-a-promoted-model) does that
+  when it is on.
 - **A paused record holds its tasks,** also when it is closed: no queued model of those tasks starts until the label is removed.
-- **The refusal and error rate** on real traffic is not judged here. That is part of the watch in #2129.
+- **The refusal rate** on real traffic is not judged here. That is part of the watch.
+
+## The pipeline watches a promoted model
+
+The `watch` job of `model-detection.yml` (`scripts/model-watch.sh`, #2129) goes on where the promotion ends. It runs
+after the `promote` job, from the merge until `post_promotion_watch.days_after_stable` days after the last channel.
+**It is off until the repository variable `MODEL_ONBOARDING_WATCH` is `true`.** Switch it on together with
+`MODEL_ONBOARDING_PROMOTION`: without it, a regression after the merge only pauses.
+
+| Step | What happens |
+|---|---|
+| Evaluate | Every `post_promotion_watch.interval_hours` hours, the model's real calls are compared with the previous model's recorded ones: cost, p50 and p95 latency, the spike cap and the refusal rate. The result is one comment on the issue, which is edited each time. |
+| INSUFFICIENT | Too few calls, or records that could not be read. It never rolls back. |
+| Pause | On a regression: the label `model-onboarding:paused` and the reason. A closed issue is reopened. Other started rollouts with a task in common are paused too. |
+| Restore | A pull request puts both models of every changed pair back. It needs pr-review's approval and green CI, and has auto-merge on. |
+| Channels | The Release Manager is asked (`Canary Rollout`, `command=rollback`) to move every channel that runs the model back to the newest release without the change, one after the other. |
+| Finish | When neither `main` nor a channel runs the model, the issue says so. It stays open and labelled for a person. |
+
+What to know when it runs:
+
+- **A pause by the promotion job** for cost, latency or a spike after the merge is rolled back in the same way. Any
+  other pause is left to a person.
+- **To keep the model,** close the restore pull request, then remove the label. Only calls from after the pause count then.
+- **To let newer models start** after a rollback, remove the label and close the issue.
+- **`next` can get the model back** while the pull request waits, because the Release Manager cuts releases from `main`.
+  The next run, at most 4 hours later, rolls that back again.
+- **If the Release Manager cannot be asked,** the issue lists the rollbacks a maintainer runs by hand, and the job fails
+  until they are done.
+- **An error rate is not measured:** a call that failed leaves no token record. Refusals are recorded for `triage` and
+  `deep` only; for other tasks the comment says "unmeasured".
+- **The kill switch** stops all of this, but does not hold a restore pull request that is already open.
+
+The reasons are in [ADR-0025](../architecture/adr/0025-watch-after-promotion-and-rollback.md).
 
 ## From a disagreement to a held-out case
 

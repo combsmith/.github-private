@@ -167,42 +167,59 @@ select_chains() {
   [[ "$rc" -eq 0 ]] || { error "could not choose the chains of $MODEL"; return 1; }
 }
 
-# open_promotion_pr — one commit on a new branch, through the API, like model-price-pr.sh.
+# find_config_pr <branch> — sets PR to {number, url} of the newest pull request on that
+# branch, in any state; empty when there is none. One that is there but not on record: the
+# comment failed. Never open a second one.
+find_config_pr() {
+  local prs
+  prs="$(pat gh pr list -R "$REPO" --head "$1" --state all --json number,url,isCrossRepository)" \
+    || { error "could not look for an existing pull request on $1"; return 1; }
+  PR="$(jq -c '[.[] | select(.isCrossRepository | not)] | max_by(.number) // empty' <<<"$prs")"
+}
+
+# create_config_pr <branch> <commit message> <title> — $D/config.json as the new
+# config/ai-engines.json, with $D/pr.md as the text: one commit on a new branch, through the
+# API, like model-price-pr.sh. Sets PR.
+create_config_pr() {
+  local base tree commit url
+  python3 "$ROOT/scripts/validate-ai-engines.py" --config "$D/config.json" --pricing "$PRICING_TABLE" >&2 \
+    || { error "the new chains are not valid; nothing was opened on $1"; return 1; }
+  base="$(git -C "$ROOT" rev-parse HEAD)"
+  tree="$(jq -n --arg base "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" --rawfile c "$D/config.json" --arg p "$CONFIG_PATH" \
+      '{base_tree: $base, tree: [{path: $p, content: $c, mode: "100644", type: "blob"}]}' \
+    | pat gh api "repos/$REPO/git/trees" -X POST --input - --jq .sha)" \
+    && commit="$(jq -n --arg m "$2" --arg t "$tree" --arg p "$base" \
+      '{message: $m, tree: $t, parents: [$p]}' | pat gh api "repos/$REPO/git/commits" -X POST --input - --jq .sha)" \
+    || { error "could not write the commit for $1"; return 1; }
+  pat gh api "repos/$REPO/git/refs" -X POST -f ref="refs/heads/$1" -f sha="$commit" >/dev/null \
+    || { error "could not create the branch $1. If it exists without a pull request, delete it"; return 1; }
+  if ! url="$(pat gh pr create -R "$REPO" --base "$BRANCH" --head "$1" --title "$3" --body-file "$D/pr.md")"; then
+    error "could not open the pull request on $1"
+    pat gh api "repos/$REPO/git/refs/heads/$1" -X DELETE >/dev/null || error "could not delete the branch $1"
+    return 1
+  fi
+  PR="$(jq -nc --arg u "$url" '{url: $u, number: ($u | split("/") | last | tonumber)}')"
+}
+
+# open_promotion_pr — the pull request with the new chains, on record.
 open_promotion_pr() {
-  local branch chains prs pr url base tree commit earlier
+  local branch chains earlier
   branch="$BRANCH_PREFIX$ISSUE-$(tr -c 'A-Za-z0-9._\n-' '-' <<<"$MODEL")"
   # A reopened record has an older pull request, which must not be taken for this one.
   earlier="$(jq '[.[] | select(.step == "earlier" and .was == "promotion-pr")] | length' "$D/events.json")" || return 1
   [[ "$earlier" -eq 0 ]] || branch="$branch-$((earlier + 1))"
-  # A pull request that is there but not on record: the comment failed. Never a second one.
-  prs="$(pat gh pr list -R "$REPO" --head "$branch" --state all --json number,url,isCrossRepository)" \
-    || { error "could not look for an existing promotion pull request of $MODEL"; return 1; }
-  pr="$(jq -c '[.[] | select(.isCrossRepository | not)] | max_by(.number) // empty' <<<"$prs")" || return 1
-  if [[ -z "$pr" ]]; then
+  find_config_pr "$branch" || return 1
+  if [[ -z "$PR" ]]; then
     chains="$(jq -c .chains "$D/chains.json")"
     mo_edit_config "$CONFIG" "$MODEL" "$PROVIDER" "$ENTRY" "$chains" > "$D/config.json" \
-      && python3 "$ROOT/scripts/validate-ai-engines.py" --config "$D/config.json" --pricing "$PRICING_TABLE" >&2 \
-      || { error "the new chains of $MODEL are not valid; nothing was opened"; return 1; }
-    base="$(git -C "$ROOT" rev-parse HEAD)"
-    tree="$(jq -n --arg base "$(git -C "$ROOT" rev-parse 'HEAD^{tree}')" --rawfile c "$D/config.json" --arg p "$CONFIG_PATH" \
-        '{base_tree: $base, tree: [{path: $p, content: $c, mode: "100644", type: "blob"}]}' \
-      | pat gh api "repos/$REPO/git/trees" -X POST --input - --jq .sha)" \
-      && commit="$(jq -n --arg m "feat(models): make $MODEL the current model of $(jq -r 'keys | join(", ")' <<<"$chains") (#$ISSUE)" --arg t "$tree" --arg p "$base" \
-        '{message: $m, tree: $t, parents: [$p]}' | pat gh api "repos/$REPO/git/commits" -X POST --input - --jq .sha)" \
-      || { error "could not write the promotion commit of $MODEL"; return 1; }
-    pat gh api "repos/$REPO/git/refs" -X POST -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null \
-      || { error "could not create the branch $branch. If it exists without a pull request, delete it"; return 1; }
+      || { error "the new chains of $MODEL could not be written; nothing was opened"; return 1; }
     mo_pr_body "$MODEL" "$(mo_running "$CONFIG" "$PROVIDER" "$TASKS" "$INCUMBENT" | jq -r 'map(.model) | join("`, `")')" "$ISSUE" "$chains" "$(cat "$D/stages.json")" > "$D/pr.md"
-    if ! url="$(pat gh pr create -R "$REPO" --base "$BRANCH" --head "$branch" --title "feat(models): make $MODEL the current model of its tasks" --body-file "$D/pr.md")"; then
-      error "could not open the promotion pull request of $MODEL"
-      pat gh api "repos/$REPO/git/refs/heads/$branch" -X DELETE >/dev/null || error "could not delete the branch $branch"
-      return 1
-    fi
-    pr="$(jq -nc --arg u "$url" '{url: $u, number: ($u | split("/") | last | tonumber)}')" || return 1
+    create_config_pr "$branch" "feat(models): make $MODEL the current model of $(jq -r 'keys | join(", ")' <<<"$chains") (#$ISSUE)" \
+      "feat(models): make $MODEL the current model of its tasks" || return 1
   fi
-  record_event "$(jq -c '{step: "promotion-pr", pr: .number, url}' <<<"$pr")" \
-    "**Promotion: PROMOTE.** Every check passed. $(jq -r .url <<<"$pr") sets the new chains. It merges through normal review once CI is green." || return 1
-  say "- \`$MODEL\` (#$ISSUE): PROMOTE, $(jq -r .url <<<"$pr")"
+  record_event "$(jq -c '{step: "promotion-pr", pr: .number, url}' <<<"$PR")" \
+    "**Promotion: PROMOTE.** Every check passed. $(jq -r .url <<<"$PR") sets the new chains. It merges through normal review once CI is green." || return 1
+  say "- \`$MODEL\` (#$ISSUE): PROMOTE, $(jq -r .url <<<"$PR")"
 }
 
 # ── Token records ────────────────────────────────────────────────────────────
@@ -408,6 +425,12 @@ watch_state() {
     '{agents: $a[0], events: $e[0], sweeps: $s, max_sweeps: $p[0].rings.max_sweeps_to_next}' | mo_watch
 }
 
+# read_baseline — the previous default's figures from the cost stage, in $D/baseline.json.
+read_baseline() {
+  jq -e '[.[] | select(.step == "stage" and .stage == "cost" and .baseline != null) | .baseline] | last | select(. != null)' "$D/events.json" > "$D/baseline.json" \
+    || { error "#$ISSUE has no baseline on record"; return 1; }
+}
+
 # watch_rings — a merged promotion: record each move, judge it, and finish.
 watch_rings() {
   local merged sha at since state item new=false rc
@@ -431,8 +454,7 @@ watch_rings() {
   # Reading the records of the whole org is slow: at a move, and once a day until the
   # sample is full.
   if [[ "$new" = true || "$FULL_RUN" = true ]]; then
-    jq -e '[.[] | select(.step == "stage" and .stage == "cost" and .baseline != null) | .baseline] | last | select(. != null)' "$D/events.json" > "$D/baseline.json" \
-      || { error "#$ISSUE has no baseline on record"; return 1; }
+    read_baseline || return 1
     # After a lifted pause only new calls count, or the same ones would pause it again.
     since="$(jq -r --arg at "$at" '[.[] | select(.step == "pause") | .at // empty] + [$at] | max' "$D/events.json")"
     rm -f "$D/rows.tsv"
@@ -449,15 +471,15 @@ watch_rings() {
 # finish <sha> — the closing summary, then the close (AC 7).
 finish() {
   has_event '.step == "promoted"' || record_event "$(jq -nc --argjson t "$TASKS" '{step: "promoted", tasks: $t}')" "$(
-    printf '**Finished.** `%s` is the current model of %s, on the last channel of %s, and passed its canary there.\n\n%s Change: %s.\n\nThe watch after promotion (#2129) goes on, and finds this record by its hidden line.' \
+    printf '**Finished.** `%s` is the current model of %s, on the last channel of %s, and passed its canary there.\n\n%s Change: %s.\n\nThe watch after promotion (#2129) goes on for some days when `MODEL_ONBOARDING_WATCH` is `true`, and finds this record by its hidden line.' \
       "$MODEL" "$(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS")" "$(jq -r 'map("`\(.agent)`") | join(", ")' "$D/agents.json")" "$(CAP="$(mg_cap "$P" "$TASKS")" spend_line)" "$1")" || return 1
   gh issue close "$ISSUE" -R "$REPO" --reason completed >/dev/null || { error "could not close #$ISSUE"; return 1; }
   CLOSED=true
   say "- \`$MODEL\` (#$ISSUE): finished and closed"
 }
 
-# promote_record <record json>
-promote_record() {
+# load_record <record json> — sets the record's globals and reads its steps.
+load_record() {
   ISSUE="$(jq -r .number <<<"$1")"; MODEL="$(jq -r .model <<<"$1")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$1")"
   PROVIDER="$(jq -r .provider <<<"$1")"; TASKS="$(jq -c '.tasks // []' <<<"$1")"
   RETIREMENT="$(jq -c '.retirement // {}' <<<"$1")"
@@ -466,8 +488,14 @@ promote_record() {
     return 1
   fi
   rm -rf "$D"; mkdir "$D"
-  gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events | mo_rollout_events "$INCUMBENT" "$TASKS" > "$D/events.json" \
+  gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' > "$D/comments.json" \
+    && mg_events < "$D/comments.json" | mo_rollout_events "$INCUMBENT" "$TASKS" > "$D/events.json" \
     || { error "could not read the steps on #$ISSUE"; return 1; }
+}
+
+# promote_record <record json>
+promote_record() {
+  load_record "$1" || return 1
   if has_event '.step == "promotion-merged"'; then watch_rings
   elif has_event '.step == "promotion-pr"'; then follow_pr
   elif [[ "$FULL_RUN" = true ]]; then prepare

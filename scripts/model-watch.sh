@@ -1,0 +1,344 @@
+#!/usr/bin/env bash
+set -euo pipefail
+# scripts/model-watch.sh — watch a promoted model on real traffic, and put the previous one
+# back when it regresses (#2129, epic #2113, stage "Watch"; ADR-0025).
+#
+#   model-watch.sh          evaluate every promoted record that is due, and go on with rollbacks
+#   model-watch.sh policy   print `kill_switch=<repository variable>` from the policy file
+#
+# This file does the I/O. The decisions are in scripts/lib/model-watch.sh. The state is the
+# comments on the onboarding issue, as in scripts/model-promote.sh, plus the config each
+# channel tag holds. It calls no model and writes no tag.
+#
+# A regression beyond the policy's tolerances does this, in one run:
+#   1. pauses the record (label and reason; a closed issue is reopened), and every other
+#      started rollout with a task in common. Queued ones wait behind the label anyway;
+#   2. opens the pull request that restores the previous pairs, with auto-merge on. It needs
+#      its review and green CI like any other;
+#   3. asks the Release Manager to roll back every channel that runs the model: `Canary
+#      Rollout` in combsmith/.github, `command=rollback`. Later runs look again, because
+#      a release cut before step 2 is merged still holds the model.
+# A rollback for a regression that scripts/model-promote.sh found in the rings starts at 2.
+#
+# Off unless the repository variable MODEL_ONBOARDING_WATCH is `true`. When it is off or the
+# kill switch is set, nothing is read or done. A restore pull request that is already open
+# is not held then: it only goes back to what ran before.
+#
+# Environment:
+#   GH_TOKEN              issues: write. The Actions token: only its comments are read back
+#                         as state
+#   MODEL_PROMOTE_PAT     a PAT for the pull request and auto-merge, the token records of the
+#                         org, and the dispatch in combsmith/.github
+#   GITHUB_REPOSITORY     owner/repo
+#   WATCH_SWITCH_VALUE    value of MODEL_ONBOARDING_WATCH
+#   KILL_SWITCH_VALUE     value of the kill-switch variable; `true` stops everything here
+#   DEFAULT_BRANCH        default: main
+#   MODEL_WATCH_POLL_SECONDS, MODEL_WATCH_POLLS   how long to wait for one channel to move
+#   AI_ENGINES_CONFIG, MODEL_ROLLOUT_POLICY, MODEL_GATES_NOW   overrides, for tests
+#
+# Exit 0, or 1 when any record could not be handled. A failed read is never a verdict.
+
+# Brings the record, event, pause, pull-request and token-record functions.
+# shellcheck source=scripts/model-promote.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/model-promote.sh"
+# shellcheck source=scripts/lib/model-watch.sh
+source "$ROOT/scripts/lib/model-watch.sh"
+
+RESTORE_PREFIX="model-rollback/"
+POLL_SECONDS="${MODEL_WATCH_POLL_SECONDS:-15}"
+POLLS="${MODEL_WATCH_POLLS:-24}"
+
+error() { printf '::error::model-watch: %s\n' "$*" >&2; }
+
+# ── Evaluate ─────────────────────────────────────────────────────────────────
+
+# record_watch <result json> — in the one comment of this watch: a new one after the merge
+# and after a lifted pause, else the last one is edited.
+record_watch() {
+  local event end seen id
+  event="$(jq -c --arg i "$INCUMBENT" --arg at "$NOW" '{incumbent: $i, step: "watch", verdict, reason, at: $at}' <<<"$1")" || return 1
+  end="$(jq -r --argjson d "$(jq .post_promotion_watch.days_after_stable "$P")" \
+    '[.[] | select(.step == "promoted") | .at] | last // "" | if . == "" then "" else (fromdateiso8601 + $d * 86400 | strftime("%Y-%m-%d")) end' "$D/events.json")" || return 1
+  mw_watch_text "$MODEL" "$INCUMBENT" "$1" "$D/candidate.json" "$NOW" "$end" > "$D/text.md" || return 1
+  seen="$(jq -r '([to_entries[] | select(.value.step == "promotion-merged" or .value.step == "pause") | .key] | last) as $from
+    | [.[$from:][] | select(.step == "watch") | .at] | last // ""' "$D/events.json")" || return 1
+  if [[ -z "$seen" ]]; then post_event "$event" "$D/text.md"; return; fi
+  id="$(jq -r --arg mark "$MG_MARK" --arg author "$MG_AUTHOR" --arg at "$seen" '
+    [.[] | select(.user.login == $author and ((.body // "") | startswith($mark)))
+     | select(.body | split("\n")[0] | rtrimstr("\r") | ltrimstr($mark) | rtrimstr(" -->") | fromjson | .step == "watch" and .at == $at) | .id] | last // empty' "$D/comments.json")" || return 1
+  { mg_event_marker "$event"; printf '\n'; cat "$D/text.md"; } > "$D/comment.md" || return 1
+  [[ -n "$id" ]] && gh api "repos/$REPO/issues/comments/$id" -X PATCH -F body=@"$D/comment.md" >/dev/null \
+    || { error "could not update the watch comment on #$ISSUE"; return 1; }
+}
+
+# evaluate <since> — returns 0 done, 1 failed, 3 a regression that is now paused.
+evaluate() {
+  local streams inc cand result verdict
+  # Only the tasks that still run it: another change can have moved some on.
+  streams="$(mo_traffic "$P" "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")")" \
+    || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
+  read_baseline && collect_rows "$1" || return 1
+  mo_stats "$MODEL" "$streams" "$1" "$NOW" < "$D/rows.tsv" > "$D/candidate.json" || return 1
+  inc="$(price_for "$INCUMBENT" "$TODAY")" && cand="$(price_for "$MODEL" "$TODAY")" || return 1
+  result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams")" \
+    || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
+  verdict="$(jq -r .verdict <<<"$result")"
+  say "- \`$MODEL\` (#$ISSUE): $verdict. $(jq -r .reason <<<"$result")"
+  if [[ "$verdict" != regression ]]; then record_watch "$result"; return; fi
+  start_rollback "$(jq -r .trigger <<<"$result")" "$(jq -r .reason <<<"$result")" || return 1
+  return 3
+}
+
+# start_rollback <trigger> <reason> — returns 0 once the pause is on record. What fails after
+# that is an error of the run (RC), and must not keep the previous model from coming back.
+start_rollback() {
+  promote_pause "$1" "$2" || RC=1
+  jq -e --arg at "$NOW" 'last | .step == "pause" and .at == $at' "$D/events.json" >/dev/null || return 1
+  if [[ "$STATE" != open ]]; then
+    gh issue reopen "$ISSUE" -R "$REPO" >/dev/null || { error "could not reopen #$ISSUE, which is paused"; RC=1; }
+  fi
+  pause_family "$1" || RC=1
+}
+
+# pause_family <trigger> — the other started rollouts that share a task with this one.
+pause_family() {
+  local other n rc=0
+  while IFS= read -r other; do
+    n="$(jq -r .number <<<"$other")"
+    hold_prs "$n" || rc=1
+    gh issue edit "$n" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$n as paused"; rc=1; continue; }
+    { mg_event_marker "$(jq -c --arg t "$1" --arg at "$NOW" '{incumbent, step: "pause", trigger: $t, merged: false, at: $at}' <<<"$other")"
+      printf '\n'; mw_family_text "$ISSUE" "$MODEL" "$1"; } > "$D/family.md"
+    gh issue comment "$n" -R "$REPO" --body-file "$D/family.md" >/dev/null || { error "#$n is labelled as paused without a reason: #$ISSUE is rolled back"; rc=1; }
+    say "- #$n: paused, it shares a task with #$ISSUE"
+  done < <(jq -c --argjson t "$TASKS" --arg p "$PROVIDER" --argjson n "$ISSUE" \
+    '.[] | select(.state == "open" and (.queued | not) and (.paused | not) and .provider == $p and .number != $n and any((.tasks // [])[]; IN($t[])))' "$WORK/all.json")
+  return "$rc"
+}
+
+# ── Roll back ────────────────────────────────────────────────────────────────
+
+# stop_rollback <reason> [text] — what a person has to do, said once.
+stop_rollback() {
+  say "- \`$MODEL\` (#$ISSUE): the rollback needs a person, $1"
+  jq -e --arg r "$1" '[.[] | select(.step == "rollback-stopped" or .step == "pause")] | last | .step == "rollback-stopped" and .reason == $r' "$D/events.json" >/dev/null && return 0
+  record_event "$(jq -nc --arg r "$1" '{step: "rollback-stopped", reason: $r}')" "**The rollback needs a person.** ${1^}.${2:+$'\n\n'$2}"
+}
+
+# config_at <ref> <file> — config/ai-engines.json as it is at that ref.
+config_at() {
+  pat gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$CONFIG_PATH?ref=$1" > "$2" && jq -e .tasks "$2" >/dev/null \
+    || { error "could not read $CONFIG_PATH at $1"; return 1; }
+}
+
+# restore_chains — the pull request with the previous pairs: open it, or follow it. Returns
+# 0 done or waiting, 1 failed, 3 a person decided or has to decide, so nothing is moved.
+restore_chains() {
+  local running merged parent restore chains stop n pr earlier branch entry
+  running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
+  [[ "$running" != "[]" ]] || return 0
+  n="$(jq -r '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[$p:][] | select(.step == "rollback-pr") | .pr] | last // ""' "$D/events.json")" || return 1
+  if [[ -z "$n" ]]; then
+    merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
+    parent="$(pat gh api "repos/$REPO/commits/$(jq -r .sha <<<"$merged")" --jq '.parents[0].sha')" && [[ -n "$parent" ]] \
+      || { error "could not read the commit that promoted $MODEL"; return 1; }
+    config_at "$parent" "$D/before.json" || return 1
+    restore="$(mw_restore "$CONFIG" "$D/before.json" "$PROVIDER" "$TASKS" "$MODEL" "$RETIREMENT" "$TODAY")" || return 1
+    stop="$(jq -r '.stop // ""' <<<"$restore")"
+    [[ -z "$stop" ]] || { stop_rollback "$stop" "Nothing was changed. Choose other models for these tasks in \`$CONFIG_PATH\`." || return 1; return 3; }
+    chains="$(jq -c .chains <<<"$restore")"
+    # A model that was kept after a lifted pause can regress again: that is a new pull request.
+    earlier="$(jq '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[:$p][] | select(.step == "rollback-pr" or .was == "rollback-pr")] | length' "$D/events.json")" || return 1
+    branch="$RESTORE_PREFIX$ISSUE-$(tr -c 'A-Za-z0-9._\n-' '-' <<<"$MODEL")"
+    [[ "$earlier" -eq 0 ]] || branch="$branch-$((earlier + 1))"
+    find_config_pr "$branch" || return 1
+    if [[ -z "$PR" ]]; then
+      entry="$(jq -c --arg m "$MODEL" '.models[$m]' "$CONFIG")"
+      mo_edit_config "$CONFIG" "$MODEL" "$PROVIDER" "$entry" "$chains" > "$D/config.json" || { error "the previous chains could not be written"; return 1; }
+      mw_pr_body "$MODEL" "$ISSUE" "$(jq -r .pr <<<"$merged")" "$chains" \
+        "$(jq -r '[.[] | select(.step == "pause") | .trigger] | last | gsub("_"; " ")' "$D/events.json"), with the numbers on #$ISSUE" > "$D/pr.md" || return 1
+      create_config_pr "$branch" "fix(models): restore the chains from before $MODEL on $(jq -r 'keys | join(", ")' <<<"$chains") (#$ISSUE)" \
+        "fix(models): restore the chains from before $MODEL" || return 1
+    fi
+    n="$(jq -r .number <<<"$PR")"
+    record_event "$(jq -c '{step: "rollback-pr", pr: .number, url}' <<<"$PR")" \
+      "**Rollback: the previous chains.** $(jq -r .url <<<"$PR") puts both models of every pair back. It merges through normal review once CI is green." || return 1
+  fi
+  pr="$(pat gh api "repos/$REPO/pulls/$n")" || { error "could not read the pull request #$n"; return 1; }
+  if [[ "$(jq -r .merged <<<"$pr")" = true ]]; then
+    say "- \`$MODEL\` (#$ISSUE): #$n is merged"
+  elif [[ "$(jq -r .state <<<"$pr")" != open ]]; then
+    say "- \`$MODEL\` (#$ISSUE): #$n was closed without a merge, so nothing is rolled back; reopen it, or remove the label \`$MPP_PAUSED_LABEL\` to keep the model"
+    return 3
+  else
+    # A draft is a person's hold: nothing here makes one of it.
+    [[ "$(jq -r .draft <<<"$pr")" = true ]] || arm_auto_merge "$n" "$pr"
+    say "- \`$MODEL\` (#$ISSUE): #$n waits for its review and CI"
+  fi
+}
+
+# prior_release <agent> <channel tag> <sha> — the newest release without that commit, from
+# $D/refs.json. Empty when there is none.
+prior_release() {
+  local release status
+  while IFS= read -r release; do
+    status="$(pat gh api "repos/$REPO/compare/$3...$1/$release?per_page=1" --jq .status)" || { error "could not compare $1/$release with $3"; return 1; }
+    case "$status" in
+      behind|diverged) printf '%s\n' "$release"; return 0 ;;
+      ahead|identical) ;;
+      *) error "could not compare $1/$release with $3"; return 1 ;;
+    esac
+  done < <(mw_releases "$1" "$2" < "$D/refs.json")
+}
+
+# channels_to_move — writes $D/moves.json: [{agent, channel, tag, to}] for every channel whose
+# config still runs the model on a target task. The last channel comes first: it has the most
+# consumers. `to` is null when no release from before the change exists.
+channels_to_move() {
+  local agent channel tag to sha moves='[]'
+  sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
+  read_rings || return 1
+  mo_rings "$WORK/rings.json" "$REPO" "$(mo_agents "$(mo_traffic "$P" "$TASKS")")" > "$D/rings.json" \
+    || { error "the ring registry does not describe the agents of #$ISSUE"; return 1; }
+  while IFS= read -r agent; do
+    to=""
+    pat gh api --paginate --slurp "repos/$REPO/git/matching-refs/tags/$agent/v?per_page=100" | jq 'add // []' > "$D/refs.json" \
+      || { error "could not read the tags of $agent"; return 1; }
+    while IFS= read -r channel; do
+      tag="$(mo_channel_tag "$agent" "$channel" < "$D/refs.json")" || return 1
+      [[ -n "$tag" ]] || { error "$agent has no $channel channel tag"; return 1; }
+      config_at "$tag" "$D/channel.json" || return 1
+      [[ "$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" != "[]" ]] || continue
+      [[ -n "$to" ]] || to="$(prior_release "$agent" "$tag" "$sha")" || return 1
+      moves="$(jq -c --arg a "$agent" --arg c "$channel" --arg tag "$tag" --arg to "$to" \
+        '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end)}]' <<<"$moves")" || return 1
+    done < <(jq -r --arg a "$agent" '.[] | select(.agent == $a) | .channels | reverse[]' "$D/rings.json")
+  done < <(jq -r '.[].agent' "$D/rings.json")
+  printf '%s\n' "$moves" > "$D/moves.json"
+}
+
+# move_channel <move json> — returns 0 moved, 1 not in time, 2 the dispatch was refused. One
+# at a time: the runs of one agent share a concurrency group there, and a second waiting run
+# replaces the first.
+move_channel() {
+  local agent channel tag to status i
+  agent="$(jq -r .agent <<<"$1")"; channel="$(jq -r .channel <<<"$1")"; tag="$(jq -r .tag <<<"$1")"; to="$(jq -r .to <<<"$1")"
+  pat gh workflow run "$SWEEP_WORKFLOW" -R "$RINGS_REPO" -f command=rollback -f agent="$agent" -f ring="$channel" -f to="$to" -f dry_run=false >/dev/null \
+    || { error "could not dispatch the rollback of $tag in $RINGS_REPO"; return 2; }
+  for ((i = 0; i < POLLS; i++)); do
+    sleep "$POLL_SECONDS"
+    # a read that fails is only another round
+    status="$(pat gh api "repos/$REPO/compare/$agent/$to...$tag?per_page=1" --jq .status)" || continue
+    [[ "$status" != identical ]] || return 0
+  done
+  error "$tag is not on $to yet, so the rest of $agent waits for the next run; see the rollback run in $RINGS_REPO"
+  return 1
+}
+
+# rollback_channels — returns 0 when no channel runs the model any more.
+rollback_channels() {
+  local move agent rc=0 moved='[]' refused=false skip="" one
+  channels_to_move || return 1
+  if jq -e 'any(.[]; .to == null)' "$D/moves.json" >/dev/null; then
+    rc=1
+    stop_rollback "no release from before the change was found for $(jq -r '[.[] | select(.to == null) | .agent] | unique | join(", ")' "$D/moves.json")" || true
+  fi
+  while IFS= read -r move; do
+    agent="$(jq -r .agent <<<"$move")"
+    [[ "$agent" != "$skip" ]] || continue
+    one=0; move_channel "$move" || one=$?
+    case "$one" in
+      0) moved="$(jq -c --argjson m "$move" '. + [$m | {agent, channel, to}]' <<<"$moved")" ;;
+      2) refused=true; rc=1; break ;;
+      *) rc=1; skip="$agent" ;;
+    esac
+  done < <(jq -c '.[] | select(.to != null)' "$D/moves.json")
+  if [[ "$moved" != "[]" ]]; then
+    say "- \`$MODEL\` (#$ISSUE): $(jq length <<<"$moved") channel(s) rolled back"
+    record_event "$(jq -nc --argjson m "$moved" '{step: "channel-rollback", moves: $m}')" \
+      "**Rollback: the channels.** The Release Manager moved these back to the last release before the change:"$'\n\n'"$(mw_moves_table "$moved")" || rc=1
+  fi
+  if [[ "$refused" = true ]]; then
+    stop_rollback "the Release Manager could not be asked to roll the channels back: no token here may start \`$SWEEP_WORKFLOW\` in $RINGS_REPO, or it refused" \
+      "A maintainer runs **Canary Rollout** there, once per line and one after the other, with \`command\` rollback and \`dry_run\` off:"$'\n\n'"$(mw_moves_table "$(jq -c --argjson m "$moved" 'map(select(.to != null) | {agent, channel, to}) - $m' "$D/moves.json")")" || true
+  fi
+  return "$rc"
+}
+
+# rollback — take it as far as it can go now.
+rollback() {
+  local rc=0
+  restore_chains || rc=$?
+  [[ "$rc" -ne 3 ]] || return 0
+  # Also when the pull request failed: the consumers need the previous model now.
+  rollback_channels || rc=1
+  [[ "$rc" -eq 0 ]] || return 1
+  [[ "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" = "[]" ]] || return 0
+  record_event '{"step":"rolled-back"}' "**Rolled back.** Neither \`$BRANCH\` nor a channel runs \`$MODEL\` on $(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS") any more."$'\n\n'"This issue stays open and labelled, so no other rollout starts on these tasks. Look at the numbers above. When newer models may go on, remove the label \`$MPP_PAUSED_LABEL\` and close this issue." || return 1
+  say "- \`$MODEL\` (#$ISSUE): rolled back"
+}
+
+# ── Every record ─────────────────────────────────────────────────────────────
+
+# watch_record <record json>
+watch_record() {
+  local next rc=0
+  load_record "$1" || return 1
+  STATE="$(jq -r .state <<<"$1")"
+  next="$(jq -nc --slurpfile e "$D/events.json" --slurpfile p "$P" --arg now "$NOW" --argjson paused "$(jq .paused <<<"$1")" \
+    --argjson running "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" \
+    '{events: $e[0], paused: $paused, runs: ($running != []), now: $now} + $p[0].post_promotion_watch' | mw_next)" \
+    || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
+  case "$(jq -r .action <<<"$next")" in
+    none) return 0 ;;
+    wait) say "- \`$MODEL\` (#$ISSUE): not due, $(jq -r .reason <<<"$next")" ;;
+    rollback) rollback ;;
+    evaluate)
+      evaluate "$(jq -r .since <<<"$next")" || rc=$?
+      [[ "$rc" -ne 3 ]] || { rc=0; rollback || rc=1; }
+      return "$rc" ;;
+    *) return 1 ;;
+  esac
+}
+
+run_watch() {
+  local record oldest
+  say "## Watch after promotion"
+  if [[ "${WATCH_SWITCH_VALUE:-}" != true ]]; then
+    say "Off: the repository variable \`MODEL_ONBOARDING_WATCH\` is not \`true\`. Nothing is evaluated or rolled back."
+    return 0
+  elif md_switch_on "${KILL_SWITCH_VALUE:-}"; then
+    say "Stopped: the rollout kill switch is set. Nothing is evaluated or rolled back."
+    return 0
+  fi
+  REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+  : "${GH_TOKEN:?GH_TOKEN is not set}" "${MODEL_PROMOTE_PAT:?MODEL_PROMOTE_PAT is not set}"
+  BRANCH="${DEFAULT_BRANCH:-main}"; RC=0
+  WORK="$(mktemp -d)"
+  trap 'rm -rf "$WORK"' EXIT
+  D="$WORK/record"; P="$WORK/policy.json"
+  yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
+  read_issues && mqu_records < "$WORK/issues.json" > "$WORK/all.json" || die "could not read the onboarding issues"
+  # A record is closed when it reaches `stable`, which is also when its last days of watching
+  # begin; the extra day is for a close that came late.
+  oldest="$(date -u -d "$NOW - $(( $(jq .post_promotion_watch.days_after_stable "$P") + 1 )) days" +%Y-%m-%dT%H:%M:%SZ)" || return 1
+  jq -c --arg o "$oldest" --slurpfile i "$WORK/issues.json" '
+    ([$i[0][] | select(.state == "open" or (.closed_at // "") >= $o) | .number]) as $recent
+    | [.[] | select((.number | IN($recent[])) and (.queued | not) and .provider == "claude" and .incumbent != null and (.tasks // []) != [])] | sort_by(.number)[]' \
+    "$WORK/all.json" > "$WORK/watched.json" || return 1
+  while IFS= read -r record; do
+    watch_record "$record" || RC=1
+  done < "$WORK/watched.json"
+  return "$RC"
+}
+
+# Only run when executed directly (not when sourced by tests).
+[[ "${BASH_SOURCE[0]}" = "$0" ]] || return 0
+case "${1:-}" in
+  policy)
+    switch="$(yq -r .kill_switch.repository_variable "$POLICY")" || die "could not read $POLICY"
+    [[ "$switch" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "$POLICY has no usable kill switch"
+    printf 'kill_switch=%s\n' "$switch" ;;
+  "") run_watch ;;
+  *)  die "unknown argument: $1" ;;
+esac

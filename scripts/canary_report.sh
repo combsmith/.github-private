@@ -184,6 +184,7 @@ _fmt_usd_or_na() {
 #   13 known (1 priced / 0 unpriced)
 #   14 over_prompt_tokens of the price row used (0 = the base price, or unpriced)
 #   15 cost_usd at the base price  16 cache_read_cost_usd at the base price
+#   17 outcome ("ok", "refusal"; empty when the call recorded none, #2129)
 canary_annotate() {
   local dir="$1"
   local files=("$dir"/*.jsonl)
@@ -248,7 +249,8 @@ canary_annotate() {
         (.input_tokens // 0 | tostring), (.cache_read_tokens // 0 | tostring),
         (.cache_creation_tokens // 0 | tostring), (.output_tokens // 0 | tostring),
         (.context // ""),
-        (if (.duration_ms == null) then "" else (.duration_ms | tostring) end)
+        (if (.duration_ms == null) then "" else (.duration_ms | tostring) end),
+        (.outcome | if type == "string" and test("^[a-z-]+\\z") then . else "" end)
       ] | join("\u001f")' "${files[@]}" 2>/dev/null \
   | awk -F'\037' -v OFS='\t' -v table="${PRICING_TABLE:-}" '
       # One awk pass with the dated price table loaded once (same selection rule as
@@ -297,7 +299,7 @@ canary_annotate() {
           zcrcost = sprintf("%.6f", $6 * tcr[zi] / 1000000)
           known = 1
         } else { cost = "-1"; crcost = "-1"; zcost = "-1"; zcrcost = "-1"; known = 0 }
-        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known, (known ? bo : 0), zcost, zcrcost
+        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known, (known ? bo : 0), zcost, zcrcost, $11
       }'
 }
 
