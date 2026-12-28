@@ -483,8 +483,8 @@ ensure_hold_label_present() {
 }
 
 # latest_hold_event <pr_url> — print the LATEST `labeled` event for
-# needs-human-review as compact JSON {id, at, actor}; non-zero with no output when
-# there is none or the timeline cannot be read.
+# needs-human-review as compact JSON {id, at, actor}. With no output it returns 1 when
+# the timeline cannot be read and 2 when it holds no such event.
 latest_hold_event() {
   local pr_url="$1" owner_repo pr_num event
   owner_repo=$(echo "$pr_url" | sed -E 's|.*/([^/]+)/([^/]+)/pull/.*|\1/\2|')
@@ -494,7 +494,7 @@ latest_hold_event() {
         | map(select(.event == "labeled" and .label.name == "needs-human-review"))
         | last // empty
         | {id, at: .created_at, actor: (.actor.login // "")}' 2>/dev/null) || return 1
-  [[ -n "$event" ]] || return 1
+  [[ -n "$event" ]] || return 2
   printf '%s' "$event"
 }
 
@@ -540,18 +540,22 @@ record_hold_at_decision() {
 #   0 yes: automation set it, before this run's decision, and the live head is still
 #     the commit this run reviewed
 #   1 no: a person's hold, a newer one, or one belonging to a newer head
-#   2 the hold stays because something could not be read: the live head, or which hold
-#     was there at the decision. Reporting success would hide a stale hold (#1754).
+#   2 the hold stays because something could not be read: who set it, the live head, or
+#     which hold was there at the decision. Reporting success would hide a stale hold (#1754).
 hold_removable() {
-  local pr_url="$1" event live_head
-  event=$(latest_hold_event "$pr_url") || event=""
-  if [[ "$HOLD_AT_DECISION" != "false" ]] && [[ -z "$HOLD_EVENT_AT_DECISION" ]]; then
-    echo "::warning::could not read which hold $pr_url carried when this run decided — leaving needs-human-review in place (#3060)"
+  local pr_url="$1" event live_head rc=0
+  event=$(latest_hold_event "$pr_url") || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    echo "::warning::could not read who set needs-human-review on $pr_url — leaving the hold in place (#3060)"
     return 2
   fi
   if ! hold_event_is_automated "$event"; then
     echo "  needs-human-review not provably automation-set (human actor or undeterminable provenance) — leaving the hold in place (#926/#1754)"
     return 1
+  fi
+  if [[ "$HOLD_AT_DECISION" != "false" ]] && [[ -z "$HOLD_EVENT_AT_DECISION" ]]; then
+    echo "::warning::could not read which hold $pr_url carried when this run decided — leaving needs-human-review in place (#3060)"
+    return 2
   fi
   if [[ "$HOLD_AT_DECISION" = "false" ]] || [[ "$event" != "$HOLD_EVENT_AT_DECISION" ]]; then
     echo "  needs-human-review was not shown to predate this run's decision — leaving the hold in place (#3060)"
@@ -582,10 +586,11 @@ clear_automated_hold_label() {
     rc=0
     hold_removable "$pr_url" || rc=$?
     [[ "$rc" -eq 1 ]] && return 0
-    [[ "$rc" -eq 0 ]] || return 1
-    gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
-    present=$(read_hold_label "$pr_url") || present="unknown"
-    [[ "$present" = "false" ]] && return 0
+    if [[ "$rc" -eq 0 ]]; then
+      gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
+      present=$(read_hold_label "$pr_url") || present="unknown"
+      [[ "$present" = "false" ]] && return 0
+    fi
     [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
   done
   return 1

@@ -771,6 +771,16 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   [[ "$output" == *"could not read which hold"* ]]
 }
 
+@test "#3060: a hold whose history can no longer be read at the cleanup fails the run, not silently" {
+  held_by_automation
+  export EVENT_READS_FAIL=99
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read who set"* ]]
+}
+
 @test "#3060: a hold set again between two removal attempts is kept" {
   held_by_automation
   jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/failed_removal_events.json"
