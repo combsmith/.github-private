@@ -351,7 +351,7 @@ case "$*" in
   *git/matching-refs/tags/*) a="${all#*/tags/}"; a="${a%%/*}"
     more='[]'; [ ! -e "$T/more-$a" ] || more="$(cat "$T/more-$a")"
     jq -nc --arg a "$a" --argjson more "$more" '[["v1-next", "v1-ring0", "v1-ring1", "v1-stable", "v1.0.0", "v1.1.0", "v1.2.0", "v1.3.0"] + $more | map({ref: "refs/tags/\($a)/\(.)"})]' ;;
-  "api repos/o/r/commits/$SHA"*) echo parent ;;
+  "api repos/o/r/commits/$SHA"*) [ ! -e "$T/parent-fails" ] || exit 1; echo parent ;;
   *"/contents/config/ai-engines.json?ref=parent"*) cat "$OLD_CONFIG" ;;
   *"/contents/config/ai-engines.json?ref="*) r="$(release "${all##*ref=}")"
     [[ "$r" != v0.* && "$r" != "$(cat "$T/bare" 2>/dev/null)" ]] || { echo "gh: ($(cat "$T/no-config"))" >&2; exit 1; }
@@ -362,6 +362,8 @@ case "$*" in
     [ ! -e "$T/dispatch-fails" ] || { echo "HTTP 403" >&2; exit 1; }
     # a release that somebody moves forward while the others go back
     [ ! -e "$T/meddle" ] || [ "$(field agent "$@")" = dev-lead ] || { echo v1.2.0 > "$T/tags/dev-lead-v1-stable"; unlink "$T/meddle"; }
+    # a person closes the restore pull request while this channel is moved
+    [ ! -e "$T/closes" ] || edit "$T/prs.json" 'map(.state = "closed")'
     [ -e "$T/no-move" ] || field to "$@" > "$T/tags/$(field agent "$@")-$(field ring "$@")" ;;
   *git/trees*)   cat > "$T/sent/tree.json"; echo "$SHA" ;;
   *"git/commits/"*) jq -r .message "$T/branch-${2##*/}" ;;
@@ -861,13 +863,30 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   echo "$output"
   [ "$status" -ne 0 ]
   ! grep -q 'command=rollback' "$GH_LOG" || false
+  # found, and the comment that records it fails; the read of the promotion commit does not matter
+  rm "$T/pr-list-fails"; touch "$T/comment-fails" "$T/parent-fails"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -ne 0 ]
+  ! grep -q 'command=rollback' "$GH_LOG" || false
   # on record, and reading it fails
-  rm "$T/pr-list-fails"; touch "$T/pr-read-fails"
+  rm "$T/comment-fails" "$T/parent-fails"; touch "$T/pr-read-fails"
   _event 41 '{"step":"rollback-pr","pr":80}'
   run bash "$SCRIPT"
   echo "$output"
   [ "$status" -ne 0 ]
   ! grep -q 'command=rollback' "$GH_LOG" || false
+}
+
+@test "script: closing the restore pull request while the channels are moved stops the other channels" {
+  _run_setup
+  _calls 60 13000
+  touch "$T/closes"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'command=rollback' "$GH_LOG")" -eq 1 ]
+  [[ "$(_steps)" != *rolled-back* ]]
 }
 
 @test "script: a pull request that cannot be read in the run that paused does not keep the channels waiting" {
@@ -984,7 +1003,9 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   run bash "$SCRIPT"
   echo "$output"
   [ "$status" -eq 0 ]
-  grep -q '^pat api repos/o/r/git/refs/heads/model-rollback/41-.*PATCH.*force=true' "$GH_LOG"
+  grep -q '^pat api repos/o/r/git/refs/heads/model-rollback/41-.*PATCH.*force=false' "$GH_LOG"
+  # nothing is displaced: the new commit is on top of the one that was there
+  jq -e --arg s "$SHA" '.parents | length == 2 and .[0] == $s' "$T/branch-$SHA"
   [[ "$(_steps)" == *rollback-pr* ]]
 }
 

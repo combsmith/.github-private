@@ -184,25 +184,22 @@ config_at() {
   error "could not read $CONFIG_PATH at $1"; return 1
 }
 
+# closed_unmerged <pull request json>
+closed_unmerged() { jq -e '.merged != true and .state != "open"' <<<"$1" >/dev/null; }
+
 # restore_chains — the pull request with the previous pairs: open it, or follow it. Returns
-# 0 done or waiting, 1 failed, 3 a person decided or has to decide, so nothing is moved, 4 not
-# known whether a person closed it. In the run that paused, nobody can have: that is a 1.
+# 0 done or waiting, 1 failed, 3 a person decided or has to decide, so nothing is moved.
+# CLOSED_UNREAD: a failure came before it was known whether a person closed it. In the run that
+# paused, nobody can have. RESTORE_PR is its number.
 restore_chains() {
-  local running merged parent restore chains stop n pr earlier branch base entry at unread=1
+  local running merged parent restore chains stop n pr earlier branch base entry at
+  CLOSED_UNREAD=false; RESTORE_PR=""
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
   n="$(jq -r '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[$p:][] | select(.step == "rollback-pr") | .pr] | last // ""' "$D/events.json")" || return 1
   [[ "$running" != "[]" || -n "$n" ]] || return 0
   at="$(jq -r '[.[] | select(.step == "pause") | .at] | last // ""' "$D/events.json")" || return 1
-  [[ "$at" = "$NOW" ]] || unread=4
+  [[ "$at" = "$NOW" ]] || CLOSED_UNREAD=true
   if [[ -z "$n" ]]; then
-    merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
-    parent="$(pat gh api "repos/$REPO/commits/$(jq -r .sha <<<"$merged")" --jq '.parents[0].sha')" && [[ -n "$parent" ]] \
-      || { error "could not read the commit that promoted $MODEL"; return 1; }
-    config_at "$parent" "$D/before.json" || return 1
-    restore="$(mw_restore "$CONFIG" "$D/before.json" "$PROVIDER" "$TASKS" "$MODEL" "$RETIREMENT" "$TODAY")" || return 1
-    stop="$(jq -r '.stop // ""' <<<"$restore")"
-    [[ -z "$stop" ]] || { stop_rollback "$stop" "Nothing was changed. Choose other models for these tasks in \`$CONFIG_PATH\`." || return 1; return 3; }
-    chains="$(jq -c .chains <<<"$restore")"
     # A model that was kept after a lifted pause can regress again: that is a new pull request.
     earlier="$(jq '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[:$p][] | select(.step == "rollback-pr" or .was == "rollback-pr")] | length' "$D/events.json")" || return 1
     base="$RESTORE_PREFIX$ISSUE-$(tr -c 'A-Za-z0-9._\n-' '-' <<<"$MODEL")"
@@ -211,11 +208,20 @@ restore_chains() {
     while :; do
       branch="$base"
       [[ "$earlier" -eq 0 ]] || branch="$base-$((earlier + 1))"
-      find_config_pr "$branch" || return "$unread"
+      find_config_pr "$branch" || return 1
       [[ -n "$PR" ]] && jq -e --arg at "$at" '(.createdAt // $at) < $at' <<<"$PR" >/dev/null || break
       earlier=$((earlier + 1))
     done
     if [[ -z "$PR" ]]; then
+      CLOSED_UNREAD=false
+      merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
+      parent="$(pat gh api "repos/$REPO/commits/$(jq -r .sha <<<"$merged")" --jq '.parents[0].sha')" && [[ -n "$parent" ]] \
+        || { error "could not read the commit that promoted $MODEL"; return 1; }
+      config_at "$parent" "$D/before.json" || return 1
+      restore="$(mw_restore "$CONFIG" "$D/before.json" "$PROVIDER" "$TASKS" "$MODEL" "$RETIREMENT" "$TODAY")" || return 1
+      stop="$(jq -r '.stop // ""' <<<"$restore")"
+      [[ -z "$stop" ]] || { stop_rollback "$stop" "Nothing was changed. Choose other models for these tasks in \`$CONFIG_PATH\`." || return 1; return 3; }
+      chains="$(jq -c .chains <<<"$restore")"
       entry="$(jq -c --arg m "$MODEL" '.models[$m]' "$CONFIG")"
       mo_edit_config "$CONFIG" "$MODEL" "$PROVIDER" "$entry" "$chains" > "$D/config.json" || { error "the previous chains could not be written"; return 1; }
       mw_pr_body "$MODEL" "$ISSUE" "$(jq -r .pr <<<"$merged")" "$chains" \
@@ -227,9 +233,11 @@ restore_chains() {
     record_event "$(jq -c '{step: "rollback-pr", pr: .number, url}' <<<"$PR")" \
       "**Rollback: the previous chains.** $(jq -r .url <<<"$PR") puts both models of every pair back. It merges through normal review once CI is green." || return 1
   fi
-  pr="$(pat gh api "repos/$REPO/pulls/$n")" || { error "could not read the pull request #$n"; return "$unread"; }
+  RESTORE_PR="$n"
+  pr="$(pat gh api "repos/$REPO/pulls/$n")" || { error "could not read the pull request #$n"; return 1; }
+  CLOSED_UNREAD=false
   # Closed without a merge is a person's decision, also when $BRANCH has moved on since.
-  if [[ "$(jq -r .merged <<<"$pr")" != true && "$(jq -r .state <<<"$pr")" != open ]]; then
+  if closed_unmerged "$pr"; then
     say "- \`$MODEL\` (#$ISSUE): #$n was closed without a merge, so nothing is rolled back; reopen it, or remove the label \`$MPP_PAUSED_LABEL\` to keep the model"
     return 3
   fi
@@ -333,9 +341,10 @@ move_channel() {
   return 1
 }
 
-# rollback_channels — returns 0 when no channel runs the model any more.
+# rollback_channels — returns 0 when no channel runs the model any more, 3 when a person closed the
+# restore pull request while the channels were moved.
 rollback_channels() {
-  local move agent rc=0 moved='[]' refused=false skip="" one
+  local move agent rc=0 moved='[]' refused=false skip="" one started=false closed=false pr
   channels_to_move || return 1
   if jq -e 'any(.[]; .to == null and .gone == "")' "$D/moves.json" >/dev/null; then
     rc=1
@@ -348,6 +357,12 @@ rollback_channels() {
   while IFS= read -r move; do
     agent="$(jq -r .agent <<<"$move")"
     [[ "$agent" != "$skip" ]] || continue
+    # A move takes minutes, so closing the pull request has to stop the ones that are left.
+    if [[ "$started" = true && -n "$RESTORE_PR" ]]; then
+      pr="$(pat gh api "repos/$REPO/pulls/$RESTORE_PR")" || { error "could not read the pull request #$RESTORE_PR, so the other channels wait for the next run"; rc=1; break; }
+      if closed_unmerged "$pr"; then closed=true; break; fi
+    fi
+    started=true
     one=0; move_channel "$move" || one=$?
     case "$one" in
       0) moved="$(jq -c --argjson m "$move" '. + [$m | {agent, channel, to}]' <<<"$moved")" ;;
@@ -359,6 +374,10 @@ rollback_channels() {
     say "- \`$MODEL\` (#$ISSUE): $(jq length <<<"$moved") channel(s) rolled back"
     record_event "$(jq -nc --argjson m "$moved" '{step: "channel-rollback", moves: $m}')" \
       "**Rollback: the channels.** The Release Manager moved these back to the last release before the change:"$'\n\n'"$(mw_moves_table "$moved")" || rc=1
+  fi
+  if [[ "$closed" = true ]]; then
+    say "- \`$MODEL\` (#$ISSUE): #$RESTORE_PR was closed without a merge, so no other channel is moved"
+    return 3
   fi
   if [[ "$refused" = true ]]; then
     stop_rollback "the Release Manager could not be asked to roll the channels back: no token here may start \`$SWEEP_WORKFLOW\` in $RINGS_REPO, or it refused" \
@@ -373,10 +392,10 @@ rollback() {
   restore_chains || rc=$?
   [[ "$rc" -ne 3 ]] || return 0
   # Closing that pull request keeps the model, so a failed read must not move the channels.
-  [[ "$rc" -ne 4 ]] || { error "no channel is moved for #$ISSUE: a person can have closed its restore pull request; the next run retries"; return 1; }
+  [[ "$rc" -eq 0 || "$CLOSED_UNREAD" = false ]] || { error "no channel is moved for #$ISSUE: a person can have closed its restore pull request; the next run retries"; return 1; }
   mark_for_analysis
   # Also when the pull request failed: the consumers need the previous model now.
-  rollback_channels || rc=1
+  rollback_channels || { [[ $? -ne 3 ]] || return 0; rc=1; }
   [[ "$rc" -eq 0 ]] || return 1
   [[ "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" = "[]" ]] || return 0
   # This record ends the retries. A channel can have been moved forward again while the others

@@ -193,11 +193,15 @@ create_config_pr() {
     || { error "could not write the commit for $1"; return 1; }
   if ! pat gh api "repos/$REPO/git/refs" -X POST -f ref="refs/heads/$1" -f sha="$commit" >/dev/null 2>&1; then
     # find_config_pr found no pull request on it, so a branch that is there is left over from a
-    # run whose cleanup failed. Take it over only when its head is a commit this step wrote.
+    # run whose cleanup failed. Go on from it only when its head is a commit this step wrote. The
+    # new commit has that head as a parent and nothing is forced, so a commit that somebody adds
+    # in the meantime makes this fail and is not lost.
     local head msg
     head="$(pat gh api "repos/$REPO/git/ref/heads/$1" --jq .object.sha 2>/dev/null)" && [[ -n "$head" ]] \
       && msg="$(pat gh api "repos/$REPO/git/commits/$head" --jq .message 2>/dev/null)" && [[ "$msg" = "$2" ]] \
-      && pat gh api "repos/$REPO/git/refs/heads/$1" -X PATCH -f sha="$commit" -F force=true >/dev/null \
+      && commit="$(jq -n --arg m "$2" --arg t "$tree" --arg p "$base" --arg h "$head" \
+        '{message: $m, tree: $t, parents: [$h, $p]}' | pat gh api "repos/$REPO/git/commits" -X POST --input - --jq .sha)" \
+      && pat gh api "repos/$REPO/git/refs/heads/$1" -X PATCH -f sha="$commit" -F force=false >/dev/null \
       || { error "could not create the branch $1, and it is not left over from this step. If it exists without a pull request, delete it"; return 1; }
   fi
   if ! url="$(pat gh pr create -R "$REPO" --base "$BRANCH" --head "$1" --title "$3" --body-file "$D/pr.md")"; then
