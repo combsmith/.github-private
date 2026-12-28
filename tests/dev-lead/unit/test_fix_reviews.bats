@@ -401,6 +401,100 @@ GHEOF
   [[ "$output" != *"history could not be deepened"* ]]
 }
 
+# ── rebase base branch comes from the PR (#3079) ──────────────────────────────
+# The workflow's rebase step passes no BASE_REF. The rebase arm must read the
+# PR's own base, not assume `main`.
+
+# _rebase_base_pass <gh-base-case>: run a rebase pass, with BASE_REF unset, on a
+# PR branch that conflicts with epic/phase1 in one file and with main in another
+# file. <gh-base-case> is the shell the gh stub runs for the `.base.ref` read. The
+# engine stub records its prompt and what it conflicts with, then fails so the run
+# stops before the push.
+_rebase_base_pass() {
+  local git_repo="$BATS_TEST_TMPDIR/clone" work="$BATS_TEST_TMPDIR/base-work"
+  local g=(git -c user.email=t@test -c user.name=T)
+  export ENGINE_SEEN_FILE="$BATS_TEST_TMPDIR/engine_seen"
+  : > "$ENGINE_SEEN_FILE"
+  _shallow_rebase_repo "$git_repo"
+  # epic/phase1 forks from the shared base commit and changes phase1.txt; the
+  # PR branch changes the same file differently.
+  "${g[@]}" clone -q "file://$BATS_TEST_TMPDIR/remote.git" "$work"
+  "${g[@]}" -C "$work" checkout -q -b epic/phase1 "$("${g[@]}" -C "$work" merge-base origin/main origin/feat)"
+  echo base > "$work/phase1.txt"
+  "${g[@]}" -C "$work" add phase1.txt
+  "${g[@]}" -C "$work" commit -qm "phase1"
+  "${g[@]}" -C "$work" checkout -q feat
+  echo pr > "$work/phase1.txt"
+  "${g[@]}" -C "$work" add phase1.txt
+  "${g[@]}" -C "$work" commit -qm "pr phase1"
+  "${g[@]}" -C "$work" push -q origin feat epic/phase1
+  "${g[@]}" -C "$git_repo" fetch -q --depth 1 origin
+  "${g[@]}" -C "$git_repo" reset -q --hard origin/feat
+
+  for engine in claude gemini; do
+    cat > "$STUB_BIN_DIR/$engine" <<'STUB'
+#!/usr/bin/env bash
+{
+  echo "base=${BASE_REF}"
+  echo "conflicts=${CONFLICTING_FILES}"
+  printf '%s\n' "$@"
+  [ -t 0 ] || cat
+} >> "$ENGINE_SEEN_FILE"
+exit 1
+STUB
+    chmod +x "$STUB_BIN_DIR/$engine"
+  done
+  cat > "$STUB_BIN_DIR/gh" <<GHEOF
+#!/usr/bin/env bash
+ARGS="\$*"
+case "\$ARGS" in
+  "api repos/combsmith/.github-private/pulls/54 --jq .base.ref // empty") $1 ;;
+  *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
+  *"pr comment"*) echo "COMMENT_POSTED: \$ARGS"; exit 0 ;;
+  *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
+  *) echo "{}" ;;
+esac
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+
+  cd "$git_repo"
+  run bash -c "
+    unset BASE_REF
+    export INTENT_TYPE=rebase DEV_LEAD_DRY_RUN=false
+    export PR_NUMBER=54 HEAD_SHA=ddd444eee555 HEAD_REF=feat REPO='combsmith/.github-private'
+    export REVIEW_ENGINE=claude PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    export PATH=\"$STUB_BIN_DIR:\$PATH\"
+    bash '$FIX_REVIEWS_SCRIPT' </dev/null
+  " 2>&1
+}
+
+@test "fix-reviews: rebase with no BASE_REF rebases onto the PR's own base, not main (#3079)" {
+  _rebase_base_pass 'echo epic/phase1'
+
+  grep -qx "base=epic/phase1" "$ENGINE_SEEN_FILE"
+  grep -qx "conflicts=phase1.txt" "$ENGINE_SEEN_FILE"
+  grep -q "git rebase origin/epic/phase1" "$ENGINE_SEEN_FILE"
+  grep -qx "Rebased onto: epic/phase1" "$ENGINE_SEEN_FILE"
+  [[ "$output" != *"falling back to main"* ]]
+}
+
+@test "fix-reviews: rebase falls back to main, and says so, when the PR's base cannot be read (#3079)" {
+  # gh prints the error body on stdout when an API call fails: it is not a base.
+  _rebase_base_pass "echo '{\"message\":\"Server Error\"}'; exit 1"
+
+  grep -qx "base=main" "$ENGINE_SEEN_FILE"
+  grep -qx "conflicts=conflict.txt" "$ENGINE_SEEN_FILE"
+  grep -qx "Rebased onto: main" "$ENGINE_SEEN_FILE"
+  [[ "$output" == *"::warning::rebase: could not read the base branch of PR #54"*"falling back to main"* ]]
+}
+
+@test "fix-reviews: rebase falls back to main, and says so, when the PR's base reads empty (#3079)" {
+  _rebase_base_pass 'exit 0'
+
+  grep -qx "base=main" "$ENGINE_SEEN_FILE"
+  [[ "$output" == *"falling back to main"* ]]
+}
+
 @test "fix-reviews: unknown INTENT_TYPE → exits 1" {
   export INTENT_TYPE="totally-unknown-intent"
   export DEV_LEAD_DRY_RUN="true"
