@@ -615,6 +615,30 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -q 'rolled-back' "$GH_LOG" || false
 }
 
+@test "script: a task that main has moved on is watched while a channel still serves the model on it" {
+  _run_setup
+  # main moved duck on; only the duck calls regress
+  jq --slurpfile old "$OLD_CONFIG" '.tasks.duck = $old[0].tasks.duck' "$T/cfg.json" > "$T/x" && mv "$T/x" "$T/cfg.json"
+  _calls 60 13000
+  jq -c 'select(.tier == "duck")' "$T/calls.jsonl" > "$T/c" && mv "$T/c" "$T/calls.jsonl"
+  run bash "$SCRIPT"
+  echo "$output"
+  _paused
+}
+
+@test "script: an open restore pull request is not merged once main has moved on" {
+  _run_setup
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-08T04:00:00Z"}'
+  _event 41 '{"step":"rollback-pr","pr":80}'
+  echo '[{"number":80,"state":"open","merged":false,"draft":false,"headRefName":"model-rollback/41-claude-sonnet-5-6","isCrossRepository":false,"auto_merge":null,"head":{"sha":"0123456789012345678901234567890123456789"},"base":{"ref":"main","repo":{"default_branch":"main"}}}]' > "$T/prs.json"
+  run bash "$SCRIPT"
+  echo "$output"; cat "$GH_LOG"
+  [ "$status" -eq 0 ]
+  ! grep -Eq 'pr merge|AutoMerge|auto_merge' "$GH_LOG" || false
+}
+
 @test "script: a restore pull request whose comment failed is not opened twice" {
   _run_setup
   jq '.[0] |= (.state = "open" | .labels += [{name: "model-onboarding:paused"}])' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"

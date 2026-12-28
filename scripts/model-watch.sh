@@ -154,7 +154,6 @@ restore_chains() {
   local running merged parent restore chains stop n pr earlier branch entry
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
   n="$(jq -r '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[$p:][] | select(.step == "rollback-pr") | .pr] | last // ""' "$D/events.json")" || return 1
-  # Main needs no change, but a restore PR a person closed still stops the whole rollback.
   [[ "$running" != "[]" || -n "$n" ]] || return 0
   if [[ -z "$n" ]]; then
     merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
@@ -183,11 +182,14 @@ restore_chains() {
       "**Rollback: the previous chains.** $(jq -r .url <<<"$PR") puts both models of every pair back. It merges through normal review once CI is green." || return 1
   fi
   pr="$(pat gh api "repos/$REPO/pulls/$n")" || { error "could not read the pull request #$n"; return 1; }
-  if [[ "$(jq -r .merged <<<"$pr")" = true ]]; then
-    say "- \`$MODEL\` (#$ISSUE): #$n is merged"
-  elif [[ "$(jq -r .state <<<"$pr")" != open ]]; then
+  # Closed without a merge is a person's decision, also when $BRANCH has moved on since.
+  if [[ "$(jq -r .merged <<<"$pr")" != true && "$(jq -r .state <<<"$pr")" != open ]]; then
     say "- \`$MODEL\` (#$ISSUE): #$n was closed without a merge, so nothing is rolled back; reopen it, or remove the label \`$MPP_PAUSED_LABEL\` to keep the model"
     return 3
+  fi
+  [[ "$running" != "[]" ]] || return 0
+  if [[ "$(jq -r .merged <<<"$pr")" = true ]]; then
+    say "- \`$MODEL\` (#$ISSUE): #$n is merged"
   else
     # A draft is a person's hold: nothing here makes one of it.
     [[ "$(jq -r .draft <<<"$pr")" = true ]] || arm_auto_merge "$n" "$pr"
@@ -209,12 +211,12 @@ prior_release() {
   done < <(mw_releases "$1" "$2" < "$D/refs.json")
 }
 
-# channels_to_move — writes $D/moves.json: [{agent, channel, tag, to}] for every channel whose
+# channels_to_move — writes $D/moves.json: [{agent, channel, tag, to, tasks}] for every channel whose
 # config still runs the model on a target task. The last channel comes first: it has the most
 # consumers. `to` is null when no release from before the change exists. `channel` names the
 # major (`v1-stable`): the Release Manager reads a bare `stable` as the newest major's.
 channels_to_move() {
-  local agent channel tag tags to sha major gone rc moves='[]'
+  local agent channel tag tags to sha major gone serves rc moves='[]'
   local -A target=()
   sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
   read_rings || return 1
@@ -233,7 +235,8 @@ channels_to_move() {
         # A release from before the config file cannot run the model from it.
         [[ "$rc" -ne 4 ]] || continue
         [[ "$rc" -eq 0 ]] || return 1
-        [[ "$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" != "[]" ]] || continue
+        serves="$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
+        [[ "$serves" != "[]" ]] || continue
         # The target is a release of the channel's own major: one per major, not one per agent.
         major="$(sed -E "s|^$agent/v([0-9]+)-.*|\\1|" <<<"$tag")"
         if [[ -z "${target[$major]+set}" ]]; then
@@ -247,8 +250,8 @@ channels_to_move() {
           gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
           [[ "$gone" = "[]" ]] || to=""
         fi
-        moves="$(jq -c --arg a "$agent" --arg c "${tag#"$agent"/}" --arg tag "$tag" --arg to "$to" --argjson gone "$gone" \
-          '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end), gone: ($gone | map("`\(.)`") | join(", "))}]' <<<"$moves")" || return 1
+        moves="$(jq -c --arg a "$agent" --arg c "${tag#"$agent"/}" --arg tag "$tag" --arg to "$to" --argjson gone "$gone" --argjson tasks "$serves" \
+          '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end), tasks: $tasks, gone: ($gone | map("`\(.)`") | join(", "))}]' <<<"$moves")" || return 1
       done <<<"$tags"
     done < <(jq -r --arg a "$agent" '.[] | select(.agent == $a) | .channels | reverse[]' "$D/rings.json")
   done < <(jq -r '.[].agent' "$D/rings.json")
@@ -329,13 +332,14 @@ watch_record() {
   load_record "$1" || return 1
   STATE="$(jq -r .state <<<"$1")"
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0
-  # A channel that still serves the model keeps every target task watched, also when main runs
-  # it on only some of them or on none.
+  # Another promotion on main does not end the watch of a task while a channel still serves
+  # the model on it.
   # Only after the merge: before it there is nothing to watch and no channel has to be read.
-  if [[ "$(jq -r .paused <<<"$1")" != true ]] \
+  if [[ "$running" != "$TASKS" && "$(jq -r .paused <<<"$1")" != true ]] \
     && jq -e 'any(.[]; .step == "promotion-merged")' "$D/events.json" >/dev/null; then
     channels_to_move || return 1
-    if [[ "$(jq length "$D/moves.json")" -gt 0 ]]; then running="$TASKS"; WATCH_TASKS="$TASKS"; fi
+    running="$(jq -c --argjson t "$TASKS" --argjson on "$running" '[$on[], .[].tasks[]] as $served | $t | map(select(IN($served[])))' "$D/moves.json")" || return 1
+    WATCH_TASKS="$running"
   fi
   next="$(jq -nc --slurpfile e "$D/events.json" --slurpfile p "$P" --arg now "$NOW" --argjson paused "$(jq .paused <<<"$1")" \
     --argjson running "$running" \
