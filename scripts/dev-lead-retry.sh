@@ -2367,7 +2367,7 @@ minimize_spent_retry_markers() {
 marker_cleanup_time_left() {
   local deadline="${RETRY_MARKER_CLEANUP_DEADLINE_SEC:-1500}"
   [[ "$deadline" =~ ^[0-9]+$ ]] || deadline=1500
-  [ "$SECONDS" -lt "$deadline" ]
+  (( SECONDS < deadline ))
 }
 
 # minimize_repo_spent_markers <repo>: minimize_spent_retry_markers on every open

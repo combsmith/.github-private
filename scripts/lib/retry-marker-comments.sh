@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # retry-marker-comments.sh — how dev-lead's dedup marker comments look on a PR,
 # and when they are hidden (#2200).
+# This file is sourced: it sets no shell options (no set -euo pipefail) on purpose,
+# so it never changes the errexit/nounset behaviour of the script that sources it.
 #
 # WHY THIS EXISTS
 #   dev-lead records its retry state as PR comments. When the whole body is an
