@@ -35,6 +35,20 @@ a 1.25× rewrite) on every token that is read again after a 5 to 60 minute gap.
 tokens re-read after a 5-60 minute gap > 0.65 × tokens written under 1h
 ```
 
+Caching itself pays off only when what it saves on reads (0.9×) covers the 0.25×
+extra on 5-minute writes:
+
+```text
+tokens re-read within 5 minutes > 0.28 × tokens written under 5m
+```
+
+The weekly OTel report applies both rules to each persona's request gaps and
+recommends `none`, `5m` or `1h` (#3040, [how it is measured](../otel/athena/README.md#prompt-cache)).
+When the recommendation differs from the configured TTL two weeks in a row, it
+opens an issue. It reads the configured TTL from
+`detections.cachettl.configured_ttl` in `otel/anomaly-thresholds.json`: change that
+together with the policy table above.
+
 Evidence for CI, 2026-12-13 to 2026-12-26 (list-price estimates, from #3036):
 
 - 94 of 19,053 dev-lead main-conversation requests followed a gap of more than

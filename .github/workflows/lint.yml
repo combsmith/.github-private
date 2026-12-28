@@ -436,6 +436,7 @@ jobs:
             tests/alert_adapters.bats \
             tests/maintainer_guard.bats \
             tests/otel_parquet.bats \
+            tests/otel_prompt_cache.bats \
             tests/otel_run_anomalies.bats \
             tests/otel_shipper.bats \
             tests/dev_lead_outcome.bats

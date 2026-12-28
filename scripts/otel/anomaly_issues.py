@@ -40,6 +40,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import anomaly_report as ar  # noqa: E402
+import prompt_cache as pc  # noqa: E402
 
 CONFIG = os.path.join(HERE, "..", "..", "otel", "anomaly-thresholds.json")
 
@@ -52,6 +53,7 @@ TITLE_PREFIX = "OTel anomaly: "
 
 CHANGEPOINT, MAD, LOOP, CPO, NOSUCCESS = "changepoint", "mad", "loop", "cpo", "nosuccess"
 CHURN = "churn"
+CACHETTL = "cachettl"
 DETECTIONS = [
     (CHANGEPOINT, "Change point", "#2885"),
     (MAD, "Median/MAD outlier", "#2884"),
@@ -59,6 +61,7 @@ DETECTIONS = [
     (CPO, "Cost per outcome", "#2887"),
     (NOSUCCESS, "Work items with no success", "#2887"),
     (CHURN, "Work-item churn", "#3037"),
+    (CACHETTL, "Prompt-cache TTL", "#3040"),
 ]
 DET_NAME = {k: n for k, n, _ in DETECTIONS}
 DET_ISSUE = {k: i for k, _, i in DETECTIONS}
@@ -69,8 +72,9 @@ LOOP_PATTERN = {
     "longest_failure_streak": "failure-streak",
     "retries_after_failure": "retries",
 }
-# changepoints.py series that are shares of runs, 0 to 1: their impact is the absolute change.
-RATE_SERIES = {"hold_rate", "failure_rate", "fallback_rate"}
+# changepoints.py series that are shares, 0 to 1: their impact is the absolute change times the spend.
+RATE_SERIES = {"hold_rate", "failure_rate", "fallback_rate", "cache_write_cost_share"}
+TURN1_SERIES = "p50_turn1_write_tokens"
 # No success: one key per work item, nosuccess:<repository>:<kind>-<number>. It names no
 # week, because the items span 30 days: next week's run must find the same issue, and a
 # closed one's cooldown must hold back only that item, not every other (#3041). Issues
@@ -189,6 +193,15 @@ def load_config(path=CONFIG):
         "min_runs": _num(ch.get("min_runs"), "churn.min_runs", 1, True),
         "within_days": _num(ch.get("within_days"), "churn.within_days", 1, True),
         "min_cost_usd": _num(ch.get("min_cost_usd"), "churn.min_cost_usd"),
+    }
+    ct = sect(CACHETTL)
+    ttls = ct.get("configured_ttl")
+    if not isinstance(ttls, dict) or "default" not in ttls or not all(v in pc.TTLS for v in ttls.values()):
+        die("config: detections.cachettl.configured_ttl must map default and personas to none, 5m or 1h")
+    out[CACHETTL] = {
+        "consecutive_runs": _num(ct.get("consecutive_runs"), "cachettl.consecutive_runs", 1, True),
+        "min_sessions": _num(ct.get("min_sessions"), "cachettl.min_sessions", 1, True),
+        "configured_ttl": ttls,
     }
     iff = sect("iforest")
     if iff.get("files_issues") is not False:
@@ -319,6 +332,13 @@ class Ctx:
         total = sum(fnum(r.get("cost_usd")) or 0 for k, r in self.runs.items() if self.persona(k) == persona)
         return total * 7 / days
 
+    def weekly(self, x):
+        """A figure over the window, per week."""
+        return x * 7 / ((to_date(self.end) - to_date(self.start)).days + 1)
+
+    def cache_rows(self):
+        return ar.read_csv(os.path.join(self.d, "prompt-cache.csv")) if self.ok("prompt-cache.csv") else []
+
     # --- shared evidence blocks ---------------------------------------------
 
     def run_rows(self, keys):
@@ -401,6 +421,17 @@ def candidate(ctx, det, key, title, impact, threshold, numbers, keys, persona, h
 # the detections
 # ---------------------------------------------------------------------------
 
+def turn1_impact(ctx, cfg, persona, more_tokens):
+    """What `more_tokens` written on each session's first request cost a week, or
+    None without the persona's prompt-cache row (#3040)."""
+    for row in ctx.cache_rows():
+        if (row.get("grain") or "").strip() == "persona" and persona_of(row) == persona:
+            price = pc.WRITE.get(pc.configured(cfg[CACHETTL]["configured_ttl"], persona), 1.0)
+            return ctx.weekly(more_tokens * (fnum(row.get("turn1_sessions")) or 0)
+                              * price * (fnum(row.get("input_usd_per_mtok")) or 0) / 1e6)
+    return None
+
+
 def det_changepoint(ctx, cfg):
     c = cfg[CHANGEPOINT]
     out = []
@@ -439,6 +470,9 @@ def det_changepoint(ctx, cfg):
             pct = f"{(a - b) * 100:g} points ({'from 0' if b == 0 else pct})"
         else:
             impact = min(rel, 10) * ctx.weekly_spend(persona)
+            if series == TURN1_SERIES:
+                priced = turn1_impact(ctx, cfg, persona, a - b)
+                impact = impact if priced is None else priced
         numbers = [
             "| Persona | Series | First day of the new level | Level before | Level after | Change | Days sustained |",
             "|---|---|---|---|---|---|---|",
@@ -450,7 +484,9 @@ def det_changepoint(ctx, cfg):
         what = {"p90_cost_usd": "the costliest tenth of runs got costlier",
                 "hold_rate": "more runs end held for a human",
                 "failure_rate": "more runs fail",
-                "fallback_rate": "more runs pass over an engine"}.get(series, f"{series} rose")
+                "fallback_rate": "more runs pass over an engine",
+                "cache_write_cost_share": "prompt-cache writes took a larger share of the spend",
+                TURN1_SERIES: "sessions wrote more to the prompt cache on their first request"}.get(series, f"{series} rose")
         hyp = (f"From {date}, {what} for {persona} and stayed there for {sustained} days. "
                + (f"It lines up with {nearby}: compare a run from each side of that change. " if nearby else
                   "No Claude Code version or ring change lines up with it, so look for a change to this "
@@ -801,6 +837,44 @@ def det_churn(ctx, cfg):
     return out
 
 
+def det_cachettl(ctx, cfg):
+    """A persona whose recommended prompt-cache TTL is not the configured one (#3040)."""
+    c = cfg[CACHETTL]
+    out = []
+    for rec in pc.recommendations(ctx.cache_rows(), c["min_sessions"]):
+        persona, ttl = rec["persona"], rec["ttl"]
+        key = f"{CACHETTL}:{key_part(persona)}"
+        if ttl is None:
+            ctx.insufficient.add(key)
+            continue
+        ctx.evaluated.add(key)
+        now = pc.configured(c["configured_ttl"], persona)
+        if ttl == now:
+            continue
+        impact = ctx.weekly((rec["costs"][now] - rec["costs"][ttl]) * rec["usd_per_mtok"] / 1e6)
+        numbers = [
+            "| Persona | Configured | Recommended | Sessions | Cacheable tokens | Re-read within 5 min | Re-read after 5 to 60 min |",
+            "|---|---|---|---|---|---|---|",
+            f"| {persona} | {now} | {ttl} | {rec['sessions']} | {rec['total']:,.0f} | {rec['under5']:,.0f} | {rec['under60']:,.0f} |",
+            "",
+            "Estimated cost of these prompts, in million input-token equivalents: "
+            + ", ".join(f"{t} {rec['costs'][t] / 1e6:,.1f}" for t in ("none", "5m", "1h")) + ".",
+            "",
+            f"{pc.gap_text(rec)}. Main thread only. After a pause between sessions, the shared prefix is estimated as "
+            "the median turn-1 cache read.",
+        ]
+        switch = ("set `DISABLE_PROMPT_CACHING=1` where the persona runs Claude Code" if ttl == "none" else
+                  f"set `CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}` where the persona runs Claude Code")
+        hyp = (f"By the break-even rule in `docs/prompt-cache-ttl.md`, {persona}'s request gaps favour {ttl} over the "
+               f"configured {now}. If nothing unusual explains the gaps, {switch}, and update the policy table in that "
+               "page and `configured_ttl` in `otel/anomaly-thresholds.json` in the same pull request.")
+        out.append(candidate(
+            ctx, CACHETTL, key, f"{persona} prompt-cache TTL: {ttl} recommended, {now} configured", impact,
+            f"the recommended TTL differs from the configured one in {c['consecutive_runs']} consecutive weekly runs "
+            f"(at least {c['min_sessions']} sessions)", numbers, [], persona, hyp, streak=c["consecutive_runs"]))
+    return out
+
+
 def detect(d, start, end, week, cfg, public):
     ctx = Ctx(d, start, end, week, public)
     cands, ran = [], {}
@@ -820,6 +894,9 @@ def detect(d, start, end, week, cfg, public):
         cands += det_nosuccess(ctx, cfg, rows)
     ran[CHURN] = True  # needs only the windowed run features, which Ctx requires
     cands += det_churn(ctx, cfg)
+    ran[CACHETTL] = ctx.ok("prompt-cache.csv")
+    if ran[CACHETTL]:
+        cands += det_cachettl(ctx, cfg)
     # Flag-rate guard (#2910 AC12): a detection that flags more than
     # max_flag_share of the window's settled runs is noise, so it files nothing. Flags
     # under the impact floor would not file anyway, so they do not count (#3041).
@@ -1079,8 +1156,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         # a MAD key (persona, metric) is evaluated only when the detector says so
         if evaluated is not None and det == MAD and k not in evaluated:
             missing = True
-        # a CPO key with no persona_repository row had no attempts in the window: nothing was judged
-        if evaluated is not None and det == CPO and k not in evaluated:
+        # a CPO key with no persona_repository row had no attempts in the window: nothing was judged;
+        # nor was a TTL key whose persona made no request
+        if evaluated is not None and det in (CPO, CACHETTL) and k not in evaluated:
             missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):

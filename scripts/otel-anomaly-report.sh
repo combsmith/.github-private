@@ -22,6 +22,8 @@ set -euo pipefail
 #   tool-loops.sql (#2886)
 #   cost-per-outcome.sql (#2887)
 #   run_anomalies.py (#2888)          over the windowed run features
+#   prompt-cache.sql (#3040)          the Prompt cache section and its TTL
+#                                     recommendation (scripts/otel/prompt_cache.py)
 #
 # The window: a run is settled once its newest partition is older than the
 # 7-day rewrite window (run-features `unsettled`), so the 14 newest settled
@@ -47,13 +49,13 @@ set -euo pipefail
 # partition for the same day is kept).
 #
 # Modes of build:
-#   live      ANOMALY_DRY_RUN=false: the five queries in the Athena workgroup
+#   live      ANOMALY_DRY_RUN=false: the six queries in the Athena workgroup
 #             (AWS credentials in the environment: the workflow's role,
 #             otel-anomaly-report). Results are read from the query's own
 #             output location; the bucket is never named here.
-#   offline   ANOMALY_INPUT_DIR=<dir> holding the five query results as CSV
+#   offline   ANOMALY_INPUT_DIR=<dir> holding the six query results as CSV
 #             (run-features.csv, run-outliers-mad.csv, persona-daily-series.csv,
-#             tool-loops.csv, cost-per-outcome.csv; downloaded from the console,
+#             tool-loops.csv, cost-per-outcome.csv, prompt-cache.csv; downloaded from the console,
 #             or test fixtures). It may also hold a precomputed iforest.tsv or
 #             changepoints.tsv. No AWS call.
 #   dry-run   otherwise (the default): print the window and the queries; no AWS
@@ -92,7 +94,7 @@ REPORT_PY="${SCRIPT_DIR}/otel/anomaly_report.py"
 LABEL="otel-anomaly-report"
 ISSUE_LABEL="otel-anomaly"
 OUTCOMES=(fixed wont-fix false-positive not-seen-again)
-QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome)
+QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache)
 MAD_WINDOW_DAYS=21
 IFOREST_TOP=5
 MIB=1048576

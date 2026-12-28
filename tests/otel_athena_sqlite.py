@@ -1,0 +1,84 @@
+"""Run an otel/athena/queries file in SQLite, with the Trino features it uses stubbed.
+
+Used by tests/otel_prompt_cache.bats. Every model costs $2 per MTok input, $0.20
+cache read and $10 output, except 'unpriced', which has no price. TODAY is the
+queries' current_date.
+"""
+import datetime
+import pathlib
+import re
+import sqlite3
+import statistics
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+TODAY = datetime.date(2026, 12, 21)
+COLUMNS = ("persona", "ring", "service_version", "repository", "workflow", "run_id", "run_attempt", "session_id",
+           "model", "agent_name", "event_name", "raw_source", "event_date", "event_sequence", "time_unix_nano",
+           "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
+           "cache_creation_5m_tokens", "cache_creation_1h_tokens")
+OUTCOMES = ("repository", "workflow", "run_id", "run_attempt", "conclusion", "hold_applied", "fallback",
+            "event_date", "raw_source", "time_unix_nano")
+
+
+def aggregate(func):
+    class Agg:
+        def __init__(self):
+            self.v = []
+
+        def step(self, *a):
+            if a[0] is not None:
+                self.v.append(a[0])
+
+        def finalize(self):
+            return func(self.v)
+    return Agg
+
+
+def connect():
+    db = sqlite3.connect(":memory:")
+    db.row_factory = sqlite3.Row
+    db.create_aggregate("count_if", 1, aggregate(lambda v: sum(map(bool, v))))
+    db.create_aggregate("bool_or", 1, aggregate(lambda v: any(v) if v else None))
+    db.create_aggregate("max_by", 2, aggregate(lambda v: v[-1] if v else None))
+    db.create_aggregate("approx_percentile", 2, aggregate(lambda v: statistics.median_low(v) if v else None))
+    db.create_function("least", 2, lambda a, b: None if a is None or b is None else min(a, b))
+    db.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
+    db.execute(f"CREATE TABLE session_events ({', '.join(COLUMNS)})")
+    db.execute(f"CREATE TABLE run_outcomes ({', '.join(OUTCOMES)})")
+    return db
+
+
+def request(db, sid, ts, rd=0, wr=0, **kw):
+    """One API request `ts` seconds into day kw['day']; priced at the 5-minute
+    write rate unless cost_usd or ttl='1h' says otherwise."""
+    day, ttl = kw.pop("day", "2026-12-05"), kw.pop("ttl", "5m")
+    inp, out = kw.pop("inp", 0), kw.pop("out", 0)
+    start = datetime.datetime.fromisoformat(day + "T00:00:00+00:00").timestamp()
+    row = dict(persona="dev-lead", service_version="2.1.358", ring="next", repository="r", workflow="w", run_id=sid,
+               run_attempt=1, session_id=sid, model="m", event_name="claude_code.api_request", raw_source="ci",
+               event_date=day, event_sequence=ts, time_unix_nano=int((start + ts) * 10**9), input_tokens=inp,
+               output_tokens=out, cache_read_tokens=rd, cache_creation_tokens=wr,
+               cost_usd=(2 * inp + 0.2 * rd + 10 * out + wr * (4 if ttl == "1h" else 2.5)) / 1e6)
+    row.update(kw)
+    db.execute(f"INSERT INTO session_events VALUES ({','.join('?' * len(COLUMNS))})", [row.get(c) for c in COLUMNS])
+
+
+def translate(name):
+    sql = (ROOT / "otel/athena/queries" / name).read_text()
+    sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    sql, n = re.subn(r"CAST\(\$\{claude_prices\} AS array\(row\(.*?\)\)\) AS prices", "1 AS prices", sql, flags=re.S)
+    assert n == 1, "no price list"
+    sql, n = re.subn(r"element_at\(filter\(p\.prices, x -> .*?\), 1\) AS price", "1 AS price", sql, flags=re.S)
+    assert n == 1, "no price lookup"
+    for col, rate in (("p_in", 2.0), ("p_read", 0.2), ("p_out", 10.0)):
+        sql = sql.replace(f"price.{col}", f"(CASE WHEN model <> 'unpriced' THEN {rate} END)")
+    sql = re.sub(r"CAST\(current_date - INTERVAL '(\d+)' DAY AS varchar\)",
+                 lambda m: f"'{TODAY - datetime.timedelta(days=int(m[1]))}'", sql)
+    sql = re.sub(r"CAST\(CAST\((\S+) AS date\) \+ INTERVAL '1' DAY AS varchar\)", r"date(\1, '+1 day')", sql)
+    sql = re.sub(r"array_join\(array_sort\(array_distinct\(filter\(array_agg\((\S+)\), v -> v IS NOT NULL\)\)\), ';'\)",
+                 r"max(\1)", sql)
+    return sql.replace("otel_agent.", "")
+
+
+def run(db, name):
+    return [dict(r) for r in db.execute(translate(name))]

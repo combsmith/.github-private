@@ -1,0 +1,7 @@
+"grain","persona","model","requests","sessions","hit_ratio","cost_usd","write_cost_usd","write_cost_share","turn1_sessions","p50_turn1_write_tokens","rebuilds_over_ttl","write_tokens","write_5m_tokens","write_1h_tokens","gaps_under_5m","gaps_5_60m","gaps_over_60m","cacheable_tokens","reread_under_5m_tokens","reread_5_60m_tokens","input_usd_per_mtok"
+"persona_model","dev-lead","claude-opus-5-6","9000","400","0.921","200.00","110.00","0.550","400","14800","12","20000000","15000000","5000000","","","","","","",""
+"persona_model","dev-lead","claude-haiku-5-5","50","10","0.500","0.40","0.10","0.250","","","0","40000","0","0","","","","","","",""
+"persona_model","pr-review","claude-opus-5-6","600","60","0.700","50.00","30.00","0.600","60","22000","9","4000000","0","4000000","","","","","","",""
+"persona","dev-lead","","9000","400","","","","","400","14800","","","","","8900","90","10","1000000000","980000000","1000000","4.00"
+"persona","pr-review","","600","60","","","","","60","22000","","","","","500","95","5","10000000","5000000","4000000","4.00"
+"persona","docs-writer","","30","5","","","","","5","","","","","","25","0","5","300000","200000","0","2.00"

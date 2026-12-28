@@ -29,10 +29,11 @@ from the Environment secret of the same name.
 | [`queries/persona-cost-by-day.sql`](./queries/persona-cost-by-day.sql) | CI cost per persona per day: runs, median, p90, top-decile share (only for at least 20 runs) and held-run average (#2791) |
 | [`queries/run-features.sql`](./queries/run-features.sql) | One row per CI agent run attempt with the measures the anomaly analyses share: effort, context, time and outcome (#2883). See [Run features](#run-features) |
 | [`queries/run-outliers-mad.sql`](./queries/run-outliers-mad.sql) | Runs far from their own persona's normal range: robust z-scores from the median and MAD of six run features on a log scale, `ln(1 + x)` (#2914), per persona and per persona and ring, each split by run kind (PR, issue or none; #2935), flagged at `\|z\| ≥ 5.0`, over a trailing 14-day window (#2884). See [Run outliers (median and MAD)](#run-outliers-median-and-mad) |
-| [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
+| [`queries/persona-daily-series.sql`](./queries/persona-daily-series.sql) | Per persona and day: runs, p50 and p90 cost, p90 model turns, hold, failure and fallback rates, the cache-write share of spend, the median turn-1 cache write (#3040), and the Claude Code versions and rings seen (#2885). Input to [`scripts/otel/changepoints.py`](../../scripts/otel/changepoints.py). See [Change points](#change-points-per-persona-daily-series) |
 | [`queries/cost-per-outcome.sql`](./queries/cost-per-outcome.sql) | Cost per successful outcome (`conclusion` success, no hold) by persona, by persona and repository, and by work item, with the cost to each work item's first success; no ratio under 20 attempts, private repositories as one `private` row (#2887). See [Cost per successful outcome](#cost-per-successful-outcome) |
 | [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when a measure reaches both its floor (defaults 8, 4, 6, in the `params` CTE) and its persona's p99 (#2886, #2914). See [Tool loops](#tool-loops) and [what it cannot see](#what-tool-loopssql-cannot-see) |
 | [`queries/work-item-churn.sql`](./queries/work-item-churn.sql) | Per work item (PR or issue) and 7-day week: agent runs, cost, and the share of runs with no Edit or Write tool result and with 2 turns or fewer (#3037). See [Work-item churn](#work-item-churn) |
+| [`queries/prompt-cache.sql`](./queries/prompt-cache.sql) | Prompt-cache efficiency per persona and model, and per persona the request gaps a TTL recommendation needs, over the weekly report's window (#3040). See [Prompt cache](#prompt-cache) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -218,6 +219,17 @@ confirmation on #2710:
      --name work-item-churn \
      --description "Agent runs and cost per work item per 7-day week (#3037)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/work-item-churn.sql)"
+   ```
+
+   And the prompt-cache query (#3040). It and `persona-daily-series` hold the
+   model prices of the day they were rendered: update both saved copies after a
+   change to `scripts/lib/model-pricing.tsv`. The weekly report renders its own.
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name prompt-cache \
+     --description "Prompt-cache efficiency and request gaps per persona (#3040)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/prompt-cache.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -474,6 +486,9 @@ the event date of its last session event (UTC).
 | `hold_rate` | Runs with `hold_applied` true / `outcome_runs`; NULL when `outcome_runs` is 0 |
 | `failure_rate` | Runs whose `conclusion` is not `success` / `outcome_runs`; NULL when `outcome_runs` is 0 |
 | `fallback_rate` | Runs with `fallback` true / `outcome_runs`; NULL when `outcome_runs` is 0 |
+| `cache_sessions` | Sessions whose first main-thread API request is in one of the day's runs; the day count of `p50_turn1_write_tokens` (#3040) |
+| `cache_write_cost_share` | What the day's cache writes cost / the runs' cost, over requests with a cost and a known price, as in [Prompt cache](#prompt-cache); a fraction |
+| `p50_turn1_write_tokens` | approx_percentile 0.5 of the cache-write tokens of those sessions' first main-thread request |
 | `service_versions` | The distinct Claude Code versions of the day's runs, sorted, `;`-separated |
 | `rings` | The distinct release rings of the day's runs, sorted, `;`-separated |
 | `settled` | False when any of the day's runs is `unsettled` in run-features: its values can still change |
@@ -488,9 +503,10 @@ scripts/otel/changepoints.py [--threshold H] [--drift K] [--baseline-days B] \
   [--include-unsettled] persona-daily-series.csv     # or - for standard input
 ```
 
-Standard library Python only. Each persona has six series: `p50_cost_usd`,
-`p90_cost_usd` and `p90_model_turns` (day count `runs`), and `hold_rate`,
-`failure_rate` and `fallback_rate` (day count `outcome_runs`). A series runs
+Standard library Python only. Each persona has eight series: `p50_cost_usd`,
+`p90_cost_usd`, `p90_model_turns` and `cache_write_cost_share` (day count
+`runs`); `hold_rate`, `failure_rate` and `fallback_rate` (day count
+`outcome_runs`); and `p50_turn1_write_tokens` (day count `cache_sessions`). A series runs
 from the persona's first day to its last day among the rows used (settled rows
 unless `--include-unsettled`).
 
@@ -718,6 +734,42 @@ The [weekly report](#weekly-anomaly-report) and the `churn`
 run features they already hold, not from this query, so the job runs no extra
 query. Their window is the report's 14 settled days.
 
+## Prompt cache
+
+`queries/prompt-cache.sql` and
+[`scripts/otel/prompt_cache.py`](../../scripts/otel/prompt_cache.py) (#3040, part
+of #2882) answer: *how well does each persona reuse the prompt cache, and which
+cache TTL do its request gaps call for?* The [weekly report](#weekly-anomaly-report)
+prints both. Tests: `tests/otel_prompt_cache.bats`.
+
+The query reads CI API requests whose event date is in the report's window
+(today − 21 .. today − 8). Main thread means no `agent_name`: the TTL setting
+covers only that. `grain` is `persona_model` or `persona`; a column that does not
+apply to the row is NULL.
+
+| Column | Grain | Definition |
+|---|---|---|
+| `grain`, `persona`, `model` | both | What the row is about; `model` is NULL in a `persona` row |
+| `requests`, `sessions` | both | API requests and distinct sessions; main thread only in a `persona` row |
+| `hit_ratio` | `persona_model` | Cache reads / (input + cache reads + cache writes), a fraction |
+| `cost_usd` | `persona_model` | The requests' cost, a list-price estimate |
+| `write_cost_usd` | `persona_model` | What the cache writes cost: 1.25x the input price for a 5-minute write, 2x for a 1-hour one. The lifetime is the reported split, else what `cost_usd` implies. Fast mode is not modelled |
+| `write_cost_share` | `persona_model` | `write_cost_usd` / the cost of the requests with a known price, a fraction |
+| `turn1_sessions` | both | Sessions whose first main-thread request is in the row |
+| `p50_turn1_write_tokens` | both | The median tokens those requests wrote; NULL under 20 sessions |
+| `rebuilds_over_ttl` | `persona_model` | Main-thread requests after a pause longer than the session's cache lifetime (5 or 60 minutes, the one most of its writes used) that wrote to the cache and read less than the request before had cached |
+| `write_tokens` | `persona_model` | Cache-write tokens |
+| `write_5m_tokens`, `write_1h_tokens` | `persona_model` | Of those, the ones reported with each lifetime (#3039). Both 0: not reported |
+| `gaps_under_5m`, `gaps_5_60m`, `gaps_over_60m` | `persona` | Requests by the time since the session's previous request on the same model; for a session's first, since the persona's previous request on that model. None before it counts as over 60 minutes |
+| `cacheable_tokens` | `persona` | Cache reads plus cache writes |
+| `reread_under_5m_tokens`, `reread_5_60m_tokens` | `persona` | Of those, the prefix that was cached before a gap of that length, so that a long enough TTL would have re-read it. For a session's first request, the prefix is estimated as the median turn-1 read of the persona's sessions that read any |
+| `input_usd_per_mtok` | `persona` | The input price, averaged over the cacheable tokens |
+
+**The TTL recommendation** is the cheapest of `none`, `5m` and `1h` for those
+tokens, by the break-even rule in
+[`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md#break-even-rule). It
+needs `cachettl`.`min_sessions` sessions.
+
 ## Weekly anomaly report
 
 [`.github/workflows/otel-anomaly-report.yml`](../../.github/workflows/otel-anomaly-report.yml)
@@ -748,14 +800,16 @@ only flags on those runs.
 
 **Layout.** A summary table (runs analysed, runs flagged by each method,
 personas skipped for low volume), then clusters, then change points with the
-Claude Code version or ring change beside them, then **Churn** (#3037): the 10
+Claude Code version or ring change beside them, then **Prompt cache** (#3040, see
+[Prompt cache](#prompt-cache)): a row per persona and model, and the recommended
+TTL per persona, then **Churn** (#3037): the 10
 work items with the most runs in the window (at least 2), with their cost, no-edit
 share and share of runs with 2 turns or fewer; private ones only as a count.
 Then single flags (folded) and the checklist. A **cluster** joins runs that share persona, flagged metric and
 tool (the metric of an Isolation Forest flag is its most deviant feature; only
 tool loops carry a tool). One is listed when it has two or more runs, or one run
 flagged by two or more methods. Its one-line hypothesis is a rule of thumb from
-the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Churn section when
+the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Prompt cache section, and the Churn section when
 any work item had 2 or more runs.
 
 **Privacy.** The issue is public. A repository is named only when it is on the
@@ -796,7 +850,7 @@ To build the report by hand from CSVs downloaded from the console (named after
 their query, for example `run-features.csv`):
 
 ```sh
-ANOMALY_INPUT_DIR=<dir with the five CSVs> scripts/otel-anomaly-report.sh build /tmp/report
+ANOMALY_INPUT_DIR=<dir with the six CSVs> scripts/otel-anomaly-report.sh build /tmp/report
 ```
 
 **Refresh saved queries after a detector change.** Neither the Grafana apply
@@ -808,11 +862,13 @@ saved copy as shown for `cost-per-outcome` above (`update-named-query`), then
 re-export the CSVs. A CSV from before the change carries raw-scale MAD flags
 and no `*_p99` columns; the report counts those as supplied and falls back to
 the fixed loop floors, so it will not say they are legacy. A `run-features.csv`
-with no `edit_calls` column shows its no-edit shares as `n/a`. Check that
+with no `edit_calls` column shows its no-edit shares as `n/a`. A
+`persona-daily-series.csv` without the three cache columns (#3040) is refused: the
+report says the change points were not run. Check that
 `run-outliers-mad.csv` has `log_mad` and `run_kind` columns and `tool-loops.csv` a
 `longest_same_tool_run_p99` column before trusting an offline build.
 
-Cost: five queries a week, each billed at the 10 MB minimum at the measured
+Cost: six queries a week, each billed at the 10 MB minimum at the measured
 volume, about $0.00 a week; each live run prints its scan cost in its summary.
 
 ## Investigation issues
@@ -910,9 +966,9 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `max_flag_share` | 0.05 | Flag-rate guard. A run-based detection (MAD, tool loops) that flags more than this share of the window's settled runs files no issues that week; the weekly report lists it under "Needs tuning" with the measured share. Only flags on a key whose flags together reach the detection's impact floor (`mad`.`min_impact_usd` a week, `loop`.`min_cost_usd`) count: cheaper ones would not file anyway (#3041). |
 | `detections` | | One object per detection, below. |
 | `changepoint` | | Change points (#2885). Key `changepoint:<persona>:<series>`. |
-| `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate`, `fallback_rate` | The series that can file. |
+| `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate`, `fallback_rate`, `cache_write_cost_share`, `p50_turn1_write_tokens` | The series that can file. |
 | `changepoint`.`min_relative_increase` | 0.25 | Upward shift, after over before, at least this much (25%). A downward shift never files. |
-| `changepoint`.`min_absolute_increase` | `fallback_rate`: 0.05 | Per series, the upward shift must also be at least this much in the series' own unit (0.05 is 5 points of a rate). A series not named here has no such minimum. |
+| `changepoint`.`min_absolute_increase` | `fallback_rate`: 0.05, `cache_write_cost_share`: 0.05 | Per series, the upward shift must also be at least this much in the series' own unit (0.05 is 5 points of a rate). A series not named here has no such minimum. |
 | `changepoint`.`min_sustained_days` | 5 | Days the new level holds: to the next change point of the series, or to the window's last day. |
 | `mad` | | Median/MAD outliers (#2884). Key `mad:<persona>:<metric>`. |
 | `mad`.`min_runs` | 3 | Runs of one persona flagged on the same metric ... |
@@ -934,18 +990,25 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `churn`.`min_runs` | 10 | Runs on one PR or issue ... |
 | `churn`.`within_days` | 7 | ... whose first events are within this many calendar days ... |
 | `churn`.`min_cost_usd` | 5 | ... together costing at least this (list-price estimate). In the #3037 week, the 37 PRs with 10 or more runs averaged 16.5 runs and $4.03, so this keeps the ones above the average cost. |
+| `cachettl` | | Prompt-cache TTL (#3040). Key `cachettl:<persona>`: the [recommended TTL](#prompt-cache) is not the configured one ... |
+| `cachettl`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs, counted as for `cpo`. |
+| `cachettl`.`min_sessions` | 20 | Sessions a persona needs in the window for a recommendation. |
+| `cachettl`.`configured_ttl` | `default`: `1h`, `dev-lead`: `5m`, `qa-lead`: `5m` | The TTL each persona runs with: `none`, `5m` or `1h`. `default` is every other persona (Claude Code's subscription default). Change it together with the policy in [`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md). |
 | `iforest` | | Isolation Forest (#2888). |
 | `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |
 
 **Estimated weekly cost impact** (for ranking only; list-price estimates): a
 change point in a cost series, the relative increase (capped at 10x) times the
-persona's weekly spend in the window, and in a rate series, the absolute
+persona's weekly spend in the window; in `p50_turn1_write_tokens`, the extra tokens
+times the persona's sessions a week at its cache-write price (as a cost series when
+the prompt-cache query did not run); and in a rate series or `cache_write_cost_share`, the absolute
 increase times that spend (1% to 3% is 0.02 of it, and a rise from 0 is
 finite); a MAD key, the excess over the median for `cost_usd`, else
 the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
 query's 30 days; no success, the items' spend per week of the 30 days; churn, the
-cost of the item's runs, per week of `within_days`.
+cost of the item's runs, per week of `within_days`; a TTL, what the configured one
+costs over the recommended one.
 
 To try it by hand over a build directory:
 

@@ -145,11 +145,12 @@ done
 
 # render_sql <file>: the file without its full-line -- comments (Athena can
 # misread a DDL statement that starts with one), with ${OTEL_S3_BUCKET},
-# ${START_DATE}, ${END_DATE}, ${RAW_START} and ${RAW_END} filled in. Lower-case
+# ${START_DATE}, ${END_DATE}, ${RAW_START} and ${RAW_END} filled in, and
+# ${claude_prices} with the Claude rows of model-pricing.tsv (#3040). Any other lower-case
 # ${...} (the partition-projection template) is left alone. Fails when an
 # upper-case placeholder is left, for example the bucket when it is unset.
 render_sql() {
-  local file="$1" sql rc=0
+  local file="$1" sql prices rc=0
   # grep exits 1 when every line was filtered out (not an error here) and 2 on a
   # read error: a missing or unreadable template must fail, not render empty.
   sql="$(grep -vE '^[[:space:]]*--' "$file")" || rc=$?
@@ -163,6 +164,10 @@ render_sql() {
   sql="${sql//"\${RAW_END}"/"$RAW_END"}"
   if [[ -n "$BUCKET" ]]; then
     sql="${sql//"\${OTEL_S3_BUCKET}"/"$BUCKET"}"
+  fi
+  if [[ "$sql" == *"\${claude_prices}"* ]]; then
+    prices="$(python3 "${SCRIPT_DIR}/otel-grafana-apply.py" --claude-prices)" || return 1
+    sql="${sql//"\${claude_prices}"/"$prices"}"
   fi
   if grep -Eq '\$\{[A-Z_]+\}' <<< "$sql"; then
     printf 'otel-parquet: %s: unfilled placeholder %s\n' "${file#"${ATHENA_DIR}/"}" \

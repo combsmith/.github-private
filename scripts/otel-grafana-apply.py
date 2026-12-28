@@ -14,7 +14,8 @@ Environment (values are never printed):
   GRAFANA_URL    workspace URL, https://<id>.grafana-workspace.<region>.amazonaws.com
   GRAFANA_TOKEN  a workspace service-account token with the Admin role
 Options:
-  --render DIR   write the rendered dashboards to DIR and exit (no network)
+  --render DIR      write the rendered dashboards to DIR and exit (no network)
+  --claude-prices   print the ${claude_prices} array and exit (scripts/otel-parquet.sh)
 """
 import argparse
 import http.client
@@ -293,7 +294,11 @@ def smoke_test(dashboards, ds_uid):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--render", metavar="DIR")
+    parser.add_argument("--claude-prices", action="store_true")
     args = parser.parse_args()
+    if args.claude_prices:
+        print(claude_prices())
+        return 0
 
     datasource = json.loads((GRAFANA_DIR / "datasource.json").read_text())
     dashboards = [
