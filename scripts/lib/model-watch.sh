@@ -143,7 +143,8 @@ mw_restore() {
 # retired, no longer offers, or retires by today: moving a channel there would break its tasks.
 mw_unavailable() {
   jq -nc --slurpfile now "$1" --slurpfile dest "$2" --arg p "$3" --argjson t "$4" --argjson r "$5" --arg today "$6" '
-    [$t[] as $k | $dest[0].tasks[$k][$p][]?] | unique as $models
+    # An empty provider means every provider of each task.
+    [$t[] as $k | $dest[0].tasks[$k] | (if $p == "" then .[]? else .[$p]? end) | arrays | .[]?] | unique as $models
     | [$models[] | . as $id | $now[0].models[$id] as $e
        | ([$e.retirement_date, (if ($r.models // []) | index($id) then $r.deadline else null end)]
           | map(strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))) | min) as $end

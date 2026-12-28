@@ -194,6 +194,11 @@ _restore() { mw_restore "$T/now.json" "$OLD_CONFIG" claude '["action","duck"]' c
   [ "$(mw_unavailable "$T/now.json" "$OLD_CONFIG" claude '["action","duck"]' '{"models":[],"deadline":null}' 2026-12-28)" = "[]" ]
 }
 
+@test "unavailable: an empty provider checks every task and provider of the destination" {
+  _new_config | jq '.models["claude-sonnet-5-5"].status = "retired"' > "$T/now.json"
+  mw_unavailable "$T/now.json" "$OLD_CONFIG" "" "$(jq -c '.tasks | keys' "$OLD_CONFIG")" '{"models":[],"deadline":null}' 2026-12-28 | jq -e 'index("claude-sonnet-5-5") != null'
+}
+
 @test "channel tags: every major of a channel is listed, highest first" {
   echo '[{"ref":"refs/tags/a/v1-stable"},{"ref":"refs/tags/a/v2-stable"},{"ref":"refs/tags/a/v2-next"},{"ref":"refs/tags/ab/v3-stable"}]' > "$T/refs.json"
   source "$ROOT/scripts/lib/model-promote.sh"

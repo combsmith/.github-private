@@ -256,7 +256,8 @@ channels_to_move() {
         if [[ -n "$to" ]]; then
           rc=0; config_at "$agent/$to" "$D/dest.json" may-lack || rc=$?
           case "$rc" in
-            0) gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
+            # Moving a channel restores the whole release: check every task and provider of it.
+            0) gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "" "$(jq -c '.tasks | keys' "$D/dest.json")" "$RETIREMENT" "$TODAY")" || return 1
                [[ "$gone" = "[]" ]] || to="" ;;
             # Its models cannot be checked: a person picks the release. The watch goes on.
             4) to="" ;;
