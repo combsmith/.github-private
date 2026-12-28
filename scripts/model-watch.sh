@@ -81,7 +81,9 @@ evaluate() {
     || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
   read_baseline && collect_rows "$1" || return 1
   inc="$(price_for "$INCUMBENT" "$TODAY")" && cand="$(price_for "$MODEL" "$TODAY")" || return 1
-  for start in "$2" "$1"; do
+  # The latest interval first, then the span since the last evaluation, then all since the merge: a
+  # gap of missed runs must not dilute a regression of the latest interval.
+  for start in "${5:-$2}" "$2" "$1"; do
     mo_stats "$MODEL" "$streams" "$start" "${3:-$NOW}" <"$D/rows.tsv" > "$D/candidate.json" \
       && result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams" "$4")" \
       || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
@@ -99,10 +101,25 @@ evaluate() {
 start_rollback() {
   promote_pause "$1" "$2" || RC=1
   jq -e --arg at "$NOW" 'last | .step == "pause" and .at == $at' "$D/events.json" >/dev/null || return 1
-  if [[ "$STATE" != open ]]; then
-    gh issue reopen "$ISSUE" -R "$REPO" >/dev/null || { error "could not reopen #$ISSUE, which is paused"; RC=1; }
-  fi
+  reopen_paused
+  # The regression record is for a human to look at (#2129). The pause is on record already, so
+  # a failed label is an error of the run and is retried by the next one.
+  mark_for_analysis
   pause_family "$1" || RC=1
+}
+
+# reopen_paused — a paused record is open: a closed one is reopened, on a resumed rollback too.
+reopen_paused() {
+  [[ "$STATE" != open ]] || return 0
+  gh issue reopen "$ISSUE" -R "$REPO" >/dev/null || { error "could not reopen #$ISSUE, which is paused"; RC=1; return 0; }
+  STATE=open
+}
+
+# mark_for_analysis — the label a regression record carries.
+mark_for_analysis() {
+  gh label create for-human-analysis -R "$REPO" --color d93f0b \
+    --description "A person has to look at this" >/dev/null 2>&1 || true
+  gh issue edit "$ISSUE" -R "$REPO" --add-label for-human-analysis >/dev/null || { error "could not label #$ISSUE for-human-analysis"; RC=1; }
 }
 
 # pause_family <trigger> — the other started rollouts that share a task with this one.
@@ -111,6 +128,8 @@ pause_family() {
   while IFS= read -r other; do
     n="$(jq -r .number <<<"$other")"
     hold_prs "$n" || rc=1
+    # A record labelled by an earlier run is held again, on every run, and is not touched further.
+    [[ "$(jq -r .paused <<<"$other")" != true ]] || continue
     # The reason first, the label last: the selection below skips what is labelled, so a label
     # without a reason would never be retried.
     # A run whose label failed has left the reason already.
@@ -126,7 +145,7 @@ pause_family() {
     PAUSED_RUN+="$n "
     say "- #$n: paused, it shares a task with #$ISSUE"
   done < <(jq -c --argjson t "$TASKS" --arg p "$PROVIDER" --argjson n "$ISSUE" \
-    '.[] | select(.state == "open" and (.queued | not) and (.paused | not) and .provider == $p and .number != $n and any((.tasks // [])[]; IN($t[])))' "$WORK/all.json")
+    '.[] | select(.state == "open" and (.queued | not) and .provider == $p and .number != $n and any((.tasks // [])[]; IN($t[])))' "$WORK/all.json")
   # While a family pause is unfinished, rollback does not record "rolled-back": that record
   # ends the retries of this step.
   FAMILY_PENDING="$rc"
@@ -384,9 +403,10 @@ watch_record() {
       # A family pause that failed earlier is retried here: it skips what is paused already.
       trigger="$(jq -r '[.[] | select(.step == "pause")] | last | .trigger' "$D/events.json")"
       pause_family "$trigger" || RC=1
+      reopen_paused
       rollback ;;
     evaluate)
-      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" "$(jq -r '.until // empty' <<<"$next")" "$(jq -c .accepted <<<"$next")" || rc=$?
+      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" "$(jq -r '.until // empty' <<<"$next")" "$(jq -c .accepted <<<"$next")" "$(jq -r '.latest // empty' <<<"$next")" || rc=$?
       [[ "$rc" -ne 3 ]] || { rc=0; rollback || rc=1; }
       return "$rc" ;;
     *) return 1 ;;

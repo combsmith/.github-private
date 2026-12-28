@@ -126,7 +126,8 @@ mw_next() {
         # so a late run leaves no span of calls unjudged.
         | ([$seen, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | min) as $lo
         | act("evaluate"; (if $over then "final evaluation of the last interval" else "due" end))
-          + {$from, $accepted, since: ([$from, $lo] | map(strings) | max)}
+          + {$from, $accepted, since: ([$from, $lo] | map(strings) | max),
+             latest: ([$from, (([$now, $end] | map(numbers) | min) - .interval_hours * 3600 - $slack | todate)] | map(strings) | max)}
           + (if $over then {until: ($end | todate)} else {} end) end'
 }
 

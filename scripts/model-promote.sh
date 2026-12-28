@@ -414,6 +414,14 @@ judge_ring() {
   [[ -e "$D/rows.tsv" ]] || collect_rows "$3" || return 1
   mo_stats "$MODEL" "$streams" "$3" "$NOW" < "$D/rows.tsv" > "$D/candidate.json" || return 1
   stages="$(mo_canary_stages "$P" "$D/baseline.json" "$D/candidate.json" "$(price_for "$INCUMBENT" "$TODAY")" "$(price_for "$MODEL" "$TODAY")" "$COMPLETE" "$streams")" || return 1
+  # A measure a person accepted, by lifting its pause after the merge, passes here as it does
+  # in the watch (ADR-0025): the same regression must not pause the model again.
+  stages="$(jq -c --slurpfile e "$D/events.json" '
+    ($e[0] | reduce .[] as $x ([];
+       if $x.step == "rolled-back" or $x.step == "promotion-merged" then []
+       elif $x.step == "pause" and $x.merged == true and ($x.trigger | IN("cost_beyond_tolerance", "latency_beyond_tolerance", "spike_cap_breach", "refusal_or_error_rate_spike")) then . + [$x.trigger]
+       else . end)) as $ok
+    | map(if .status == "fail" and (.trigger | IN($ok[])) then . + {status: "pass", trigger: null, reason: "\(.reason). A person kept the model with this"} else . end)' <<<"$stages")" || return 1
   decision="$(jq -c '{required: ["cost", "latency", "spike"], stages: .}' <<<"$stages" | mo_decide)" || return 1
   status="$(jq -r '{PROMOTE: "pass", PAUSE: "fail", WAIT: "insufficient"}[.decision]' <<<"$decision")"
   say "- \`$MODEL\` (#$ISSUE): canary of $1 on $2: $status. $(jq -r .reason <<<"$decision")"
