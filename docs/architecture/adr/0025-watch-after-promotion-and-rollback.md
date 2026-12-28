@@ -41,7 +41,9 @@ Three facts limit the design:
   of the model stays.
 - **The channels go back through the Release Manager's `rollback` command**, to the newest release
   without the change: all that run the model, `next` included, and the last channel first. The watch does not
-  wait for the pull request, and looks again on every run until no channel runs the model.
+  wait for the pull request, and looks again on every run until no channel has the model as the current one of these tasks.
+  When that newest release cannot be used (no model config, or a retired model in it), a person picks another:
+  each older one takes out more.
 - **The family stops.** The record is paused and reopened. Every started rollout with a task in common is
   paused too. A person decides when newer models go on.
 - **It ships switched off**, behind `MODEL_ONBOARDING_WATCH`. The kill switch stops it as well.
@@ -63,6 +65,10 @@ Three facts limit the design:
   the restore pull request is merged, once it has gone through the rings.
 - A measure a person accepted can get worse without a new pause. The spike cap still limits the cost of a day,
   unless that is what was accepted.
+- A newer model promoted on the same tasks in the meantime can have the regressed one as its fallback. That
+  chain is left alone, so rate limits can still send calls to the regressed model until a person changes it.
+- When a model of the previous pair is retired by now, nothing is moved: the releases from before the change
+  have the same pair. A person picks the models.
 - The release a channel goes back to may never have been on that channel. Everything in it had already
   reached the channel with the later release.
 - With the promotion on and the watch off, a regression after the merge only pauses. The two switches
