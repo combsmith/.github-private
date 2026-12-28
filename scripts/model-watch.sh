@@ -314,7 +314,9 @@ watch_record() {
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0
   # Another promotion on main does not end the watch while a channel still serves the model:
   # then its traffic on every target task is still watched.
-  if [[ "$running" = "[]" && "$(jq -r .paused <<<"$1")" != true ]]; then
+  # Only after the merge: before it there is nothing to watch and no channel has to be read.
+  if [[ "$running" = "[]" && "$(jq -r .paused <<<"$1")" != true ]] \
+    && jq -e 'any(.[]; .step == "promotion-merged")' "$D/events.json" >/dev/null; then
     channels_to_move || return 1
     if [[ "$(jq length "$D/moves.json")" -gt 0 ]]; then running="$TASKS"; WATCH_TASKS="$TASKS"; fi
   fi

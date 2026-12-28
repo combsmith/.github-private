@@ -261,6 +261,7 @@ case "$*" in
     [ -e "$T/comments-$3.json" ] || echo '[]' > "$T/comments-$3.json"
     edit "$T/comments-$3.json" --rawfile b "$(arg --body-file "$@")" '. + [{id: (length + 1), user: {login: "github-actions[bot]"}, body: $b}]' ;;
   "issue edit"*)
+    [ ! -e "$T/edit-fails-$3" ] || exit 1
     l="$(arg --add-label "$@")"; [ -z "$l" ] || edit "$T/issues.json" --argjson n "$3" --arg l "$l" 'map(if .number == $n then .labels += [{name: $l}] else . end)'
     l="$(arg --remove-label "$@")"; [ -z "$l" ] || edit "$T/issues.json" --argjson n "$3" --arg l "$l" 'map(if .number == $n then .labels |= map(select(.name != $l)) else . end)' ;;
   "issue reopen"*) edit "$T/issues.json" --argjson n "$3" 'map(if .number == $n then .state = "open" else . end)' ;;
@@ -285,12 +286,13 @@ case "$*" in
       timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: []}, comments: {totalCount: 0, nodes: []}, reviews: {nodes: []}}}}}' "$T/prs.json" ;;
   *mergeQueueEntry*) jq -c '.[-1] | {data: {repository: {pullRequest: {id: "PR_1", state: "OPEN", headRefOid: .head.sha, mergeQueueEntry: null, latestOpinionatedReviews: {nodes: []}}}}}' "$T/prs.json" ;;
   *git/matching-refs/tags/*) a="${all#*/tags/}"; a="${a%%/*}"
-    jq -nc --arg a "$a" '[["v1-next", "v1-ring0", "v1-ring1", "v1-stable", "v1.0.0", "v1.1.0", "v1.2.0", "v1.3.0"] | map({ref: "refs/tags/\($a)/\(.)"})]' ;;
+    more='[]'; [ ! -e "$T/more-$a" ] || more="$(cat "$T/more-$a")"
+    jq -nc --arg a "$a" --argjson more "$more" '[["v1-next", "v1-ring0", "v1-ring1", "v1-stable", "v1.0.0", "v1.1.0", "v1.2.0", "v1.3.0"] + $more | map({ref: "refs/tags/\($a)/\(.)"})]' ;;
   "api repos/o/r/commits/$SHA"*) echo parent ;;
   *"/contents/config/ai-engines.json?ref=parent"*) cat "$OLD_CONFIG" ;;
   *"/contents/config/ai-engines.json?ref="*) r="$(release "${all##*ref=}")"
     if [[ "$r" < v1.2.0 ]]; then cat "$OLD_CONFIG"; else cat "$T/cfg-new.json"; fi ;;
-  *"/compare/$SHA..."*) r="${all#*...}"; r="$(release "${r%%\?*}")"; if [[ "$r" < v1.2.0 ]]; then echo behind; else echo ahead; fi ;;
+  *"/compare/$SHA..."*) r="${all#*...}"; r="$(release "${r%%\?*}")"; if [[ "$r" < v1.2.0 || "$r" = v2.0.0 ]]; then echo behind; else echo ahead; fi ;;
   *"/compare/"*) l="${all#*/compare/}"; r="${l#*...}"; if [ "$(release "${l%%...*}")" = "$(release "${r%%\?*}")" ]; then echo identical; else echo ahead; fi ;;
   "workflow run canary-rollout.yml"*)
     [ ! -e "$T/dispatch-fails" ] || { echo "HTTP 403" >&2; exit 1; }
@@ -452,6 +454,66 @@ ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring
   ! _paused 44 || false
   [ "$(mg_events < "$T/comments-42.json" | jq -c '[.[-1].step, .[-1].trigger, .[-1].merged]')" = '["pause","cost_beyond_tolerance",false]' ]
   jq -r '.[-1].body' "$T/comments-42.json" | grep -q '#41'
+}
+
+@test "script: a related rollout that could not be paused is paused by the next run" {
+  _run_setup
+  _issue 42 claude-sonnet-5-7 claude-sonnet-5-6 '["duck"]'
+  _calls 60 13000
+  touch "$T/edit-fails-42"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  ! _paused 42 || false
+  rm "$T/edit-fails-42"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  _paused 42
+  # and not a second time
+  run bash "$SCRIPT"
+  [ "$(mg_events < "$T/comments-42.json" | jq '[.[] | select(.step == "pause")] | length')" -eq 1 ]
+}
+
+@test "script: a channel goes back to a release of its own major" {
+  _run_setup
+  echo '["v2-next", "v2.0.0", "v2.1.0"]' > "$T/more-dev-lead"
+  echo v2.1.0 > "$T/tags/dev-lead-v2-next"
+  _calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  grep -q 'workflow run .*agent=dev-lead .*ring=stable .*to=v1.1.0' "$GH_LOG"
+  grep -q 'workflow run .*agent=dev-lead .*ring=next .*to=v2.0.0' "$GH_LOG"
+}
+
+@test "script: a model that main has moved on from is watched while a channel still serves it" {
+  _run_setup
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  _calls 60
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = "watch=ok" ]
+}
+
+@test "script: a model that main has moved on from is not watched once no channel serves it" {
+  _run_setup
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  _on next=v1.1.0 ring0=v1.1.0 ring1=v1.1.0 stable=v1.1.0
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  _untouched
+}
+
+@test "script: no channel is read for a rollout that is not merged yet" {
+  _run_setup
+  echo '[]' > "$T/issues.json"
+  _issue 45 claude-sonnet-5-7 claude-sonnet-5-6 '["duck"]'
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  ! grep -qE 'canary-rings|matching-refs|contents/config' "$GH_LOG" || false
 }
 
 @test "script: a rollback the Release Manager's repository refuses is said once with the commands to run, and the rest is done" {
