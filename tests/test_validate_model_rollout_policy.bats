@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[13]: TBD"
+  _fails_with "pause_triggers[14]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -264,7 +264,7 @@ del node[p[-1]]"
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[13]: must be one of"
+  _fails_with "pause_triggers[14]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {
@@ -405,4 +405,27 @@ PY
   _mutate "d['data_retention']['required_days_by_model'] = 30"
   _validate
   _fails_with "data_retention.required_days_by_model: must be a mapping"
+}
+
+# ── Promotion keys (#2128) ────────────────────────────────────────────────────
+
+@test "a gated task without a traffic stream, or with a malformed one, fails" {
+  _mutate "del d['rings']['traffic_by_task']['deep']"
+  _validate
+  _fails_with "rings.traffic_by_task.deep: missing"
+  _mutate "d['rings']['traffic_by_task']['deep'] = ['pr-review']"
+  _validate
+  _fails_with "rings.traffic_by_task.deep"
+}
+
+@test "the promotion limits must be whole numbers of at least 1, and the rate-limit source an https URL" {
+  _mutate "d['rings']['min_calls'] = 0"
+  _validate
+  _fails_with "rings.min_calls"
+  _mutate "d['rings']['max_sweeps_to_next'] = 0"
+  _validate
+  _fails_with "rings.max_sweeps_to_next"
+  _mutate "d['default']['rate_limit_source']['claude'] = 'http://x'"
+  _validate
+  _fails_with "default.rate_limit_source.claude"
 }

@@ -529,3 +529,15 @@ SH
   grep -q 'issues: write' "$WORKFLOW"
   grep -qF 'ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}' "$WORKFLOW"
 }
+
+@test "script: models prints the normalised list, and fails when it cannot be read" {
+  _stubs
+  run bash "$SCRIPT" models
+  [ "$status" -eq 0 ]
+  [ "$(jq -c 'map(.id) | sort' <<<"$output")" = "$(jq -c '[.data[].id] | sort' "$T/page1.json")" ]
+  [ ! -s "$GH_LOG" ]
+  echo 500 > "$T/http"
+  run bash "$SCRIPT" models
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"* ]]
+}

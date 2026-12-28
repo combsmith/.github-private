@@ -96,8 +96,8 @@ to the end of the same files, so the second conflicts once the first merges: kee
 
 Before promotion, `scripts/model-price-pr.sh verify <issue>` reads the source again and compares it
 with the merged rows. Exit 0 means unchanged. Exit 3 means the rollout was paused. Any other exit
-means the price was not checked. Only exit 0 may promote. (The promotion stage that calls it is a
-later story of epic #2113.)
+means the price was not checked. Only exit 0 may promote. The `promote` job calls it
+([how promotion works](evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
 
 A rollout pauses when the source gives no price for the model, or when its price differs from the
 merged rows ("price change invalidates cost evidence"). The reason is a comment on the onboarding

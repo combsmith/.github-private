@@ -291,6 +291,12 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   off unless the repository variable `MODEL_ONBOARDING_GATES` is `true` (pure logic in `scripts/lib/model-gates.sh`,
   I/O in `scripts/model-gates.sh`, tests in `tests/test_model_gates.bats`; see
   [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates)).
+  Its `promote` job (#2128) opens the pull request that makes a model that passed every gate the current one,
+  watches it through the rings, closes the finished record and starts the next queued one. It also runs alone
+  every 4 hours (`51 */4 * * *`). It is off unless the repository variable `MODEL_ONBOARDING_PROMOTION` is
+  `true`, and it never moves a channel tag (pure logic in `scripts/lib/model-promote.sh` and
+  `scripts/lib/model-queue.sh`, I/O in `scripts/model-promote.sh`, tests in `tests/test_model_promote.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
   It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +

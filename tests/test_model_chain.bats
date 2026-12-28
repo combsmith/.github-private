@@ -199,7 +199,7 @@ _why() { jq -r --arg f "$1" '.considered[] | select(.from == $f) | .why' <<<"$ou
 }
 
 @test "the committed config: the Opus pair would be chosen again by the function" {
-  run mc_select_chains "$ROOT/config/ai-engines.json" claude-opus-5-6 deep audit single
+  run mc_select_chains "$ROOT/config/ai-engines.json" "$(jq -r '.tasks.deep.claude[0]' "$ROOT/config/ai-engines.json")" deep audit single
   [ "$status" -eq 0 ]
   [ "$(_chains)" = "$(jq -c '.tasks | {deep: .deep.claude, audit: .audit.claude, single: .single.claude}' "$ROOT/config/ai-engines.json")" ]
 }

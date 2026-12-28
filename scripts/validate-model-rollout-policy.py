@@ -45,6 +45,7 @@ PAUSE_TRIGGERS = (
     "price_change_invalidates_cost_evidence",
     "price_missing_from_source",
     "data_retention_not_acceptable",
+    "no_fallback_qualifies",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
 
@@ -83,6 +84,7 @@ SCHEMA = {
     "default": {
         "chain_source": NONEMPTY,
         "fallback_order": string(one_of=("previous_current_then_existing_fallback_then_other_task",)),
+        "rate_limit_source": {"claude": string(pattern=r"^https://\S+\Z")},
     },
     "quality_gate": {
         "comparator": NONEMPTY,
@@ -114,6 +116,11 @@ SCHEMA = {
     },
     "rings": {
         "spike_cap_multiplier": number(1),
+        "traffic_by_task": {
+            task: listof(string(pattern=r"^[a-z0-9-]+/[a-z0-9-]+\Z"), unique=True) for task in GATED_TASKS
+        },
+        "min_calls": integer(1),
+        "max_sweeps_to_next": integer(1),
         "dwell_and_sample_from": listof(NONEMPTY, unique=True),
     },
     "refusal": {
