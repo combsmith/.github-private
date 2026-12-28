@@ -24,9 +24,99 @@ showed. The background decision is in
 | # | Trial | Result | Evidence |
 |---|---|---|---|
 | T1 | The org rulesets API accepts a `merge_queue` rule on Team | FAIL | `POST /orgs/combsmith/rulesets` returned 422 "Invalid property /rules/0: data matches no possible input". The queue is delivered as a repo ruleset instead |
-| T2 | A behind PR can enqueue while strict is true | Running | This PR: branched one commit behind `main`, enqueued without a branch update |
-| T3 | How the Dependabot App behaves under the queue | Running | |
-| T4 | dev-lead's squash subject and body survive the queue | Running | This PR is enqueued with an explicit subject and body |
-| T5 | A failed group ejects the PR and dev-lead responds | Running | |
+| T2 | A behind PR can enqueue while strict is true | PASS | #3049 and #3051 (below) |
+| T3 | How the Dependabot App behaves under the queue | Not run: no candidate | No Dependabot PR was open (below) |
+| T4 | dev-lead's squash subject and body survive the queue | PASS for dev-lead's own path; FAIL for an explicit subject and body | #3049, #3011, #3051 (below) |
+| T5 | A failed group ejects the PR and dev-lead responds | FAIL: the ejection with the approval standing passes; dev-lead does not respond | #3056, #3072 (below) |
 
-The results are completed in a follow-up to this file once each trial has run.
+### T2: a behind PR enqueues while strict is true
+
+- #3049 started from `f9c586f2`, one commit behind `main`. When it was enqueued,
+  `main` was `f92149ad`, three commits ahead, and strict was still `true`. Nobody
+  updated the branch.
+- pr-review approved it at 00:09:57Z (2026-12-28). The auto-merge that dev-lead armed
+  at 22:55:05Z added it to the queue at 00:09:59Z (`AddedToMergeQueueEvent`, enqueuer
+  `don-petry`). The group `gh-readonly-queue/main/pr-3049-f92149ad…` passed every
+  required check (SonarCloud, CodeQL, AgentShield, Dependency audit,
+  nosonar-marker-gate, duplicate-decl-gate, instruction-hygiene). The queue merged it
+  at 00:11:38Z as `7b32d94a`, a single-parent commit on `f92149ad`.
+- #3051 was also behind when it was enqueued (00:16:15Z) and merged at 00:59:14Z as
+  `782390cc`. Its group took 43 minutes: the runs waited for runners, with 117 runs
+  queued on this repo. It still finished inside the 60-minute
+  `check_response_timeout_minutes`.
+- What follows (ADR §4.4): the auto-rebase gate can skip a clean behind PR on a queued
+  base before step 3.
+
+### T3: Dependabot under the queue
+
+No candidate. No Dependabot PR was open during the trials. The last ones (#2961,
+2026-12-24, merged by `combsmith-dependabot-automrg`) came from the weekly
+`github-actions` group, so the next is due around 2026-12-31. To run T3, wait for the
+next Dependabot PR on this repo, or use "Check for updates" on the Dependabot page
+under Insights → Dependency graph. Then record:
+
+- whether `dependabot-automerge` arms auto-merge and the queue takes the entry, with no
+  App bypass;
+- the actor of the `AddedToMergeQueueEvent`;
+- the squash body on `main`.
+
+The T4 result below predicts that the queue drops the fixed Dependabot body (#1572).
+
+### T4: the squash subject and body
+
+- **dev-lead's path passes.** dev-lead arms with `--auto --squash` and no subject or
+  body. Its `autoMergeRequest` then reads `mergeMethod: MERGE` and `commitHeadline: null`,
+  because `gh` drops the method under a queue ("The merge strategy for main is set by
+  the merge queue"). On `main` the queue writes GitHub's default squash message:
+  `<PR title> (#N)`, then the commit messages as bullets, then the co-author trailer.
+  That is the same message the pre-queue merges got (`97ee7567`, #3022). Seen on #3049
+  (`7b32d94a`) and on #3011 (`bb7323ab`).
+- **An explicit subject and body fail.** #3051 was armed with
+  `gh pr merge --auto --squash --subject "… [T4 subject probe] (#3051)" --body "T4
+  probe: …"`. The `autoMergeRequest` stored both. The queue used neither: the commit on
+  `main` (`782390cc`) has the PR-title subject and the commit-message body.
+- **What follows:**
+  - Under a queue, any path that relies on `--subject` / `--body` loses them:
+    - dev-lead's auto-merge restore (`scripts/lib/auto-merge.sh`);
+    - the fixed Dependabot body (#1572). The commit messages become the body, and
+      Dependabot's commit messages carry the upstream release notes.
+  - The message the queue writes is the one the repository settings produce
+    (`squash_merge_commit_title`, `squash_merge_commit_message`).
+  - A fixed body under a queue therefore needs another mechanism.
+
+### T5: a failed group ejects the PR and dev-lead responds
+
+- **The hook.** The temporary sentinel step from #3051 (in `duplicate-decl-gate`,
+  merge groups only, removal tracked in #3052) fails a group whose own commit adds
+  `docs/initiatives/merge-queue-trial/t5-eject-me`. #3056 added only that file. Its
+  `pull_request` checks passed, and pr-review approved it at 03:13:19Z (2026-12-28).
+- **The ejection passes.** dev-lead's auto-merge added #3056 to the queue at
+  03:13:21Z. In group commit `256e2616`, `duplicate-decl-gate` failed at the sentinel
+  step: `merge-queue trial T5: this merge group adds … fails on purpose`. The queue
+  removed the PR at 03:14:37Z with `reason: "failed_checks"`. The approval stood:
+  `reviewDecision` stayed `APPROVED`, from the approval at the same head `c257d790`.
+- **A side effect.** CodeQL failed too, after the removal: its upload could not find
+  the deleted `gh-readonly-queue/main/pr-3056-…` ref. So the failed runs of an
+  ejected group can include a CodeQL failure that did not cause the ejection.
+- **dev-lead's response fails.** The dev-lead-retry sweep (run 52226155015, at
+  97ee7567) logged nothing for #3056. `mqe_decide` gives `class: failed` (the reason is
+  on the allow-list) but `action: none, why: new-commit-since`. It treats
+  `RemovedFromMergeQueueEvent.beforeCommit` as the PR head, but `beforeCommit` is the
+  merge-group commit (`256e2616`; for #3049 it was the merge commit `7b32d94a`).
+- **The impact.** Every real ejection is ignored. The re-enqueue stop in
+  `merge-queue-state.sh` (`removed_at_head`) never fires, so it fails open. Filed as
+  #3072.
+- **The rerun.** Rerun T5 on a fresh PR once #3072 is fixed. The hook stays until then.
+- **Cron latency.** The sweep's 2-hour cron fired late or not at all during the trial
+  (no run between 02:40Z and 04:43Z). Both sweeps used here were dispatched by hand.
+
+### Other observations
+
+- A queue merge records `RemovedFromMergeQueueEvent` with `reason: "merged"` (actor
+  `github-merge-queue`). pr-review's dequeue of #3011 at 00:13:29Z recorded
+  `reason: "manual"` (actor `donpetry-bot`), which dev-lead's classifier reads as
+  "manual".
+- #3047 and #3048 were merged directly by an organization admin while the queue was
+  live: a `MergedEvent` with no queue event and no `merge_group` run. The
+  `merge-queue` ruleset's bypass list gives `OrganizationAdmin` the `always` mode, so
+  an admin merge skips the merge group.
