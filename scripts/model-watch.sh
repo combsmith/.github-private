@@ -106,13 +106,18 @@ pause_family() {
   while IFS= read -r other; do
     n="$(jq -r .number <<<"$other")"
     hold_prs "$n" || rc=1
-    gh issue edit "$n" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$n as paused"; rc=1; continue; }
+    # The reason first, the label last: the selection below skips what is labelled, so a label
+    # without a reason would never be retried.
     { mg_event_marker "$(jq -c --arg t "$1" --arg at "$NOW" '{incumbent, step: "pause", trigger: $t, merged: false, at: $at}' <<<"$other")"
       printf '\n'; mw_family_text "$ISSUE" "$MODEL" "$1"; } > "$D/family.md"
-    gh issue comment "$n" -R "$REPO" --body-file "$D/family.md" >/dev/null || { error "#$n is labelled as paused without a reason: #$ISSUE is rolled back"; rc=1; }
+    gh issue comment "$n" -R "$REPO" --body-file "$D/family.md" >/dev/null || { error "could not comment the reason on #$n; it is retried on the next run"; rc=1; continue; }
+    gh issue edit "$n" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$n as paused"; rc=1; continue; }
     say "- #$n: paused, it shares a task with #$ISSUE"
   done < <(jq -c --argjson t "$TASKS" --arg p "$PROVIDER" --argjson n "$ISSUE" \
     '.[] | select(.state == "open" and (.queued | not) and (.paused | not) and .provider == $p and .number != $n and any((.tasks // [])[]; IN($t[])))' "$WORK/all.json")
+  # While a family pause is unfinished, rollback does not record "rolled-back": that record
+  # ends the retries of this step.
+  FAMILY_PENDING="$rc"
   return "$rc"
 }
 
@@ -294,6 +299,7 @@ rollback() {
   rollback_channels || rc=1
   [[ "$rc" -eq 0 ]] || return 1
   [[ "$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" = "[]" ]] || return 0
+  [[ "${FAMILY_PENDING:-0}" -eq 0 ]] || { error "#$ISSUE is not recorded as rolled back: a family pause is unfinished, so the next run retries it"; return 1; }
   record_event '{"step":"rolled-back"}' "**Rolled back.** Neither \`$BRANCH\` nor a channel runs \`$MODEL\` on $(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS") any more."$'\n\n'"This issue stays open and labelled, so no other rollout starts on these tasks. Look at the numbers above. When newer models may go on, remove the label \`$MPP_PAUSED_LABEL\` and close this issue." || return 1
   say "- \`$MODEL\` (#$ISSUE): rolled back"
 }
@@ -305,7 +311,7 @@ watch_record() {
   local next rc=0 running trigger
   load_record "$1" || return 1
   STATE="$(jq -r .state <<<"$1")"
-  running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""
+  running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0
   # Another promotion on main does not end the watch while a channel still serves the model:
   # then its traffic on every target task is still watched.
   if [[ "$running" = "[]" && "$(jq -r .paused <<<"$1")" != true ]]; then
