@@ -510,4 +510,17 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   run mqe_read_pr combsmith/.github-private 3056
   [ "$(jq -c '[.head_activity, .head_activity_error]' <<<"$output")" = '[null,false]' ]
   [ "$(mqe_removal_head "$output")" = unknown ]
+  # A rate limit (a 403 that says so, or a 429) passes: unreadable, a wait.
+  for body in '{"message":"You have exceeded a secondary rate limit. Please wait a few minutes before you try again.","status":"403"}' \
+              '{"message":"API rate limit exceeded for user ID 1.","status":"403"}' \
+              '{"message":"Too Many Requests","status":"429"}'; do
+    gh() {
+      case "$*" in
+        *"api graphql"*) cat "$FIX/pr3056-mqe-read.json" ;;
+        *"/activity?"*) printf '[{"timestamp":"2026-12-28T00:14:44Z","after":"c257d790b64184dffb7e8a5fb4850cab48be0cc7"}]%s' "$BODY"; return 1 ;;
+      esac
+    }
+    BODY="$body" run mqe_read_pr combsmith/.github-private 3056
+    [ "$(jq -c '[.head_activity, .head_activity_error]' <<<"$output")" = '[null,true]' ]
+  done
 }

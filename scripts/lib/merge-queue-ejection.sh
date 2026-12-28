@@ -165,9 +165,13 @@ mqe_read_pr() {
       :
     else
       activity=null
-      # A 4xx answer (gh prints its body) is lasting: not read, unknown.
-      # Anything else may pass: unreadable.
-      jq -se 'any(.[]?; type == "object" and ((.status // "") | tostring | test("^4[0-9][0-9]$")))' \
+      # A lasting answer (gh prints its body: 401, 404, 410, or a 403 that is
+      # not a rate limit) is not read: unknown. Anything else may pass (a rate
+      # limit, a 5xx, the network, a malformed page): unreadable.
+      jq -se 'any(.[]?; type == "object"
+                 and (((.status // "") | tostring) as $s
+                      | $s == "401" or $s == "404" or $s == "410"
+                        or ($s == "403" and ((.message // "") | tostring | test("rate limit"; "i") | not))))' \
         <<<"$raw_act" >/dev/null 2>&1 || err=true
     fi
     pr_json=$(jq -c --argjson a "$activity" --argjson e "$err" '.head_activity = $a | .head_activity_error = $e' <<<"$pr_json") || return 1

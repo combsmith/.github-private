@@ -780,11 +780,12 @@ or before the cut. The entries are sorted by time, not taken in the API's order.
 - **moved**: it is another commit, and an entry after the cut reaches the head. A new commit came since, so there is
   nothing to do, and the re-enqueue stop lifts for that head. The head being checked can be the one just pushed, even
   if the PR read still shows the old one.
-- **unreadable**: the log read failed in a way that may pass (a server or network error, a malformed page). The sweep
+- **unreadable**: the log read failed in a way that may pass (a rate limit, a server or network error, a malformed
+  page). The sweep
   skips the PR until the next run (`log-unreadable`), the gate does not arm (rc 2), and a fix-ci retry does not fall
   back to the head. A transient error is never a hold. The held-PR reconcile needs no head and is not stopped by it.
-- **unknown**: anything else. For example: the log was not read (a fork head, or a 4xx answer such as a token without
-  access), no entry is that old, the entry is a deletion, or entries in the same second disagree. The sweep escalates (`head-unknown`), and the
+- **unknown**: anything else. For example: the log was not read (a fork head, or a lasting answer: 401, 404, 410, or a
+  403 that is not a rate limit, such as a token without access), no entry is that old, the entry is a deletion, or entries in the same second disagree. The sweep escalates (`head-unknown`), and the
   re-enqueue stop (`mq_removed_at_head`) stands. Unknown is never read as a new commit. A PR whose log is never read
   (a fork head, or a token without access) therefore stays unarmed after an ejection until a maintainer enqueues it.
   The group's check runs are read with `filter=all`, so an earlier run of a check that was re-run after the removal is
