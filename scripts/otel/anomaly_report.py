@@ -2,8 +2,8 @@
 """anomaly_report.py: the weekly OTel anomaly report (#2889, part of #2882,
 epic #2703). Standard library only.
 
-Renders one Markdown report from the outputs of the five #2882 analyses, as
-scripts/otel-anomaly-report.sh collects them in one directory:
+Renders one Markdown report from the outputs of the five #2882 analyses
+and the prompt-cache query, as scripts/otel-anomaly-report.sh collects them in one directory:
 
   run-features.csv          otel/athena/queries/run-features.sql (#2883)
   run-features-window.csv   the same, cut by the `window` command below
@@ -13,6 +13,8 @@ scripts/otel-anomaly-report.sh collects them in one directory:
   tool-loops.csv            otel/athena/queries/tool-loops.sql (#2886)
   cost-per-outcome.csv      otel/athena/queries/cost-per-outcome.sql (#2887)
   iforest.tsv               scripts/otel/run_anomalies.py (#2888)
+  cache-efficiency.csv      otel/athena/queries/cache-efficiency.sql (#3040):
+                            the Prompt cache section, no flag on a run
 
 An analysis whose file is missing, or that left <name>.error beside it, is
 reported as "not run" with the error's first line.
@@ -50,6 +52,7 @@ Exit status: 0 on success; 2 on bad input.
 
 import argparse
 import csv
+import datetime
 import os
 import re
 import sys
@@ -92,6 +95,14 @@ CHURN_TOP = 10
 CHURN_MIN_RUNS = 2
 # A run this short did little more than look (the issue's own cut).
 SHORT_RUN_TURNS = 2
+# Prompt cache (#3040): persona and model rows listed, largest spend first.
+CACHE_TOP = 20
+# #2882: no share, rate or percentile for a group smaller than this.
+MIN_GROUP_RUNS = 20
+# docs/prompt-cache-ttl.md, "Break-even rule": what a token costs, as a multiple
+# of the input price, when it is read from cache and when it is written.
+CACHE_READ = 0.1
+CACHE_WRITE = {"5m": 1.25, "1h": 2.0}
 # Isolation Forest rows listed per persona (run_anomalies.py --top).
 IFOREST_TOP = 5
 # Run links listed per cluster before "and N more".
@@ -562,10 +573,102 @@ def churn_section(runs, start, end, public):
 
 
 # ---------------------------------------------------------------------------
+# prompt cache (#3040)
+# ---------------------------------------------------------------------------
+
+def recommend_ttl(under_5m, from_5_to_60m, fresh):
+    """(TTL, {TTL: cost}) for a main conversation's cached prompt tokens, by the
+    pause since their prefix was last used: under 5 minutes, 5 to 60 minutes, or
+    fresh (new, or idle for longer). The cheapest of `5m`, `1h` and `none` (no
+    caching), so the break-even rule of docs/prompt-cache-ttl.md: 1h beats 5m only
+    when the tokens re-read after 5 to 60 minutes exceed 0.65 x those it writes.
+    (None, costs) when there are no such tokens."""
+    costs = {
+        "5m": CACHE_READ * under_5m + CACHE_WRITE["5m"] * (from_5_to_60m + fresh),
+        "1h": CACHE_READ * (under_5m + from_5_to_60m) + CACHE_WRITE["1h"] * fresh,
+        "none": under_5m + from_5_to_60m + fresh,
+    }
+    return (min(costs, key=costs.get) if costs["none"] > 0 else None), costs
+
+
+def configured_ttl(persona, ttl_cfg):
+    return ttl_cfg["configured"].get(persona, ttl_cfg["default"])
+
+
+def ttl_of(row):
+    """recommend_ttl for a `persona` row; no recommendation under MIN_GROUP_RUNS runs."""
+    if (number(row, "runs") or 0) < MIN_GROUP_RUNS:
+        return None, {}
+    return recommend_ttl(*(number(row, c) or 0 for c in ("reuse_under_5m_usd", "reuse_5_60m_usd", "fresh_usd")))
+
+
+def cache_section(d, start, end, days, ttl_cfg):
+    """The report's Prompt cache section: a table per persona and model, then one
+    TTL recommendation line per persona. Empty when CI made no API request."""
+    head = ["", "## Prompt cache", ""]
+    path = os.path.join(d, "cache-efficiency.csv")
+    err = error_of(d, "cache-efficiency") or (None if os.path.exists(path) else "no result")
+    if err:
+        return head + [f"Not run: {err}"]
+    rows = read_csv(path)
+    if not rows:
+        return []
+
+    def count(row, col):
+        return int(number(row, col) or 0)
+
+    def pct(value):
+        return "n/a" if value is None else f"{value * 100:.1f}%"
+
+    def by_cost(grain):
+        return sorted((r for r in rows if r.get("grain") == grain),
+                      key=lambda r: (-(number(r, "cost_usd") or 0), clean(r.get("persona")), clean(r.get("model"))))
+
+    out = head + [
+        f"CI API requests dated {start} .. {end} (#3040). Cache writes: their share of the list-price estimate. "
+        "Turn 1: the median over sessions of what the main conversation's first request wrote. Rebuilds: main "
+        "conversation requests that wrote more than they read after a pause longer than the cache lifetime. "
+        f"A group under {MIN_GROUP_RUNS} runs shows its counts only.", "",
+        "| Persona | Model | Runs | Hit ratio | Cache writes, share of cost | Turn-1 write tokens | "
+        "Rebuilds after a pause over the TTL | Write tokens 5m / 1h |",
+        "|---|---|---|---|---|---|---|---|"]
+    groups = by_cost("persona_model")
+    for r in groups[:CACHE_TOP]:
+        if count(r, "runs") < MIN_GROUP_RUNS:
+            cells = ["-", "-", "-", str(count(r, "rebuilds_over_ttl")), "-"]
+        else:
+            turn1 = number(r, "turn1_write_tokens_p50")
+            w5m, w1h = count(r, "write_5m_tokens"), count(r, "write_1h_tokens")
+            # the split is missing until the collector keeps it (#3039)
+            split = f"{100 * w5m / (w5m + w1h):.0f}% / {100 * w1h / (w5m + w1h):.0f}%" if w5m + w1h else "n/a"
+            cells = [pct(number(r, "hit_ratio")), pct(number(r, "cache_write_usd_share")),
+                     "n/a" if turn1 is None else f"{turn1:,.0f}", str(count(r, "rebuilds_over_ttl")), split]
+        out.append(f"| {clean(r.get('persona'))} | {clean(r.get('model'))} | {count(r, 'runs')} | " + " | ".join(cells) + " |")
+    if len(groups) > CACHE_TOP:
+        out += ["", f"and {len(groups) - CACHE_TOP} more."]
+    out += ["", "**Recommended cache TTL** for the main conversation, by the break-even rule in "
+            "`docs/prompt-cache-ttl.md`. Costs are the cached prompt's list-price estimate per week under each choice.", ""]
+    for r in by_cost("persona"):
+        persona = clean(r.get("persona"))
+        ttl, costs = ttl_of(r)
+        if ttl is None:
+            runs = count(r, "runs")
+            why = f"{runs} runs, under {MIN_GROUP_RUNS}" if runs < MIN_GROUP_RUNS else "no cached prompt tokens with a known price"
+            out.append(f"- {persona}: no recommendation ({why}).")
+            continue
+        conf = configured_ttl(persona, ttl_cfg)
+        week = ", ".join(f"{k} ${costs[k] * 7 / days:,.2f}" for k in ("none", "5m", "1h"))
+        out.append(f"- {persona}: **{ttl}**, {'as configured' if ttl == conf else f'configured {conf}'}. "
+                   f"Requests by pause: {count(r, 'gaps_under_5m'):,} up to 5 minutes, {count(r, 'gaps_5_60m'):,} "
+                   f"of 5 to 60, {count(r, 'gaps_over_60m'):,} over 60. A week: {week}.")
+    return out
+
+
+# ---------------------------------------------------------------------------
 # render
 # ---------------------------------------------------------------------------
 
-def render(d, start, end, week, public):
+def render(d, start, end, week, public, ttl_cfg):
     rf_path = os.path.join(d, "run-features-window.csv")
     if not os.path.exists(rf_path):
         die(f"{rf_path}: no windowed run features (run the window command first)")
@@ -582,12 +685,13 @@ def render(d, start, end, week, public):
     cp_err, changes, cp_short = load_changepoints(d, start, end)
 
     head = [MARKER.format(week=week), ""]
-    churn = churn_section(runs, start, end, public)
+    days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
+    usage = churn_section(runs, start, end, public) + cache_section(d, start, end, days, ttl_cfg)
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)
         return head + [f"No flags for {start} .. {end}: {n} settled run{'s' if n != 1 else ''} analysed; "
-                       "none of the five analyses flagged a run or found a change point."] + churn
+                       "none of the five analyses flagged a run or found a change point."] + usage
 
     flagged = {f[1] for f in flags.items}
     private_flagged = sum(1 for k in flagged if not is_public(k[0], public))
@@ -691,7 +795,7 @@ def render(d, start, end, week, public):
         body = list(out)
         for blk in cluster_blocks[:n_blocks]:
             body += blk
-        body += cp_head + cp_rows[:n_rows] + churn
+        body += cp_head + cp_rows[:n_rows] + usage
         if with_singles:
             body += single_block
         if notes:
@@ -861,7 +965,9 @@ def main(argv):
     if a.cmd == "scrub":
         sys.stdout.write(scrub(sys.stdin.read()))
         return 0
-    lines = render(a.dir, a.start, a.end, a.week, load_public())
+    import anomaly_issues
+    ttl_cfg = anomaly_issues.load_config()[anomaly_issues.TTL]
+    lines = render(a.dir, a.start, a.end, a.week, load_public(), ttl_cfg)
     sys.stdout.write(scrub("\n".join(lines)) + "\n")
     return 0
 

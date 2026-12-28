@@ -38,7 +38,8 @@ setup() {
 
 # The persona-daily-series columns, in the order the query returns them.
 SERIES_COLS=(day persona runs outcome_runs p50_cost_usd p90_cost_usd p90_model_turns
-  hold_rate failure_rate fallback_rate service_versions rings settled)
+  hold_rate failure_rate fallback_rate cache_write_usd_share turn1_write_tokens_p50
+  service_versions rings settled)
 
 # ===========================================================================
 # the query
@@ -87,6 +88,18 @@ PY
   grep -q "AS service_versions" "$QUERY"
   grep -q "AS rings" "$QUERY"
   grep -q "array_distinct" "$QUERY"
+}
+
+@test "query: the cache series price each write, main-thread turn 1 per session, CI requests only (#3040)" {
+  # the price list is a placeholder the render fills from model-pricing.tsv
+  grep -Fq '${claude_prices}' "$QUERY"
+  grep -Fq "e.event_name = 'claude_code.api_request'" "$QUERY"
+  grep -Fq "min_by(c.wr, CASE WHEN c.main THEN c.time_unix_nano END) AS turn1_write" "$QUERY"
+  grep -Fq "round(sum(s.write_usd) / nullif(sum(s.priced_cost), 0), 3) AS cache_write_usd_share" "$QUERY"
+  grep -Fq "approx_percentile(s.turn1_write, 0.5) AS turn1_write_tokens_p50" "$QUERY"
+  run bash "${REPO_ROOT}/scripts/otel-parquet.sh" render "$QUERY"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *"ROW('claude-"* && "$output" != *"claude_prices"* ]]
 }
 
 @test "query: listed, registered and every column defined in the README" {
@@ -139,19 +152,28 @@ PY
   done
 }
 
+@test "cache series: a jump in write cost share or turn-1 writes is found, with the version change beside it (#3040)" {
+  run python3 -I "$SCRIPT" "${FIX}/step.csv"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  local v='service_version 2\.1\.40 -> 2\.1\.40;2\.1\.41 on 2026-11-15'
+  # a share to 3 decimals, tokens as whole numbers
+  grep -Pq "^change\tdev-lead\tcache_write_usd_share\t2026-11-16\t0\.4\d\d\t0\.(59|60)\d\t${v}" <<<"$output" || { echo "$output"; false; }
+  grep -Pq "^change\tdev-lead\tturn1_write_tokens_p50\t2026-11-16\t1[56]\d{3}\t2[34]\d{3}\t${v}" <<<"$output" || { echo "$output"; false; }
+}
+
 @test "flat noisy series: no change point; unsettled days left out unless asked" {
   run python3 -I "$SCRIPT" "${FIX}/flat.csv"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   out="$output"
   echo "$out"
   run ! grep -q "^change" <<<"$out"
-  # six series tested, each over the 23 settled days only
-  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-23\t" <<<"$out")" -eq 6 ]
+  # eight series tested, each over the 23 settled days only
+  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-23\t" <<<"$out")" -eq 8 ]
   run python3 -I "$SCRIPT" --include-unsettled "${FIX}/flat.csv"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   out="$output"
   run ! grep -q "^change" <<<"$out"
-  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-30\t" <<<"$out")" -eq 6 ]
+  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-30\t" <<<"$out")" -eq 8 ]
 }
 
 @test "insufficient data: fewer than 14 days is reported and not tested" {
@@ -159,7 +181,7 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   out="$output"
   echo "$out"
-  [ "$(grep -cP "^insufficient data\tqa-lead\t" <<<"$out")" -eq 6 ]
+  [ "$(grep -cP "^insufficient data\tqa-lead\t" <<<"$out")" -eq 8 ]
   grep -Pq "^insufficient data\tqa-lead\tp50_cost_usd\t2026-11-01\.\.2026-11-10\t\t\t10 days, fewer than 14$" <<<"$out"
   run ! grep -Pq "^(change|no change)\tqa-lead\t" <<<"$out"
   # no outcome record on any day: no rate series at all, not "insufficient"
@@ -225,7 +247,7 @@ PY
   [ "$status" -eq 2 ]
   run python3 -I "$SCRIPT" "${BATS_TEST_TMPDIR}/missing.csv"
   [ "$status" -eq 2 ]
-  cut -d, -f1-12 "${FIX}/step.csv" >"${BATS_TEST_TMPDIR}/short.csv"
+  cut -d, -f1-14 "${FIX}/step.csv" >"${BATS_TEST_TMPDIR}/short.csv"
   run python3 -I "$SCRIPT" "${BATS_TEST_TMPDIR}/short.csv"
   [ "$status" -eq 2 ]
   [[ "$output" == *"settled"* ]]

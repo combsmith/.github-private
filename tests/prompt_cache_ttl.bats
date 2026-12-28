@@ -61,6 +61,15 @@ setup() {
   [ "$status" -eq 1 ]
 }
 
+@test "the weekly report's configured TTLs are the workflows' (#3040)" {
+  local cfg="${REPO_ROOT}/otel/anomaly-thresholds.json"
+  [ "$(jq -r '.detections.ttl.configured["dev-lead"]' "$cfg")" = "$(yq -r '.jobs.dispatch.env.CLAUDE_CODE_PROMPT_CACHE_TTL' "$DEV_LEAD")" ]
+  grep -qF "inputs.persona == 'qa-lead' && '$(jq -r '.detections.ttl.configured["qa-lead"]' "$cfg")'" "$PERSONA"
+  # every other persona is left on Claude Code's subscription default
+  [ "$(jq -r '.detections.ttl.configured | keys | join(" ")' "$cfg")" = "dev-lead qa-lead" ]
+  [ "$(jq -r '.detections.ttl.default' "$cfg")" = 1h ]
+}
+
 @test "the policy doc has a row per agent and is linked from the engine configuration doc" {
   local row
   for row in 'dev-lead (CI) | `5m`' 'qa-lead (CI) | `5m`' 'pr-review (CI) | Undecided' 'Laptop and desk sessions | `1h`'; do

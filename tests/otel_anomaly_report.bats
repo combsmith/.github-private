@@ -18,7 +18,7 @@
 #   - privacy: no private repository by name, PR or run link, and no account
 #     ID, ARN, s3:// URI or bucket name in the report;
 #   - a week with no flags is one line;
-#   - live mode against an aws stub: the five queries in the report workgroup,
+#   - live mode against an aws stub: the six queries in the report workgroup,
 #     the MAD window widened to 21 days, a failed query reported as not run;
 #   - publish: edits the week's existing issue, else creates one with the label;
 #   - the workflow's shape and the report role's scope.
@@ -74,6 +74,7 @@ done
 csv_for() {
   local q; q="$(cat "${AWS_Q}/${1}.sql")"
   case "$q" in
+    *turn1_write_usd*) echo cache-efficiency ;;
     *longest_same_tool_run*) echo tool-loops ;;
     *public_repositories*) echo cost-per-outcome ;;
     *too_few_runs*) echo run-outliers-mad ;;
@@ -174,7 +175,7 @@ build_fixture() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"DRY-RUN"* ]]
   [[ "$output" == *"2026-11-30 .. 2026-12-13"* ]]
-  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome; do
+  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome cache-efficiency; do
     [[ "$output" == *"${q}.sql"* ]] || { echo "missing $q"; false; }
   done
   [ ! -s "$AWS_LOG" ]
@@ -322,7 +323,7 @@ PY
 
 @test "no flags: the report body is one line" {
   mkdir -p "${T}/empty"
-  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series; do
+  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series cache-efficiency; do
     head -n 1 "${FIX}/${f}.csv" > "${T}/empty/${f}.csv"
   done
   # settled runs that nothing flagged
@@ -350,18 +351,18 @@ PY
 # live, against the aws stub
 # ---------------------------------------------------------------------------
 
-@test "live: runs the five queries in the report workgroup and builds the report" {
+@test "live: runs the six queries in the report workgroup and builds the report" {
   export AWS_FIXTURES="$FIX"
   ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
   [ "$status" -eq 0 ] || { echo "$output"; cat "$AWS_LOG"; false; }
-  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 5 ]
+  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 6 ]
   run ! grep -q 'work-group otel ' "$AWS_LOG"
   # the MAD window is widened to cover the settled window, then filtered
   grep -l 'too_few_runs' "$AWS_Q"/*.sql | xargs grep -q 'SELECT 21 AS window_days'
   run ! grep -l 'SELECT 14 AS window_days' "$AWS_Q"/*.sql
   # results are fetched only from the report's own prefix
   grep '^s3 cp s3://' "$AWS_LOG" | grep -q 'athena-results/anomaly-report/'
-  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 5 ]
+  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 6 ]
   [ -s "${OUT}/report.md" ]
   grep -Eq '^\| Runs analysed .*\| 9 \|$' "${OUT}/report.md"
 }
@@ -646,7 +647,7 @@ results_csv() { printf '%s' "${OUT}/anomaly-results.csv"; }
   # "no change" series are not results
   run ! grep -q 'no change' "$f"
   # one row per insufficient-data series, the reason in note
-  [ "$(grep -c '^changepoint,insufficient data,docs-writer,' "$f")" -eq 3 ]
+  [ "$(grep -c '^changepoint,insufficient data,docs-writer,' "$f")" -eq 5 ]
   grep -q '^changepoint,insufficient data,docs-writer,p50_cost_usd,.*,2026-12-01..2026-12-03: 3 days\\, fewer than 14,2026-11-30,2026-12-13$' "$f"
   # the Isolation Forest: flagged window runs with their three features, and the skipped persona
   grep -Eq '^isolation_forest,flagged,dev-lead,,,,,,combsmith/broodly,Dev Lead,7001,1,1,0.712,4.20,tool_failures z=\+6.1; cost_usd z=\+3.0; model_turns z=\+2.2,,2026-11-30,2026-12-13$' "$f"
@@ -905,4 +906,94 @@ PY
   grep -q '^No flags for 2026-11-30 .. 2026-12-13' "${OUT}/report.md"
   grep -q '^## Churn' "${OUT}/report.md"
   grep -q 'pull/500) | 8 |' "${OUT}/report.md"
+}
+
+# ---------------------------------------------------------------------------
+# prompt cache (#3040)
+# ---------------------------------------------------------------------------
+
+cache_section() { awk '/^## /{p=0} /^## Prompt cache/{p=1} p' "${OUT}/report.md"; }
+
+@test "report: the Prompt cache section gives each persona and model its measures (#3040)" {
+  build_fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  s="$(cache_section)"
+  [ -n "$s" ] || { cat "${OUT}/report.md"; false; }
+  # largest spend first; no split reported is n/a, not 0%
+  [ "$(grep '^| dev-lead ' <<< "$s" | head -n 1)" = "| dev-lead | claude-opus-5-6 | 290 | 97.1% | 60.1% | 16,400 | 90 | n/a |" ] || { echo "$s"; false; }
+  grep -Fxq '| pr-review | claude-sonnet-5-6 | 40 | 91.0% | 40.0% | 12,000 | 2 | 75% / 25% |' <<< "$s" || { echo "$s"; false; }
+  [[ "$s" == *"list-price estimate"* ]]
+}
+
+@test "report: a persona and model under 20 runs shows its counts only (#3040, #2882 rule)" {
+  build_fixture
+  s="$(cache_section)"
+  grep -Fxq '| dev-lead | claude-haiku-4-5 | 12 | - | - | - | 4 | - |' <<< "$s" || { echo "$s"; false; }
+  grep -Fxq '| docs-writer | claude-sonnet-5-6 | 6 | - | - | - | 0 | - |' <<< "$s"
+}
+
+@test "report: one TTL recommendation line per persona, beside the configured TTL (#3040)" {
+  build_fixture
+  s="$(cache_section)"
+  # dev-lead: 10 re-read after 5-60 minutes is under 0.65 x 100 written
+  [ "$(grep -c '^- dev-lead: \*\*5m\*\*, as configured\.' <<< "$s")" -eq 1 ] || { echo "$s"; false; }
+  # pr-review: 40 is over 0.65 x 30, and 1h is its default
+  [ "$(grep -c '^- pr-review: \*\*1h\*\*, as configured\.' <<< "$s")" -eq 1 ] || { echo "$s"; false; }
+  grep -q '^- docs-writer: no recommendation (6 runs, under 20)\.$' <<< "$s"
+  grep '^- dev-lead: ' <<< "$s" | grep -q '18,900 .* 150 .* 3 '
+}
+
+@test "report: a prompt-cache query that failed is reported as not run (#3040)" {
+  export AWS_FIXTURES="$FIX" AWS_FAIL_MATCH=turn1_write_usd
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  s="$(cache_section)"
+  [[ "$s" == *"Not run: FAILED"* ]] || { echo "$s"; false; }
+  run ! grep -q '210987654321' "${OUT}/report.md"
+  grep -Eq '^\| Runs analysed .*\| 9 \|$' "${OUT}/report.md"
+}
+
+@test "TTL rule: 1h only over 0.65 x the tokens it writes, none when little is re-read (#3040, #3036)" {
+  run python3 - "$PY" <<'PY'
+import os, sys
+sys.path.insert(0, os.path.dirname(sys.argv[1]))
+import anomaly_report as ar
+pick = lambda *a: ar.recommend_ttl(*a)[0]
+# docs/prompt-cache-ttl.md: 1h is cheaper only when re-read after 5-60 min > 0.65 x written under 1h
+assert pick(1000, 65, 100) == "5m"
+assert pick(1000, 66, 100) == "1h"
+# caching pays when 0.9 x the re-reads is over the 0.25 write premium
+assert pick(27, 0, 100) == "none"
+assert pick(28, 0, 100) == "5m"
+# nothing re-read within the hour
+assert pick(0, 0, 100) == "none"
+# no cached prompt at all: nothing to recommend
+assert pick(0, 0, 0) is None
+costs = ar.recommend_ttl(100, 10, 20)[1]
+assert {k: round(v, 6) for k, v in costs.items()} == {"none": 130, "5m": 47.5, "1h": 51}, costs
+print("ok")
+PY
+  [ "$output" = "ok" ] || { echo "$output"; false; }
+}
+
+@test "cache-efficiency: the query covers the report's window, CI requests, and has the fixture's columns (#3040)" {
+  q="${REPO_ROOT}/otel/athena/queries/cache-efficiency.sql"
+  # TODAY-21 .. TODAY-8, read one day further back for the pause before a first request
+  grep -Fq "INTERVAL '22' DAY" "$q"
+  grep -Fq "INTERVAL '21' DAY" "$q"
+  grep -Fq "INTERVAL '8' DAY" "$q"
+  grep -Fq "e.raw_source = 'ci'" "$q"
+  grep -Fq "e.event_name = 'claude_code.api_request'" "$q"
+  run python3 - "$q" "${FIX}/cache-efficiency.csv" "$ATHENA_README" <<'PY'
+import re, sys
+sql, head, readme = open(sys.argv[1]).read(), open(sys.argv[2]).readline(), open(sys.argv[3]).read()
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r" AS (\w+),?\s*$", final, re.M)
+assert cols == re.findall(r'"(\w+)"', head), cols
+section = readme.split("\n## Prompt-cache efficiency\n", 1)[1].split("\n## ", 1)[0]
+for c in cols:
+    assert re.search(rf"^\| `{c}` \| .+ \|$", section, re.M), c
+print("ok")
+PY
+  [ "$output" = "ok" ] || { echo "$output"; false; }
 }

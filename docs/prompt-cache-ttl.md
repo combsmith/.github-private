@@ -45,6 +45,16 @@ Evidence for CI, 2026-12-13 to 2026-12-26 (list-price estimates, from #3036):
   after 5 to 60 minute gaps would cost about $15 to $40. The net saving is about
   $50 to $90 a week. Under OAuth this is plan quota, not dollars.
 
+## The weekly check
+
+The weekly OTel anomaly report applies this rule to each persona's own pauses and
+recommends `none` (no caching), `5m` or `1h` (#3040; see
+[Prompt-cache efficiency](../otel/athena/README.md#prompt-cache-efficiency)). When that differs
+from the configured TTL two weeks running, it opens an investigation issue. The configured
+values it compares with are `detections.ttl` in
+[`otel/anomaly-thresholds.json`](../otel/anomaly-thresholds.json): change them together with
+the workflow and the table above.
+
 ## The Claude Code controls
 
 | Variable | Covers |

@@ -85,7 +85,7 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   `tests/otel_grafana_apply_workflow.bats`, `tests/otel_aws_grafana.bats`). It must not be removed by template
   syncs.
 - **Exception:** `otel-anomaly-report.yml` (#2889, part of #2882) is a documented repo-specific workflow with no
-  org template. Weekly (and on dispatch) it runs the five OTel anomaly analyses over the 14 newest settled days and
+  org template. Weekly (and on dispatch) it runs the five OTel anomaly analyses and the prompt-cache query over the 14 newest settled days and
   opens or updates one `OTel anomaly report <Monday>` issue, labelled `otel-anomaly-report`. Its `analyse` job declares
   its own `otel-anomaly-report` Environment (main only) and assumes the read-only `otel-anomaly-report` role
   (`otel/aws/foundation.yaml` `AnomalyReportRole`): it queries `otel_agent` in its own `otel-report` workgroup and

@@ -366,3 +366,63 @@ print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "prompt-cache: a cache write cost share tile and a session inter-arrival panel (#3040)" {
+  run python3 "$APPLY" --render "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 - "$REPO" "$OUT/otel-prompt-cache.json" <<'PY'
+import json, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+panels = json.loads((root / "otel/grafana/dashboards/prompt-cache.json").read_text())["panels"]
+by_file = {p["targets"][0]["sqlFile"].rsplit("/", 1)[1]: p for p in panels}
+tile, arrivals = by_file["cache-write-cost.sql"], by_file["session-interarrival.sql"]
+assert tile["type"] == "stat" and tile["title"] == "Cache write $ share", tile["title"]
+assert "list-price" in tile["description"]
+# no two panels overlap, and none runs off the 24-column grid
+cells = set()
+for p in panels:
+    g = p["gridPos"]
+    assert g["x"] + g["w"] <= 24, p["title"]
+    here = {(x, y) for x in range(g["x"], g["x"] + g["w"]) for y in range(g["y"], g["y"] + g["h"])}
+    assert not cells & here, p["title"]
+    cells |= here
+assert len({p["id"] for p in panels}) == len(panels)
+sql = (root / "otel/grafana/sql/session-interarrival.sql").read_text()
+for col in ("under_5m", "from_5_to_60m", "over_60m"):
+    assert f" AS {col}" in sql, col
+assert "PARTITION BY persona ORDER BY" in sql
+# the price list is filled in from model-pricing.tsv
+rendered = [t["rawSQL"] for p in json.load(open(sys.argv[2]))["panels"] for t in p["targets"]]
+cost = next(s for s in rendered if "write_usd_share" in s)
+assert "claude_prices" not in cost.split("WITH", 1)[1] and "ROW('claude-" in cost
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "--claude-prices: the first matching row is the price model-pricing.sh picks (#3040)" {
+  run python3 - "$REPO" "$APPLY" <<'PY'
+import re, subprocess, sys
+repo, apply = sys.argv[1:]
+sql = subprocess.run([sys.executable, apply, "--claude-prices"], text=True, check=True, capture_output=True).stdout
+rows = [(m[1], m[2], int(m[3]), *map(float, m.group(4, 5, 6))) for m in re.finditer(
+    r"ROW\('([^']+)', '([\d-]+)', (-?\d+), ([\d.e-]+), ([\d.e-]+), ([\d.e-]+)\)", sql)]
+globs = {l.split("\t")[0] for l in open(f"{repo}/scripts/lib/model-pricing.tsv") if l.startswith("claude-")}
+def first(model, day, prompt):
+    for pat, since, over, *rates in rows:
+        rx = "".join(".*" if c == "%" else "." if c == "_" else re.escape(c) for c in pat)
+        if re.fullmatch(rx, model) and since <= day and prompt > over:
+            return rates
+    return []
+cases = [(g.strip("*") + s, day, n) for g in globs for s in ("", "-20991231")
+         for day in ("2025-06-01", "2026-10-08", "2026-12-27") for n in (1, 100001)]
+script = 'source "$1"; while read -r m d n; do printf "%s\n" "$(price_for "$m" "$d" "$n")"; done'
+out = subprocess.run(["bash", "-c", script, "_", f"{repo}/scripts/lib/model-pricing.sh"], text=True, check=True,
+                     capture_output=True, input="".join("%s %s %d\n" % c for c in cases)).stdout.splitlines()
+for case, line in zip(cases, out, strict=True):
+    want = [float(x) for x in line.split()]
+    assert first(*case) == ([want[0], want[1], want[3]] if want else []), (case, want)
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}

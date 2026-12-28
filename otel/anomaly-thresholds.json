@@ -7,7 +7,7 @@
   "max_flag_share": 0.05,
   "detections": {
     "changepoint": {
-      "series": ["p90_cost_usd", "hold_rate", "failure_rate", "fallback_rate"],
+      "series": ["p90_cost_usd", "hold_rate", "failure_rate", "fallback_rate", "cache_write_usd_share", "turn1_write_tokens_p50"],
       "min_relative_increase": 0.25,
       "min_absolute_increase": {"fallback_rate": 0.05},
       "min_sustained_days": 5
@@ -36,6 +36,11 @@
       "min_runs": 10,
       "within_days": 7,
       "min_cost_usd": 5
+    },
+    "ttl": {
+      "configured": {"dev-lead": "5m", "qa-lead": "5m"},
+      "default": "1h",
+      "consecutive_runs": 2
     },
     "iforest": {
       "files_issues": false

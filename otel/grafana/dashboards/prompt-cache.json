@@ -1,7 +1,7 @@
 {
   "uid": "otel-prompt-cache",
   "title": "Prompt cache (OTel)",
-  "description": "How well Claude agents reuse the prompt cache: hit ratio, write share, reuse per written token and an estimate of input tokens saved; by day, persona, model, thread and turn; and the sessions that rebuilt their cache the most. From otel_agent.session_events API requests (#2703).",
+  "description": "How well Claude agents reuse the prompt cache: hit ratio, write share of tokens and of cost, reuse per written token and an estimate of input tokens saved; by day, persona, model, thread and turn; how soon each persona's sessions follow one another; and the sessions that rebuilt their cache the most. From otel_agent.session_events API requests (#2703).",
   "tags": [
     "otel",
     "agents"
@@ -104,7 +104,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -160,9 +160,9 @@
       "title": "Cache write share",
       "description": "Cache-write tokens / all input-side tokens. Writes cost more than plain input, so a high share means the cache is being rebuilt instead of reused. Orange from 10%, red from 20%.",
       "gridPos": {
-        "x": 6,
+        "x": 5,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -213,14 +213,55 @@
       ]
     },
     {
+      "id": 9,
+      "type": "stat",
+      "title": "Cache write $ share",
+      "description": "The share of cost that paid for cache writes. A 5-minute write costs 1.25x the input price and a 1-hour write 2x; the lifetime is the one the event reports, or the one its cost implies. Costs are list-price estimates, not billed amounts; a request with no known price is left out. Compare it with the token share beside it: writes are few tokens but a large part of the cost.",
+      "gridPos": {
+        "x": 10,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^write_usd_share$/"
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/cache-write-cost.sql"
+        }
+      ]
+    },
+    {
       "id": 3,
       "type": "stat",
       "title": "Reuse per written token",
       "description": "Cache-read tokens / cache-write tokens: how many times, on average, each token written to the cache was read back. Higher is better.",
       "gridPos": {
-        "x": 12,
+        "x": 15,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -259,9 +300,9 @@
       "title": "Input tokens saved (est.)",
       "description": "Net input tokens saved by the cache, priced as plain input: 0.9 x cache read - 0.25 x cache write (a read costs 0.1x input, a 5-minute cache write 1.25x). An estimate: a 1-hour cache write costs 2x, and the events don't say which lifetime was used.",
       "gridPos": {
-        "x": 18,
+        "x": 20,
         "y": 0,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -405,13 +446,111 @@
       ]
     },
     {
+      "id": 10,
+      "type": "barchart",
+      "title": "Sessions by time since the persona's previous session",
+      "description": "How long after the start of the same persona's previous session, in any repository, each session in range started. Sessions of a persona share their cached prefix (tools and system prompt): a 5-minute cache lifetime keeps it warm in the first group, only a 1-hour one does in the second, and neither does in the third. Bars show shares; hover for the session counts, and do not read a share over a handful of sessions. A session with no earlier one in the 7 days before the range counts as over 60 minutes.",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "under_5m"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Under 5 minutes"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "from_5_to_60m"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "5 to 60 minutes"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "over_60m"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "Over 60 minutes"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "persona",
+        "orientation": "horizontal",
+        "showValue": "never",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        },
+        "stacking": "percent"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/session-interarrival.sql"
+        }
+      ]
+    },
+    {
       "id": 7,
       "type": "table",
       "title": "Cache use by persona, model and thread",
       "description": "Largest token volume first. thread is main or the subagent type. reuse = reads per written token; saved_input_equiv is the estimate described on the tile above. Costs are list-price estimates, not billed amounts. hit_ratio is red under 80%, orange under 90%.",
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 21,
         "w": 24,
         "h": 10
       },
@@ -552,7 +691,7 @@
       "description": "The 50 sessions (5+ model turns in range) whose main thread rebuilt its cache the most. rebuild_tokens: cache writes on main-thread requests after turn 1 that read nothing from cache, so the whole prefix was written again (cold_restarts counts those requests). later_write_tokens: every main-thread write after turn 1; most of it is normal incremental caching of new turns, so it is context, not the ranking. gaps_over_ttl: main-thread pauses longer than the session's cache lifetime, cache_ttl_min (5 or 60 minutes); a shorter pause does not expire the cache. The lifetime is the one most main-thread cache writes used; when the events do not record it, 60 minutes is assumed (the default on a subscription, which CI uses), so a session set to 5 minutes is then under-counted. hit_ratio and reuse are the main thread's; model_turns and cost_usd the whole session's. subagent_write_tokens: what the subagents wrote; each subagent run starts cold by design. A session_id opens the session drill-down for its span in range. Costs are list-price estimates.",
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 31,
         "w": 24,
         "h": 12
       },

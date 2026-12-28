@@ -5,6 +5,7 @@ Upserts otel/grafana/datasource.json and every otel/grafana/dashboards/*.json
 into a Grafana workspace. A dashboard panel target may name an "sqlFile"
 (a repo-relative .sql path) instead of "rawSQL"; the file is inlined, so the
 dashboards run exactly the saved Athena queries in otel/athena/queries/.
+${claude_prices} in a file becomes the Claude rows of scripts/lib/model-pricing.tsv.
 
 After a good apply it runs every panel's query once and fails on a query error
 (#3003, see smoke_test): Grafana saves a dashboard without running its queries.
@@ -14,6 +15,7 @@ Environment (values are never printed):
   GRAFANA_TOKEN  a workspace service-account token with the Admin role
 Options:
   --render DIR   write the rendered dashboards to DIR and exit (no network)
+  --claude-prices  print the ${claude_prices} SQL array and exit (scripts/otel-parquet.sh render)
 """
 import argparse
 import http.client
@@ -29,6 +31,7 @@ import urllib.request
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 GRAFANA_DIR = ROOT / "otel" / "grafana"
+PRICING = ROOT / "scripts" / "lib" / "model-pricing.tsv"
 
 SMOKE_RANGE_S = 24 * 3600
 # The workflow's token and its job both last 10 minutes: stop early enough to report and
@@ -39,11 +42,38 @@ SMOKE_QUERY_TIMEOUT_S = 120
 STARTED = time.monotonic()
 
 
+def claude_prices():
+    """The Claude rows of model-pricing.tsv as a SQL array, best match first: the first row
+    that fits a request (model, date, prompt size) is its price, as in model-pricing.sh.
+    Row: LIKE pattern, effective_from, over_prompt_tokens, input, cache_read, output."""
+    rows = []
+    for line in PRICING.read_text().splitlines():
+        if not line.startswith("claude-"):
+            continue
+        try:
+            glob, since, p_in, p_read, _, p_out, *over = line.split("\t")
+            if not re.fullmatch(r"[a-z0-9.*?-]+", glob) or not re.fullmatch(r"\d{4}-\d\d-\d\d", since):
+                raise ValueError
+            # -1: a row with no tier fits a prompt of any size, 0 included
+            over_val = int(over[0]) if over and over[0] else -1
+            rows.append((len(re.sub(r"[*?]", "", glob)), since, over_val,
+                         glob.replace("*", "%").replace("?", "_"), float(p_in), float(p_read), float(p_out)))
+        except (ValueError, IndexError):
+            raise SystemExit(f"{PRICING.name}: cannot use the row {line!r}")
+    if not rows:
+        raise SystemExit(f"{PRICING.name}: no Claude prices")
+    rows.sort(key=lambda r: r[:3], reverse=True)
+    return "ARRAY[" + ", ".join(
+        f"ROW('{like}', '{since}', {over}, {p_in}, {p_read}, {p_out})"
+        for _, since, over, like, p_in, p_read, p_out in rows) + "]"
+
+
 def load_sql(rel):
     path = (ROOT / rel).resolve()
     if ROOT not in path.parents or path.suffix != ".sql":
         raise SystemExit(f"sqlFile must be a .sql file inside the repository: {rel}")
-    return path.read_text().strip().rstrip(";").strip()
+    sql = path.read_text().strip().rstrip(";").strip()
+    return sql.replace("${claude_prices}", claude_prices()) if "${claude_prices}" in sql else sql
 
 
 def render(dashboard, ds_uid):
@@ -264,7 +294,12 @@ def smoke_test(dashboards, ds_uid):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--render", metavar="DIR")
+    parser.add_argument("--claude-prices", action="store_true")
     args = parser.parse_args()
+
+    if args.claude_prices:
+        print(claude_prices())
+        return 0
 
     datasource = json.loads((GRAFANA_DIR / "datasource.json").read_text())
     dashboards = [

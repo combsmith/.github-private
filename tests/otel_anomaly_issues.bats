@@ -198,12 +198,13 @@ OLD EVIDENCE
   [ "$(jq '.closed_cooldown_days' "$CONFIG")" -eq 14 ]
   [ "$(jq '.precision_weeks' "$CONFIG")" -eq 8 ]
   [ "$(jq '.parent_issue' "$CONFIG")" -eq 2882 ]
-  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate","fallback_rate"],"min_relative_increase":0.25,"min_absolute_increase":{"fallback_rate":0.05},"min_sustained_days":5}' ]
+  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate","fallback_rate","cache_write_usd_share","turn1_write_tokens_p50"],"min_relative_increase":0.25,"min_absolute_increase":{"fallback_rate":0.05},"min_sustained_days":5}' ]
   [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6,"min_impact_usd":5}' ]
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5}' ]
+  [ "$(jq -c '.detections.ttl' "$CONFIG")" = '{"configured":{"dev-lead":"5m","qa-lead":"5m"},"default":"1h","consecutive_runs":2}' ]
   [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
 }
 
@@ -1362,4 +1363,100 @@ PY
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -q 'issue close 40 ' "$GH_LOG"
+}
+
+# ---------------------------------------------------------------------------
+# prompt cache (#3040)
+# ---------------------------------------------------------------------------
+
+# cache_csv <runs> <reuse under 5m> <reuse 5-60m> <fresh>: dev-lead's cache figures.
+cache_csv() {
+  cat > "${IN}/cache-efficiency.csv" <<CSV
+"grain","persona","model","runs","sessions","requests","cost_usd","hit_ratio","cache_write_usd_share","turn1_write_tokens_p50","turn1_write_usd","rebuilds_over_ttl","write_5m_tokens","write_1h_tokens","gaps_under_5m","gaps_5_60m","gaps_over_60m","reuse_under_5m_usd","reuse_5_60m_usd","fresh_usd"
+"persona","dev-lead","","$1","$1","900","50.00","0.9","0.5","16000","8.00","2","0","0","800","90","10","$2","$3","$4"
+CSV
+}
+
+ttl_reports() {
+  printf '[{"number": 16, "title": "OTel anomaly report 2026-12-14", "body": "x\\n<!-- otel-anomaly-streaks ttl:dev-lead=1 -->\\n"}]' > "$GH_REPORTS"
+}
+
+@test "ttl: a recommendation that differs from the configured TTL is a candidate needing 2 weeks (#3040)" {
+  cache_csv 40 100 90 100
+  detect
+  has_key 'ttl:dev-lead'
+  c="$(jq '.candidates[] | select(.key == "ttl:dev-lead")' <<< "$output")"
+  [ "$(jq .streak_required <<< "$c")" -eq 2 ]
+  [[ "$(jq -r .title <<< "$c")" == *"dev-lead prompt-cache TTL: 1h recommended, 5m configured" ]]
+  # 5m costs 0.1*100 + 1.25*190 = 247.5, 1h 0.1*190 + 2*100 = 219: 28.5 over two weeks
+  [ "$(jq .impact_usd <<< "$c")" = 14.25 ]
+  [[ "$(jq -r .evidence <<< "$c")" == *"| 800 | 90 | 10 |"* ]]
+}
+
+@test "ttl: the configured TTL, or a persona under 20 runs, is no candidate (#3040)" {
+  cache_csv 40 100 10 100
+  detect
+  run ! has_key 'ttl:dev-lead'
+  cache_csv 40 100 10 100
+  detect "$IN" "$(config_with '.detections.ttl.configured["dev-lead"] = "1h"')"
+  has_key 'ttl:dev-lead'
+  cache_csv 19 100 90 100
+  detect
+  [ "$(jq '.unevaluated_keys | index("ttl:dev-lead") != null' <<< "$output")" = true ]
+  run ! has_key 'ttl:dev-lead'
+}
+
+@test "ttl: one week files nothing and starts the streak; the second consecutive week files (#3040)" {
+  cache_csv 40 100 90 100
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q 'key=ttl:' "${GH_BODIES}"/create-*.md
+  grep -Eq '^<!-- otel-anomaly-streaks .*ttl:dev-lead=1.* -->$' "${OUT}/report-full.md"
+  ttl_reports
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -l 'key=ttl:dev-lead' "${GH_BODIES}"/create-*.md
+}
+
+@test "ttl: a week with too few runs, or with no result, is not a quiet week (#3040)" {
+  reports_between
+  issue_json 55 'ttl:dev-lead' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  cache_csv 19 100 10 100
+  built
+  publish
+  run ! grep -q 'issue close 55' "$GH_LOG"
+  rm "${IN}/cache-efficiency.csv"
+  built
+  publish
+  run ! grep -q 'issue close 55' "$GH_LOG"
+  cache_csv 40 100 10 100
+  built
+  publish
+  grep -q 'issue close 55' "$GH_LOG"
+}
+
+@test "ttl: a bad TTL in the config exits 2 (#3040)" {
+  local bad
+  for bad in '.detections.ttl.default = "2h"' '.detections.ttl.configured["dev-lead"] = 5' 'del(.detections.ttl)'; do
+    run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 --config "$(config_with "$bad")"
+    [ "$status" -eq 2 ] || { echo "accepted: $bad"; false; }
+  done
+}
+
+@test "change point: a cache regression files, weighed by what it costs (#3040)" {
+  cache_csv 40 100 10 100
+  printf 'change\tdev-lead\tcache_write_usd_share\t2026-12-05\t0.400\t0.600\tring next -> stable on 2026-12-05\nchange\tdev-lead\tturn1_write_tokens_p50\t2026-12-05\t16000\t24000\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  has_key 'changepoint:dev-lead:cache_write_usd_share'
+  has_key 'changepoint:dev-lead:turn1_write_tokens_p50'
+  # a share: 20 points of the persona's weekly spend, not +50% of it
+  spend="$(jq -r '.candidates[] | select(.key == "changepoint:dev-lead:cache_write_usd_share").evidence' <<< "$output" \
+    | sed -n 's/.*spend over the window: \$\([0-9.]*\) a week.*/\1/p')"
+  impact="$(jq '.candidates[] | select(.key == "changepoint:dev-lead:cache_write_usd_share").impact_usd' <<< "$output")"
+  awk -v s="$spend" -v i="$impact" 'BEGIN { d = i - 0.2 * s; exit !(s > 0 && d < 0.011 && d > -0.011) }'
+  # turn-1 tokens: +50% of the $8.00 the window spent on turn-1 writes, per week
+  [ "$(jq '.candidates[] | select(.key == "changepoint:dev-lead:turn1_write_tokens_p50").impact_usd == 2' <<< "$output")" = true ]
+  [[ "$output" == *"ring next -> stable on 2026-12-05"* ]]
 }
