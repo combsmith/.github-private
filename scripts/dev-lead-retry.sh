@@ -29,6 +29,9 @@ set -euo pipefail
 # dev-lead-issue-retry up to MAX_ATTEMPTS, after which fix-issue.sh escalates to
 # a human (dev-lead:needs-human) and the scan skips them.
 #
+# Every marker comment it posts carries one visible line, and each sweep minimizes
+# the ones whose window has passed (#2200, lib/retry-marker-comments.sh).
+#
 # Env (required):
 #   GH_TOKEN            — PAT with repo + contents:write scopes
 #   TARGET_ORG          — GitHub org to scan (default: combsmith)
@@ -62,6 +65,11 @@ set -euo pipefail
 #                         many seconds, stop looking for dispatched runs
 #                         (default: 1200), so the lookup waits cannot use up
 #                         the workflow's time limit on a busy scan
+#   RETRY_MARKER_MINIMIZE_MAX — spent marker comments to minimize per PR per
+#                         sweep (default: 20, #2200)
+#   RETRY_MARKER_CLEANUP_DEADLINE_SEC — once the sweep has run this many seconds,
+#                         start no more marker cleanup (default: 1500), so the
+#                         cleanup cannot use up the workflow's time limit
 #
 # Retryable intents: fix-reviews, review-changes, rebase
 #   These intents fetch all needed context (open threads, PR metadata) fresh
@@ -161,6 +169,9 @@ source "$SCRIPT_DIR/lib/budget-poller.sh"
 # QA Lead advisory pull (#2487, ADR-0016): qa_advisory_decisions and its markers.
 # shellcheck source=lib/qa-advisory-retry.sh
 source "$SCRIPT_DIR/lib/qa-advisory-retry.sh"
+# Marker comments' visible line, and which ones are spent (#2200).
+# shellcheck source=lib/retry-marker-comments.sh
+source "$SCRIPT_DIR/lib/retry-marker-comments.sh"
 # Merge-queue ejections: mqe_read_pr / mqe_decide and the markers.
 # shellcheck source=lib/merge-queue-ejection.sh
 source "$SCRIPT_DIR/lib/merge-queue-ejection.sh"
@@ -388,7 +399,9 @@ post_dispatch_guard() {
   local repo="$1" pr_number="$2" sha="$3" now_iso
   [[ "${DRY_RUN:-false}" = "true" ]] && return 0
   now_iso="${NOW_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
-  local body="${DISPATCH_GUARD_PREFIX}${sha} at=${now_iso} -->"
+  local body
+  body=$(retry_marker_comment_body "${DISPATCH_GUARD_PREFIX}${sha} at=${now_iso} -->" \
+    "starting an automatic retry at \`${sha:0:8}\`; other automatic retries wait for it.")
   gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
     -f body="$body" >/dev/null 2>&1 || true
 }
@@ -1028,6 +1041,14 @@ dispatch_bot_comment_retry() {
   fi
 }
 
+# bot_comment_retry_body <comment_id> <version> <attempt> <now_iso> [run_id]
+# The bot-comment retry marker with its visible line (#2200). Posting it and
+# recording the run id on it (an edit of the whole body) both use this.
+bot_comment_retry_body() {
+  retry_marker_comment_body "$(bcr_retry_marker "$@")" \
+    "automatic retry for an unanswered bot comment (attempt ${3})."
+}
+
 # record_bot_comment_retry_run <repo> <pr_number> <marker_id> <comment_id> <version> <attempt> <marker_at_iso> <since_iso>
 # Finds the workflow run the dispatch just created and records it on the retry
 # marker as `run=<id>` (#2262), so a later scan can tell a retry that was
@@ -1093,7 +1114,7 @@ record_bot_comment_retry_run() {
     return 0
   fi
   if ! gh api --method PATCH "repos/${repo}/issues/comments/${marker_id}" \
-       -f body="$(bcr_retry_marker "$cid" "$version" "$attempt" "$marker_at" "$run_id")" >/dev/null 2>&1; then
+       -f body="$(bot_comment_retry_body "$cid" "$version" "$attempt" "$marker_at" "$run_id")" >/dev/null 2>&1; then
     echo "  ::warning::bot-comment retry: could not record Actions run ${run_id} on retry marker ${marker_id} in ${repo} — the marker keeps the time-based pending window" >&2
     return 0
   fi
@@ -1312,7 +1333,7 @@ scan_pr_for_undispositioned_bot_comments() {
   local marker_id=""
   if [[ "$DRY_RUN" != "true" ]]; then
     if ! marker_id=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-         -f body="$(bcr_retry_marker "$cid" "$version" "$attempt" "$now_iso")" \
+         -f body="$(bot_comment_retry_body "$cid" "$version" "$attempt" "$now_iso")" \
          --jq '.id // empty' 2>/dev/null); then
       echo "  [warn] bot-comment retry: could not record the retry marker on PR ${pr_number} — not dispatching (dedup unavailable)" >&2
       echo "0"; return 0
@@ -1591,10 +1612,12 @@ scan_pr_for_unreplied_bot_threads() {
 
   # Record the attempt BEFORE dispatching, so a concurrent caller (this cron or
   # pr-review's gate hook) sees it as pending and does not dispatch again.
-  local marker_id=""
+  local marker_id="" marker_body
+  marker_body=$(retry_marker_comment_body "$(btr_retry_marker "$ids" "$attempt" "$now_iso")" \
+    "automatic retry for unanswered review feedback (attempt ${attempt}).")
   if [[ "$DRY_RUN" != "true" ]]; then
     if ! marker_id=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-         -f body="$(btr_retry_marker "$ids" "$attempt" "$now_iso")" \
+         -f body="$marker_body" \
          --jq '.id // empty' 2>/dev/null); then
       echo "  [warn] bot-thread retry: could not record the retry marker on PR ${pr_number} — not dispatching (dedup unavailable)" >&2
       post_bot_thread_exhausted_notice "$repo" "$pr_number" "$decisions"  # nothing was dispatched
@@ -1834,10 +1857,12 @@ scan_pr_for_qa_advisories() {
   fi
   now_iso="${NOW_ISO:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
   # Record the attempt BEFORE dispatching, so the next scan sees it as pending.
-  local marker_id="" marker_resp="" marker_login="" marker_assoc="" marker_rest=""
+  local marker_id="" marker_resp="" marker_login="" marker_assoc="" marker_rest="" marker_body
+  marker_body=$(retry_marker_comment_body "$(qa_advisory_retry_marker "$cid" "$attempt" "$now_iso")" \
+    "automatic retry for an unanswered QA Lead advisory (attempt ${attempt}).")
   if [[ "$DRY_RUN" != "true" ]]; then
     if ! marker_resp=$(gh api --method POST "repos/${repo}/issues/${pr_number}/comments" \
-         -f body="$(qa_advisory_retry_marker "$cid" "$attempt" "$now_iso")" \
+         -f body="$marker_body" \
          --jq '"\(.id // "") \(.user.login // "-") \(.author_association // "-")"' 2>/dev/null); then
       marker_resp=""
     fi
@@ -1990,7 +2015,8 @@ _mqe_act() {
     echo "  [dry-run] would post ${marker} and dispatch ${kind} on PR ${pr} in ${repo}" >&2
     echo "0"; return 0
   fi
-  if ! id=$(_mqe_post_marker "$repo" "$pr" "$marker"); then
+  if ! id=$(_mqe_post_marker "$repo" "$pr" "$(retry_marker_comment_body "$marker" \
+       "the merge queue removed this PR; starting an automatic ${kind} pass.")"); then
     echo "  [warn] queue-ejection: could not record the marker on PR ${pr} in ${repo} — not dispatching (dedup unavailable)" >&2
     echo "0"; return 0
   fi
@@ -2297,6 +2323,67 @@ scan_pr_for_queue_ejections() {
   echo "0"
 }
 
+# minimize_spent_retry_markers <repo> <pr_number>
+# Hides (minimizes OUTDATED) dev-lead's own dedup marker comments whose window has
+# passed (retry_marker_spent_ids), so they do not pile up on the PR (#2200). They
+# are minimized, not deleted: the attempt caps still count them. It runs on a held
+# PR too, since it starts no work. At most RETRY_MARKER_MINIMIZE_MAX (default 20)
+# per PR per sweep; the next sweep takes the rest. Best effort: always returns 0,
+# and all output goes to stderr.
+minimize_spent_retry_markers() {
+  local repo="$1" pr_number="$2" comments ids id hidden=0 failed=0
+  local max="${RETRY_MARKER_MINIMIZE_MAX:-20}"
+  # shellcheck disable=SC2016  # $id is a GraphQL variable
+  local mutation='mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:OUTDATED}){minimizedComment{isMinimized}}}'
+  [[ "$max" =~ ^[0-9]+$ ]] || max=20
+  if ! comments=$(bcr_fetch_pr_comments "$repo" "$pr_number") \
+     || ! ids=$(retry_marker_spent_ids "$comments" "$(get_now_epoch)" "$(bcr_automation_logins)"); then
+    echo "  [warn] spent markers: could not read PR ${pr_number} comments in ${repo} — hiding none" >&2
+    return 0
+  fi
+  while IFS= read -r id; do
+    [[ -n "$id" ]] || continue
+    (( hidden + failed < max )) || break
+    if [[ "$DRY_RUN" = "true" ]]; then
+      echo "  [dry-run] would minimize spent marker comment ${id} on PR ${pr_number} in ${repo}" >&2
+      hidden=$(( hidden + 1 ))
+    elif gh api graphql -f query="$mutation" \
+         -f id="$id" >/dev/null 2>&1 </dev/null; then
+      hidden=$(( hidden + 1 ))
+    else
+      failed=$(( failed + 1 ))
+    fi
+  done <<< "$ids"
+  if (( hidden > 0 )) && [[ "$DRY_RUN" != "true" ]]; then
+    echo "  [cleanup] minimized ${hidden} spent marker comment(s) on PR ${pr_number} in ${repo}" >&2
+  fi
+  if (( failed > 0 )); then
+    echo "  ::warning::spent markers: could not minimize ${failed} marker comment(s) on PR ${pr_number} in ${repo}" >&2
+  fi
+  return 0
+}
+
+# marker_cleanup_time_left: 1 once the sweep has run RETRY_MARKER_CLEANUP_DEADLINE_SEC.
+marker_cleanup_time_left() {
+  local deadline="${RETRY_MARKER_CLEANUP_DEADLINE_SEC:-1500}"
+  [[ "$deadline" =~ ^[0-9]+$ ]] || deadline=1500
+  (( SECONDS < deadline ))
+}
+
+# minimize_repo_spent_markers <repo>: minimize_spent_retry_markers on every open
+# PR. main runs it once every repo's retries are done, so the cleanup never delays
+# or decides a dispatch. It stops at the deadline; the next sweep goes on. An
+# unreadable PR list is a warning and no cleanup.
+minimize_repo_spent_markers() {
+  local repo="$1" numbers pr_number
+  marker_cleanup_time_left || return 0
+  numbers=$(gh_api_list "$repo" "pulls?state=open&per_page=100" '[.[] | .number]') || true
+  while IFS= read -r pr_number; do
+    marker_cleanup_time_left || return 0
+    minimize_spent_retry_markers "$repo" "$pr_number"
+  done < <(jq -r '.[] | numbers' <<< "$numbers" 2>/dev/null || true)
+}
+
 # scan_repo <repo>: scan all open PRs in a repo for rate-limited markers
 scan_repo() {
   local repo="$1"
@@ -2549,6 +2636,12 @@ main() {
     scan_repo "$repo"
     repo_index=$(( repo_index + 1 ))
   done
+
+  for repo in "${all_repos[@]}"; do
+    minimize_repo_spent_markers "$repo"
+  done
+  marker_cleanup_time_left \
+    || echo "  [cleanup] the sweep has run ${SECONDS}s — leaving any remaining marker cleanup to the next one"
 
   echo "[retry] done at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
