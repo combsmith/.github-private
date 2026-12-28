@@ -205,7 +205,7 @@ GHEOF
     source "$1/lib/deferred-thread-verify.sh"
     for f in list_unresolved_bot_thread_ids nochange_bot_newer_count resolve_addressed_bot_threads \
              resolve_deferred_bot_threads notify_unrecognized_reply nochange_epoch_cutoff; do
-      eval "$(sed -n "/^${f}()/,/^}/p" "$1/dev-lead-fix-reviews.sh")"
+      source <(sed -n "/^${f}()/,/^}/p" "$1/dev-lead-fix-reviews.sh")
     done
     stamp_pass_replies() { return "${STAMP_RC:-0}"; }
     export PATH="$2:$PATH" REPO=o/r PR_NUMBER=54 BOT_USER=don-petry
