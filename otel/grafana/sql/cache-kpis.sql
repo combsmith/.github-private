@@ -3,8 +3,8 @@
 -- time range prunes partitions on event_date. Token counts per API request from session_events.
 -- hit_ratio = cache read / (input + cache read + cache write): the share of the prompt served
 -- from cache. reuse = cache read / cache write: how many times each written token was read back.
--- saved_input_equiv: input tokens saved, net, priced as uncached input: 0.9 x cache read (a read
--- costs 0.1x input) less the write premium. A 5-minute cache write costs 1.25x input and a
+-- saved_input_equiv: input tokens saved, net, priced as uncached input: cache read x (1 - read price / input
+-- price, 0.9 when a read costs 0.1x input) less the write premium. A 5-minute cache write costs 1.25x input and a
 -- 1-hour write 2x (Anthropic's multipliers), so the premium is 0.25x or 1.0x.
 -- The premium of a request comes from (#3039):
 --   1. its reported split, cache_creation_5m_tokens and cache_creation_1h_tokens. Both are 0
@@ -40,10 +40,12 @@ priced AS (
 ),
 r AS (
   SELECT inp, rd, wr,
+    -- a read saves (1 - read price / input price) of the input price; 0.9 when the price is unknown
+    rd * coalesce(1 - price.p_read / nullif(price.p_in, 0), 0.9) AS read_saving,
     CASE
       WHEN w5m + w1h > 0 THEN 0.25 * w5m + 1.0 * w1h
       WHEN (1e6 * cost_usd - price.p_in * inp - price.p_read * rd - price.p_out * outp)
-        / (price.p_in * nullif(wr, 0)) >= 1.625 THEN 1.0 * wr
+        / nullif(price.p_in * nullif(wr, 0), 0) >= 1.625 THEN 1.0 * wr
       ELSE 0.25 * wr
     END AS write_premium
   FROM priced
@@ -53,5 +55,5 @@ SELECT
   round(100.0 * sum(rd) / nullif(sum(inp + rd + wr), 0), 1) AS hit_ratio,
   round(100.0 * sum(wr) / nullif(sum(inp + rd + wr), 0), 1) AS write_share,
   round(1.0 * sum(rd) / nullif(sum(wr), 0), 1) AS reuse,
-  CAST(round(0.9 * sum(rd) - sum(write_premium)) AS bigint) AS saved_input_equiv
+  CAST(round(sum(read_saving) - sum(write_premium)) AS bigint) AS saved_input_equiv
 FROM r

@@ -49,12 +49,16 @@ def claude_prices():
     for line in PRICING.read_text().splitlines():
         if not line.startswith("claude-"):
             continue
-        glob, since, p_in, p_read, _, p_out, *over = line.split("\t")
-        if not re.fullmatch(r"[a-z0-9.*?-]+", glob) or not re.fullmatch(r"\d{4}-\d\d-\d\d", since):
+        try:
+            glob, since, p_in, p_read, _, p_out, *over = line.split("\t")
+            if not re.fullmatch(r"[a-z0-9.*?-]+", glob) or not re.fullmatch(r"\d{4}-\d\d-\d\d", since):
+                raise ValueError
+            # -1: a row with no tier fits a prompt of any size, 0 included
+            over_val = int(over[0]) if over and over[0] else -1
+            rows.append((len(re.sub(r"[*?]", "", glob)), since, over_val,
+                         glob.replace("*", "%").replace("?", "_"), float(p_in), float(p_read), float(p_out)))
+        except (ValueError, IndexError):
             raise SystemExit(f"{PRICING.name}: cannot use the row {line!r}")
-        # -1: a row with no tier fits a prompt of any size, 0 included
-        rows.append((len(re.sub(r"[*?]", "", glob)), since, int(over[0]) if over and over[0] else -1,
-                     glob.replace("*", "%").replace("?", "_"), float(p_in), float(p_read), float(p_out)))
     if not rows:
         raise SystemExit(f"{PRICING.name}: no Claude prices")
     rows.sort(key=lambda r: r[:3], reverse=True)
