@@ -14,7 +14,8 @@ set -euo pipefail
 #
 # This file does the I/O; the decisions are in scripts/lib/model-retirement.sh, and
 # mc_select_chains (#2948) chooses the model. No model call. It does not merge the pull
-# request or turn on auto-merge. A pull request that was closed is not opened again.
+# request or turn on auto-merge. A pull request that was closed is not opened again;
+# the run warns about it each day until the model has left the chains.
 #
 # Environment:
 #   RETIRING            JSON [{model, deadline}]: the `retiring` output of
@@ -57,6 +58,8 @@ open_pr() {
     | "#\(.number) (\(.state | ascii_downcase))"' <<<"$prs")" || return 1
   if [[ -n "$pr" ]]; then
     say "- \`$model\`: its replacement is pull request $pr, and no second one is opened"
+    [[ "$pr" == *"(open)" ]] \
+      || printf '::warning::model-fallback-pr: %s is retiring and is still a fallback, but pull request %s is no longer open. Replace it by hand, or reopen the pull request.\n' "$model" "$pr" >&2
     return 0
   fi
 

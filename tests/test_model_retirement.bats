@@ -518,6 +518,20 @@ SH
   grep -q '^pr create' "$GH_LOG"
 }
 
+@test "fallback script: a closed pull request is warned about, an open one is not" {
+  _stubs
+  export RETIRING='[{"model":"big-1","deadline":null}]'
+  echo '[{"number":9,"state":"CLOSED","isCrossRepository":false}]' > "$T/prs.json"
+  run bash "$ROOT/scripts/model-fallback-pr.sh" open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"*"big-1 is retiring and is still a fallback"*"#9 (closed)"* ]]
+  echo '[{"number":9,"state":"OPEN","isCrossRepository":false}]' > "$T/prs.json"
+  run bash "$ROOT/scripts/model-fallback-pr.sh" open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"#9 (open)"* ]]
+  [[ "$output" != *"::warning::"* ]]
+}
+
 @test "fallback script: nothing qualifies fails the run; a failed pull request leaves no branch" {
   _stubs
   RETIRING='[{"model":"big-1","deadline":null},{"model":"mid-2","deadline":null},{"model":"small-1","deadline":null}]' \
