@@ -28,13 +28,13 @@ record sets the rules its changes are checked against.
 
 We will give pr-review advisory reads by two other model families, under these rules.
 
-1. **Advisory only.** A read can add a finding that the review model has checked for itself. It can never
+1. **Advisory only.** A read can suggest a finding, which is only adopted if the review model verifies it for itself. It can never
    approve, lower a risk, open a thread, block a merge or fail a review.
 2. **Coverage** (maintainer, 2026-12-28). Kimi is asked on every review, on both the single and the deep
    path. Astra is asked on the deep path only. If Bedrock cannot be reached, Kimi is asked on Azure
    instead.
 3. **Place.** The reads are one step between triage and the review model. The review model gets the
-   Results as data.
+   results as data.
 4. **No tools.** A reader gets a prompt and returns JSON. There is no CLI and no SDK, and nothing is
    installed: the code uses the Python standard library only.
 5. **Not an engine.** The readers stay out of `config/ai-engines.json` and out of `engine.sh` routing, so
