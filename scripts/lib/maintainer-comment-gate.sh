@@ -484,7 +484,7 @@ maintainer_gate_mark_codex_threads() {
   # Sourced in a subshell so the fetch helper never leaks into the gate's caller.
   if ! threads="$(
          # shellcheck source=open-review-threads.sh
-         source "$_MAINTAINER_GATE_LIB_DIR/open-review-threads.sh" 2>/dev/null \
+         source "${_MAINTAINER_GATE_LIB_DIR:-.}/open-review-threads.sh" 2>/dev/null \
            && ort_fetch_open_threads "$repo" "$pr" 2>/dev/null
        )"; then
     log_warn "could not read review threads for ${repo}#${pr} — the Codex summary stays open (#3100)"
@@ -609,7 +609,7 @@ maintainer_gate_merge_edit_times() {
      && comments=$(printf '%s' "$merged" | jq -ce '.comments | arrays' 2>/dev/null); then
     marked=$(maintainer_gate_mark_codex_threads "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$comments")
     if [[ "$marked" != "$comments" ]]; then
-      merged=$(printf '%s\n%s' "$merged" "$marked" | jq -cs '.[0] + {comments: .[1]}' 2>/dev/null) || {
+      merged=$(printf '%s' "$merged" | jq -c --argjson comments "$marked" '.comments = $comments' 2>/dev/null) || {
         printf '%s' "$snapshot"
         return 0
       }
