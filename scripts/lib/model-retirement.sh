@@ -90,7 +90,8 @@ mr_plan() {
 # mr_decide <max in flight> <decided.json> <records.json> <orphan records.json>
 # After md_decide. Gives every orphan an `action` (start or exists, with `issue`), and
 # every entry whose issue exists but does not say all of this yet a `link`:
-#   {patch, reopen, behind, had_no_task}   patch = what changes in the marker
+#   {patch, reopen, behind, had_no_task, unpaused}   patch = what changes in the marker
+# unpaused: the reason to pause is gone, as when the provider moves the date.
 # There is no link when the issue already carries the models, the deadline, the tasks
 # and the pause, so a person who resumes or closes it is not overruled the next day.
 # An open record keeps its tasks and gains the retiring ones. A closed one is reopened
@@ -112,6 +113,7 @@ mr_decide() {
               | .link = {
                   reopen: $closed,
                   had_no_task: ($had == []),
+                  unpaused: ($was.pause != null and $now.pause == null),
                   behind: [$added[] as $t
                            | [$records[] | select(.state == "open" and .provider == $c.provider and .number != $c.issue)
                               | select((.tasks // []) | index($t))]
@@ -147,6 +149,9 @@ mr_text() {
       (if $r.deadline then "**Deadline: \($r.deadline).** " else "**Deadline: none given yet.** " end)
         + "The provider is retiring \($r.models | list), the current model of \($r.tasks | list)."
         + (if $r.deadline then " Those tasks must run another model before that date." else " The date is added here when the provider announces it." end),
+      (if .link.unpaused then
+         "", "The retirement no longer pauses this rollout. The label \($label | code) stays, because something else may have paused it too. If nothing did, remove it."
+       else empty end),
       (if (.link.behind // []) != [] then
          "", "**Queued** behind \(.link.behind | map("#\(.)") | join(", ")), which is open for the same task."
        else empty end)' <<<"$1"

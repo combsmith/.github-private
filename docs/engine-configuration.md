@@ -236,9 +236,9 @@ or gives it a `deprecated_at` or `retires_at` date.
 
 | Retiring model | What happens |
 |---|---|
-| Current model, with a newer active model in its line | The `model-onboarding` issue of the newest one is opened. If it exists, it gets a comment (and is reopened if closed). The issue carries the deadline. |
+| Current model, with a newer active model in its line | The `model-onboarding` issue of the newest one is opened. If it exists, it gets a comment (and is reopened if closed) when the models, date, tasks or pause are new to it. The issue carries the deadline. |
 | Current model, no newer model in its line | An issue "Model retirement: … has no successor", labelled `model-onboarding:paused`. A person chooses. |
-| Current model, fewer than `retirement.min_lead_days` days left | The onboarding issue is also labelled `model-onboarding:paused`. Remove the label to let the rollout go on; it is not paused again for the same date. |
+| Current model, fewer than `retirement.min_lead_days` days left | The onboarding issue is also labelled `model-onboarding:paused`. Remove the label to let the rollout go on; it is not paused again for the same date. If the provider moves the date far enough out, a comment says so and the label stays, because something else may have paused the rollout too. |
 | Fallback | A pull request replaces it with the model `mc_select_chains` chooses. If none qualifies, the run fails until a person chooses one. |
 
 Gemini and Copilot chains are not watched yet (#2131).

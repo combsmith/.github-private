@@ -286,6 +286,16 @@ R='"provider":"claude","line":"small","incumbent":"small-1"'
   [ "$(_get '.candidates[0] | has("link")')" = false ]
 }
 
+@test "link: when the provider moves the date far enough out, the comment says the pause is gone" {
+  _model small-2 small 2026-10-01
+  _retire small-1 2027-09-01
+  _issue 41 open model-onboarding "{$R,\"model\":\"small-2\",\"tasks\":[\"triage\"],\"retirement\":{\"models\":[\"small-1\"],\"tasks\":[\"triage\"],\"deadline\":\"2027-01-10\",\"pause\":\"retirement_deadline_too_close\"}}"
+  run _plan
+  [ "$(_get '.candidates[0].link | [.unpaused, .patch.retirement.pause]')" = '[true,null]' ]
+  run mr_text "$(_get '.candidates[0]')" 30
+  [[ "$output" == *"no longer pauses this rollout"*'`model-onboarding:paused` stays'* ]]
+}
+
 @test "link: a closed record is reopened for the retiring task; an open one gains it" {
   _set '.tasks.audit.claude = ["big-1", "mid-1"]'
   _retire big-1 2027-06-01
