@@ -77,15 +77,15 @@ mw_evaluate() {
 # ── Part 2: the next step ────────────────────────────────────────────────────
 
 # mw_next   (stdin: {events: mo_rollout_events, paused, runs, now, interval_hours, days_after_stable})
-# runs: does main still run the model on one of its tasks? Prints {action, reason, from?, since?}.
+# runs: does main still run the model on one of its tasks? Prints {action, reason, from?, since?, latest?}.
 #   rollback  the record is paused for a regression after its merge, and that is not undone yet
 #   evaluate  the interval has passed. `from` is the merge or a lifted pause: no call from
-#             before it counts. `since` is where the last interval (plus the slack) begins,
-#             never before `from`, and reaches back to the previous evaluation when that is
-#             older, so no span of calls goes unjudged. It is judged first, so healthy history
-#             cannot hide a regression; everything since `from` counts when that interval has
-#             too few calls. After the end of the watch one last evaluation is due when the
-#             previous one predates it; it carries `until`, the end, which bounds the calls
+#             before it counts. `latest` is where the last interval (plus the slack) begins,
+#             never before `from`. `since` is the same, or the previous evaluation when that is
+#             older, so no span of calls goes unjudged. The last interval is judged on its own,
+#             so healthy history cannot hide a regression; everything since `from` counts when
+#             there are too few calls. After the end of the watch one last evaluation is due when
+#             the previous one predates it; it carries `until`, the end, which bounds the calls
 #             `accepted`: the triggers of regressions after the merge whose pause a person lifted
 #             before the rollback was done. The model was kept with those
 #   wait      not due yet

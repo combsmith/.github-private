@@ -71,24 +71,28 @@ record_watch() {
     || { error "could not update the watch comment on #$ISSUE"; return 1; }
 }
 
-# evaluate <from> <since> <until|""> <accepted triggers json> — returns 0 done, 1 failed, 3 a regression that is now paused.
-# The calls from <since> on are judged first. Too few of them: every call from <from> on, or
-# a task with little traffic would never be judged.
+# evaluate <from> <since> <until|""> <accepted triggers json> <latest> — returns 0 done, 1 failed, 3 a regression that is now paused.
+# The calls from <latest> on are judged first. After missed runs, <since> is before that: then
+# the missed span on its own as well, and both together, so neither hides a regression of the
+# other. A regression in any of them counts. Too few calls in all of them: every call from
+# <from> on, or a task with little traffic would never be judged.
 evaluate() {
-  local streams inc cand result verdict start
+  local streams inc cand result verdict window end="${3:-$NOW}"
+  local windows=("$5 $end")
+  [[ ! "$2" < "$5" ]] || windows+=("$2 $5" "$2 $end")
   # Only the tasks that still run it: another change can have moved some on.
   streams="$(mo_traffic "$P" "${WATCH_TASKS:-$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")}")" \
     || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
   read_baseline && collect_rows "$1" || return 1
   inc="$(price_for "$INCUMBENT" "$TODAY")" && cand="$(price_for "$MODEL" "$TODAY")" || return 1
-  # The latest interval first, then the span since the last evaluation, then all since the merge: a
-  # gap of missed runs must not dilute a regression of the latest interval.
-  for start in "${5:-$2}" "$2" "$1"; do
-    mo_stats "$MODEL" "$streams" "$start" "${3:-$NOW}" <"$D/rows.tsv" > "$D/candidate.json" \
+  for window in "${windows[@]}" "$1 $end"; do
+    # The last window is only for too few calls in the others.
+    [[ "$window" != "$1 $end" || "${verdict:-insufficient}" = insufficient ]] || break
+    mo_stats "$MODEL" "$streams" "${window% *}" "${window#* }" <"$D/rows.tsv" > "$D/candidate.json" \
       && result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams" "$4")" \
       || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
     verdict="$(jq -r .verdict <<<"$result")"
-    [[ "$verdict" = insufficient ]] || break
+    [[ "$verdict" != regression ]] || break
   done
   say "- \`$MODEL\` (#$ISSUE): $verdict. $(jq -r .reason <<<"$result")"
   if [[ "$verdict" != regression ]]; then record_watch "$result"; return; fi
@@ -102,24 +106,27 @@ start_rollback() {
   promote_pause "$1" "$2" || RC=1
   jq -e --arg at "$NOW" 'last | .step == "pause" and .at == $at' "$D/events.json" >/dev/null || return 1
   reopen_paused
-  # The regression record is for a human to look at (#2129). The pause is on record already, so
-  # a failed label is an error of the run and is retried by the next one.
   mark_for_analysis
   pause_family "$1" || RC=1
 }
 
-# reopen_paused — a paused record is open: a closed one is reopened, on a resumed rollback too.
+# RECORD_PENDING: a step on the record itself failed. The pause is on record already, so the
+# rollback goes on, but "rolled-back" is not recorded: the next run retries the step.
+
+# reopen_paused — a paused record is open: a closed one is reopened.
 reopen_paused() {
   [[ "$STATE" != open ]] || return 0
-  gh issue reopen "$ISSUE" -R "$REPO" >/dev/null || { error "could not reopen #$ISSUE, which is paused"; RC=1; return 0; }
+  gh issue reopen "$ISSUE" -R "$REPO" >/dev/null || { error "could not reopen #$ISSUE, which is paused"; RC=1; RECORD_PENDING=1; return 0; }
   STATE=open
 }
 
-# mark_for_analysis — the label a regression record carries.
+# mark_for_analysis — a regression record is for a person to look at (#2129).
 mark_for_analysis() {
+  [[ "$MARKED" != true ]] || return 0
   gh label create for-human-analysis -R "$REPO" --color d93f0b \
     --description "A person has to look at this" >/dev/null 2>&1 || true
-  gh issue edit "$ISSUE" -R "$REPO" --add-label for-human-analysis >/dev/null || { error "could not label #$ISSUE for-human-analysis"; RC=1; }
+  gh issue edit "$ISSUE" -R "$REPO" --add-label for-human-analysis >/dev/null || { error "could not label #$ISSUE for-human-analysis"; RC=1; RECORD_PENDING=1; return 0; }
+  MARKED=true
 }
 
 # pause_family <trigger> — the other started rollouts that share a task with this one.
@@ -130,7 +137,7 @@ pause_family() {
     hold_prs "$n" || rc=1
     # A record labelled by an earlier run is held again, on every run, and is not touched further.
     [[ "$(jq -r .paused <<<"$other")" != true ]] || continue
-    # The reason first, the label last: the selection below skips what is labelled, so a label
+    # The reason first, the label last: the check above skips what is labelled, so a label
     # without a reason would never be retried.
     # A run whose label failed has left the reason already.
     given="$(gh api --paginate --slurp "repos/$REPO/issues/$n/comments?per_page=100" | jq 'add // []' | mg_events \
@@ -359,6 +366,7 @@ rollback() {
   local rc=0
   restore_chains || rc=$?
   [[ "$rc" -ne 3 ]] || return 0
+  mark_for_analysis
   # Also when the pull request failed: the consumers need the previous model now.
   rollback_channels || rc=1
   [[ "$rc" -eq 0 ]] || return 1
@@ -368,6 +376,7 @@ rollback() {
   channels_to_move || return 1
   [[ "$(jq length "$D/moves.json")" -eq 0 ]] || { say "- \`$MODEL\` (#$ISSUE): a channel runs it again, so the next run goes on"; return 0; }
   [[ "${FAMILY_PENDING:-0}" -eq 0 ]] || { error "#$ISSUE is not recorded as rolled back: a family pause is unfinished, so the next run retries it"; return 1; }
+  [[ "${RECORD_PENDING:-0}" -eq 0 ]] || { error "#$ISSUE is not recorded as rolled back: it could not be reopened or labelled, so the next run retries it"; return 1; }
   record_event '{"step":"rolled-back"}' "**Rolled back.** Neither \`$BRANCH\` nor a channel has \`$MODEL\` as the current model of $(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS") any more."$'\n\n'"This issue stays open and labelled, so no other rollout starts on these tasks. Look at the numbers above. When newer models may go on, remove the label \`$MPP_PAUSED_LABEL\` and close this issue." || return 1
   say "- \`$MODEL\` (#$ISSUE): rolled back"
 }
@@ -382,7 +391,8 @@ watch_record() {
   paused="$(jq -c .paused <<<"$1")"
   [[ "${PAUSED_RUN:-}" != *" $ISSUE "* ]] || paused=true
   STATE="$(jq -r .state <<<"$1")"
-  running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0
+  MARKED="$(jq --argjson n "$ISSUE" 'any(.[] | select(.number == $n) | .labels[]; .name == "for-human-analysis")' "$WORK/issues.json")" || return 1
+  running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0; RECORD_PENDING=0
   # Another promotion on main does not end the watch of a task while a channel still serves
   # the model on it.
   # Only after the merge: before it there is nothing to watch and no channel has to be read.
@@ -400,13 +410,13 @@ watch_record() {
     none) return 0 ;;
     wait) say "- \`$MODEL\` (#$ISSUE): not due, $(jq -r .reason <<<"$next")" ;;
     rollback)
-      # A family pause that failed earlier is retried here: it skips what is paused already.
+      # What failed earlier is retried here.
       trigger="$(jq -r '[.[] | select(.step == "pause")] | last | .trigger' "$D/events.json")"
       pause_family "$trigger" || RC=1
       reopen_paused
       rollback ;;
     evaluate)
-      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" "$(jq -r '.until // empty' <<<"$next")" "$(jq -c .accepted <<<"$next")" "$(jq -r '.latest // empty' <<<"$next")" || rc=$?
+      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" "$(jq -r '.until // empty' <<<"$next")" "$(jq -c .accepted <<<"$next")" "$(jq -r .latest <<<"$next")" || rc=$?
       [[ "$rc" -ne 3 ]] || { rc=0; rollback || rc=1; }
       return "$rc" ;;
     *) return 1 ;;

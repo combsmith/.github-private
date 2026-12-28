@@ -140,6 +140,14 @@ _from() { KEY=from _next "$@"; }
   [ "$(_next 2027-01-09T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-07T23:00:00Z" ]
 }
 
+@test "next: the last interval is given on its own, however long the runs were missed" {
+  local w='{"step":"watch","verdict":"ok","at":"2027-01-08T00:00:00Z"}' p='{"step":"promoted","at":"2027-01-10T00:00:00Z"}'
+  [ "$(KEY=latest _next 2027-01-12T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-10T23:00:00Z" ]
+  # never before the merge, and after the end of the watch it is the last interval before that end
+  [ "$(KEY=latest _next 2027-01-06T12:00:00Z false true "$M")" = "evaluate 2027-01-06T00:00:00Z" ]
+  [ "$(KEY=latest _next 2027-01-28T00:00:00Z false true "$M" "$p" "$w")" = "evaluate 2027-01-22T23:00:00Z" ]
+}
+
 @test "next: a model that no longer runs any of its tasks is not watched" {
   [ "$(_next 2027-01-08T00:00:00Z false false "$M")" = none ]
 }
@@ -310,9 +318,10 @@ case "$*" in
     edit "$T/comments-$3.json" --rawfile b "$(arg --body-file "$@")" '. + [{id: (length + 1), user: {login: "github-actions[bot]"}, body: $b}]' ;;
   "issue edit"*)
     [ ! -e "$T/edit-fails-$3" ] || exit 1
-    l="$(arg --add-label "$@")"; [ -z "$l" ] || edit "$T/issues.json" --argjson n "$3" --arg l "$l" 'map(if .number == $n then .labels += [{name: $l}] else . end)'
+    l="$(arg --add-label "$@")"; [ "$l" != for-human-analysis ] || [ ! -e "$T/analysis-fails" ] || exit 1
+    [ -z "$l" ] || edit "$T/issues.json" --argjson n "$3" --arg l "$l" 'map(if .number == $n then .labels += [{name: $l}] else . end)'
     l="$(arg --remove-label "$@")"; [ -z "$l" ] || edit "$T/issues.json" --argjson n "$3" --arg l "$l" 'map(if .number == $n then .labels |= map(select(.name != $l)) else . end)' ;;
-  "issue reopen"*) edit "$T/issues.json" --argjson n "$3" 'map(if .number == $n then .state = "open" else . end)' ;;
+  "issue reopen"*) [ ! -e "$T/reopen-fails" ] || exit 1; edit "$T/issues.json" --argjson n "$3" 'map(if .number == $n then .state = "open" else . end)' ;;
   "label create"*) ;;
   *"/canary-rings.json"*) cat "$T/rings.json" ;;
   "api orgs/o/repos"*) echo o/r:main ;;
@@ -538,6 +547,27 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [[ "$(_steps)" == "pause:cost_beyond_tolerance "* ]]
 }
 
+@test "script: after missed runs, a regression of the last interval and one of the missed days are both found" {
+  _run_setup
+  local d
+  _event 41 '{"step":"watch","verdict":"ok","at":"2027-01-08T08:30:00Z"}'
+  # four intervals were missed: many healthy calls, then a dearer last day
+  for d in 09 10 11; do _calls 200 10000 1000 "2027-01-${d}T06:00:00Z"; done
+  _calls 60 13000 1000 2027-01-12T06:00:00Z
+  cp "$T/comments-41.json" "$T/before.json"; cp "$T/issues.json" "$T/issues-before.json"
+  MODEL_GATES_NOW=2027-01-12T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [[ "$(_steps)" == *"pause:cost_beyond_tolerance "* ]]
+  # the other way round: the missed days were dearer, and the last day has many healthy calls
+  cp "$T/before.json" "$T/comments-41.json"; cp "$T/issues-before.json" "$T/issues.json"; echo '[]' > "$T/prs.json"; : > "$T/calls.jsonl"
+  _on next=v1.3.0 ring0=v1.3.0 ring1=v1.2.0 stable=v1.2.0
+  _calls 60 13000 1000 2027-01-10T06:00:00Z
+  _calls 600 10000 1000 2027-01-12T06:00:00Z
+  MODEL_GATES_NOW=2027-01-12T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [[ "$(_steps)" == *"pause:cost_beyond_tolerance "* ]]
+}
+
 @test "script: a task with too few calls in a day is judged on all of them since the merge" {
   _run_setup
   local d
@@ -640,6 +670,47 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [ "$status" -eq 0 ]
   _paused 42
   [[ "$(_steps)" == *rolled-back ]]
+}
+
+@test "script: a regression record that could not be reopened or labelled is retried, and the rollback goes on meanwhile" {
+  _run_setup
+  _calls 60 13000
+  touch "$T/reopen-fails" "$T/analysis-fails"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [ "$(_at dev-lead stable)" = v1.1.0 ]
+  # main is restored as well: only the record itself is unfinished
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  jq 'map(.state = "closed" | .merged = true)' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [[ "$(_steps)" != *rolled-back* ]]
+  unlink "$T/reopen-fails"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [ "$(jq -r '.[0].state' "$T/issues.json")" = open ]
+  [[ "$(_steps)" != *rolled-back* ]]
+  unlink "$T/analysis-fails"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  jq -e '.[0].labels | any(.name == "for-human-analysis")' "$T/issues.json"
+  [[ "$(_steps)" == *rolled-back ]]
+}
+
+@test "script: a related rollout that is paused already is held again on every run" {
+  _run_setup
+  _issue 42 claude-sonnet-5-7 claude-sonnet-5-6 '["duck"]' open paused
+  jq -n --arg s "$SHA" '[{number: 90, url: "u", state: "open", headRefName: "PREFIX42-x", isCrossRepository: false, isDraft: false, draft: false, autoMergeRequest: {}, auto_merge: {}, merged: false, head: {sha: $s}, base: {ref: "main", repo: {default_branch: "main"}}}]' \
+    | sed "s|PREFIX|$(sed -n 's/^BRANCH_PREFIX=//p' "$ROOT/scripts/model-promote.sh" | tr -d "\"'")|" > "$T/prs.json"
+  _calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$(jq -c '.[] | select(.number == 90) | [.isDraft]' "$T/prs.json")" = '[true]' ]
+  grep -q 'pr merge 90 .*--disable-auto' "$GH_LOG"
+  [ ! -e "$T/comments-42.json" ]
 }
 
 @test "script: a channel goes back to a release of its own major" {
