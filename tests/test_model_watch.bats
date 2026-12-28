@@ -291,12 +291,13 @@ case "$*" in
   "api repos/o/r/commits/$SHA"*) echo parent ;;
   *"/contents/config/ai-engines.json?ref=parent"*) cat "$OLD_CONFIG" ;;
   *"/contents/config/ai-engines.json?ref="*) r="$(release "${all##*ref=}")"
+    [[ "$r" != v0.* ]] || { echo "gh: ($(cat "$T/no-config"))" >&2; exit 1; }
     if [[ "$r" < v1.2.0 ]]; then cat "$OLD_CONFIG"; else cat "$T/cfg-new.json"; fi ;;
   *"/compare/$SHA..."*) r="${all#*...}"; r="$(release "${r%%\?*}")"; if [[ "$r" < v1.2.0 || "$r" = v2.0.0 ]]; then echo behind; else echo ahead; fi ;;
   *"/compare/"*) l="${all#*/compare/}"; r="${l#*...}"; if [ "$(release "${l%%...*}")" = "$(release "${r%%\?*}")" ]; then echo identical; else echo ahead; fi ;;
   "workflow run canary-rollout.yml"*)
     [ ! -e "$T/dispatch-fails" ] || { echo "HTTP 403" >&2; exit 1; }
-    [ -e "$T/no-move" ] || field to "$@" > "$T/tags/$(field agent "$@")-v1-$(field ring "$@")" ;;
+    [ -e "$T/no-move" ] || field to "$@" > "$T/tags/$(field agent "$@")-$(field ring "$@")" ;;
   *git/trees*)   cat > "$T/sent/tree.json"; echo "$SHA" ;;
   *git/commits*) cat > "$T/sent/commit.json"; echo "$SHA" ;;
   *git/refs*) ;;
@@ -312,7 +313,7 @@ SH
 _steps() { mg_events < "$T/comments-${1:-41}.json" | jq -r '[.[4:][] | if .moves then .step as $s | .moves[] | "\($s):\(.agent)/\(.channel)=\(.to)" else .step + (if .verdict then "=" + .verdict elif .trigger then ":" + .trigger else "" end) end] | join(" ")'; }
 _paused() { jq -e --argjson n "${1:-41}" '.[] | select(.number == $n) | any(.labels[]; .name == "model-onboarding:paused")' "$T/issues.json" >/dev/null; }
 _untouched() { ! grep -qE 'pr create|pr merge|workflow run|issue (comment|edit|reopen)|PATCH' "$GH_LOG" || false; }
-ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring1=v1.1.0 channel-rollback:dev-lead/ring0=v1.1.0 channel-rollback:dev-lead/next=v1.1.0 channel-rollback:pr-review/stable=v1.1.0 channel-rollback:pr-review/ring1=v1.1.0 channel-rollback:pr-review/ring0=v1.1.0 channel-rollback:pr-review/next=v1.1.0"
+ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v1-ring1=v1.1.0 channel-rollback:dev-lead/v1-ring0=v1.1.0 channel-rollback:dev-lead/v1-next=v1.1.0 channel-rollback:pr-review/v1-stable=v1.1.0 channel-rollback:pr-review/v1-ring1=v1.1.0 channel-rollback:pr-review/v1-ring0=v1.1.0 channel-rollback:pr-review/v1-next=v1.1.0"
 
 @test "script: a model within tolerance is reported in one comment, which is brought up to date and not repeated" {
   _run_setup
@@ -363,7 +364,7 @@ ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring
   grep -q 'Refs #41' "$T/sent/pr.md"
   ! grep -qE 'pr review|--admin|/reviews' "$GH_LOG" || false
   # the Release Manager is asked for a real move, and no tag is written here
-  grep -q '^pat workflow run canary-rollout.yml -R combsmith/.github .*command=rollback.*agent=pr-review.*ring=stable.*to=v1.1.0.*dry_run=false' "$GH_LOG"
+  grep -q '^pat workflow run canary-rollout.yml -R combsmith/.github .*command=rollback.*agent=pr-review.*ring=v1-stable .*to=v1.1.0.*dry_run=false' "$GH_LOG"
   ! grep -E 'git/refs/tags|git/tags' "$GH_LOG" | grep -q -- '-X' || false
 }
 
@@ -384,7 +385,7 @@ ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring
   echo "$output"
   [ "$status" -eq 0 ]
   [ "$(_at dev-lead next)" = v1.1.0 ]
-  [[ "$(_steps)" == *"channel-rollback:pr-review/next=v1.1.0 rolled-back" ]]
+  [[ "$(_steps)" == *"channel-rollback:pr-review/v1-next=v1.1.0 rolled-back" ]]
   _paused
   : > "$GH_LOG"
   run bash "$SCRIPT"
@@ -401,7 +402,7 @@ ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring
   run bash "$SCRIPT"
   echo "$output"
   [ "$status" -eq 0 ]
-  [ "$(_steps)" = "rollback-pr channel-rollback:dev-lead/next=v1.1.0 channel-rollback:pr-review/next=v1.1.0" ]
+  [ "$(_steps)" = "rollback-pr channel-rollback:dev-lead/v1-next=v1.1.0 channel-rollback:pr-review/v1-next=v1.1.0" ]
   [ "$(_at dev-lead stable)" = v1.0.0 ]
 }
 
@@ -482,8 +483,29 @@ ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring
   _calls 60 13000
   run bash "$SCRIPT"
   echo "$output"
-  grep -q 'workflow run .*agent=dev-lead .*ring=stable .*to=v1.1.0' "$GH_LOG"
-  grep -q 'workflow run .*agent=dev-lead .*ring=next .*to=v2.0.0' "$GH_LOG"
+  grep -q 'workflow run .*agent=dev-lead .*ring=v1-stable .*to=v1.1.0' "$GH_LOG"
+  grep -q 'workflow run .*agent=dev-lead .*ring=v2-next .*to=v2.0.0' "$GH_LOG"
+  # the older major's channel goes back too, by its own name: a bare `next` would move v2-next
+  grep -q 'workflow run .*agent=dev-lead .*ring=v1-next .*to=v1.1.0' "$GH_LOG"
+  [ "$(_at dev-lead next)" = v1.1.0 ]
+}
+
+@test "script: a channel whose release has no model config does not stop the watch; any other failed read does" {
+  _run_setup
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  echo '["v0-next", "v0-ring0", "v0-ring1", "v0-stable", "v0.9.0"]' > "$T/more-dev-lead"
+  local c; for c in next ring0 ring1 stable; do echo v0.9.0 > "$T/tags/dev-lead-v0-$c"; done
+  _calls 60
+  echo 'HTTP 502' > "$T/no-config"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  _untouched
+  echo 'HTTP 404' > "$T/no-config"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = "watch=ok" ]
 }
 
 @test "script: a model that main has moved on from is watched while a channel still serves it" {
@@ -526,8 +548,8 @@ ALL_BACK="channel-rollback:dev-lead/stable=v1.1.0 channel-rollback:dev-lead/ring
   [ "$(_steps)" = "pause:cost_beyond_tolerance rollback-pr rollback-stopped" ]
   _paused
   jq -r '.[-1].body' "$T/comments-41.json" > "$T/stop.md"
-  grep -q '| `dev-lead` | `stable` | `v1.1.0` |' "$T/stop.md"
-  grep -q '| `pr-review` | `next` | `v1.1.0` |' "$T/stop.md"
+  grep -q '| `dev-lead` | `v1-stable` | `v1.1.0` |' "$T/stop.md"
+  grep -q '| `pr-review` | `v1-next` | `v1.1.0` |' "$T/stop.md"
   run bash "$SCRIPT"
   [ "$status" -eq 1 ]
   [ "$(_steps)" = "pause:cost_beyond_tolerance rollback-pr rollback-stopped" ]

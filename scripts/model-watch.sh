@@ -130,10 +130,16 @@ stop_rollback() {
   record_event "$(jq -nc --arg r "$1" '{step: "rollback-stopped", reason: $r}')" "**The rollback needs a person.** ${1^}.${2:+$'\n\n'$2}"
 }
 
-# config_at <ref> <file> — config/ai-engines.json as it is at that ref.
+# config_at <ref> <file> [may-lack] — config/ai-engines.json as it is at that ref. With may-lack,
+# returns 4 when that ref has no such file.
 config_at() {
-  pat gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$CONFIG_PATH?ref=$1" > "$2" && jq -e .tasks "$2" >/dev/null \
-    || { error "could not read $CONFIG_PATH at $1"; return 1; }
+  if ! pat gh api -H "Accept: application/vnd.github.raw" "repos/$REPO/contents/$CONFIG_PATH?ref=$1" > "$2" 2> "$D/config.err"; then
+    [[ "${3:-}" != may-lack ]] || ! grep -q 'HTTP 404' "$D/config.err" || return 4
+    cat "$D/config.err" >&2
+  elif jq -e .tasks "$2" >/dev/null; then
+    return 0
+  fi
+  error "could not read $CONFIG_PATH at $1"; return 1
 }
 
 # restore_chains — the pull request with the previous pairs: open it, or follow it. Returns
@@ -198,9 +204,10 @@ prior_release() {
 
 # channels_to_move — writes $D/moves.json: [{agent, channel, tag, to}] for every channel whose
 # config still runs the model on a target task. The last channel comes first: it has the most
-# consumers. `to` is null when no release from before the change exists.
+# consumers. `to` is null when no release from before the change exists. `channel` names the
+# major (`v1-stable`): the Release Manager reads a bare `stable` as the newest major's.
 channels_to_move() {
-  local agent channel tag tags to sha major gone moves='[]'
+  local agent channel tag tags to sha major gone rc moves='[]'
   local -A target=()
   sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
   read_rings || return 1
@@ -215,23 +222,26 @@ channels_to_move() {
       [[ -n "$tags" ]] || { error "$agent has no $channel channel tag"; return 1; }
       # Every major has its own tag of the channel, and callers pinned to any of them are served.
       while IFS= read -r tag; do
-      config_at "$tag" "$D/channel.json" || return 1
-      [[ "$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" != "[]" ]] || continue
-      # The target is a release of the channel's own major: one per major, not one per agent.
-      major="$(sed -E "s|^$agent/v([0-9]+)-.*|\\1|" <<<"$tag")"
-      if [[ -z "${target[$major]+set}" ]]; then
-        target[$major]="$(prior_release "$agent" "$tag" "$sha")" || return 1
-      fi
-      to="${target[$major]}"
-      # The destination's own models must still be on offer, whether or not main needs a restore.
-      gone="[]"
-      if [[ -n "$to" ]]; then
-        config_at "$agent/$to" "$D/dest.json" || return 1
-        gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
-        [[ "$gone" = "[]" ]] || to=""
-      fi
-      moves="$(jq -c --arg a "$agent" --arg c "$channel" --arg tag "$tag" --arg to "$to" --argjson gone "$gone" \
-        '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end), gone: ($gone | map("`\(.)`") | join(", "))}]' <<<"$moves")" || return 1
+        rc=0; config_at "$tag" "$D/channel.json" may-lack || rc=$?
+        # A release from before the config file cannot run the model from it.
+        [[ "$rc" -ne 4 ]] || continue
+        [[ "$rc" -eq 0 ]] || return 1
+        [[ "$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" != "[]" ]] || continue
+        # The target is a release of the channel's own major: one per major, not one per agent.
+        major="$(sed -E "s|^$agent/v([0-9]+)-.*|\\1|" <<<"$tag")"
+        if [[ -z "${target[$major]+set}" ]]; then
+          target[$major]="$(prior_release "$agent" "$tag" "$sha")" || return 1
+        fi
+        to="${target[$major]}"
+        # The destination's own models must still be on offer, whether or not main needs a restore.
+        gone="[]"
+        if [[ -n "$to" ]]; then
+          config_at "$agent/$to" "$D/dest.json" || return 1
+          gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
+          [[ "$gone" = "[]" ]] || to=""
+        fi
+        moves="$(jq -c --arg a "$agent" --arg c "${tag#"$agent"/}" --arg tag "$tag" --arg to "$to" --argjson gone "$gone" \
+          '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end), gone: ($gone | map("`\(.)`") | join(", "))}]' <<<"$moves")" || return 1
       done <<<"$tags"
     done < <(jq -r --arg a "$agent" '.[] | select(.agent == $a) | .channels | reverse[]' "$D/rings.json")
   done < <(jq -r '.[].agent' "$D/rings.json")
