@@ -93,7 +93,8 @@ mr_plan() {
 #   {patch, reopen, behind, had_no_task, unpaused}   patch = what changes in the marker
 # unpaused: the reason to pause is gone, as when the provider moves the date.
 # There is no link when the issue already carries the models, the deadline, the tasks
-# and the pause, so a person who resumes or closes it is not overruled the next day.
+# and the pause, so a person who resumes or closes it is not overruled the next day. A
+# pause that ends is reported on an open issue, and is no reason to reopen a closed one.
 # An open record keeps its tasks and gains the retiring ones. A closed one is reopened
 # for the retiring tasks only: whatever else it was for is settled.
 mr_decide() {
@@ -106,7 +107,7 @@ mr_decide() {
           | ($rec.tasks // []) as $had
           | ($now.tasks - $had) as $new
           | if ($now.models - ($was.models // [])) == [] and $was.deadline == $now.deadline
-               and ($now.pause == null or $now.pause == $was.pause) and $new == []
+               and ($now.pause == $was.pause or ($now.pause == null and $rec.state != "open")) and $new == []
             then . else
               ($rec.state != "open") as $closed
               | (if $closed then $now.tasks else $new end) as $added

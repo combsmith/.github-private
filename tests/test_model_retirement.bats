@@ -296,6 +296,22 @@ R='"provider":"claude","line":"small","incumbent":"small-1"'
   [[ "$output" == *"no longer pauses this rollout"*'`model-onboarding:paused` stays'* ]]
 }
 
+@test "link: a pause that ends with the same date is reported once on an open issue, and reopens no closed one" {
+  _model small-2 small 2026-10-01
+  _retire small-1 2027-09-01
+  local r='"retirement":{"models":["small-1"],"tasks":["triage"],"deadline":"2027-09-01","pause":'
+  _issue 41 open model-onboarding "{$R,\"model\":\"small-2\",\"tasks\":[\"triage\"],${r}\"retirement_deadline_too_close\"}}"
+  run _plan
+  [ "$(_get '.candidates[0].link | [.reopen, .unpaused, .patch.retirement.pause]')" = '[false,true,null]' ]
+  jq '.[0].state = "closed"' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  run _plan
+  [ "$(_get '.candidates[0] | has("link")')" = false ]
+  echo '[]' > "$T/issues.json"
+  _issue 41 open model-onboarding "{$R,\"model\":\"small-2\",\"tasks\":[\"triage\"],${r}null}}"
+  run _plan
+  [ "$(_get '.candidates[0] | has("link")')" = false ]
+}
+
 @test "link: a closed record is reopened for the retiring task; an open one gains it" {
   _set '.tasks.audit.claude = ["big-1", "mid-1"]'
   _retire big-1 2027-06-01
