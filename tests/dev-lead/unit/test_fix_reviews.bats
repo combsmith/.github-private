@@ -1921,6 +1921,11 @@ _2045_run_case() {
               comments:{nodes:[{author:{login:"chatgpt-codex-connector",__typename:$t}}]}}]}}}}}' > "$fx/threads.json"
   printf '%s' "${DEFER_ISSUE_JSON:-}" > "$fx/issue.json"
   printf '%s' "${DEFER_ISSUE_COMMENTS:-[]}" > "$fx/issue-comments.json"
+  # DEFER_SPENT_HOLD non-empty -> the PR carries an expired blocked hold on this head (#3099).
+  if [ -n "${DEFER_SPENT_HOLD:-}" ]; then
+    printf '[{"id":7009,"body":"<!-- dev-lead-fix-reviews pr=54 sha=%s intent=%s status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' \
+      "$base_sha" "${DEFER_INTENT:-fix-reviews}" > "$fx/pr-comments.json"
+  fi
 
   cat > "$STUB_BIN_DIR/gh" << GHEOF
 #!/usr/bin/env bash
@@ -2071,6 +2076,24 @@ _2045_open_issue() {
   [[ "$_HARNESS_OUTPUT" == *"more than 100 comments"* ]]
   run grep -q "PRRT_2045" "$_MUTATIONS_FILE"
   [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): a deferred thread longer than one page keeps the spent hold" {
+  export DEFER_HAS_NEXT_PAGE=true DEFER_SPENT_HOLD=1
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  _2045_run_case
+  [[ "$_HARNESS_OUTPUT" == *"more than 100 comments"* ]]
+  run grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
+  [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): control — the same pass on a one-page thread clears the spent hold" {
+  export DEFER_SPENT_HOLD=1
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  _2045_run_case
+  grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
 }
 
 @test "resolve_deferred_bot_threads (#2045): thread with no reply from us does not abort under set -e" {

@@ -2038,6 +2038,7 @@ resolve_deferred_bot_threads() {
     # the deferral and we would not see them.
     if [[ "$page_state" = "more" ]]; then
       echo "::notice::skipping thread ${id} — more than 100 comments; leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
     comments_json=$(printf '%s' "$node_json" | jq -c '.data.node.comments.nodes' 2>/dev/null || echo "[]")
