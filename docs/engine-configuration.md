@@ -223,7 +223,7 @@ limits may be shared more widely.
 
 **Retirement dates.** Set `retirement_date` when the provider announces one. A
 "not sooner than" date on Anthropic's deprecations page is not an announcement.
-The pull request that replaces a retiring fallback sets it for you.
+The pull request that replaces a retiring fallback sets it for you when the provider has given a date.
 For a retiring current model, set it by hand. Without it, `mc_select_chains` can keep
 that model as the fallback when its successor is promoted, and the next daily run then
 opens a pull request to replace it.
