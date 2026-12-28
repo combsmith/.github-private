@@ -36,6 +36,7 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -939,7 +940,9 @@ def det_laptop(ctx, cfg):
               "agent definition that starts them bounds its fan-out, its turns and its model. A session with a low "
               "fan-out is instead one long main conversation. If the definition is not in this repository, or the work "
               "was a planned one-off, write that down and close the issue."]
-        out.append({"key": f"{LAPTOP}:{f['kind']}:{key_part(f['name'])}", "detection": LAPTOP,
+        # Percent-encoded, not key_part(): that maps `pkg:worker` and `pkg_worker` to one key.
+        name_key = urllib.parse.quote(ar.scrub(f["name"]), safe="")
+        out.append({"key": f"{LAPTOP}:{f['kind']}:{name_key}", "detection": LAPTOP,
                     "title": ar.scrub(f"{TITLE_PREFIX}laptop {what} cost {usd(f['cost'])} in a week ({ls.times(f)})"),
                     "impact_usd": round(impact, 2), "streak_required": 1, "evidence": ar.scrub("\n".join(ev))})
     return out
