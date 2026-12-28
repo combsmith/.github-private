@@ -185,6 +185,18 @@ PY
   grep -q "IS DISTINCT FROM 'dev_lead.run_outcome'" "${ATHENA}/convert/session_events.sql"
 }
 
+@test "run_outcomes: the intent and hook fields are typed columns, NULL when absent (#3114)" {
+  local ddl c col
+  ddl="$(_ddl_for run_outcomes)"
+  c="${ATHENA}/convert/run_outcomes.sql"
+  grep -Eq '^  cc_blocks int,?$' "$ddl"
+  grep -Fq "try_cast(element_at(att, 'dev_lead.cc_blocks') AS integer) AS cc_blocks," "$c"
+  for col in intent cc_verdict rate_limit_source; do
+    grep -Eq "^  ${col} string,?$" "$ddl" || { echo "no $col string"; false; }
+    grep -Fq "    element_at(att, 'dev_lead.${col}') AS ${col}," "$c" || { echo "no $col"; false; }
+  done
+}
+
 @test "session_events: the api_request cache and latency fields are typed columns, NULL when absent (#3039)" {
   local ddl c col
   ddl="$(_ddl_for session_events)"

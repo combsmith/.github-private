@@ -18,7 +18,7 @@ setup() {
   INV="$BATS_TEST_TMPDIR/invocations.tsv"
   export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary.md"
   : > "$GITHUB_STEP_SUMMARY"
-  unset CLAIM_CORRECTION_RECORD
+  unset CLAIM_CORRECTION_RECORD CLAIM_CORRECTION_OUTCOME_FILE
 }
 
 _hb() {  # _hb <session> <decision>
@@ -122,6 +122,71 @@ _hb() {  # _hb <session> <decision>
   [ "$status" -eq 0 ]
   [ -z "$output" ]
   [ ! -s "$GITHUB_STEP_SUMMARY" ]
+}
+
+# ── cc_note_verdict / cc_note_exit: the outcome record's sidecar (#3114) ────────
+
+_note_env() {
+  export CLAIM_CORRECTION_OUTCOME_FILE="$BATS_TEST_TMPDIR/outcome"
+  CLAIM_CORRECTION_RECORD="hook=on claude=true heartbeat=present sessions=2 blocks=1 blocked=true"
+}
+
+@test "cc_record_verdict: writes the block count and the terminal status (#3114)" {
+  _note_env
+  cc_record_verdict review-changes applied
+  [ ! -e "$CLAIM_CORRECTION_OUTCOME_FILE" ]
+  cc_record_verdict fix-reviews partial >/dev/null
+  [ "$(cat "$CLAIM_CORRECTION_OUTCOME_FILE")" = "$(printf 'cc_blocks=1\ncc_verdict=partial')" ]
+}
+
+@test "cc_note_verdict: hook off or no heartbeat → the status, and an unknown block count (#3114)" {
+  _note_env
+  CLAIM_CORRECTION_RECORD=""
+  cc_record_verdict fix-reviews applied
+  [ "$(cat "$CLAIM_CORRECTION_OUTCOME_FILE")" = "$(printf 'cc_blocks=\ncc_verdict=applied')" ]
+  _CC_NOTED=""
+  CLAIM_CORRECTION_RECORD="hook=on claude=true heartbeat=missing sessions=0 blocks=0 blocked=false"
+  cc_note_verdict fix-reviews applied
+  [ "$(cat "$CLAIM_CORRECTION_OUTCOME_FILE")" = "$(printf 'cc_blocks=\ncc_verdict=applied')" ]
+}
+
+@test "cc_note_verdict: the first status wins, over a later one and over a pre-written file (#3114)" {
+  _note_env
+  printf 'cc_blocks=0\ncc_verdict=applied\n' > "$CLAIM_CORRECTION_OUTCOME_FILE"
+  cc_note_verdict fix-reviews not-applied
+  cc_note_verdict fix-reviews blocked
+  cc_note_exit fix-reviews 1
+  [ "$(cat "$CLAIM_CORRECTION_OUTCOME_FILE")" = "$(printf 'cc_blocks=1\ncc_verdict=not-applied')" ]
+}
+
+@test "cc_note_exit: a failed pass is failed; exit 0 and 2 leave no verdict (#3114)" {
+  local rc want
+  for rc in 0 1 2 124; do
+    _note_env
+    _CC_NOTED=""
+    case "$rc" in 0|2) want="" ;; *) want="failed" ;; esac
+    cc_note_exit fix-reviews "$rc"
+    [ "$(cat "$CLAIM_CORRECTION_OUTCOME_FILE")" = "$(printf 'cc_blocks=1\ncc_verdict=%s' "$want")" ]
+  done
+}
+
+@test "cc_note_verdict: an unset or unwritable file is silent and never fails (#3114)" {
+  unset CLAIM_CORRECTION_OUTCOME_FILE
+  run cc_note_verdict fix-reviews applied
+  [ "$status" -eq 0 ] && [ -z "$output" ]
+  export CLAIM_CORRECTION_OUTCOME_FILE="$BATS_TEST_TMPDIR/no-such-dir/outcome"
+  run cc_note_verdict fix-reviews applied
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "dev-lead-fix-reviews.sh: the exit trap, the guard refusals and the blocked markers note a status (#3114)" {
+  local src="$SCRIPT_DIR/scripts/dev-lead-fix-reviews.sh"
+  grep -q "trap 'rc=\$?; cc_note_exit \"\$INTENT_TYPE\" \"\$rc\"; restore_auto_merge;" "$src"
+  [ "$(grep -c 'cc_note_verdict "fix-reviews" "failed"' "$src")" -eq 2 ]
+  # each place that posts a status=blocked marker for fix-reviews notes it first
+  grep -B1 'post_reviews_rate_limited "fix-reviews" "blocked"' "$src" | grep -q 'cc_note_verdict "fix-reviews" "blocked"'
+  grep -B1 'post_reviews_rate_limited "$intent" "resolve-failed"' "$src" | grep -q 'cc_note_verdict "$intent" "blocked"'
 }
 
 # ── build_and_run wiring in dev-lead-fix-reviews.sh ────────────────────────────
