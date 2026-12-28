@@ -134,7 +134,7 @@ Every GitHub webhook event that reaches `dev-lead.yml` is classified into exactl
 
 **`fix-reviews`** — One or more trusted bots have submitted a review or inline comment on an open PR. The agent works through all open (unresolved) review threads, applies fixes where possible, resolves each addressed thread, waits for CI, and posts a summary.
 
-**`fix-bot-comment`** — A trusted external-tool bot (SonarCloud, CodeRabbit) posted a general PR comment (not an inline review) reporting issues. The agent reads the comment, diagnoses the root cause, and applies a fix.
+**`fix-bot-comment`** — A trusted external-tool bot (SonarCloud, CodeRabbit) posted a general PR comment (not an inline review) reporting issues. The agent reads the comment, diagnoses the root cause, and applies a fix. A SonarCloud comment has counts only, so the harness fetches the PR's open issues and hotspots from the SonarCloud API into the prompt (`scripts/lib/sonar-findings.sh`, #3098).
 
 **`human`** — A human with write access mentioned the trigger phrase (`@claude` or `@dev-lead`) in a PR comment or review comment. The agent responds conversationally and performs the requested action.
 

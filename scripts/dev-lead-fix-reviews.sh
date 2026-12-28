@@ -67,6 +67,9 @@ source "$(dirname "$0")/lib/bot-comment-retry.sh"
 # pr-review's fix request (#2168): the trusted-author, live-head selection that
 # export_pr_review_fix_request hands to the fix-reviews prompt.
 source "$(dirname "$0")/lib/pr-review-fix-request.sh"
+# SonarCloud's open findings (#3098): its comment has counts only, so the
+# fix-bot-comment prompt gets the findings themselves.
+source "$(dirname "$0")/lib/sonar-findings.sh"
 # QA Lead advisory pull (#2487, ADR-0016): qa_advisory_open lists the advisories
 # a review-changes pass must apply or decline.
 source "$(dirname "$0")/lib/qa-advisory-retry.sh"
@@ -5139,6 +5142,8 @@ case "$INTENT_TYPE" in
     export_failed_check_annotations
     export_stale_dispositions
     export_rejected_dispositions
+    SONAR_FINDINGS=$(sonar_findings_text "$ACTOR" "$COMMENT_BODY" "$PR_NUMBER")
+    export SONAR_FINDINGS
     rc=0
     build_and_run "fix-bot-comment" || rc=$?
     [ "$rc" -eq 2 ] && handle_rate_limit "fix-bot-comment"
