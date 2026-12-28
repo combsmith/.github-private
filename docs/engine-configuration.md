@@ -36,6 +36,8 @@ workflows read the primary from the start of the value.
 
 The prompt-cache lifetime of each agent's Claude sessions is set in the
 workflows, not by a variable: see [Prompt-cache TTL per agent](prompt-cache-ttl.md).
+What a session shares with other sessions is covered in
+[Prompt foundation prefix](prompt-foundation-prefix.md).
 
 ## Model lists (AI_MODELS_*)
 

@@ -6,6 +6,8 @@ set -euo pipefail
 source "$(dirname "$0")/engine.sh"
 source "$(dirname "$0")/lib/git-identity.sh"
 source "$(dirname "$0")/lib/pr-worktree.sh"
+# fp_render (#3038): the stable half of the prompt is system prompt text.
+source "$(dirname "$0")/lib/foundation-prompt.sh"
 source "$(dirname "$0")/lib/auto-merge.sh"
 source "$(dirname "$0")/lib/git-push-guard.sh"
 source "$(dirname "$0")/lib/pr-automation-budget.sh"
@@ -540,38 +542,48 @@ build_and_run() {
   fi
   local prompt_file="/tmp/dev-lead-${template_name}-prompt-$$.md"
   local template_path="${PROMPTS_DIR}/${template_name}.md"
-  # Scope envsubst to only the variables declared in the <!-- VARIABLES: --> header.
-  # This prevents GraphQL $variables, $() subshells, and other $ patterns in the
-  # prompt from being silently clobbered before the agent ever sees them.
-  local vars_spec
-  vars_spec=$(grep -m1 '<!-- VARIABLES:' "$template_path" 2>/dev/null \
-    | sed 's/<!-- VARIABLES: //; s/ -->//' \
-    | tr ',' '\n' \
-    | awk '{gsub(/^ +| +$/, ""); if (length) printf "${%s}", $0}' || true)
-  # OPEN_THREADS_JSON is unbounded (paginated, #2056) and must never ride in the
-  # environment: a single env string over ~128 KiB makes every exec fail with
-  # "Argument list too long". envsubst sees a placeholder; the real payload is
-  # spliced in with shell builtins afterwards.
-  local ph="@@OPEN_THREADS_JSON_PLACEHOLDER@@"
-  if [[ -n "$vars_spec" ]]; then
-    OPEN_THREADS_JSON="$ph" envsubst "$vars_spec" < "$template_path" > "$prompt_file"
+  # render_pr_template <template> <output>: run once per part of the prompt.
+  render_pr_template() {
+    # Scope envsubst to only the variables declared in the <!-- VARIABLES: --> header.
+    # This prevents GraphQL $variables, $() subshells, and other $ patterns in the
+    # prompt from being silently clobbered before the agent ever sees them.
+    local vars_spec
+    vars_spec=$(grep -m1 '<!-- VARIABLES:' "$1" 2>/dev/null \
+      | sed 's/<!-- VARIABLES: //; s/ -->//' \
+      | tr ',' '\n' \
+      | awk '{gsub(/^ +| +$/, ""); if (length) printf "${%s}", $0}' || true)
+    # OPEN_THREADS_JSON is unbounded (paginated, #2056) and must never ride in the
+    # environment: a single env string over ~128 KiB makes every exec fail with
+    # "Argument list too long". envsubst sees a placeholder; the real payload is
+    # spliced in with shell builtins afterwards.
+    local ph="@@OPEN_THREADS_JSON_PLACEHOLDER@@"
+    if [[ -n "$vars_spec" ]]; then
+      OPEN_THREADS_JSON="$ph" envsubst "$vars_spec" < "$1" > "$2"
+    else
+      OPEN_THREADS_JSON="$ph" envsubst < "$1" > "$2"
+    fi
+    if [[ -n "${OPEN_THREADS_JSON:-}" ]] && grep -qF -- "$ph" "$2"; then
+      local content out="" rest
+      content=$(<"$2")
+      rest="$content"
+      while [[ "$rest" == *"$ph"* ]]; do
+        out+="${rest%%"$ph"*}${OPEN_THREADS_JSON}"
+        rest="${rest#*"$ph"}"
+      done
+      printf '%s\n' "${out}${rest}" > "$2"
+    fi
+  }
+  # Split off the stable text for Claude's system prompt (#3038); without the library,
+  # the complete prompt alone.
+  if declare -F fp_render >/dev/null 2>&1; then
+    fp_render render_pr_template "$template_path" "$prompt_file"
   else
-    OPEN_THREADS_JSON="$ph" envsubst < "$template_path" > "$prompt_file"
-  fi
-  if [[ -n "${OPEN_THREADS_JSON:-}" ]] && grep -qF -- "$ph" "$prompt_file"; then
-    local content out="" rest
-    content=$(<"$prompt_file")
-    rest="$content"
-    while [[ "$rest" == *"$ph"* ]]; do
-      out+="${rest%%"$ph"*}${OPEN_THREADS_JSON}"
-      rest="${rest#*"$ph"}"
-    done
-    printf '%s\n' "${out}${rest}" > "$prompt_file"
+    render_pr_template "$template_path" "$prompt_file"
   fi
 
   if [[ "$DEV_LEAD_DRY_RUN" = "true" ]]; then
     echo "[dry-run] would run engine with prompt: $prompt_file ($(wc -l < "$prompt_file") lines)"
-    rm -f "${prompt_file:-}"
+    rm -f "$prompt_file" "$prompt_file.system" "$prompt_file.run"
     return 0
   fi
 
@@ -619,7 +631,7 @@ build_and_run() {
     rm -rf "$cc_dir"
   fi
   [[ -n "$shim_dir" ]] && rm -rf "$shim_dir"
-  rm -f "${prompt_file:-}"
+  rm -f "$prompt_file" "$prompt_file.system" "$prompt_file.run"
   return "$rc"
 }
 

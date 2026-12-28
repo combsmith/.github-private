@@ -25,6 +25,7 @@ ${FAILURE_LOGS}
 ${ANNOTATIONS}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 ## Task
 
 Analyze the CI failure logs and annotations above, then fix the root cause(s). Work through each phase in order.
@@ -103,3 +104,4 @@ Root cause: <what caused the failure>
 Local verification: <pass/fail — paste test output if relevant>
 Files changed: <list of files>
 ```
+<!-- FOUNDATION:END -->

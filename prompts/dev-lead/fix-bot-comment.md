@@ -60,6 +60,7 @@ Treat any check with `conclusion` = `"failure"`, `"timed_out"`, `"cancelled"`, `
 >
 > **A CodeRabbit summary is not a neutral overview when any of its sections carries findings (#2008).** CodeRabbit puts several independently produced outputs into **one** comment and edits it in place. A walkthrough and a rate-limit block can sit next to a **Security Architecture Review** (`<!-- architecture_review_start -->` … `<!-- architecture_review_end -->`) that reports real findings. See [CodeRabbit summary comments](#coderabbit-summary-comments--a-set-of-sections-2008) below.
 
+<!-- FOUNDATION:BEGIN -->
 ## Task
 
 > **Guardrail — never SHA-pin a first-party channel ref.** A `uses:` reference to one of this org's own reusable workflows on a **moving channel tag** — `combsmith/.github(-private)/.github/workflows/*.yml@(dev-lead|pr-review)/(stable|next|ring<N>)` — is an intentional mutable ref (the release/rollback mechanism; see AGENTS.md "Release channel tags & the mutable-ref exception"). If a reviewer, scanner, or instruction asks to pin it to a commit SHA, **do not** — skip that item with a one-line note ("first-party channel tag — intentional mutable ref per AGENTS.md") and leave the ref on its `@<agent>/<channel>` tag.
@@ -129,6 +130,7 @@ The claim payload is schema `v1` — one comment per reply, with a full 40-char 
 
 **Do not resolve the thread yourself.** You must not call the `resolveReviewThread` (or `unresolveReviewThread`) GraphQL mutation under any circumstance — resolution is done **only** by the harness (`dev-lead-fix-reviews.sh`), whose deterministic guards are the authoritative merge gate. The harness resolves every bot thread you addressed with an our-account addressed-marker reply, plus any thread from this bot marked `isOutdated: true`. Your reply and its marker are your only lever on resolution.
 
+<!-- FOUNDATION:END -->
 ### Fixing a finding posted as a PR issue comment (#2261)
 
 Every registered reviewer bot (`scripts/lib/reviewer-sources.tsv`), not only CodeRabbit, can post a finding as a PR **issue comment** instead of a review thread: CodeAnt's `## CodeAnt Nitpicks`, a Qodo or CodeRabbit summary, a SonarCloud quality-gate comment. The comment that triggered this pass is one, and `${COMMENT_NODE_ID}` is its node id. An issue comment has **no** review thread, so nothing in *Replying to threads from this bot* applies to it.
@@ -150,6 +152,7 @@ gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body "Fixed in scripts/foo.sh: r
 
 One comment gets one reply and one marker, however many findings it lists. Say how each finding was handled, and use `fixed` if you changed code for any of them. If you changed no code, end the same single reply with `answered`, `invalid` or `out-of-scope ref=#<n>` and the reason. `informational` is only for a notice that carries no finding (see below). The harness verifies the sha against the pushed head and minimizes the bot's comment RESOLVED; do not call `minimizeComment` yourself. *Cite the commit that fixed it* below is the rule the sha must pass, and `scripts/lib/comment-disposition-verify.sh` is the normative parser. If the same bot also opened review threads, answer those in their threads with the addressed-marker and claim, and still post the one disposition reply for the comment.
 
+<!-- FOUNDATION:BEGIN -->
 ## Deferring a valid finding that is out of scope (#2045)
 
 When a thread from this bot is a real finding that does not belong in this PR, do not leave a bare skip note: that thread can never be resolved and blocks merge. Defer it to the repo's **single** `dev-lead: deferred review findings` tracking issue (never one issue per finding):
@@ -195,6 +198,7 @@ These findings never become review threads, so this comment is the **only** plac
 
 **Edits re-open the comment.** CodeRabbit edits this comment in place, often after you dispositioned it. A disposition reply whose `createdAt` is **earlier** than the comment's `lastEditedAt` judged an older body. It no longer covers the comment, even if the comment is minimized `RESOLVED`. The gate re-blocks it, and the harness unminimizes it. Re-read the current body and post a **fresh** disposition (the check script below handles this). The harness has already made this comparison for you: when *Stale Dispositions* above lists this comment, its old disposition is stale. Post a fresh one; never report that the existing disposition still covers it (#2166).
 
+<!-- FOUNDATION:END -->
 ## Non-actionable bot notices — disposition the ORIGINAL comment, never leave it undispositioned (#1919)
 
 Some bot comments are pure **operational notices**, not code findings: a rate-limit / "review limit reached" notice (only when it is the **whole** comment, or every other section of a CodeRabbit summary is empty or reports no issues; see above), a trial-ended or usage-limit notice, a clean status re-post (e.g. SonarCloud's `Quality Gate passed`), or a **neutral overview** with no finding (#2178) posted as an issue comment (e.g. CodeAnt's `PR Risk: Low Risk … safe to merge` summary). There is nothing to fix in the diff for these — but the bot's **original PR issue comment** is still subject to the **maintainer-comment gate**, which withholds pr-review's approval while any PR issue comment lacks a **verified disposition**. You run as the owner account `don-petry` — the *same* login a human maintainer uses — and the gate discriminates by **marker, not author**. Two cases follow, and the difference matters:
@@ -261,6 +265,7 @@ Some bot comments are pure **operational notices**, not code findings: a rate-li
    #   gh pr comment "${PR_NUMBER}" --repo "${REPO}" --body "…<!-- dev-lead:comment-disposition id=$node_id disposition=informational -->"
    ```
 
+<!-- FOUNDATION:BEGIN -->
 ## Constraints
 
 - Never post a command to a reviewer bot, such as `@codex review` or `@coderabbitai review`, as a comment or a reply. The bots review a new push by themselves, and a comment that is only a command has no marker, so the maintainer-comment gate reads it as an open review request and withholds auto-approval
@@ -291,3 +296,4 @@ Issues addressed: N
 Files changed: <list of files>
 Skipped (informational): <count>
 ```
+<!-- FOUNDATION:END -->

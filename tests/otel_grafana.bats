@@ -418,3 +418,51 @@ print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "cache-turn1-foundation takes each session's first main-thread request, per ring and version (#3038)" {
+  # The query runs in SQLite, with the Trino functions and Grafana macros it uses stubbed.
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, sqlite3, statistics, sys
+root = pathlib.Path(sys.argv[1])
+name = "otel/grafana/sql/cache-turn1-foundation.sql"
+sql = "\n".join(l for l in (root / name).read_text().splitlines() if not l.lstrip().startswith("--"))
+sql = sql.replace("$__rawTimeFrom('yyyy-MM-dd')", "'2026-12-01'").replace("$__rawTimeTo('yyyy-MM-dd')", "'2026-12-02'")
+sql = sql.replace("$__timeFilter(event_ts)", "event_ts >= 0")
+sql = sql.replace("${source:singlequote}", "'ci'").replace("${persona:singlequote}", "'dev-lead'")
+sql = sql.replace("otel_agent.session_events", "session_events")
+assert "$" not in sql, sql
+
+class Median:
+    def __init__(self): self.v = []
+    def step(self, x, q): self.v.append(x)
+    def finalize(self): return statistics.median_low(self.v)
+db = sqlite3.connect(":memory:")
+db.row_factory = sqlite3.Row
+db.create_aggregate("approx_percentile", 2, Median)
+db.create_function("date_parse", 2, lambda s, f: s)
+db.create_function("date_add", 3, lambda u, n, s: s)
+db.create_function("date_format", 2, lambda s, f: "2026-11-24")
+db.execute("""CREATE TABLE session_events (session_id, raw_source, persona, ring, repository, service_version, model,
+  event_ts, agent_name, cache_read_tokens, cache_creation_tokens, time_unix_nano, event_sequence, event_date, event_name)""")
+def request(sid, ring, ts, rd, wr, agent=None, version="2.1.358"):
+    db.execute("INSERT INTO session_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (sid, "ci", "dev-lead", ring, "r", version, "m", ts, agent, rd, wr, ts, 0, "2026-12-01", "claude_code.api_request"))
+for i in range(20):
+    request(f"ring0-{i}", "ring0", 5, 1, 1, agent="Explore")   # a subagent is not the main thread
+    request(f"ring0-{i}", "ring0", 10, 30000, 10000)
+    request(f"ring0-{i}", "ring0", 20, 99999, 99999)           # turn 2
+request("stable-0", "stable", 10, 15000, 25000)                # too few for a median
+request("old", "ring0", -5, 7, 7)                              # turn 1 before the range:
+request("old", "ring0", 10, 88888, 88888)                      # ...this is its turn 2
+request("other", "ring0", 10, 500, 500, version="2.1.300")
+got = {(r["ring"], r["claude_code_version"]): (r["sessions"], r["read_p50"], r["write_p50"], r["read_share"]) for r in db.execute(sql)}
+want = {("ring0", "2.1.358"): (20, 30000, 10000, 75.0), ("stable", "2.1.358"): (1, None, None, 37.5),
+        ("ring0", "2.1.300"): (1, None, None, 50.0)}
+assert got == want, got
+panels = json.loads((root / "otel/grafana/dashboards/prompt-cache.json").read_text())["panels"]
+assert [p for p in panels if p["targets"][0]["sqlFile"] == name], "no panel"
+assert len({p["id"] for p in panels}) == len(panels)
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
