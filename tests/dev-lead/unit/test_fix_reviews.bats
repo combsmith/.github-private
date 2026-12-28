@@ -9219,6 +9219,22 @@ GHEOF
   [[ "$output" == *"first 50 of 100"* ]]
 }
 
+@test "fix-reviews(#3097): a null check name, an error-object reply and >10 failed checks are handled" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  echo '[{"path":"a.js","start_line":1,"annotation_level":"warning","title":"t","message":"m"}]' > "$ANN_DIR/21.json"
+  echo '{"message":"Not Found"}' > "$ANN_DIR/22.json"
+  _annotations_env '[{"id":21,"name":null,"conclusion":"failure"},{"id":22,"name":"Err","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'a.js'* ]]
+  [[ "$output" == *'could not read the annotations of: Err'* ]]
+  local many
+  many=$(jq -nc '[range(1;12)|{id:(.+100),name:("c\(.)"),conclusion:"failure"}]')
+  _annotations_env "$many"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Could not be determined'* ]]
+  [[ "$output" == *'1 further failed check'* ]]
+}
+
 @test "fix-reviews(#3097): fix-bot-comment reads the failed check's annotations before the engine runs" {
   export INTENT_TYPE="fix-bot-comment" COMMENT_BODY="Quality Gate failed"
   local calls_file="$BATS_TEST_TMPDIR/calls"
