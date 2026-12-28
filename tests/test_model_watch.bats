@@ -126,7 +126,18 @@ _from() { KEY=from _next "$@"; }
 @test "next: the watch ends the policy's number of days after stable, not before" {
   local p='{"step":"promoted","at":"2027-01-10T00:00:00Z"}'
   [ "$(_next 2027-01-23T23:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T22:00:00Z" ]
-  [ "$(_next 2027-01-24T00:00:00Z false true "$M" "$p")" = none ]
+  # no evaluation since the end is due: one last one, bounded by the end
+  [ "$(_next 2027-01-24T00:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T23:00:00Z" ]
+  [ "$(KEY=until _next 2027-01-24T04:00:00Z false true "$M" "$p")" = "evaluate 2027-01-24T00:00:00Z" ]
+  # once an evaluation at or after the end is on record, the watch is over
+  [ "$(_next 2027-01-24T08:00:00Z false true "$M" "$p" '{"step":"watch","verdict":"ok","at":"2027-01-24T04:00:00Z"}')" = none ]
+}
+
+@test "next: a late evaluation starts at the previous one, so no calls between them go unjudged" {
+  local w='{"step":"watch","verdict":"ok","at":"2027-01-08T00:00:00Z"}'
+  [ "$(_next 2027-01-12T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-08T00:00:00Z" ]
+  # on time, the window is the interval plus the slack, as before
+  [ "$(_next 2027-01-09T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-07T23:00:00Z" ]
 }
 
 @test "next: a model that no longer runs any of its tasks is not watched" {
@@ -197,6 +208,12 @@ _restore() { mw_restore "$T/now.json" "$OLD_CONFIG" claude '["action","duck"]' c
 @test "unavailable: an empty provider checks every task and provider of the destination" {
   _new_config | jq '.models["claude-sonnet-5-5"].status = "retired"' > "$T/now.json"
   mw_unavailable "$T/now.json" "$OLD_CONFIG" "" "$(jq -c '.tasks | keys' "$OLD_CONFIG")" '{"models":[],"deadline":null}' 2026-12-28 | jq -e 'index("claude-sonnet-5-5") != null'
+}
+
+@test "unavailable: the provider preference of a task is not read as a chain of models" {
+  _new_config > "$T/now.json"
+  jq '.tasks.deep.prefer = ["claude","gemini"]' "$OLD_CONFIG" > "$T/dest.json"
+  [ "$(mw_unavailable "$T/now.json" "$T/dest.json" "" '["deep"]' '{"models":[],"deadline":null}' 2026-12-28)" = "[]" ]
 }
 
 @test "channel tags: every major of a channel is listed, highest first" {

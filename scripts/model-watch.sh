@@ -71,7 +71,7 @@ record_watch() {
     || { error "could not update the watch comment on #$ISSUE"; return 1; }
 }
 
-# evaluate <from> <since> — returns 0 done, 1 failed, 3 a regression that is now paused.
+# evaluate <from> <since> [until] — returns 0 done, 1 failed, 3 a regression that is now paused.
 # The calls from <since> on are judged first. Too few of them: every call from <from> on, or
 # a task with little traffic would never be judged.
 evaluate() {
@@ -82,7 +82,7 @@ evaluate() {
   read_baseline && collect_rows "$1" || return 1
   inc="$(price_for "$INCUMBENT" "$TODAY")" && cand="$(price_for "$MODEL" "$TODAY")" || return 1
   for start in "$2" "$1"; do
-    mo_stats "$MODEL" "$streams" "$start" "$NOW" < "$D/rows.tsv" > "$D/candidate.json" \
+    mo_stats "$MODEL" "$streams" "$start" "${3:-$NOW}" <"$D/rows.tsv" > "$D/candidate.json" \
       && result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams")" \
       || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
     verdict="$(jq -r .verdict <<<"$result")"
@@ -374,7 +374,7 @@ watch_record() {
       pause_family "$trigger" || RC=1
       rollback ;;
     evaluate)
-      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" || rc=$?
+      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" "$(jq -r '.until // empty' <<<"$next")" || rc=$?
       [[ "$rc" -ne 3 ]] || { rc=0; rollback || rc=1; }
       return "$rc" ;;
     *) return 1 ;;

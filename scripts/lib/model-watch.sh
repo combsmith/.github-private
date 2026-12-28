@@ -79,8 +79,11 @@ mw_evaluate() {
 #   rollback  the record is paused for a regression after its merge, and that is not undone yet
 #   evaluate  the interval has passed. `from` is the merge or a lifted pause: no call from
 #             before it counts. `since` is where the last interval (plus the slack) begins,
-#             never before `from`. It is judged first, so healthy history cannot hide a
-#             regression; everything since `from` counts when that interval has too few calls
+#             never before `from`, and reaches back to the previous evaluation when that is
+#             older, so no span of calls goes unjudged. It is judged first, so healthy history
+#             cannot hide a regression; everything since `from` counts when that interval has
+#             too few calls. After the end of the watch one last evaluation is due when the
+#             previous one predates it; it carries `until`, the end, which bounds the calls
 #   wait      not due yet
 #   none      nothing to watch
 # A step of the pipeline after a pause shows that a person lifted that pause: the same old
@@ -96,6 +99,8 @@ mw_next() {
     | (if $pause then .events[$p + 1:] else [] end) as $after
     | (last_index(.step == "promoted") as $d | if $d != null and $d > $m then .events[$d].at else null end) as $stable
     | ([.events[([$m, $p] | map(numbers) | max // 0):][] | select(.step == "watch") | .at] | last) as $seen
+    | (if $stable != null then ($stable | fromdateiso8601) + .days_after_stable * 86400 else null end) as $end
+    | ($end != null and $now >= $end) as $over
     | if $m == null then act("none"; "nothing is merged")
       elif .paused then
         if $pause.merged == true
@@ -104,10 +109,15 @@ mw_next() {
         then act("rollback"; $pause.trigger)
         else act("none"; "it is paused") end
       elif .runs | not then act("none"; "no target task runs it any more")
-      elif $stable != null and $now >= ($stable | fromdateiso8601) + .days_after_stable * 86400 then act("none"; "the watch is over")
-      elif $seen != null and $now < ($seen | fromdateiso8601) + .interval_hours * 3600 - $slack then act("wait"; "evaluated at \($seen)")
+      elif $over and $seen != null and ($seen | fromdateiso8601) >= $end then act("none"; "the watch is over")
+      elif ($over | not) and $seen != null and $now < ($seen | fromdateiso8601) + .interval_hours * 3600 - $slack then act("wait"; "evaluated at \($seen)")
       else ([.events[$m].merged_at, $pause.at] | map(strings) | max) as $from
-        | act("evaluate"; "due") + {$from, since: ([$from, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | max)} end'
+        # The window starts at the previous evaluation when that is older than one interval,
+        # so a late run leaves no span of calls unjudged.
+        | ([$seen, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | min) as $lo
+        | act("evaluate"; (if $over then "final evaluation of the last interval" else "due" end))
+          + {$from, since: ([$from, $lo] | map(strings) | max)}
+          + (if $over then {until: ($end | todate)} else {} end) end'
 }
 
 # mw_tasks_running <config.json> <provider> <tasks json> <model> — those of the tasks whose
@@ -144,7 +154,7 @@ mw_restore() {
 mw_unavailable() {
   jq -nc --slurpfile now "$1" --slurpfile dest "$2" --arg p "$3" --argjson t "$4" --argjson r "$5" --arg today "$6" '
     # An empty provider means every provider of each task.
-    [$t[] as $k | $dest[0].tasks[$k] | (if $p == "" then .[]? else .[$p]? end) | arrays | .[]?] | unique as $models
+    [$t[] as $k | $dest[0].tasks[$k] | (if $p == "" then (.claude, .gemini, .copilot) else .[$p]? end) | arrays | .[]?] | unique as $models
     | [$models[] | . as $id | $now[0].models[$id] as $e
        | ([$e.retirement_date, (if ($r.models // []) | index($id) then $r.deadline else null end)]
           | map(strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))) | min) as $end
