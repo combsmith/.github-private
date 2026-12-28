@@ -53,7 +53,7 @@ Three facts limit the design:
 
 ## Consequences
 
-- A wrong promotion is undone without a person, within one interval once there are enough calls.
+- A wrong promotion is detected, and its rollback started without a person, within one interval once there are enough calls. Completing the rollback depends on the restore pull request's review and CI, which have no deadline, and a refused channel dispatch needs a person.
 - A stream with little traffic can stay INSUFFICIENT for the whole watch. The model then stays.
 - An error rate is not measured. The Release Manager's gate sees failed runs while a release moves through
   the rings; after `stable` nothing does. If the engine starts to record failed calls with an `outcome`,
