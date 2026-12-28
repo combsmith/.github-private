@@ -198,6 +198,20 @@ _get() { jq -c "$1" <<<"$output"; }
     '[["big-3",["deep","audit"],"big-2",["big-1"]]]' ]
 }
 
+@test "successor: a newer model that already has a retirement date starts no rollout of its own" {
+  _model big-3 big 2026-12-20
+  _model big-4 big 2026-12-25
+  jq -c 'if .id == "big-4" then .retires_at = "2027-09-01T17:00:00Z" else . end' "$T/rows" > "$T/rows.new"
+  mv "$T/rows.new" "$T/rows"
+  run _plan
+  [ "$status" -eq 0 ]
+  [ "$(_get '.candidates | map([.model, .action])')" = '[["big-3","start"]]' ]
+  _retire big-2 2027-06-01
+  run _plan
+  [ "$status" -eq 0 ]
+  [ "$(_get '.candidates | map([.model, .action, .retirement.deadline])')" = '[["big-3","start","2027-06-01"]]' ]
+}
+
 @test "two retiring models with one successor share a record and take the earlier deadline" {
   _set '.tasks.audit.claude = ["big-1", "mid-1"]'
   _model big-3 big 2026-12-20

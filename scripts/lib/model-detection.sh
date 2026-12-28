@@ -81,8 +81,8 @@ _MD_JQ='
 # md_detect <provider> <config.json> <models.json>
 # Prints {candidates, notes, errors}. A candidate is
 #   {provider, model, line, tasks, incumbent, forced}
-# at most one per line: active, not in the catalog, released after the line's
-# current model. A line with no task here is compared with its newest configured
+# at most one per line: active, not retiring (#2130), not in the catalog, released
+# after the line's current model. A line with no task here is compared with its newest configured
 # model, if any; its candidate has no tasks and a null incumbent.
 # A chain head the API does not describe is an error: its line cannot be compared,
 # and must not be reported as "nothing new" or taken for a line with no task.
@@ -93,7 +93,7 @@ md_detect() {
     def might_affect_line($line):
       . as $head | [$heads[] | select(.head == $head.head) | .task] as $tasks
       | if ($tasks[] | select((task_line // null) as $tl | $tl == $line or $tl == null) | length) > 0 then true else false end;
-    [$models[] | select(.lifecycle == "active") | select(.id as $id | $c.models | has($id) | not)] as $new
+    [$models[] | select(.lifecycle == "active" and (.retiring | not)) | select(.id as $id | $c.models | has($id) | not)] as $new
     | {
         candidates: [
           $new | map(select(.line != null and .released != null)) | group_by(.line)[]
