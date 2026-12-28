@@ -15,6 +15,8 @@
 #   {step: "shadow-start", effort, end, at}
 #   {step: "shadow-result", result, reason, spend_usd}
 #        result: pass | insufficient | regression | refusal | stopped
+#        started: only when the window's own shadow-start was never recorded; the time it
+#        began, from its owner record (see mg_owner)
 #   Either result can also hold pause: "<trigger>": its spend is not known in full, so
 #   the rollout pauses with that trigger whatever the result is.
 #   {step: "pause", trigger}
@@ -56,7 +58,9 @@ mg_cap() {
 # Judges one finished model-ab.yml run. expected = {candidate, incumbent, effort, sets,
 # routing}. Prints {result, reason}. model-ab.sh's verdict is its exit code: accept 0,
 # regression 1, infra 2. A routing tier also needs the triage confusion counts, because
-# model-ab.sh accepts on the score alone.
+# model-ab.sh accepts on the score alone. More false approves than an incumbent that decided
+# every case is a regression whatever else is missing: a skipped case can only add to them,
+# and a retry must not get the chance to hide it.
 mg_ab_result() {
   local evidence=null
   if [[ -n "${3:-}" ]]; then
@@ -67,6 +71,9 @@ mg_ab_result() {
     def count: type == "number" and . >= 0;
     def eff: if . == "" then null else . end;
     $want[0] as $w
+    | ([$e.sets[]? | select(.skill == "triage")][0] // {}) as $t
+    | $t.candidate_confusion as $c | $t.incumbent_confusion as $i
+    | ([$c.false_approves, $c.no_decision, $i.false_approves, $i.no_decision] | all(count)) as $counted
     | if $e == null then
         if $conclusion == "success" then r("not_run"; "the run was skipped and left no evidence")
         else r("infra"; "the run ended (\($conclusion)) with no readable evidence") end
@@ -75,20 +82,16 @@ mg_ab_result() {
            or ([$e.sets[]?.skill] | sort) != ($w.sets | sort) then
         r("infra"; "the evidence is not for the comparison that was asked for")
       elif $e.verdict == "regression" then r("regression"; "the candidate scored below the incumbent on a held-out set")
+      elif $w.routing and $counted and $i.no_decision == 0 and $c.false_approves > $i.false_approves then
+        r("regression"; "\($c.false_approves) false approve(s) against the incumbent\u0027s \($i.false_approves)")
       elif $e.verdict != "accept" then r("infra"; "at least one held-out set was not scored")
       elif $conclusion != "success" then r("infra"; "the A/B accepted, but its run ended \($conclusion)")
       elif $w.routing | not then r("pass"; "no regression on any held-out set")
-      else
-        ([$e.sets[] | select(.skill == "triage")][0] // {}) as $t
-        | $t.candidate_confusion as $c | $t.incumbent_confusion as $i
-        | if ([$c.false_approves, $c.no_decision, $i.false_approves, $i.no_decision] | all(count)) | not then
-            r("infra"; "the triage false-approve or no-decision counts are missing")
-          elif $c.no_decision != 0 then r("infra"; "the candidate gave no decision on \($c.no_decision) triage case(s)")
-          # an incumbent that skipped cases has too low a count to be beaten or matched fairly
-          elif $i.no_decision != 0 then r("infra"; "the incumbent gave no decision on \($i.no_decision) triage case(s)")
-          elif $c.false_approves <= $i.false_approves then
-            r("pass"; "no regression on any held-out set, and \($c.false_approves) false approve(s) against the incumbent\u0027s \($i.false_approves)")
-          else r("regression"; "\($c.false_approves) false approve(s) against the incumbent\u0027s \($i.false_approves)") end
+      elif $counted | not then r("infra"; "the triage false-approve or no-decision counts are missing")
+      # an incumbent that skipped cases has too low a count to be beaten or matched fairly
+      elif $i.no_decision != 0 then r("infra"; "the incumbent gave no decision on \($i.no_decision) triage case(s)")
+      elif $c.no_decision != 0 then r("infra"; "the candidate gave no decision on \($c.no_decision) triage case(s)")
+      else r("pass"; "no regression on any held-out set, and \($c.false_approves) false approve(s) against the incumbent\u0027s \($i.false_approves)")
       end'
 }
 
@@ -125,8 +128,9 @@ mg_shadow_result() {
       # unusable answers count against the candidate like refusals do
       elif $calls > 0 and $invalid * 100 > $calls * $p.refusal.pause_above_absolute_pct then
         r("refusal"; "\($invalid) of \($calls) calls returned invalid JSON, above the pause trigger")
-      # failed calls (rate limit, timeout, error) say nothing of the model: judge later
-      elif $calls > 0 and $failed * 100 > $calls * $p.refusal.pause_above_absolute_pct then
+      # failed calls (rate limit, timeout, error) say nothing of the model, so they have
+      # their own, wider limit: judge later
+      elif $calls > 0 and $failed * 100 > $calls * $p.shadow.max_failed_calls_pct then
         r("insufficient"; "\($failed) of \($calls) calls failed, too many to judge the candidate")
       elif $n.compared_prs < $n.min_prs then r("insufficient"; "only \($n.compared_prs) compared PRs, \($n.min_prs) are needed")
       elif $n.agreement_pct == null then r("insufficient"; "agreement was not measured")
@@ -138,15 +142,16 @@ mg_shadow_result() {
       else r("pass"; "every shadow bar is met") end' "$2"
 }
 
-# mg_next   (stdin: {incumbent, paused, routing, cap, max_infra_retries, live_spend_usd, today, plan, events})
+# mg_next   (stdin: {incumbent, paused, routing, cap, max_infra_retries, max_insufficient_windows,
+#            live_spend_usd, today, plan, events})
 # Prints the next action of one rollout. live_spend_usd is the spend of the open shadow
 # window, which no event holds yet.
 #   ab-dispatch {effort, sets} | ab-check {request, …} | shadow-start {effort}
 #   shadow-wait | shadow-evaluate {since, …} | shadow-stop | pause {trigger, reason}
 #   done | none
 # A lifted pause restarts the step that failed: only events after the last pause count
-# against the retry limit or as a regression. Passes and spend are never forgotten, but a
-# result against another incumbent is no evidence, for or against.
+# against the retry and window limits or as a regression. Passes and spend are never
+# forgotten, but a result against another incumbent is no evidence, for or against.
 mg_next() {
   jq -c '
     . as $s
@@ -164,6 +169,7 @@ mg_next() {
        | first) as $todo
     | ([$new[] | select(mine and (.result == "regression" or .result == "refusal"))] | last) as $bad
     | ([$new[] | select(.pause)] | last) as $unsure
+    | [$new[] | select(mine and .step == "shadow-result" and .result == "insufficient")] as $short
     | def budget: {action: "pause", trigger: "budget_exhausted",
         reason: (if $s.cap == null then "none of the target tasks has a spend cap in the policy" else "the spend cap is reached" end)};
       if .paused then {action: (if $open then "shadow-stop" else "none" end)}
@@ -183,6 +189,9 @@ mg_next() {
         if $open and .today > $open.end then
           $open + {action: "shadow-evaluate",
                    since: ([$new[] | select(mine and .step == "shadow-start" and .effort == $open.effort) | .at] | first // $open.at)}
+        elif $open == null and ($short | length) >= .max_insufficient_windows then
+          {action: "pause", trigger: "shadow_inconclusive_after_windows",
+           reason: "\($short | length) shadow window(s) ended without a verdict, the last because: \($short[-1].reason // "unknown")"}
         elif $broke then (if $open then {action: "shadow-stop", reason: "the spend cap is reached"} else budget end)
         elif $open then {action: "shadow-wait"}
         else {action: "shadow-start", effort: ([.plan[] | select(.tasks | index("triage"))][0].effort)} end
@@ -201,6 +210,41 @@ mg_records() {
     held)   jq --arg p "$MPP_PAUSED_LABEL" --arg q "$MD_LABEL:queued" '[.[] | select(.state == "open") | select(any(.labels[]?; .name == $p or .name == $q))]' | md_records ;;
     *)      return 1 ;;
   esac
+}
+
+# mg_handles <model>   (stdin: one REST issue)
+# Is it an open onboarding record of that model, which every run handles? Only then does
+# anything check the spend and the end of the model's shadow.
+mg_handles() {
+  local issues kind
+  issues="$(jq -c --arg l "$MD_LABEL" '[select(any(.labels[]?; .name == $l))]')" || return 1
+  for kind in held ready; do
+    if mg_records "$kind" <<<"$issues" 2>/dev/null | jq -e --arg m "$1" 'any(.[]; .model == $m)' >/dev/null; then return 0; fi
+  done
+  return 1
+}
+
+# mg_owner <TRIAGE_SHADOW_OWNER value>
+# The record of who started the shadow: {issue, model, incumbent, end, at}. The pipeline
+# writes it before it sets TRIAGE_SHADOW_MODEL, so a shadow without one was started by a
+# person. Fails when the value is not such a record.
+mg_owner() {
+  jq -ce 'select((.issue | type) == "number" and .issue > 0 and .issue == (.issue | floor)
+    and ([.model, .incumbent] | all(type == "string"))
+    and (.end | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))
+    and (.at | type == "string" and test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z$")))' <<<"$1" 2>/dev/null
+}
+
+# mg_window_state <at> <events.json> — of the shadow window that began then:
+#   open        its start is recorded, its end is not
+#   settled     its end is recorded, with its spend
+#   unrecorded  the issue does not know of it
+mg_window_state() {
+  jq -r --arg at "$1" '
+    ([to_entries[] | select(.value.step == "shadow-start" and .value.at == $at) | .key] | last) as $start
+    | if $start != null then (if any(.[$start + 1:][]; .step == "shadow-result") then "settled" else "open" end)
+      elif any(.[]; .step == "shadow-result" and .started == $at) then "settled"
+      else "unrecorded" end' "$2"
 }
 
 # mg_event_marker <event json> — the hidden first line of a comment.
@@ -277,6 +321,7 @@ mg_pause_text() {
   case "$1" in
     budget_exhausted) next="raise \`spend_cap_usd\` in \`config/model-rollout-policy.yml\`" ;;
     infra_failure_after_retries) next="fix what stopped the runs linked above" ;;
+    shadow_inconclusive_after_windows) next="look at why the windows above had no verdict (with too few pull requests, more windows will not help: change \`shadow\` in \`config/model-rollout-policy.yml\`)" ;;
     *) next="look at the evidence above and decide whether the step should run again, or close this issue" ;;
   esac
   printf '**Paused: %s.** %s.\n\nModel `%s`, trigger `%s`. Nothing further is started for it.\n\nTo resume: %s, then remove the label `%s`. The failed step then runs again; what it already spent still counts.\n' \

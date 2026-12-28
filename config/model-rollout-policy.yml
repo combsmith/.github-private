@@ -82,6 +82,13 @@ shadow:
   # The bars at the end of the window (#2127). Fewer compared PRs is INSUFFICIENT.
   min_prs: 50
   min_escalate_agreement_pct: 90
+  # Failed calls (rate limit, timeout, error) above this share of all calls make a window
+  # INSUFFICIENT (#3062). They say nothing about the model, so this is not the refusal limit.
+  # One failed call in min_prs calls must stay within it; the validator checks that.
+  max_failed_calls_pct: 5
+  # After this many INSUFFICIENT windows the rollout pauses (#3062). Records are kept for 30
+  # days, about two windows, so a third window cannot add up to more evidence.
+  max_insufficient_windows: 2
 
 rings:
   # Ring spike cap: the existing default in standards/canary-rings.json.
@@ -142,10 +149,12 @@ concurrency:
 # no cost evidence, so it extends trigger 5 of ADR-0022. #2127 added
 # shadow_regression: the same finding as trigger 1, on real PRs. #2130 added the
 # two retirement_* reasons: a model about to go dark needs a person when the pipeline
-# cannot replace it in time. INSUFFICIENT data waits and retries; it never passes.
+# cannot replace it in time. #3062 added shadow_inconclusive_after_windows, which bounds the
+# waiting below. INSUFFICIENT data waits and retries within its limit; it never passes.
 pause_triggers:
   - holdout_regression
   - shadow_regression
+  - shadow_inconclusive_after_windows
   - compatibility_mismatch
   - liveness_or_probe_failure
   - refusal_or_error_rate_spike

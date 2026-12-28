@@ -205,16 +205,19 @@ The `gate` job of `model-detection.yml` (`scripts/model-gates.sh`, #2127) does t
 every open record, so first put the label `model-onboarding:paused` on any record you are handling by hand.
 
 Switching it off, or setting the rollout kill switch, starts nothing more. The next run also ends a shadow window
-the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`. If the issue's comments
-cannot be read, the run fails and the shadow stays on until a later run succeeds or its end date passes.
+the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`. If the comments of an open
+issue cannot be read, the run fails and the shadow stays on until a later run succeeds or its end date passes.
 
 | Step | What happens |
 |---|---|
 | A/B | Dispatches `model-ab.yml` with the union of the target tasks' sets (`quality_gate.sets_by_task`), both arms at the tasks' own effort: `high` for deep, audit and single, the CLI default for the rest. Tasks at different efforts get one A/B each. |
 | A/B result | Accept passes. A regression pauses. No verdict is run again up to `max_infra_retries` times, then pauses. The whole comparison runs again, sets that scored included, and the new result replaces the old one. A regression on a fully scored set is never retried. |
-| Triage counts | For triage, the candidate also needs no more false approves than the incumbent. A `no_decision` that is not 0, or missing counts, is "no verdict", never a pass. |
+| Triage counts | For triage, the candidate also needs no more false approves than the incumbent. More of them than an incumbent that decided every case is a regression, also when the candidate skipped cases or another set was not scored: a retry cannot make that better. Otherwise a `no_decision` that is not 0 on either side, or missing counts, is "no verdict", never a pass. |
 | Shadow (triage only) | Sets the `TRIAGE_SHADOW_*` variables for `shadow.window_cap_days`, at the effort the A/B passed at. The day after the window ends it judges the report. |
-| Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs opens another window. |
+| Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs is INSUFFICIENT and opens another window. |
+| Failed calls | A rate limit, timeout or error says nothing about the model. The window is INSUFFICIENT only when more than `shadow.max_failed_calls_pct` of its calls failed. A PR whose only call failed is not a compared PR, so it does not count toward `min_prs`. Refusals and invalid JSON keep the limit in `refusal`. |
+| Window limit | After `shadow.max_insufficient_windows` INSUFFICIENT windows the rollout pauses with `shadow_inconclusive_after_windows` and the reason of the last one. Evidence is kept for 30 days, so more windows do not add up in a repository with too few pull requests. Removing the pause label starts the count again. |
+| Shadow nobody accounts for | Every daily run first ends a shadow the pipeline started that no open onboarding issue accounts for. See below. |
 | Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow calls. The model's other live calls do not count. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
 | Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read (listing, download and run-lookup failures are retried via `COLLECT_ATTEMPTS`; extraction failures, malformed record files and unparseable provenance are counted as failed reads with no retry) or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
 
@@ -235,6 +238,14 @@ What to know when reading a result:
   Earlier passes and all spend still count.
 - **A result counts only against the incumbent it was measured with.** Each step records that model. When a
   retirement reopens an issue against another incumbent, the A/B and shadow run again. Earlier spend still counts.
+- **Closing an issue ends its shadow** at the next daily run. The same run ends a shadow whose start was never
+  recorded on the issue, because the job was killed in between. This also works with the gates off, the kill switch
+  set or the fleet paused. The spend is written on the issue. When some of it cannot be read or priced, the comment
+  says that the spend is not known, and the rollout pauses if it goes on. If the issue was deleted, only the log says so.
+- **A shadow started by hand is left alone.** Before the pipeline switches a shadow on, it writes the issue, model,
+  end date and start time to the variable `TRIAGE_SHADOW_OWNER`. A shadow whose model and end date do not match that
+  record is a person's. The pipeline also waits for such a shadow to end before it starts its own, even for the same model.
+  While an onboarding issue has an open window, a shadow of its model counts as that window.
 - **A queued rollout is held like a paused one:** nothing new starts, and a shadow window it had open is ended.
 - **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.
 
