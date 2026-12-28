@@ -110,7 +110,7 @@ def translate(name):
                  lambda m: f"'{TODAY - datetime.timedelta(days=int(m[1]))}'", sql)
     sql = re.sub(r"CAST\(CAST\((\S+) AS date\) \+ INTERVAL '1' DAY AS varchar\)", r"date(\1, '+1 day')", sql)
     sql = re.sub(r"array_join\(array_sort\(array_distinct\(filter\(array_agg\((\S+)\), v -> v IS NOT NULL\)\)\), ';'\)",
-                 r"group_concat(DISTINCT \1, ';')", sql)
+                 r"group_concat(\1, ';')", sql)
     return sql.replace("otel_agent.", "")
 
 
