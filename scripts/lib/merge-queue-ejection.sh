@@ -91,9 +91,12 @@ mqe_classify_reason() {
 #    head_activity: null | [{at, after}]}
 #   When the latest queue event is a removal and the head branch is in <repo>,
 #   one more read: the branch's activity log, every page, newest first
-#   (head_activity, for mqe_removal_head). It is null when not read or
-#   unreadable, so the head at the removal is unknown (fail closed).
-#   Non-zero when the GraphQL read fails or is not a readable PR.
+#   (head_activity, for mqe_removal_head). It is null when not read (no
+#   removal, or a fork's branch), so the head at the removal is unknown (fail
+#   closed). A failed or malformed log read fails the whole read, like a failed
+#   GraphQL read: the caller skips and retries (the sweep) or does not arm
+#   (rc 2), and a transient error never becomes a hold.
+#   Non-zero when a read fails or is not a readable PR.
 mqe_read_pr() {
   local repo="$1" pr="$2" raw
   [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
@@ -155,7 +158,7 @@ mqe_read_pr() {
     # place an older push as the latest before the removal.
     activity=$(gh api --paginate "repos/${repo}/activity?ref=${ref}&per_page=100" 2>/dev/null \
       | jq -cse 'if length > 0 and all(.[]; type == "array") then [.[][] | {at: (.timestamp // ""), after: (.after // "")}]
-                 else error("unreadable") end' 2>/dev/null) || activity=null
+                 else error("unreadable") end' 2>/dev/null) || return 1
     pr_json=$(jq -c --argjson a "$activity" '.head_activity = $a' <<<"$pr_json") || return 1
   fi
   printf '%s' "$pr_json"
@@ -398,7 +401,9 @@ mqe_merge_group_checks() {
   # check that ran look missing (a false config defect).
   # Filter by completion BEFORE taking the newest run per name: a later
   # collateral run of the same name must not hide the failure that ejected.
-  checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null \
+  # filter=all: GitHub's default (latest) drops an earlier run of a name that
+  # was re-run after the removal, the run the cut below must keep.
+  checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100" 2>/dev/null \
     | jq -cse --arg at "$at" '
               def ts: tostring | sub("\\.[0-9]+Z$"; "Z");
               if length > 0 and all(.[]; type == "object" and (.check_runs | type) == "array") then . else error("unreadable") end

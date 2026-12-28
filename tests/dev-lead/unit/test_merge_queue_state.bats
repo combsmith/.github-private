@@ -505,15 +505,15 @@ reenqueue_marker() {  # [login] [head] [removal]
 
 @test "mq_auto_merge_gate: a removal the activity log cannot tie to a head is stopped (fail closed), with a warning" {
   source "$MQS_LIB"
+  # A failed log read is an unreadable timeline (2), after the bounded retry.
   EVENT=removed ACTIVITY_FAIL=1
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
-  [ "$status" -eq 3 ]
-  [[ "$output" == *"::warning::"*"cannot tell whether its latest merge-queue removal"* ]]
+  [ "$status" -eq 2 ]
   # The log does not reach back to the removal.
   ACTIVITY_FAIL=0 ACTIVITY='[{"timestamp":"2026-12-27T10:30:00Z","activity_type":"push","after":"1111111111111111111111111111111111111111"}]'
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
-  [[ "$output" == *"::warning::"* ]]
+  [[ "$output" == *"::warning::"*"cannot tell whether its latest merge-queue removal"* ]]
   # No beforeCommit: tied by the log as usual (at the head: the stop, a notice).
   ACTIVITY="" EVENT_BEFORE=""
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
@@ -523,11 +523,13 @@ reenqueue_marker() {  # [login] [head] [removal]
 
 @test "mq_auto_merge_gate: the pr-review exemption needs the removal tied to the head" {
   source "$MQS_LIB"
-  EVENT=removed EVENT_ACTOR="donpetry-bot" EVENT_REASON="MANUAL" ACTIVITY_FAIL=1
+  # The log does not reach back to the removal: unknown, the stop.
+  EVENT=removed EVENT_ACTOR="donpetry-bot" EVENT_REASON="MANUAL"
+  ACTIVITY='[{"timestamp":"2026-12-27T10:30:00Z","activity_type":"push","after":"1111111111111111111111111111111111111111"}]'
   COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot 2026-12-27T10:01:00Z "$HEAD1")
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
-  ACTIVITY_FAIL=0
+  ACTIVITY=""
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 0 ]
 }

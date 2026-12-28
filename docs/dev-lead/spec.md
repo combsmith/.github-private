@@ -780,10 +780,14 @@ or before the cut. The entries are sorted by time, not taken in the API's order.
 - **moved**: it is another commit, and an entry after the cut reaches the head. A new commit came since, so there is
   nothing to do, and the re-enqueue stop lifts for that head. The head being checked can be the one just pushed, even
   if the PR read still shows the old one.
-- **unknown**: anything else. For example: the log cannot be read or is malformed, no entry is that old, the entry is a
+- A failed or malformed log read fails the whole read, as a failed timeline read does: the sweep skips the PR until the
+  next run, and the gate does not arm (rc 2). A transient error is never a hold.
+- **unknown**: anything else. For example: the log was not read (a fork head), no entry is that old, the entry is a
   deletion, entries in the same second disagree, or the head is in a fork. The sweep escalates (`head-unknown`), and the
   re-enqueue stop (`mq_removed_at_head`) stands. Unknown is never read as a new commit. A PR whose log cannot be read
   (a fork head, or a token without access) therefore stays unarmed after an ejection until a maintainer enqueues it.
+  The group's check runs are read with `filter=all`, so an earlier run of a check that was re-run after the removal is
+  still seen.
   SHA-256 repositories always give unknown, because the check expects 40-hex commit ids.
 
 `beforeCommit` is only a cross-check: when the removal names one, the merge group the sweep finds must be that commit.

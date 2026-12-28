@@ -354,7 +354,7 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
         [ "${ACT_FAIL:-0}" = 1 ] && return 1
         cat "$FIX/pr3056-activity-after-close.json" ;;
       *"actions/runs?event=merge_group"*) cat "$FIX/pr3056-merge-group-runs.json" ;;
-      *"/commits/256e26160926a39b994904ab808260924592fd7d/check-runs"*) cat "$FIX/pr3056-group-check-runs.json" ;;
+      *"/commits/256e26160926a39b994904ab808260924592fd7d/check-runs?filter=all&"*) cat "$FIX/pr3056-group-check-runs.json" ;;
       *"/commits/256e26160926a39b994904ab808260924592fd7d/status"*) printf '{"state":"pending","statuses":[]}' ;;
       *) return 1 ;;
     esac
@@ -372,12 +372,11 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   [ "$(jq -r '.class + " " + .action' <<<"$output")" = "failed fix-ci" ]
 }
 
-@test "T5 #3056: an unreadable activity log escalates (head-unknown)" {
+@test "T5 #3056: a failed activity-log read fails the whole read (the caller skips and retries), never a hold" {
   t5_gh
   export MQE_NOW_EPOCH=1798432980
-  local pj; pj=$(ACT_FAIL=1 mqe_read_pr combsmith/.github-private 3056)
-  [ "$(jq -c '.head_activity' <<<"$pj")" = null ]
-  [ "$(decide "$pj" | jq -r '.action + " " + .why')" = "escalate head-unknown" ]
+  ACT_FAIL=1 run mqe_read_pr combsmith/.github-private 3056
+  [ "$status" -ne 0 ]
 }
 
 @test "T5 #3056: the group's failures that finished after the removal (CodeQL on the deleted queue branch) are left out" {
@@ -395,6 +394,11 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
       *"actions/runs?event=merge_group"*)
         printf '{"workflow_runs":[{"head_branch":"gh-readonly-queue/main/pr-7-abc","head_sha":"%s","created_at":"2026-12-27T09:50:00Z"}]}' "$GRP" ;;
       *"/check-runs"*)
+        # GitHub's default filter is latest: the earlier unit run only with filter=all.
+        if [[ "$*" != *"filter=all"* ]]; then
+          printf '{"check_runs":[{"name":"unit","conclusion":"failure","id":2,"started_at":"2026-12-27T10:01:00Z","completed_at":"2026-12-27T10:02:00Z"},{"name":"lint","conclusion":"success","id":4,"started_at":"2026-12-27T09:51:00Z","completed_at":"2026-12-27T09:52:00Z"}]}'
+          return 0
+        fi
         printf '{"check_runs":[{"name":"unit","conclusion":"failure","id":1,"started_at":"2026-12-27T09:51:00Z","completed_at":"2026-12-27T09:55:00Z"},{"name":"unit","conclusion":"failure","id":2,"started_at":"2026-12-27T10:01:00Z","completed_at":"2026-12-27T10:02:00Z"},{"name":"slow","conclusion":"failure","id":3,"started_at":"2026-12-27T09:51:00Z","completed_at":null},{"name":"lint","conclusion":"success","id":4,"started_at":"2026-12-27T09:51:00Z","completed_at":"2026-12-27T09:52:00Z"}]}' ;;
       *"/status"*) printf '{"statuses":[]}' ;;
       *) return 1 ;;
@@ -431,10 +435,9 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   GH_OUT="$base" ACT_OUT='[{"timestamp":"2026-12-28T01:00:00Z","after":"c257d790b64184dffb7e8a5fb4850cab48be0cc7"}][{"timestamp":"2026-12-28T00:14:44Z","after":"1111111111111111111111111111111111111111"}]' \
     run mqe_read_pr combsmith/.github-private 3056
   [ "$(jq -r '.head_activity | length' <<<"$output")" = 2 ]
-  # A page that is not a list: unread (null), not empty.
+  # A page that is not a list: the read fails (transient: the caller retries).
   GH_OUT="$base" ACT_OUT='{"message":"Not Found"}' run mqe_read_pr combsmith/.github-private 3056
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '.head_activity' <<<"$output")" = null ]
+  [ "$status" -ne 0 ]
   # A head in another repository (a fork): not read.
   : > "$BATS_TEST_TMPDIR/calls"
   GH_OUT=$(jq -c '.data.repository.pullRequest.headRepository.nameWithOwner = "someone/fork"' <<<"$base") run mqe_read_pr combsmith/.github-private 3056
@@ -470,7 +473,7 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   [ "$(mqe_removal_head "$pj" "not-a-sha")" = unknown ]
 }
 
-@test "mqe_read_pr: a failed or malformed later page of the activity log leaves it unread (null)" {
+@test "mqe_read_pr: a failed or malformed later page of the activity log fails the read" {
   gh() {
     case "$*" in
       *"api graphql"*) cat "$FIX/pr3056-mqe-read.json" ;;
@@ -482,8 +485,7 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
     esac
   }
   run mqe_read_pr combsmith/.github-private 3056
-  [ "$(jq -c '.head_activity' <<<"$output")" = null ]
+  [ "$status" -ne 0 ]
   PAGE2=fail run mqe_read_pr combsmith/.github-private 3056
-  [ "$status" -eq 0 ]
-  [ "$(jq -c '.head_activity' <<<"$output")" = null ]
+  [ "$status" -ne 0 ]
 }

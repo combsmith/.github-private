@@ -636,8 +636,20 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   grep -q "class=failed action=escalate" "$GH_LOG"
 }
 
-@test "sweep: a removal the branch's activity log cannot tie to the head escalates (head-unknown), never reads as a new commit" {
+@test "sweep: a failed activity-log read skips (the next sweep retries); no hold, no dispatch" {
   ACTIVITY_FAIL=1
+  scan
+  [ "${lines[-1]}" = "0" ]
+  [[ "$output" == *"could not read"* ]]
+  run ! grep -q "/dispatches\|/labels\|/comments" "$GH_LOG"
+  # It recovers: the next sweep acts.
+  : > "$GH_LOG"; ACTIVITY_FAIL=""
+  scan
+  [ "${lines[-1]}" = "1" ]
+}
+
+@test "sweep: a removal the branch's activity log cannot tie to the head escalates (head-unknown), never reads as a new commit" {
+  ACTIVITY='[{"timestamp":"2026-12-27T10:30:00Z","after":"1111111111111111111111111111111111111111"}]'
   scan
   [ "${lines[-1]}" = "0" ]
   [[ "$output" == *"head-unknown"* ]]
