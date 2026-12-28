@@ -25,29 +25,45 @@ Prices, as a multiple of the base input price:
 | | 5m | 1h |
 |---|---|---|
 | Cache write | 1.25× | 2× |
-| Cache read | 0.1× | 0.1× |
+| Cache read | r | r |
 
-So 1h adds 0.75× to every token written. It saves 1.15× (a 0.1× read instead of
+The read price r is per model, in `scripts/lib/model-pricing.tsv`: 0.1× on most
+models, 0.05× on Opus 5.5/5.6 and Sonnet 5.5/5.6, which carry most CI spend. The
+weekly report takes it from there (`read_price_ratio`); the two write multipliers
+are fixed, because the price list holds only the 5-minute write rate.
+
+So 1h adds 0.75× to every token written. It saves 1.25× − r (an r read instead of
 a 1.25× rewrite) on every token that is read again after a 5 to 60 minute gap.
 1h is cheaper only when:
 
 ```text
-tokens re-read after a 5-60 minute gap > 0.65 × tokens written under 1h
+tokens re-read after a 5-60 minute gap > 0.75 / (1.25 − r) × tokens written under 1h
+                                         (0.652 at r = 0.1×, 0.625 at r = 0.05×)
 ```
 
-Caching itself pays off only when what it saves on reads (0.9×) covers the 0.25×
-extra on 5-minute writes:
+Caching itself pays off only when what it saves on reads (1 − r) covers the
+0.25× extra on 5-minute writes:
 
 ```text
-tokens re-read within 5 minutes > 0.28 × tokens written under 5m
+tokens re-read within 5 minutes > 0.25 / (1 − r) × tokens written under 5m
+                                  (0.278 at r = 0.1×, 0.263 at r = 0.05×)
 ```
+
+A session's first request can re-read only what an earlier session wrote. The
+report measures it from the persona's previous request in the same repository
+(dev-lead runs in many at once, each with its own prefix), and credits it at most
+what it actually read, so cross-session reuse is a lower bound.
 
 The weekly OTel report applies both rules to each persona's request gaps and
 recommends `none`, `5m` or `1h` (#3040, [how it is measured](../otel/athena/README.md#prompt-cache)).
-When the recommendation differs from the configured TTL two weeks in a row, it
+When it recommends the same TTL, not the configured one, two weeks in a row and
+switching would save at least `detections.cachettl.min_impact_usd` ($5) a week, it
 opens an issue. It reads the configured TTL from
 `detections.cachettl.configured_ttl` in `otel/anomaly-thresholds.json`: change that
-together with the policy table above.
+together with the policy table above. Its `default`, `1h`, is the
+main-conversation default on a subscription, which applies because CI runs Claude
+Code with an OAuth token. Once the 5m/1h write split is collected (#3039), check
+the default against it.
 
 Evidence for CI, 2026-12-13 to 2026-12-26 (list-price estimates, from #3036):
 

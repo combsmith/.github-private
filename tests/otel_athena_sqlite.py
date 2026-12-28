@@ -1,8 +1,9 @@
 """Run an otel/athena/queries file in SQLite, with the Trino features it uses stubbed.
 
 Used by tests/otel_prompt_cache.bats. Every model costs $2 per MTok input, $0.20
-cache read and $10 output, except 'unpriced', which has no price. TODAY is the
-queries' current_date.
+cache read (0.1x input) and $10 output, except 'unpriced', which has no price, and
+a model whose name starts 'half', whose cache read is $0.10 (0.05x input, as on
+Opus 5.5). TODAY is the queries' current_date.
 """
 import datetime
 import pathlib
@@ -87,12 +88,13 @@ def request(db, sid, ts, rd=0, wr=0, **kw):
     write rate unless cost_usd or ttl='1h' says otherwise."""
     day, ttl = kw.pop("day", "2026-12-05"), kw.pop("ttl", "5m")
     inp, out = kw.pop("inp", 0), kw.pop("out", 0)
+    read = 0.1 if str(kw.get("model", "m")).startswith("half") else 0.2
     start = datetime.datetime.fromisoformat(day + "T00:00:00+00:00").timestamp()
     row = dict(persona="dev-lead", service_version="2.1.358", ring="next", repository="r", workflow="w", run_id=sid,
                run_attempt=1, session_id=sid, model="m", event_name="claude_code.api_request", raw_source="ci",
                event_date=day, event_sequence=ts, time_unix_nano=int((start + ts) * 10**9), input_tokens=inp,
                output_tokens=out, cache_read_tokens=rd, cache_creation_tokens=wr,
-               cost_usd=(2 * inp + 0.2 * rd + 10 * out + wr * (4 if ttl == "1h" else 2.5)) / 1e6)
+               cost_usd=(2 * inp + read * rd + 10 * out + wr * (4 if ttl == "1h" else 2.5)) / 1e6)
     row.update(kw)
     db.execute(f"INSERT INTO session_events VALUES ({','.join('?' * len(COLUMNS))})", [row.get(c) for c in COLUMNS])
 
@@ -104,7 +106,7 @@ def translate(name):
     assert n == 1, "no price list"
     sql, n = re.subn(r"element_at\(filter\(p\.prices, x -> .*?\), 1\) AS price", "1 AS price", sql, flags=re.S)
     assert n == 1, "no price lookup"
-    for col, rate in (("p_in", 2.0), ("p_read", 0.2), ("p_out", 10.0)):
+    for col, rate in (("p_in", "2.0"), ("p_read", "(CASE WHEN model LIKE 'half%' THEN 0.1 ELSE 0.2 END)"), ("p_out", "10.0")):
         sql = sql.replace(f"price.{col}", f"(CASE WHEN model <> 'unpriced' THEN {rate} END)")
     sql = re.sub(r"CAST\(current_date - INTERVAL '(\d+)' DAY AS varchar\)",
                  lambda m: f"'{TODAY - datetime.timedelta(days=int(m[1]))}'", sql)

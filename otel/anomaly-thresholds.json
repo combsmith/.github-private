@@ -40,6 +40,7 @@
     "cachettl": {
       "consecutive_runs": 2,
       "min_sessions": 20,
+      "min_impact_usd": 5,
       "configured_ttl": {"default": "1h", "dev-lead": "5m", "qa-lead": "5m"}
     },
     "iforest": {

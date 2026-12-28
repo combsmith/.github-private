@@ -16,9 +16,11 @@
 -- events carry no subagent invocation ID. Reads start 2 days before the window,
 -- so a session or a gap that crosses its first day is measured in full.
 --
--- A write is priced at 1.25x input (5 minutes) or 2x (1 hour). Its lifetime is
--- the reported split; without one, what cost_usd implies, as in
--- otel/grafana/sql/cache-kpis.sql. Costs are list-price estimates.
+-- A write is priced at 1.25x input (5 minutes) or 2x (1 hour): those two
+-- multipliers are constants, because model-pricing.tsv holds only the 5-minute
+-- write rate. Its lifetime is the reported split; without one, what cost_usd
+-- implies, as in otel/grafana/sql/cache-kpis.sql. A read is priced from the
+-- price list (read_price_ratio). Costs are list-price estimates.
 --
 -- The price list is filled in from scripts/lib/model-pricing.tsv by
 -- scripts/otel-parquet.sh render.
@@ -27,7 +29,9 @@ WITH p AS (
     pattern varchar, effective_from varchar, over_tokens bigint, p_in double, p_read double, p_out double))) AS prices
 ),
 e AS (
-  SELECT coalesce(persona, '(no persona)') AS persona, coalesce(model, '(none)') AS model, session_id, event_date,
+  -- '(no persona)' is what anomaly_issues.persona_of and persona-daily-series.sql call a NULL persona
+  SELECT coalesce(persona, '(no persona)') AS persona, coalesce(model, '(none)') AS model,
+    coalesce(repository, '') AS repository, session_id, event_date,
     time_unix_nano, event_sequence, cost_usd, agent_name IS NULL AS is_main,
     coalesce(input_tokens, 0) AS inp, coalesce(output_tokens, 0) AS outp,
     coalesce(cache_read_tokens, 0) AS rd, coalesce(cache_creation_tokens, 0) AS wr,
@@ -45,8 +49,8 @@ priced AS (
   FROM e CROSS JOIN p
 ),
 r AS (
-  SELECT persona, model, session_id, event_date, time_unix_nano, event_sequence, cost_usd, is_main,
-    inp, rd, wr, w5m, w1h, price.p_in AS p_in,
+  SELECT persona, model, repository, session_id, event_date, time_unix_nano, event_sequence, cost_usd, is_main,
+    inp, rd, wr, w5m, w1h, price.p_in AS p_in, price.p_read AS p_read,
     CASE
       WHEN w5m + w1h > 0 THEN w1h
       WHEN (1e6 * cost_usd - price.p_in * inp - price.p_read * rd - price.p_out * outp)
@@ -62,7 +66,9 @@ n AS (
     -- the cache is per model, so a gap and the prefix before it are too
     lag(rd + wr) OVER (PARTITION BY session_id, is_main, model ORDER BY time_unix_nano, event_sequence) AS prev_cached,
     lag(time_unix_nano) OVER (PARTITION BY session_id, is_main, model ORDER BY time_unix_nano, event_sequence) AS prev_ns,
-    lag(time_unix_nano) OVER (PARTITION BY persona, is_main, model ORDER BY time_unix_nano, event_sequence) AS prev_any_ns,
+    -- another session can have warmed only its own repository's prefix: dev-lead runs in
+    -- many repositories at once, each with its own CLAUDE.md and tools
+    lag(time_unix_nano) OVER (PARTITION BY persona, is_main, model, repository ORDER BY time_unix_nano, event_sequence) AS prev_any_ns,
     -- the lifetime most of the session's main-thread writes used
     CASE WHEN 2 * sum(wr_1h) OVER (PARTITION BY session_id, is_main) > sum(wr) OVER (PARTITION BY session_id, is_main)
       THEN 3600 ELSE 300 END AS ttl_s
@@ -84,7 +90,10 @@ shared AS (
   GROUP BY persona, model
 ),
 g AS (
-  SELECT w.*, least(rd + wr, coalesce(prev_cached, shared.prefix, 0)) AS reusable
+  -- a session's first request is credited the shared prefix, but never more than it
+  -- actually read: a session in another repository, or with another prefix, shares less
+  SELECT w.*, CASE WHEN prev_cached IS NOT NULL THEN least(rd + wr, prev_cached)
+    ELSE least(rd, coalesce(shared.prefix, 0)) END AS reusable
   FROM w LEFT JOIN shared ON shared.persona = w.persona AND shared.model = w.model
   WHERE is_main
 )
@@ -110,7 +119,8 @@ SELECT
   NULL AS cacheable_tokens,
   NULL AS reread_under_5m_tokens,
   NULL AS reread_5_60m_tokens,
-  NULL AS input_usd_per_mtok
+  NULL AS input_usd_per_mtok,
+  round(sum(p_read * (rd + wr)) / nullif(sum(CASE WHEN p_read IS NOT NULL THEN p_in * (rd + wr) END), 0), 4) AS read_price_ratio
 FROM w
 GROUP BY w.persona, w.model
 UNION ALL
@@ -128,7 +138,8 @@ SELECT
   sum(rd + wr),
   sum(CASE WHEN gap_s < 300 THEN reusable ELSE 0 END),
   sum(CASE WHEN gap_s >= 300 AND gap_s <= 3600 THEN reusable ELSE 0 END),
-  round(sum(p_in * (rd + wr)) / nullif(sum(CASE WHEN p_in IS NOT NULL THEN rd + wr END), 0), 4)
+  round(sum(p_in * (rd + wr)) / nullif(sum(CASE WHEN p_in IS NOT NULL THEN rd + wr END), 0), 4),
+  round(sum(p_read * (rd + wr)) / nullif(sum(CASE WHEN p_read IS NOT NULL THEN p_in * (rd + wr) END), 0), 4)
 FROM g
 GROUP BY g.persona
 ORDER BY 1, 2, 3

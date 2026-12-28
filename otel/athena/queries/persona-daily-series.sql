@@ -57,7 +57,8 @@ costed AS (
 run_events AS (
   SELECT
     e.repository, e.workflow, e.run_id, e.run_attempt,
-    max(e.persona) AS persona,
+    -- a NULL persona is '(no persona)', as in prompt-cache.sql and anomaly_issues.persona_of
+    coalesce(max(e.persona), '(no persona)') AS persona,
     max(e.ring) AS ring,
     max(e.service_version) AS service_version,
     sum(e.cost_usd) AS cost_usd,
@@ -100,12 +101,12 @@ turns AS (
   WHERE t.event_name = 'claude_code.api_request' AND t.agent_name IS NULL
 ),
 cache_days AS (
-  SELECT r.last_event_date, coalesce(r.persona, '') AS persona_key,
+  SELECT r.last_event_date, r.persona,
     count(*) AS cache_sessions, approx_percentile(t.wr, 0.5) AS p50_turn1_write_tokens
   FROM turns t
   JOIN runs r ON r.repository = t.repository AND r.workflow = t.workflow AND r.run_id = t.run_id AND r.run_attempt = t.run_attempt
   WHERE t.turn = 1
-  GROUP BY r.last_event_date, coalesce(r.persona, '')
+  GROUP BY r.last_event_date, r.persona
 )
 SELECT
   k.last_event_date AS day,
@@ -125,6 +126,6 @@ SELECT
   array_join(array_sort(array_distinct(filter(array_agg(k.ring), v -> v IS NOT NULL))), ';') AS rings,
   NOT bool_or(k.unsettled) AS settled
 FROM runs k
-LEFT JOIN cache_days c ON c.last_event_date = k.last_event_date AND c.persona_key = coalesce(k.persona, '')
+LEFT JOIN cache_days c ON c.last_event_date = k.last_event_date AND c.persona = k.persona
 GROUP BY k.last_event_date, k.persona
 ORDER BY k.persona, day

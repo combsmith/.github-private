@@ -98,14 +98,66 @@ q.request(db, "a", 100, rd=1000, wr=200)             # under 5: 1000 re-read
 q.request(db, "a", 1000, rd=0, wr=1300)              # 15 minutes: 1200 could have been re-read
 q.request(db, "a", 1000 + 3700, rd=0, wr=1300)       # over 60: nothing
 q.request(db, "b", 4800, rd=400, wr=600)             # another session 100 s later shares a 400-token prefix
-q.request(db, "c", 4800 + 600, rd=0, wr=1000)        # 10 minutes later: the 400 would have been re-read under 1h
+q.request(db, "c", 4800 + 600, rd=0, wr=1000)        # 10 minutes later, but it read nothing: no credit (the cap)
 q.request(db, "x", 5500, rd=0, wr=50, persona="qa-lead")   # another persona's gap is its own
 rows = {r["persona"]: r for r in q.run(db, "prompt-cache.sql") if r["grain"] == "persona"}
 d = rows["dev-lead"]
 assert (d["gaps_under_5m"], d["gaps_5_60m"], d["gaps_over_60m"]) == (2, 2, 2), d
-assert (d["cacheable_tokens"], d["reread_under_5m_tokens"], d["reread_5_60m_tokens"]) == (6800, 1400, 1600), d
-assert d["sessions"] == 3 and d["input_usd_per_mtok"] == 2.0, d
+assert (d["cacheable_tokens"], d["reread_under_5m_tokens"], d["reread_5_60m_tokens"]) == (6800, 1400, 1200), d
+assert d["sessions"] == 3 and d["input_usd_per_mtok"] == 2.0 and d["read_price_ratio"] == 0.1, d
 assert rows["qa-lead"]["gaps_over_60m"] == 1 and rows["qa-lead"]["reread_under_5m_tokens"] == 0, rows
+print("ok")
+PY
+  [ "$output" = "ok" ] || { echo "$output"; false; }
+}
+
+@test "prompt-cache.sql: a session's first request is measured within its repository and credited at most what it read" {
+  run python3 - <<'PY'
+import otel_athena_sqlite as q
+db = q.connect()
+# two repositories interleaved, each with its own prefix
+q.request(db, "a1", 0, wr=1000, repository="ra")                # the first in ra: over 60 minutes
+q.request(db, "b1", 4000, wr=1000, repository="rb")             # the first in rb: over 60 minutes
+q.request(db, "a2", 4100, rd=400, wr=600, repository="ra")      # 100 s after rb's, but 4100 s after ra's: over 60
+q.request(db, "b2", 4200, rd=100, wr=900, repository="rb")      # 200 s after b1: credited its own 100, not the 400 median
+q.request(db, "a3", 4300, rd=400, wr=600, repository="ra")      # 200 s after a2: the 400 median
+d = next(r for r in q.run(db, "prompt-cache.sql") if r["grain"] == "persona")
+assert (d["gaps_under_5m"], d["gaps_5_60m"], d["gaps_over_60m"]) == (2, 0, 3), d
+assert d["reread_under_5m_tokens"] == 500, d
+print("ok")
+PY
+  [ "$output" = "ok" ] || { echo "$output"; false; }
+}
+
+@test "prompt-cache.sql: read_price_ratio is the price list's read price over its input price, per row" {
+  run python3 - <<'PY'
+import otel_athena_sqlite as q
+db = q.connect()
+q.request(db, "s", 0, wr=1000)                                     # 0.1x
+q.request(db, "s", 10, rd=1000, model="half-opus")                 # 0.05x
+q.request(db, "t", 20, rd=3000, wr=1000, model="half-opus")
+q.request(db, "u", 30, wr=100, model="unpriced", cost_usd=0.5)
+rows = q.run(db, "prompt-cache.sql")
+by = {r["model"]: r["read_price_ratio"] for r in rows if r["grain"] == "persona_model"}
+assert by == {"m": 0.1, "half-opus": 0.05, "unpriced": None}, by
+d = next(r for r in rows if r["grain"] == "persona")
+# weighted by the input price of the cacheable tokens: 1000 at 0.1, 5000 at 0.05
+assert d["read_price_ratio"] == round((1000 * 0.1 + 5000 * 0.05) / 6000, 4), d
+print("ok")
+PY
+  [ "$output" = "ok" ] || { echo "$output"; false; }
+}
+
+@test "persona-daily-series.sql: a run with no persona is '(no persona)', as in prompt-cache.sql" {
+  run python3 - <<'PY'
+import otel_athena_sqlite as q
+db = q.connect()
+q.request(db, "s", 0, wr=1000, persona=None)
+q.request(db, "s", 10, rd=1000, persona=None)
+daily = q.run(db, "persona-daily-series.sql")
+assert [(r["persona"], r["cache_sessions"]) for r in daily] == [("(no persona)", 1)], daily
+cache = {r["persona"] for r in q.run(db, "prompt-cache.sql")}
+assert cache == {"(no persona)"}, cache
 print("ok")
 PY
   [ "$output" = "ok" ] || { echo "$output"; false; }
@@ -185,19 +237,34 @@ PY
 # the TTL rule
 # ---------------------------------------------------------------------------
 
-@test "TTL rule: 1h above 0.65 re-read per token written, 5m below, none when almost nothing is re-read" {
+@test "TTL rule: the break-even points move with the read price; 0.05x reads flip 5m to 1h" {
   run python3 - <<'PY'
 import prompt_cache as pc
-def rec(total, r5, r60, sessions=20):
+def rec(total, r5, r60, sessions=20, read="0.1"):
     return pc.recommend(dict(persona="p", sessions=str(sessions), cacheable_tokens=str(total), reread_under_5m_tokens=str(r5),
                              reread_5_60m_tokens=str(r60), gaps_under_5m="1", gaps_5_60m="1", gaps_over_60m="1",
-                             input_usd_per_mtok="4"), 20)
-# written under 1h = total - r5 - r60 = 1000; break-even at 1000 * 0.75 / 1.15 = 652
+                             input_usd_per_mtok="4", read_price_ratio=read), 20)
+# written under 1h = total - r5 - r60 = 1000; break-even at 1000 * 0.75 / (1.25 - r): 652 at 0.1, 625 at 0.05
 assert rec(1000 + 5000 + 651, 5000, 651)["ttl"] == "5m"
 assert rec(1000 + 5000 + 653, 5000, 653)["ttl"] == "1h"
-# no 5-60 minute reuse: caching pays when 0.9 x re-read > 0.25 x written (1000): 278
+assert rec(1000 + 5000 + 624, 5000, 624, read="0.05")["ttl"] == "5m"
+assert rec(1000 + 5000 + 626, 5000, 626, read="0.05")["ttl"] == "1h"
+# the same gaps, 640 re-read after 5-60 minutes: 5m at 0.1x reads, 1h at 0.05x
+assert rec(1000 + 5000 + 640, 5000, 640)["ttl"] == "5m"
+assert rec(1000 + 5000 + 640, 5000, 640, read="0.05")["ttl"] == "1h"
+# no 5-60 minute reuse: caching pays when (1 - r) x re-read > 0.25 x written (1000): 278 at 0.1, 263 at 0.05
 assert rec(1000 + 277, 277, 0)["ttl"] == "none"
 assert rec(1000 + 279, 279, 0)["ttl"] == "5m"
+assert rec(1000 + 262, 262, 0, read="0.05")["ttl"] == "none"
+assert rec(1000 + 264, 264, 0, read="0.05")["ttl"] == "5m"
+assert [round(x, 3) for x in pc.break_even(0.1)] == [0.652, 0.278]
+assert [round(x, 3) for x in pc.break_even(0.05)] == [0.625, 0.263]
+# no read price: 0.1 is assumed, and said
+r = rec(1000 + 5000 + 640, 5000, 640, read="")
+assert r["ttl"] == "5m" and r["read_assumed"], r
+assert "Read price unknown, so 0.1x input is assumed" in pc.ttl_line(r, None, 20), pc.ttl_line(r, None, 20)
+assert "Reads cost 0.05x input: 1h pays above 0.625" in pc.ttl_line(rec(7640, 5000, 640, read="0.05"), None, 20)
+assert not hasattr(pc, "READ")
 # too few sessions, or no tokens: no recommendation
 assert rec(5000, 4000, 0, sessions=19)["ttl"] is None
 assert rec(0, 0, 0)["ttl"] is None
@@ -224,7 +291,8 @@ PY
   grep -qxF '| dev-lead | claude-opus-5-6 | 92.1% | $110.00 | 55.0% | 14,800 | 12 | 75% / 25% |' <<< "$s" || { echo "$s"; false; }
   # under 20 sessions: no median; no split reported: not 0% / 0%
   grep -qxF '| dev-lead | claude-haiku-5-5 | 50.0% | $0.10 | 25.0% | n/a | 0 | not reported |' <<< "$s" || { echo "$s"; false; }
-  grep -q '^- dev-lead: \*\*5m\*\*, as configured\.' <<< "$s"
+  grep -q '^- dev-lead: \*\*5m\*\*, as configured\..* Reads cost 0\.05x input: 1h pays above 0\.625' <<< "$s" || { echo "$s"; false; }
+  grep -q '0.652 at 0.1x, 0.625 at 0.05x' <<< "$s"
   grep -q '^- pr-review: \*\*1h\*\*, as configured\.' <<< "$s"
   grep -q '^- docs-writer: no recommendation (5 sessions, under 20)\.' <<< "$s"
   [[ "$s" == *"list-price estimate"* ]]
@@ -248,27 +316,58 @@ PY
   sed -i '/^"persona","dev-lead"/s/"980000000","1000000"/"100000000","800000000"/' "${IN}/prompt-cache.csv"
   build
   grep -q '^- dev-lead: \*\*1h\*\*, but `5m` is configured\.' <<< "$(section)" || { section; false; }
-  [ "$(keys | grep '^cachettl:')" = "cachettl:dev-lead" ]
+  [ "$(keys | grep '^cachettl:')" = "cachettl:dev-lead:1h" ]
   plan_with x
-  run ! jq -e '.create[] | select(.key == "cachettl:dev-lead")' "${T}/plan.json"
-  jq -r .report_section "${T}/plan.json" | grep -q 'otel-anomaly-streaks .*cachettl:dev-lead=1'
-  plan_with '<!-- otel-anomaly-streaks cachettl:dev-lead=1 -->'
-  jq -e '.create[] | select(.key == "cachettl:dev-lead")' "${T}/plan.json" > "${T}/new.json"
+  run ! jq -e '.create[] | select(.key == "cachettl:dev-lead:1h")' "${T}/plan.json"
+  jq -r .report_section "${T}/plan.json" | grep -q 'otel-anomaly-streaks .*cachettl:dev-lead:1h=1'
+  plan_with '<!-- otel-anomaly-streaks cachettl:dev-lead:1h=1 -->'
+  jq -e '.create[] | select(.key == "cachettl:dev-lead:1h")' "${T}/plan.json" > "${T}/new.json"
   grep -q 'CLAUDE_CODE_PROMPT_CACHE_TTL' "${T}/new.json"
-  # 5m costs 1.25 x 900M + 0.1 x 100M, 1h 2 x 100M + 0.1 x 900M: 845M input tokens at $4 per MTok over two weeks
-  jq -e '.impact_usd == 1690' "${T}/new.json"
+  # reads at 0.05x: 5m costs 1.25 x 900M + 0.05 x 100M, 1h 2 x 100M + 0.05 x 900M: 885M input tokens at $4 per MTok
+  # over two weeks
+  jq -e '.impact_usd == 1770' "${T}/new.json"
+}
+
+@test "TTL issue: none then 1h is not a streak" {
+  sed -i '/^"persona","dev-lead"/s/"980000000","1000000"/"100000000","800000000"/' "${IN}/prompt-cache.csv"
+  build
+  plan_with '<!-- otel-anomaly-streaks cachettl:dev-lead:none=1 -->'
+  run ! jq -e '.create[] | select(.key | startswith("cachettl:dev-lead"))' "${T}/plan.json"
+  jq -r .report_section "${T}/plan.json" | grep -q 'otel-anomaly-streaks .*cachettl:dev-lead:1h=1'
+}
+
+@test "TTL issue: a saving under min_impact_usd a week is not flagged; one above it is" {
+  [ "$(jq '.detections.cachettl.min_impact_usd' "$CONFIG")" = 5 ]
+  # 4M written under 1h, 5M re-read after 5-60 minutes: 5m 11.25M, 1h 8.25M: 3M x $4 / 2 weeks = $6 a week
+  sed -i '/^"persona","dev-lead"/s/"1000000000","980000000","1000000"/"9000000","0","5000000"/' "${IN}/prompt-cache.csv"
+  build
+  [ "$(keys | grep '^cachettl:')" = "cachettl:dev-lead:1h" ]
+  jq -e '.candidates[] | select(.key == "cachettl:dev-lead:1h") | .impact_usd == 6' "${OUT}/candidates.json"
+  # 4.4M re-read: 5m 10.5M, 1h 8.22M: 2.28M x $4 / 2 = $4.56 a week, under $5. Still judged, so an issue is quiet
+  sed -i '/^"persona","dev-lead"/s/"9000000","0","5000000"/"8400000","0","4400000"/' "${IN}/prompt-cache.csv"
+  build
+  run ! grep -q '^cachettl:' <<< "$(keys)"
+  jq -e '.evaluated_keys | index("cachettl:dev-lead:1h")' "${OUT}/candidates.json"
 }
 
 @test "TTL issue: an open one is quiet only when a recommendation was made and agrees" {
   jq -n '[{number: 9, title: "x", state: "OPEN", closedAt: null, createdAt: "2026-11-30T08:00:00Z", labels: [{name: "otel-anomaly"}],
-    body: "<!-- otel-anomaly key=cachettl:dev-lead -->\n<!-- otel-anomaly-last-flagged 2026-11-30 -->"}]' > "${T}/issues.json"
+    body: "<!-- otel-anomaly key=cachettl:dev-lead:1h -->\n<!-- otel-anomaly-last-flagged 2026-11-30 -->"}]' > "${T}/issues.json"
   build
-  plan_with '<!-- otel-anomaly-quiet cachettl:dev-lead=2 -->' "${T}/issues.json"
+  plan_with '<!-- otel-anomaly-quiet cachettl:dev-lead:1h=2 -->' "${T}/issues.json"
   [ "$(jq -c '[.close[].number]' "${T}/plan.json")" = '[9]' ]
   sed -i '/^"persona","dev-lead"/d' "${IN}/prompt-cache.csv"
   build
-  plan_with '<!-- otel-anomaly-quiet cachettl:dev-lead=2 -->' "${T}/issues.json"
+  plan_with '<!-- otel-anomaly-quiet cachettl:dev-lead:1h=2 -->' "${T}/issues.json"
   [ "$(jq -c '[.close[].number]' "${T}/plan.json")" = '[]' ]
+}
+
+@test "config: a negative cachettl.min_impact_usd exits 2" {
+  jq '.detections.cachettl.min_impact_usd = -1' "$CONFIG" > "${T}/bad.json"
+  build
+  run python3 "$PY" detect --dir "$OUT" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 --config "${T}/bad.json"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"min_impact_usd"* ]]
 }
 
 @test "config: a TTL that is not none, 5m or 1h exits 2" {

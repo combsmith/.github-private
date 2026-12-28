@@ -9,22 +9,28 @@ docs/prompt-cache-ttl.md, and renders the report's "Prompt cache" section.
 The rule compares what the persona's main-thread prompts would have cost under
 each policy, in input-token equivalents. A prefix token re-read under 5 minutes
 after the last request is a cache hit under both TTLs; after 5 to 60 minutes
-only under 1h; every other token is written:
+only under 1h; every other token is written. With r the read price over the
+input price (read_price_ratio: 0.1 on most models, 0.05 on Opus and Sonnet
+5.5/5.6):
 
   none  total
-  5m    1.25 x (total - under5) + 0.1 x under5
-  1h    2 x (total - under5 - under60) + 0.1 x (under5 + under60)
+  5m    1.25 x (total - under5) + r x under5
+  1h    2 x (total - under5 - under60) + r x (under5 + under60)
 
-So 1h beats 5m when the tokens re-read after 5 to 60 minutes are more than 0.65x
-those written under 1h, and 5m beats none when 0.9x the tokens re-read is more
-than 0.25x those written.
+So 1h beats 5m when the tokens re-read after 5 to 60 minutes are more than
+0.75 / (1.25 - r) of those written under 1h (0.652 at r = 0.1, 0.625 at 0.05),
+and 5m beats none when the tokens re-read within 5 minutes are more than
+0.25 / (1 - r) of those written under 5m (0.278 at 0.1, 0.263 at 0.05).
 """
 
 import json
 
+# Cache-write prices over the input price. Constants, unlike the read price:
+# scripts/lib/model-pricing.tsv holds only the 5-minute write rate, not the 1-hour one.
 WRITE = {"5m": 1.25, "1h": 2.0}
-READ = 0.1
-# Cheapest first wins a tie in this order.
+# The read price over the input price where the query found no price for it.
+DEFAULT_READ = 0.1
+# On a tie the earlier in this order wins (it is not a cost order): 5m over 1h or none, then 1h over none.
 TTLS = ("5m", "1h", "none")
 MAX_ROWS = 15
 
@@ -36,14 +42,20 @@ def num(row, col):
         return None
 
 
-def costs(total, under5, under60):
-    """Each policy's cost, in input-token equivalents."""
+def costs(total, under5, under60, read=DEFAULT_READ):
+    """Each policy's cost, in input-token equivalents, with reads at `read` x input."""
     hit = under5 + under60
     return {
         "none": total,
-        "5m": WRITE["5m"] * (total - under5) + READ * under5,
-        "1h": WRITE["1h"] * (total - hit) + READ * hit,
+        "5m": WRITE["5m"] * (total - under5) + read * under5,
+        "1h": WRITE["1h"] * (total - hit) + read * hit,
     }
+
+
+def break_even(read):
+    """(1h over 5m, 5m over none): the re-read tokens per token written above which
+    the longer policy is cheaper."""
+    return 0.75 / (WRITE["5m"] - read), 0.25 / (1 - read)
 
 
 def recommend(row, min_sessions):
@@ -52,11 +64,14 @@ def recommend(row, min_sessions):
     total = num(row, "cacheable_tokens") or 0
     under5, under60 = num(row, "reread_under_5m_tokens") or 0, num(row, "reread_5_60m_tokens") or 0
     sessions = int(num(row, "sessions") or 0)
-    cost = costs(total, under5, under60)
+    read = num(row, "read_price_ratio")
+    assumed = read is None
+    read = DEFAULT_READ if assumed else read
+    cost = costs(total, under5, under60, read)
     ttl = min(TTLS, key=cost.get) if sessions >= min_sessions and total > 0 else None
     return {"persona": " ".join((row.get("persona") or "").replace("|", "/").split()) or "(no persona)",
             "ttl": ttl, "sessions": sessions, "costs": cost, "total": total,
-            "under5": under5, "under60": under60,
+            "under5": under5, "under60": under60, "read": read, "read_assumed": assumed,
             "gaps": [int(num(row, c) or 0) for c in ("gaps_under_5m", "gaps_5_60m", "gaps_over_60m")],
             "usd_per_mtok": num(row, "input_usd_per_mtok") or 0.0}
 
@@ -66,6 +81,10 @@ def recommendations(rows, min_sessions):
 
 
 def configured(ttls, persona):
+    """The persona's configured TTL. `default` is 1h because a persona that sets no
+    CLAUDE_CODE_PROMPT_CACHE_TTL runs in CI on an OAuth (subscription) token, whose
+    main conversation defaults to 1h; the collected 5m/1h write split (#3039) will
+    confirm it."""
     return ttls.get(persona, ttls["default"])
 
 
@@ -97,7 +116,14 @@ def ttl_line(rec, ttls, min_sessions):
     else:
         now = configured(ttls, rec["persona"])
         versus = ", as configured" if now == rec["ttl"] else f", but `{now}` is configured"
-    return f"- {rec['persona']}: **{rec['ttl']}**{versus}. {gap_text(rec)}."
+    return f"- {rec['persona']}: **{rec['ttl']}**{versus}. {gap_text(rec)}. {read_text(rec)}"
+
+
+def read_text(rec):
+    one_hour, five = break_even(rec["read"])
+    price = (f"Read price unknown, so {rec['read']:g}x input is assumed" if rec["read_assumed"]
+             else f"Reads cost {rec['read']:g}x input")
+    return f"{price}: 1h pays above {one_hour:.3f} re-read per token written, 5m above {five:.3f}."
 
 
 def section(rows, error, start, end, config_path):
@@ -135,6 +161,10 @@ def section(rows, error, start, end, config_path):
         out += ["", f"and {len(groups) - MAX_ROWS} more, by spend."]
     recs = recommendations(rows, min_sessions)
     if recs:
-        out += ["", "**Recommended TTL** for the main conversation, by the break-even rule in `docs/prompt-cache-ttl.md`:", ""]
+        out += ["", "**Recommended TTL** for the main conversation, by the break-even rule in `docs/prompt-cache-ttl.md`. "
+                "With reads at r x input, 1h beats 5m when the tokens re-read after 5 to 60 minutes exceed "
+                "0.75 / (1.25 - r) of those written under 1h (0.652 at 0.1x, 0.625 at 0.05x), and 5m beats none "
+                "when the tokens re-read within 5 minutes exceed 0.25 / (1 - r) of those written under 5m "
+                "(0.278 at 0.1x, 0.263 at 0.05x):", ""]
         out += [ttl_line(r, ttls, min_sessions) for r in recs]
     return out

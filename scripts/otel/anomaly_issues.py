@@ -201,6 +201,7 @@ def load_config(path=CONFIG):
     out[CACHETTL] = {
         "consecutive_runs": _num(ct.get("consecutive_runs"), "cachettl.consecutive_runs", 1, True),
         "min_sessions": _num(ct.get("min_sessions"), "cachettl.min_sessions", 1, True),
+        "min_impact_usd": _num(ct.get("min_impact_usd"), "cachettl.min_impact_usd"),
         "configured_ttl": ttls,
     }
     iff = sect("iforest")
@@ -838,20 +839,27 @@ def det_churn(ctx, cfg):
 
 
 def det_cachettl(ctx, cfg):
-    """A persona whose recommended prompt-cache TTL is not the configured one (#3040)."""
+    """A persona whose recommended prompt-cache TTL is not the configured one (#3040).
+    The key, cachettl:<persona>:<recommended TTL>, names the recommendation, so a streak
+    counts only weeks that recommend the same TTL: none then 1h is not one."""
     c = cfg[CACHETTL]
     out = []
     for rec in pc.recommendations(ctx.cache_rows(), c["min_sessions"]):
         persona, ttl = rec["persona"], rec["ttl"]
-        key = f"{CACHETTL}:{key_part(persona)}"
+        keys = {t: f"{CACHETTL}:{key_part(persona)}:{t}" for t in pc.TTLS}
         if ttl is None:
-            ctx.insufficient.add(key)
+            ctx.insufficient.update(keys.values())
             continue
-        ctx.evaluated.add(key)
+        # every TTL was judged for the persona: an issue for another one is quiet this week
+        ctx.evaluated.update(keys.values())
         now = pc.configured(c["configured_ttl"], persona)
         if ttl == now:
             continue
         impact = ctx.weekly((rec["costs"][now] - rec["costs"][ttl]) * rec["usd_per_mtok"] / 1e6)
+        # a persona near break-even saves little by switching: not worth an investigation
+        if impact + 1e-9 < c["min_impact_usd"]:
+            continue
+        key = keys[ttl]
         numbers = [
             "| Persona | Configured | Recommended | Sessions | Cacheable tokens | Re-read within 5 min | Re-read after 5 to 60 min |",
             "|---|---|---|---|---|---|---|",
@@ -860,8 +868,9 @@ def det_cachettl(ctx, cfg):
             "Estimated cost of these prompts, in million input-token equivalents: "
             + ", ".join(f"{t} {rec['costs'][t] / 1e6:,.1f}" for t in ("none", "5m", "1h")) + ".",
             "",
-            f"{pc.gap_text(rec)}. Main thread only. After a pause between sessions, the shared prefix is estimated as "
-            "the median turn-1 cache read.",
+            f"{pc.gap_text(rec)}. {pc.read_text(rec)} Main thread only. A session's first request is measured from "
+            "the persona's previous request in the same repository, and credited the median turn-1 cache read, at "
+            "most what it read itself.",
         ]
         switch = ("set `DISABLE_PROMPT_CACHING=1` where the persona runs Claude Code" if ttl == "none" else
                   f"set `CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}` where the persona runs Claude Code")
@@ -870,8 +879,8 @@ def det_cachettl(ctx, cfg):
                "page and `configured_ttl` in `otel/anomaly-thresholds.json` in the same pull request.")
         out.append(candidate(
             ctx, CACHETTL, key, f"{persona} prompt-cache TTL: {ttl} recommended, {now} configured", impact,
-            f"the recommended TTL differs from the configured one in {c['consecutive_runs']} consecutive weekly runs "
-            f"(at least {c['min_sessions']} sessions)", numbers, [], persona, hyp, streak=c["consecutive_runs"]))
+            f"the same TTL, not the configured one, is recommended in {c['consecutive_runs']} consecutive weekly runs "
+            f"(at least {c['min_sessions']} sessions, {usd(c['min_impact_usd'])} a week)", numbers, [], persona, hyp, streak=c["consecutive_runs"]))
     return out
 
 

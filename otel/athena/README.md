@@ -477,7 +477,7 @@ the event date of its last session event (UTC).
 | Column | Definition |
 |---|---|
 | `day` | The event date (UTC) of the runs' last session event |
-| `persona` | The agent persona, as in run-features |
+| `persona` | The agent persona, as in run-features; `(no persona)` when it has none, as in prompt-cache.sql and the issue keys |
 | `runs` | Run attempts that day; the day count of the cost and turns series |
 | `outcome_runs` | Of those, runs with an outcome record (dev-lead only); the day count of the rate series |
 | `p50_cost_usd` | approx_percentile 0.5 of the runs' `cost_usd`, rounded to cents |
@@ -749,7 +749,7 @@ apply to the row is NULL.
 
 | Column | Grain | Definition |
 |---|---|---|
-| `grain`, `persona`, `model` | both | What the row is about; `model` is NULL in a `persona` row |
+| `grain`, `persona`, `model` | both | What the row is about; `model` is NULL in a `persona` row. A NULL persona is `(no persona)` |
 | `requests`, `sessions` | both | API requests and distinct sessions; main thread only in a `persona` row |
 | `hit_ratio` | `persona_model` | Cache reads / (input + cache reads + cache writes), a fraction |
 | `cost_usd` | `persona_model` | The requests' cost, a list-price estimate |
@@ -760,13 +760,26 @@ apply to the row is NULL.
 | `rebuilds_over_ttl` | `persona_model` | Main-thread requests after a pause longer than the session's cache lifetime (5 or 60 minutes, the one most of its writes used) that wrote to the cache and read less than the request before had cached |
 | `write_tokens` | `persona_model` | Cache-write tokens |
 | `write_5m_tokens`, `write_1h_tokens` | `persona_model` | Of those, the ones reported with each lifetime (#3039). Both 0: not reported |
-| `gaps_under_5m`, `gaps_5_60m`, `gaps_over_60m` | `persona` | Requests by the time since the session's previous request on the same model; for a session's first, since the persona's previous request on that model. None before it counts as over 60 minutes |
+| `gaps_under_5m`, `gaps_5_60m`, `gaps_over_60m` | `persona` | Requests by the time since the session's previous request on the same model; for a session's first, since the persona's previous request on that model in the same repository. None before it counts as over 60 minutes |
 | `cacheable_tokens` | `persona` | Cache reads plus cache writes |
-| `reread_under_5m_tokens`, `reread_5_60m_tokens` | `persona` | Of those, the prefix that was cached before a gap of that length, so that a long enough TTL would have re-read it. For a session's first request, the prefix is estimated as the median turn-1 read of the persona's sessions that read any |
+| `reread_under_5m_tokens`, `reread_5_60m_tokens` | `persona` | Of those, the prefix that was cached before a gap of that length, so that a long enough TTL would have re-read it. For a session's first request, the prefix is estimated as the median turn-1 read of the persona's sessions that read any, capped at what that request actually read |
 | `input_usd_per_mtok` | `persona` | The input price, averaged over the cacheable tokens |
+| `read_price_ratio` | both | The cache-read price over the input price, from `scripts/lib/model-pricing.tsv`, weighted by the input price of the cacheable tokens: 0.1 on most models, 0.05 on Opus and Sonnet 5.5/5.6. NULL when no price is known |
+
+**Cross-session reuse.** A session's first request has no earlier request of its
+own, so its gap is measured from the persona's previous request on the same model
+**in the same repository**, and it is credited the shared prefix (the median
+turn-1 read) **capped at what it actually read** (`least(rd, prefix)`). Both
+guard against crediting reads that could not have happened: dev-lead runs in
+many repositories at once, and each has its own prefix (CLAUDE.md, tools), so a
+session in one repository does not warm the cache for another. The cap makes the
+cross-session part a lower bound: when the cache had expired under the configured
+TTL, the session read nothing and is credited nothing, so the measured 5 to 60
+minute reuse comes from gaps within sessions.
 
 **The TTL recommendation** is the cheapest of `none`, `5m` and `1h` for those
-tokens, by the break-even rule in
+tokens, with reads priced at `read_price_ratio` (0.1 where it is NULL, and the
+report says so), by the break-even rule in
 [`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md#break-even-rule). It
 needs `cachettl`.`min_sessions` sessions.
 
@@ -990,10 +1003,11 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `churn`.`min_runs` | 10 | Runs on one PR or issue ... |
 | `churn`.`within_days` | 7 | ... whose first events are within this many calendar days ... |
 | `churn`.`min_cost_usd` | 5 | ... together costing at least this (list-price estimate). In the #3037 week, the 37 PRs with 10 or more runs averaged 16.5 runs and $4.03, so this keeps the ones above the average cost. |
-| `cachettl` | | Prompt-cache TTL (#3040). Key `cachettl:<persona>`: the [recommended TTL](#prompt-cache) is not the configured one ... |
-| `cachettl`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs, counted as for `cpo`. |
+| `cachettl` | | Prompt-cache TTL (#3040). Key `cachettl:<persona>:<recommended TTL>`: the [recommended TTL](#prompt-cache) is not the configured one ... |
+| `cachettl`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs, counted as for `cpo`. The TTL is in the key, so the weeks must recommend the same TTL: `none` then `1h` is not a streak. |
+| `cachettl`.`min_impact_usd` | 5 | The weekly saving of the recommended TTL over the configured one, list price, below which nothing is flagged: a persona near break-even saves too little to investigate. |
 | `cachettl`.`min_sessions` | 20 | Sessions a persona needs in the window for a recommendation. |
-| `cachettl`.`configured_ttl` | `default`: `1h`, `dev-lead`: `5m`, `qa-lead`: `5m` | The TTL each persona runs with: `none`, `5m` or `1h`. `default` is every other persona (Claude Code's subscription default). Change it together with the policy in [`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md). |
+| `cachettl`.`configured_ttl` | `default`: `1h`, `dev-lead`: `5m`, `qa-lead`: `5m` | The TTL each persona runs with: `none`, `5m` or `1h`. `default` is every other persona: `1h`, the main-conversation default on a subscription, which CI uses because it runs Claude Code with an OAuth token. The 5m/1h write split, once collected (#3039), will confirm it. Change it together with the policy in [`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md). |
 | `iforest` | | Isolation Forest (#2888). |
 | `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |
 
