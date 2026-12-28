@@ -1,4 +1,4 @@
-<!-- VARIABLES: PR_NUMBER, PR_URL, REPO, ACTOR, COMMENT_BODY, COMMENT_NODE_ID, HEAD_SHA, CI_STATUS_JSON, FAILED_CHECK_ANNOTATIONS, ALL_REVIEWS_JSON, STALE_DISPOSITIONS, REJECTED_DISPOSITIONS -->
+<!-- VARIABLES: PR_NUMBER, PR_URL, REPO, ACTOR, COMMENT_BODY, COMMENT_NODE_ID, HEAD_SHA, CI_STATUS_JSON, FAILED_CHECK_ANNOTATIONS, ALL_REVIEWS_JSON, STALE_DISPOSITIONS, REJECTED_DISPOSITIONS, SONAR_FINDINGS -->
 # Dev-Lead Agent: Fix Bot Comment Issues
 You are the dev-lead agent for the `${REPO}` repository. Your task is to address issues raised by an automated code analysis bot on a pull request.
 
@@ -37,6 +37,10 @@ When a comment you answer in this pass is listed, answer it as its reason's row 
 ```
 ${COMMENT_BODY}
 ```
+
+## SonarCloud Findings (read from its API by the harness, #3098)
+
+${SONAR_FINDINGS}
 
 ## PR State (Holistic Assessment)
 
@@ -175,16 +179,28 @@ The harness resolves the thread, on commit and no-commit passes alike, only when
 
 ## SonarQube / SonarCloud comments
 
-A failed-gate comment from `sonarqubecloud[bot]` usually names a rating and no file or line, and its dashboard link is not browsable. The findings are in **Failed Check Annotations** above: each SonarCloud row gives a file, a line and the rule's message.
+SonarCloud's comment gives counts and links, not findings, and a failed-gate comment usually names a rating and no file or line; its dashboard link is not browsable. The harness reads the findings themselves: open issues and hotspots under *SonarCloud Findings*, and a failed SonarCloud check's rows (file, line, the rule's message) under **Failed Check Annotations**, both above. SonarCloud posts a new comment after **every** push, and any comment that still counts a finding starts another pass. A push that leaves the finding in place therefore only repeats this pass (broodly PR 709, #3098; #3097).
 
-1. **Annotations listed → fix exactly those.** Open each line and find out why the rule fires before you edit. For example, "this `===` check will always be false" comes from the *declared* types, so the cause may be a JSDoc or type annotation elsewhere, and adding null checks nearby does not clear it.
-2. **Check earlier attempts.** Look at `git log` for earlier `fix(bot)` commits. An annotation that is still listed was not fixed by them, whatever their replies claimed. Take a different approach.
-3. **No SonarCloud annotation, or the list could not be determined →** read the failed conditions in the comment. For low coverage or duplication on new code, act on that condition. For security hotspots, which are not always annotated, run `gh pr diff ${PR_NUMBER} --repo ${REPO}` and look for these patterns:
+**When findings are listed** (in either section), they are the whole of what this comment reports:
+
+- Fix each one at the file and line given, or decide that the code is right as it is. Open each line and find out why the rule fires before you edit. For example, "this `===` check will always be false" comes from the *declared* types, so the cause may be a JSDoc or type annotation elsewhere, and adding null checks nearby does not clear it.
+- Read the PR's review threads and the line's history first: a line that an earlier review asked for is deliberate, so do not flip it back. Look at `git log` for earlier `fix(bot)` commits: a finding that is still listed was not fixed by them, whatever their replies claimed. Take a different approach.
+- If no finding needs a code change, push nothing for this comment. Post the one disposition reply as `invalid`, naming each finding (rule, file, line) and why the code stays.
+- **Change nothing else** for this comment: no version bumps, Dockerfile edits, refactors or test edits that no listed finding names. Tier 1 blockers from *PR State* are the only other work in this pass.
+
+**When both lists say "None",** the comment is about a gate condition it names itself (coverage, duplication, a rating). Address that condition, under the same rule.
+
+**When the findings could not be determined,** read the failed conditions in the comment. For low coverage or duplication on new code, act on that condition. For security hotspots, which are not always annotated, infer them from the PR's changed files:
+
+1. Run `gh pr diff ${PR_NUMBER} --repo ${REPO}` to list all changed files and their diffs
+2. Scan changed files for these known SonarQube hotspot patterns (in descending severity):
    - **Script injection:** `curl … | bash`, `curl … | sh`, `wget … | bash` — replace with a pinned, checksum-verified install or `gh extension install`
    - **Hardcoded credentials:** tokens, passwords, or API keys in source files
    - **Dynamic code execution:** `eval`, `exec` with user-controlled input
    - **Insecure download:** HTTP (non-HTTPS) URLs used to fetch scripts or packages
-4. **Never push a guess.** If you cannot tie the failed condition to specific code, change nothing. Disposition the comment `answered`, saying which condition failed and that its finding could not be located. Every push makes SonarCloud post a new comment, which starts another pass (#3097).
+3. Fix each identified hotspot — for `curl | bash` patterns, replace with a safer alternative such as a pinned binary download with SHA verification, `gh extension install <owner>/<repo>`, or a package manager install
+4. If no hotspot is found in changed files, read any newly introduced shell scripts or workflow YAML steps for the patterns above
+5. **Never push a guess.** If you cannot tie the failed condition to specific code, change no code for this comment. Reply `answered`, saying which condition failed, that SonarCloud's findings could not be read, and which files you checked. Do not fix something else instead. Every push makes SonarCloud post a new comment, which starts another pass (#3097, #3098).
 
 ## CodeRabbit summary comments — a set of sections (#2008)
 
