@@ -5188,7 +5188,7 @@ case "$ARGS" in
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_3099","isResolved":false,"isOutdated":false,"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"body":"finding"}]}}]},"reviewDecision":null}}}}' ;;
   *"-X DELETE"*) echo "$ARGS" >> "$SPENT_DELETIONS" ;;
   *"issues/"*"comments"*)
-    echo '[{"id":9103,"body":"<!-- dev-lead-fix-reviews pr=54 sha=abc123 intent='"$SPENT_INTENT"' status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"},{"id":9104,"body":"<!-- dev-lead-fix-reviews pr=54 sha=0ther intent='"$SPENT_INTENT"' status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' ;;
+    echo '[{"id":9103,"body":"<!-- dev-lead-fix-reviews pr=54 sha=abc123 intent='"$SPENT_INTENT"' status=blocked reason=blocked reset='"${SPENT_RESET:-2020-01-01T00:00:00Z}"' -->"},{"id":9104,"body":"<!-- dev-lead-fix-reviews pr=54 sha=0ther intent='"$SPENT_INTENT"' status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' ;;
   *"pr checkout"*|*"pr comment"*|*"pr merge"*) exit 0 ;;
   *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
@@ -5222,6 +5222,15 @@ GHEOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"Unresolved bot review threads remain"* ]]
   grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+}
+
+@test "fix-reviews (#3099): a hold whose reset= is still in the future is kept" {
+  export SPENT_RESET="2099-01-01T00:00:00Z"
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  run grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+  [ "$status" -eq 1 ]
 }
 
 @test "fix-reviews (#3099): an unreadable thread list keeps the hold, so the pass is retried" {
