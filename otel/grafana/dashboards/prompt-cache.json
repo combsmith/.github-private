@@ -744,6 +744,98 @@
           "sqlFile": "otel/grafana/sql/cache-poor-sessions.sql"
         }
       ]
+    },
+    {
+      "id": 9,
+      "type": "table",
+      "title": "Turn 1: foundation read and written per session",
+      "description": "Each session's first main-thread request, by persona, ring, repository, Claude Code version and model; most written tokens first. Only another session can have cached what turn 1 reads, so read_p50 is the prefix sessions share and write_p50 is what each one pays to build. Compare rings on the same version and model. read_share = read / (read + written). Medians are empty under 20 sessions.",
+      "gridPos": {
+        "x": 0,
+        "y": 35,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "read_p50"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "write_p50"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "read_share"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percent"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "read_tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "write_tokens"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/cache-turn1-foundation.sql"
+        }
+      ]
     }
   ]
 }

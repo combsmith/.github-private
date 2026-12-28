@@ -19,6 +19,9 @@ source "$(dirname "$0")/lib/hold-label.sh"
 # Pure comment renderer (#1566): render_issue_comments filters + size-bounds the
 # issue's comments into the ISSUE_COMMENTS prompt variable.
 source "$(dirname "$0")/lib/issue-comments.sh"
+# fp_render / fp_cleanup (#3038): the stable half of the prompt goes to Claude as
+# system prompt text, so sessions share its cache.
+source "$(dirname "$0")/lib/foundation-prompt.sh"
 # net_diff_is_empty / net_diff_summary (#1786): refuse to open/claim a PR whose
 # three-dot net diff against base is empty.
 source "$(dirname "$0")/lib/net-diff-guard.sh"
@@ -398,6 +401,8 @@ resume_from_checkpoint() {
     return 1
   fi
   printf '%s\n' "$rendered" >> "$prompt"
+  # The half Claude gets as its message, when the prompt was split (#3038).
+  [[ ! -f "$prompt.run" ]] || printf '%s\n' "$rendered" >> "$prompt.run"
   post_checkpoint_notice "resuming issue #${ISSUE_NUMBER} from saved work" \
     "An earlier pass timed out. This pass **continues from the work it saved**, merged with the current target branch. That work is still unreviewed: every check applies to it in full."
   return 0
@@ -411,7 +416,7 @@ resume_from_checkpoint() {
 # returns — exits 2 for rate-limit, 1 otherwise (exit semantics unchanged).
 handle_engine_failure() {
   local engine_rc="$1"
-  rm -f "${prompt_file:-}"
+  rm -f "${prompt_file:-}" ${prompt_file:+"$prompt_file.system" "$prompt_file.run"}
 
   # Cause class from the engine layer; default to engine-error if the sidecar is
   # absent (e.g. an older engine.sh). exit 2 always means rate-limited.
@@ -675,7 +680,7 @@ The implementation pass produced **no net difference** against \`${base_ref}\`: 
 **No branch was pushed, no pull request was opened, and no completion claim was posted.** This issue is labeled \`${NEEDS_HUMAN_LABEL}\` for human attention.
 
 - **Run:** ${run_url}" 2>/dev/null || true
-  rm -f "${prompt_file:-}"
+  fp_cleanup "${prompt_file:-}"
   exit 1
 }
 
@@ -714,6 +719,21 @@ The implementation for issue #${ISSUE_NUMBER} is **durable**: commits are pushed
 - **Run:** ${run_url}
 
 Review happens on the PR. Acceptance criteria and test results are evidenced by the PR's diff and CI checks — not asserted here. If a later stage fails, this claim is retracted in place." 2>/dev/null || true
+}
+
+# render_issue_template <template> <output>: substitute only the variables its
+# <!-- VARIABLES: --> header declares.
+render_issue_template() {
+  local vars_spec
+  vars_spec=$(grep -m1 '<!-- VARIABLES:' "$1" 2>/dev/null \
+    | sed 's/<!-- VARIABLES: //; s/ -->//' \
+    | tr ',' '\n' \
+    | awk '{gsub(/^ +| +$/, ""); if (length) printf "${%s}", $0}' || true)
+  if [[ -n "$vars_spec" ]]; then
+    envsubst "$vars_spec" < "$1" > "$2"
+  else
+    envsubst < "$1" > "$2"
+  fi
 }
 
 main() {
@@ -762,20 +782,11 @@ main() {
 
   local prompt_file="/tmp/dev-lead-fix-issue-prompt-$$.md"
   local template_path="${PROMPTS_DIR}/fix-issue.md"
-  local vars_spec
-  vars_spec=$(grep -m1 '<!-- VARIABLES:' "$template_path" 2>/dev/null \
-    | sed 's/<!-- VARIABLES: //; s/ -->//' \
-    | tr ',' '\n' \
-    | awk '{gsub(/^ +| +$/, ""); if (length) printf "${%s}", $0}' || true)
-  if [[ -n "$vars_spec" ]]; then
-    envsubst "$vars_spec" < "$template_path" > "$prompt_file"
-  else
-    envsubst < "$template_path" > "$prompt_file"
-  fi
+  fp_render render_issue_template "$template_path" "$prompt_file"
 
   if [[ "$DEV_LEAD_DRY_RUN" = "true" ]]; then
     echo "[dry-run] fix-issue: would implement issue #${ISSUE_NUMBER} using prompt: $prompt_file"
-    rm -f "${prompt_file:-}"
+    fp_cleanup "${prompt_file:-}"
     exit 0
   fi
 
@@ -787,7 +798,7 @@ main() {
   if ! admission_gate_allows; then
     echo "::notice::PR-limit gate: deferring issue #${ISSUE_NUMBER} — org-wide automation PR cap reached; left labeled dev-lead for retry"
     post_deferral_comment
-    rm -f "${prompt_file:-}"
+    fp_cleanup "${prompt_file:-}"
     exit 0
   fi
 
@@ -830,7 +841,7 @@ main() {
 
   if ! $has_uncommitted && ! $has_unpushed; then
     echo "::notice::No changes made for issue #${ISSUE_NUMBER}"
-    rm -f "${prompt_file:-}"
+    fp_cleanup "${prompt_file:-}"
     exit 0
   fi
 
@@ -857,7 +868,7 @@ ${lint_output}
 
 **To retry:** fix the lint errors locally (or re-apply the \`dev-lead\` label — the agent will try again)."
     gh issue comment "$ISSUE_NUMBER" --repo "$REPO" --body "$_lint_body" 2>/dev/null || true
-    rm -f "${prompt_file:-}"
+    fp_cleanup "${prompt_file:-}"
     exit 1
   fi
 
@@ -888,7 +899,7 @@ The engine finished, but \`git commit\` was rejected (a commit hook such as comm
 - **Run:** ${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-$REPO}/actions/runs/${GITHUB_RUN_ID:-}
 
 Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/dev/null || true
-      rm -f "${prompt_file:-}"
+      fp_cleanup "${prompt_file:-}"
       exit 1
     fi
   fi
@@ -992,7 +1003,7 @@ Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/de
   # claim was published before the work was durable and then lost to a timeout.
   post_completion_claim "$pr_url" "$head_sha" "$base_ref"
 
-  rm -f "${prompt_file:-}"
+  fp_cleanup "${prompt_file:-}"
 }
 
 main "$@"

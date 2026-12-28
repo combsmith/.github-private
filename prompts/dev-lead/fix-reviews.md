@@ -24,6 +24,7 @@ pr-review posts its fix request as a PR issue comment, not a review thread, so i
 
 ${PR_REVIEW_FIX_REQUEST}
 
+<!-- FOUNDATION:BEGIN -->
 When a fix request is selected above:
 
 - **Each finding in it is actionable, like a review thread.** Verify it against the current code. If it is valid, fix it and commit the fix locally (as Phase 1 says). If it is not valid, say why in your final summary.
@@ -46,20 +47,24 @@ Work through each phase in order.
 
 Before addressing individual threads, assess the full PR state so you never declare "no-changes" while the PR is still blocked.
 
+<!-- FOUNDATION:END -->
 **CI check results:**
 
 ```json
 ${CI_STATUS_JSON}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 Identify any checks with `conclusion` = `"failure"`, `"timed_out"`, `"cancelled"`, `"action_required"`, `"stale"`, or `"startup_failure"`. These are **Tier 1 blockers** — fixing them is explicitly in-scope even if no review thread specifically asks for it.
 
+<!-- FOUNDATION:END -->
 **All review states:**
 
 ```json
 ${ALL_REVIEWS_JSON}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 Identify any entries with `state` = `"CHANGES_REQUESTED"`. Each one is a **Tier 1 blocker**. Only declare "no-changes" when zero Tier 1 blockers exist (all CI checks pass AND no reviewer has CHANGES_REQUESTED).
 
 > **A `COMMENTED` review is neutral — never treat it as a change-request.** A reviewer's "pull request overview" or any review submitted with `state` = `"COMMENTED"` merely *describes* the diff; it is **not** an instruction to change anything. Do **not** revert, undo, or restore lines your own commits added or removed just because such an overview mentions them. Only `CHANGES_REQUESTED` reviews, explicit, actionable review-thread comments, and the findings of the harness-selected pr-review fix request (see "pr-review Fix Request" above) are change-requests. Reverting the PR's own fix to satisfy a neutral overview nets the diff to zero and silently cancels the fix (#1340).
@@ -179,6 +184,7 @@ done
 
 **Edited comments — a disposition covers only the body it judged (#2008).** Bots edit their comments in place. CodeRabbit in particular rewrites one summary comment on every push and can **append a new finding** to it after you dispositioned it (PR #2000: a Security Architecture finding added about an hour after an `informational` disposition, then never addressed). When a comment's `lastEditedAt` is **later** than the `createdAt` of your latest disposition reply for it, that disposition is **stale**. Re-read the current body and post a **fresh** disposition covering it, even if the comment is still minimized `RESOLVED`. The maintainer-comment gate re-blocks such a comment, and the harness re-opens it (unminimizes it) if no fresh disposition arrives. A disposition at or after the last edit is current; leave it alone.
 
+<!-- FOUNDATION:END -->
 **Stale dispositions on this PR, computed by the harness before this pass (#2166):**
 
 ${STALE_DISPOSITIONS}
@@ -187,6 +193,7 @@ ${STALE_DISPOSITIONS}
 
 ${REJECTED_DISPOSITIONS}
 
+<!-- FOUNDATION:BEGIN -->
 When a comment you answer in this pass is listed, answer it as its reason's row says:
 
 | Reason | What it means | Answer instead |
@@ -292,3 +299,4 @@ pr-review fix request: <none selected | could not be determined | comment id>
 Test verification: <pass/fail — paste output if relevant>
 Files changed: <list of files>
 ```
+<!-- FOUNDATION:END -->
