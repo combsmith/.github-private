@@ -92,11 +92,12 @@ mqe_classify_reason() {
 #   When the latest queue event is a removal and the head branch is in <repo>,
 #   one more read: the branch's activity log, every page, newest first
 #   (head_activity, for mqe_removal_head). It is null when not read (no
-#   removal, or a fork's branch), so the head at the removal is unknown (fail
-#   closed). A failed or malformed log read fails the whole read, like a failed
-#   GraphQL read: the caller skips and retries (the sweep) or does not arm
-#   (rc 2), and a transient error never becomes a hold.
-#   Non-zero when a read fails or is not a readable PR.
+#   removal, a fork's branch, or a 4xx answer such as no access), so the head
+#   at the removal is unknown (fail closed: the sweep escalates).
+#   head_activity_error is true when the log read failed otherwise (5xx, the
+#   network, a malformed page): unreadable, a wait, never a hold. Callers that
+#   need no head (the held-PR reconcile) are not stopped by it.
+#   Non-zero when the GraphQL read fails or is not a readable PR.
 mqe_read_pr() {
   local repo="$1" pr="$2" raw
   [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
@@ -146,7 +147,7 @@ mqe_read_pr() {
                   edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
        reviews: [.reviews.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""),
                  at: (.submittedAt // ""), body: (.body // "")}],
-       head_activity: null}
+       head_activity: null, head_activity_error: false}
   ' 2>/dev/null) || return 1
   # The head at the removal: only for a removal on a branch in this repository
   # (a fork's branch is not in its activity log).
@@ -156,10 +157,20 @@ mqe_read_pr() {
     ref=$(jq -rn --arg r "refs/heads/$ref" '$r | @uri')
     # Newest first. Every page must be a list of entries: a partial log could
     # place an older push as the latest before the removal.
-    activity=$(gh api --paginate "repos/${repo}/activity?ref=${ref}&per_page=100" 2>/dev/null \
-      | jq -cse 'if length > 0 and all(.[]; type == "array") then [.[][] | {at: (.timestamp // ""), after: (.after // "")}]
-                 else error("unreadable") end' 2>/dev/null) || return 1
-    pr_json=$(jq -c --argjson a "$activity" '.head_activity = $a' <<<"$pr_json") || return 1
+    local raw_act act_rc=0 err=false
+    raw_act=$(gh api --paginate "repos/${repo}/activity?ref=${ref}&per_page=100" 2>/dev/null) || act_rc=$?
+    if [[ "$act_rc" -eq 0 ]] \
+       && activity=$(jq -cse 'if length > 0 and all(.[]; type == "array") then [.[][] | {at: (.timestamp // ""), after: (.after // "")}]
+                              else error("unreadable") end' <<<"$raw_act" 2>/dev/null); then
+      :
+    else
+      activity=null
+      # A 4xx answer (gh prints its body) is lasting: not read, unknown.
+      # Anything else may pass: unreadable.
+      jq -se 'any(.[]?; type == "object" and ((.status // "") | tostring | test("^4[0-9][0-9]$")))' \
+        <<<"$raw_act" >/dev/null 2>&1 || err=true
+    fi
+    pr_json=$(jq -c --argjson a "$activity" --argjson e "$err" '.head_activity = $a | .head_activity_error = $e' <<<"$pr_json") || return 1
   fi
   printf '%s' "$pr_json"
 }
@@ -200,7 +211,8 @@ _mqe_jq_defs() {
     # "same": the `after` of the newest entry at or before the cut is <head>.
     # "moved": it is another commit, and an entry after the cut reaches <head>
     # (a new commit since the queue took the PR).
-    # "unknown" otherwise: log unread or malformed, no entry that old, a
+    # "unreadable": the log read failed in a way that may pass (a wait).
+    # "unknown" otherwise: log not read or malformed, no entry that old, a
     # deletion, or entries in the newest second before the cut that disagree.
     # The entries are ordered here, not trusted to come newest first.
     # beforeCommit, the merge-group commit, says nothing about the head.
@@ -208,7 +220,9 @@ _mqe_jq_defs() {
       . as $pr
       | if ($ev | type) != "object" or $ev.type != "removed" or ($ev.at // "") == ""
            or ($head | type) != "string" or ($head | test("^[0-9a-f]{40}$") | not)
-           or ($pr.head_activity | type) != "array"
+        then "unknown"
+        elif $pr.head_activity_error == true then "unreadable"
+        elif ($pr.head_activity | type) != "array"
            or any($pr.head_activity[]; (type != "object")
                                        or ((.at // "") | tostring | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$") | not)
                                        or ((.after // "") | tostring | test("^[0-9a-f]{40}$") | not))
@@ -229,20 +243,22 @@ _mqe_jq_defs() {
 }
 
 # mqe_removal_head <pr_json> [head]
-#   Pure. same | moved | unknown: the PR's latest queue removal against <head>
+#   Pure. same | moved | unreadable | unknown: the PR's latest queue removal against <head>
 #   (default: the PR's current head; removal_head_at above). unknown when the
 #   latest event is not a removal, or on unreadable input.
 mqe_removal_head() {
   local r
   r=$(jq -r --arg h "${2:-}" "$(_mqe_jq_defs)"' (.events | last) as $ev
     | removal_head_at($ev; (if $h == "" then .head else $h end))' <<<"$1" 2>/dev/null) || r=""
-  case "$r" in same|moved) printf '%s\n' "$r" ;; *) echo unknown ;; esac
+  case "$r" in same|moved|unreadable) printf '%s\n' "$r" ;; *) echo unknown ;; esac
 }
 
 # mqe_decide <pr_json> <dev_lead_login>
 #   Pure. What the sweep does about the PR's latest queue event. Prints
 #   {action, class, removal_at, reason, count, why}, action one of:
-#     none      no unhandled ejection at the current head (why says which)
+#     none      no unhandled ejection at the current head (why says which;
+#               log-unreadable: the activity log read failed, the next
+#               sweep tries again)
 #     done      this removal already has dev-lead's marker
 #     fix-ci | rebase | reenqueue   act (class failed | conflict | timeout)
 #     escalate  needs a human (why: exhausted | unknown-reason |
@@ -277,6 +293,7 @@ mqe_decide() {
         | {class: $class, removal_at: $ev.at,
            reason: ($ev.reason | tostring | gsub("[^A-Za-z0-9_ -]"; "?") | .[0:60]), count: $count}
         + (if $class == "manual" then out("none"; "manual-dequeue")
+           elif ($pr | removal_head($ev)) == "unreadable" then out("none"; "log-unreadable")
            elif ($pr | removal_head($ev)) == "moved" then out("none"; "new-commit-since")
            elif (($ev.at | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) < $cutoff) then out("none"; "stale-removal")
            elif ([$pr | trusted_markers($login)[] | select(.removal == $ev.at)] | length) > 0 then out("done"; "marked")
@@ -346,15 +363,19 @@ mqe_reenqueue_allowed() {
 #   A rate-limited fix-ci retry uses it to re-send the group's failed checks,
 #   which a lookup on the (green) PR head cannot find. Prints "?" when the latest
 #   event is a failed-group removal at <head> but the PR has more comments than
-#   the read sees, so the marker may be out of view (the caller fails closed).
+#   the read sees, so the marker may be out of view, or when the removal cannot
+#   be tied to <head> (activity log unreadable or unknown): the caller fails closed.
 mqe_fixci_removal() {
   local pr_json="$1" login="$2" head="$3"
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
   jq -r --arg login "$login" --arg head "$head" "$(_mqe_jq_defs)"'
     . as $pr | ($pr.events | last) as $ev
-    | select($ev != null and $ev.type == "removed" and $pr.head == $head and ($pr | removal_head($ev)) == "same"
+    | select($ev != null and $ev.type == "removed" and $pr.head == $head
              and ($ev.reason | mqe_class) == "failed")
-    | if ([$pr | trusted_markers($login)[]
+    | ($pr | removal_head($ev)) as $rh
+    | if $rh == "moved" then empty
+      elif $rh != "same" then "?"
+      elif ([$pr | trusted_markers($login)[]
            | select(.removal == $ev.at and .sha == $head and .action == "fix-ci")] | length > 0) then $ev.at
       elif $pr.comments_truncated == true then "?"
       else empty end' <<<"$pr_json" 2>/dev/null || true

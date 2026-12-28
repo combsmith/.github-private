@@ -1934,7 +1934,7 @@ _mqe_ci_retry_checks() {
   at=$(mqe_fixci_removal "$pr_json" "$(dev_lead_identity)" "$head")
   [[ -n "$at" ]] || return 1
   if [[ "$at" = "?" ]]; then
-    echo "  [warn] fix-ci retry: PR ${pr} in ${repo} was ejected by a failed merge group, and it has more comments than dev-lead reads, so whether dev-lead acted on that removal is out of view — not dispatching (fail closed)" >&2
+    echo "  [warn] fix-ci retry: PR ${pr} in ${repo} was ejected by a failed merge group, and dev-lead cannot tell whether it acted on that removal at this head (more comments than it reads, or the branch's activity log is unreadable or does not cover it) — not dispatching (fail closed)" >&2
     return 2
   fi
   if ! checks=$(_mqe_group_failed_checks "$repo" "$pr" "$pr_json" "$at") || [[ "$checks" = "[]" || -z "$checks" ]]; then
@@ -2258,6 +2258,10 @@ scan_pr_for_queue_ejections() {
   fi
   local action class at why reason count head base
   action=$(jq -r '.action' <<<"$decision")
+  if [[ "$action" = "none" && "$(jq -r '.why' <<<"$decision")" = "log-unreadable" ]]; then
+    echo "  [warn] queue-ejection: could not read the activity log of PR ${pr_number}'s branch in ${repo}, so which head the queue removed it at is unknown — skipping (the next sweep tries again)" >&2
+    echo "0"; return 0
+  fi
   case "$action" in
     fix-ci|rebase|reenqueue|escalate) ;;
     *) echo "0"; return 0 ;;

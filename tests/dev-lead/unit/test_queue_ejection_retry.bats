@@ -66,7 +66,8 @@ case "$*" in
         headRefName: "feature", headRepository: {nameWithOwner: "owner/repo"}, mergeQueueEntry: $q,
         labels: {nodes: []}, timelineItems: {nodes: $ev, pageInfo: {hasPreviousPage: $more}}, comments: {totalCount: $tc, nodes: $c}, reviews: {nodes: []}}}}}' ;;
   *"repos/owner/repo/activity?ref=refs%2Fheads%2Ffeature&"*)
-    [ -n "${ACTIVITY_FAIL:-}" ] && exit 1
+    # A failed read: gh prints the error body (ACTIVITY, if set) and fails.
+    [ -n "${ACTIVITY_FAIL:-}" ] && { printf '%s' "${ACTIVITY:-}"; exit 1; }
     if [ -n "${ACTIVITY:-}" ]; then printf '%s' "$ACTIVITY"
     else printf '[{"timestamp":"2026-12-27T08:00:00Z","activity_type":"push","after":"%s"}]' "${LIVE_HEAD:-1111111111111111111111111111111111111111}"; fi ;;
   *"--method POST"*"/issues/7/comments"*|*"-X POST"*"/issues/7/comments"*)
@@ -317,6 +318,10 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   [ "${lines[-1]}" = "0" ]
   grep -q "pr merge 7 --repo owner/repo --disable-auto" "$GH_LOG"
   run ! grep -q "/dispatches\|/labels\|-X POST" "$GH_LOG"
+  # The branch's activity log failing does not stop it: this step needs no head.
+  : > "$GH_LOG"; ACTIVITY_FAIL=1
+  scan
+  grep -q "pr merge 7 --repo owner/repo --disable-auto" "$GH_LOG"
 }
 
 @test "sweep: a held PR is not touched when auto-merge is off, or the removal is not dev-lead's escalation, or it rejoined the queue" {
@@ -640,12 +645,20 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   ACTIVITY_FAIL=1
   scan
   [ "${lines[-1]}" = "0" ]
-  [[ "$output" == *"could not read"* ]]
+  [[ "$output" == *"could not read"*"activity log"* ]]
   run ! grep -q "/dispatches\|/labels\|/comments" "$GH_LOG"
   # It recovers: the next sweep acts.
   : > "$GH_LOG"; ACTIVITY_FAIL=""
   scan
   [ "${lines[-1]}" = "1" ]
+}
+
+@test "sweep: an activity log the token may not read (403) escalates (head-unknown), it does not skip forever" {
+  ACTIVITY='{"message":"Resource not accessible by integration","status":"403"}' ACTIVITY_FAIL=1
+  scan
+  [ "${lines[-1]}" = "0" ]
+  [[ "$output" == *"head-unknown"* ]]
+  grep -q "class=failed action=escalate" "$GH_LOG"
 }
 
 @test "sweep: a removal the branch's activity log cannot tie to the head escalates (head-unknown), never reads as a new commit" {

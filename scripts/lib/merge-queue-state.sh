@@ -267,6 +267,11 @@ mq_auto_merge_gate() {
     echo "::warning::PR #${pr}: no head commit to check the merge-queue removal against — auto-merge not armed (fail closed)"
     return 2
   fi
+  if [[ "$(jq -r '.removal != null' <<<"$ev" 2>/dev/null)" = "true" ]] \
+     && [[ "$(_mqs_removal_head "$ev" "$head")" = "unreadable" ]]; then
+    echo "::warning::PR #${pr}: could not read its branch's activity log to tell which head its latest merge-queue removal was at — auto-merge not armed (fail closed); the next pass tries again"
+    return 2
+  fi
   mq_removed_at_head "$ev" "$head" || return 0
   local live actor exempt_rc ev2 is_pr_review=0
   actor=$(jq -r '.removal.actor // ""' <<<"$ev")

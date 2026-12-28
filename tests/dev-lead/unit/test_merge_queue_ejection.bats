@@ -337,11 +337,14 @@ with_activity() {  # <pr_json> <[[at, after], ...] newest first | null>
   run ! mqe_reenqueue_allowed_pure "$(with_activity "$(reenq_pr)" "[[\"2026-12-27T10:30:00Z\",\"$H1\"],[\"2026-12-27T08:00:00Z\",\"$H2\"]]")" "$DL" "$H1"
 }
 
-@test "fixci_removal: needs the removal tied to the head" {
+@test "fixci_removal: needs the removal tied to the head; untied is \"?\", never a head lookup" {
   local m pj; m=$(mqe_marker 2026-12-27T10:00:00Z "$H1" failed fix-ci)
   pj=$(pr_json "[$(removed 2026-12-27T10:00:00Z CI_FAILURE)]" "[$(comment "$DL" 2026-12-27T10:01:00Z "$m")]")
   [ "$(mqe_fixci_removal "$pj" "$DL" "$H1")" = 2026-12-27T10:00:00Z ]
-  [ -z "$(mqe_fixci_removal "$(with_activity "$pj" null)" "$DL" "$H1")" ]
+  # Not tied (unknown): it cannot tell, so "?" (the caller fails closed, no head lookup).
+  [ "$(mqe_fixci_removal "$(with_activity "$pj" null)" "$DL" "$H1")" = "?" ]
+  # A new commit since: not this head's removal.
+  [ -z "$(mqe_fixci_removal "$(with_activity "$pj" "[[\"2026-12-27T10:30:00Z\",\"$H1\"],[\"2026-12-27T08:00:00Z\",\"$H2\"]]")" "$DL" "$H1")" ]
 }
 
 # ── the real T5 ejection (#3056, fixtures from GitHub) ───────────────────────
@@ -372,11 +375,17 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   [ "$(jq -r '.class + " " + .action' <<<"$output")" = "failed fix-ci" ]
 }
 
-@test "T5 #3056: a failed activity-log read fails the whole read (the caller skips and retries), never a hold" {
+@test "T5 #3056: a failed activity-log read is unreadable: the sweep waits (log-unreadable), never a hold" {
   t5_gh
   export MQE_NOW_EPOCH=1798432980
-  ACT_FAIL=1 run mqe_read_pr combsmith/.github-private 3056
-  [ "$status" -ne 0 ]
+  local pj; pj=$(ACT_FAIL=1 mqe_read_pr combsmith/.github-private 3056)
+  [ "$(jq -r '.head_activity_error' <<<"$pj")" = true ]
+  [ "$(mqe_removal_head "$pj")" = unreadable ]
+  [ "$(decide "$pj" | jq -r '.action + " " + .why')" = "none log-unreadable" ]
+  # Nor does a fix-ci retry fall back to a lookup on the head: it cannot tell.
+  local m; m=$(mqe_marker 2026-12-28T03:14:37Z c257d790b64184dffb7e8a5fb4850cab48be0cc7 failed fix-ci)
+  pj=$(jq -c --arg b "$m" '.comments = [{login: "don-petry", assoc: "OWNER", at: "2026-12-28T03:20:00Z", edited: false, minimized: false, body: $b}]' <<<"$pj")
+  [ "$(mqe_fixci_removal "$pj" "$DL" c257d790b64184dffb7e8a5fb4850cab48be0cc7)" = "?" ]
 }
 
 @test "T5 #3056: the group's failures that finished after the removal (CodeQL on the deleted queue branch) are left out" {
@@ -435,9 +444,10 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   GH_OUT="$base" ACT_OUT='[{"timestamp":"2026-12-28T01:00:00Z","after":"c257d790b64184dffb7e8a5fb4850cab48be0cc7"}][{"timestamp":"2026-12-28T00:14:44Z","after":"1111111111111111111111111111111111111111"}]' \
     run mqe_read_pr combsmith/.github-private 3056
   [ "$(jq -r '.head_activity | length' <<<"$output")" = 2 ]
-  # A page that is not a list: the read fails (transient: the caller retries).
+  # A page that is not a list: unreadable (transient: the caller waits).
   GH_OUT="$base" ACT_OUT='{"message":"Not Found"}' run mqe_read_pr combsmith/.github-private 3056
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.head_activity, .head_activity_error]' <<<"$output")" = '[null,true]' ]
   # A head in another repository (a fork): not read.
   : > "$BATS_TEST_TMPDIR/calls"
   GH_OUT=$(jq -c '.data.repository.pullRequest.headRepository.nameWithOwner = "someone/fork"' <<<"$base") run mqe_read_pr combsmith/.github-private 3056
@@ -473,7 +483,7 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   [ "$(mqe_removal_head "$pj" "not-a-sha")" = unknown ]
 }
 
-@test "mqe_read_pr: a failed or malformed later page of the activity log fails the read" {
+@test "mqe_read_pr: a failed or malformed later page of the activity log is unreadable; a 4xx answer is not read (unknown)" {
   gh() {
     case "$*" in
       *"api graphql"*) cat "$FIX/pr3056-mqe-read.json" ;;
@@ -485,7 +495,19 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
     esac
   }
   run mqe_read_pr combsmith/.github-private 3056
-  [ "$status" -ne 0 ]
+  [ "$(jq -c '[.head_activity, .head_activity_error]' <<<"$output")" = '[null,true]' ]
   PAGE2=fail run mqe_read_pr combsmith/.github-private 3056
-  [ "$status" -ne 0 ]
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.head_activity, .head_activity_error]' <<<"$output")" = '[null,true]' ]
+  # Access denied (gh prints the 403 body and fails): a lasting answer, so not
+  # a wait. The head is unknown and the sweep escalates.
+  gh() {
+    case "$*" in
+      *"api graphql"*) cat "$FIX/pr3056-mqe-read.json" ;;
+      *"/activity?"*) printf '{"message":"Resource not accessible by integration","status":"403"}'; return 1 ;;
+    esac
+  }
+  run mqe_read_pr combsmith/.github-private 3056
+  [ "$(jq -c '[.head_activity, .head_activity_error]' <<<"$output")" = '[null,false]' ]
+  [ "$(mqe_removal_head "$output")" = unknown ]
 }
