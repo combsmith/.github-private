@@ -364,7 +364,7 @@ marker_posts() { grep -c -- "dev-lead-mq-ejection removal=2026-12-27T10:00:00Z s
   : > "$GH_LOG"; QUEUED=null LIVE_HEAD="2222222222222222222222222222222222222222"
   ACTIVITY=$(printf '[{"timestamp":"2026-12-27T10:30:00Z","after":"%s"},{"timestamp":"2026-12-27T08:00:00Z","after":"%s"}]' "$LIVE_HEAD" "$H1")
   scan
-  [[ "$output" == *"new-commit-since"* ]] || [[ "$output" != *"queue-ejection]"* ]]
+  [ "$(mqe_decide "$(mqe_read_pr owner/repo 7)" don-petry | jq -r .why)" = new-commit-since ]
   [ "${lines[-1]}" = "0" ]
   run ! grep -q "/dispatches\|/comments\|/labels\|pr merge" "$GH_LOG"
   : > "$GH_LOG"; unset LIVE_HEAD; READ_FAILS=1

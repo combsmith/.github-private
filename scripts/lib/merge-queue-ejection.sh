@@ -230,8 +230,10 @@ _mqe_jq_defs() {
 #   (default: the PR's current head; removal_head_at above). unknown when the
 #   latest event is not a removal, or on unreadable input.
 mqe_removal_head() {
-  jq -r --arg h "${2:-}" "$(_mqe_jq_defs)"' (.events | last) as $ev
-    | removal_head_at($ev; (if $h == "" then .head else $h end))' <<<"$1" 2>/dev/null || echo unknown
+  local r
+  r=$(jq -r --arg h "${2:-}" "$(_mqe_jq_defs)"' (.events | last) as $ev
+    | removal_head_at($ev; (if $h == "" then .head else $h end))' <<<"$1" 2>/dev/null) || r=""
+  case "$r" in same|moved) printf '%s\n' "$r" ;; *) echo unknown ;; esac
 }
 
 # mqe_decide <pr_json> <dev_lead_login>

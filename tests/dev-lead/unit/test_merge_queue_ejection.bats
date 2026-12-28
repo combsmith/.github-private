@@ -318,6 +318,7 @@ with_activity() {  # <pr_json> <[[at, after], ...] newest first | null>
   # Not a removal, or unreadable input.
   [ "$(mqe_removal_head "$(pr_json "[$(added 2026-12-27T10:00:00Z)]")")" = unknown ]
   [ "$(mqe_removal_head 'not json')" = unknown ]
+  [ "$(mqe_removal_head '')" = unknown ]
 }
 
 @test "decide: a head the activity log cannot tie to the removal escalates (head-unknown), never reads as a new commit" {

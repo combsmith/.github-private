@@ -2282,7 +2282,7 @@ scan_pr_for_queue_ejections() {
       case "$why" in
         exhausted)      detail="This is ejection ${count} since the last human comment or review, the bound." ;;
         unknown-reason) detail="The queue gave a removal reason dev-lead does not recognise (\`${reason}\`), so it does not guess." ;;
-        head-unknown)   detail="dev-lead cannot tell which head the queue removed the PR at: the branch's activity log could not be read, or has no update at or before the removal. It does not guess that a new commit came since." ;;
+        head-unknown)   detail="dev-lead cannot tell which head the queue removed the PR at from the branch's activity log: it could not be read, or its entries are malformed, do not reach back to the enqueue, end in a deletion, disagree within one second, or do not show the current head pushed since. It does not guess that a new commit came since." ;;
         timeout-again)  detail="The queue timed out again at a head dev-lead already re-added once. A required check that never reports on merge groups would do this." ;;
         history-truncated) detail="This PR has more comments or merge-queue events than dev-lead reads, so its own ejection markers or earlier ejections may be out of view; it does not act blind." ;;
         fix-ci-spent)   detail="The merge group failed, but fix-ci has already finished at this head (or is exhausted on this PR), so a new fix-ci run would skip it." ;;

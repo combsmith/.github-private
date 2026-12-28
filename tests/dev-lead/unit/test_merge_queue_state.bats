@@ -210,9 +210,10 @@ moved_activity() {
   [ "$(jq -r .removal.before <<<"$ev")" = 256e26160926a39b994904ab808260924592fd7d ]
   run mq_removed_at_head "$ev" c257d790b64184dffb7e8a5fb4850cab48be0cc7
   [ "$status" -eq 0 ]
-  # Nor does it read as a removal at the merge-group commit's "head".
-  run mq_removed_at_head "$ev" 256e26160926a39b994904ab808260924592fd7d
-  [ "$status" -eq 0 ]
+  [ "$(_mqs_removal_head "$ev" c257d790b64184dffb7e8a5fb4850cab48be0cc7)" = same ]
+  # beforeCommit is not the head: against the merge-group commit the log says
+  # nothing (unknown, still the stop), never same.
+  [ "$(_mqs_removal_head "$ev" 256e26160926a39b994904ab808260924592fd7d)" = unknown ]
 }
 
 @test "mq_removed_at_head: lifted only by a push after the removal (activity log); unknown is the stop (fail closed)" {

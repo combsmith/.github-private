@@ -786,7 +786,8 @@ or before the cut. The entries are sorted by time, not taken in the API's order.
   (a fork head, or a token without access) therefore stays unarmed after an ejection until a maintainer enqueues it.
   SHA-256 repositories always give unknown, because the check expects 40-hex commit ids.
 
-`beforeCommit` is only a cross-check: the merge group the sweep finds must be that commit.
+`beforeCommit` is only a cross-check: when the removal names one, the merge group the sweep finds must be that commit.
+A removal that names none falls back to the run search alone (the newest group in the enqueue-to-removal window).
 
 | Removal reason (exact allow-list, case and separators normalised) | Class | Action |
 |---|---|---|
