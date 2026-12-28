@@ -153,8 +153,9 @@ config_at() {
 restore_chains() {
   local running merged parent restore chains stop n pr earlier branch entry
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
-  [[ "$running" != "[]" ]] || return 0
   n="$(jq -r '([to_entries[] | select(.value.step == "pause") | .key] | last) as $p | [.[$p:][] | select(.step == "rollback-pr") | .pr] | last // ""' "$D/events.json")" || return 1
+  # Main needs no change, but a restore PR a person closed still stops the whole rollback.
+  [[ "$running" != "[]" || -n "$n" ]] || return 0
   if [[ -z "$n" ]]; then
     merged="$(jq -c '[.[] | select(.step == "promotion-merged")] | last' "$D/events.json")"
     parent="$(pat gh api "repos/$REPO/commits/$(jq -r .sha <<<"$merged")" --jq '.parents[0].sha')" && [[ -n "$parent" ]] \
@@ -328,10 +329,10 @@ watch_record() {
   load_record "$1" || return 1
   STATE="$(jq -r .state <<<"$1")"
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0
-  # Another promotion on main does not end the watch while a channel still serves the model:
-  # then its traffic on every target task is still watched.
+  # A channel that still serves the model keeps every target task watched, also when main runs
+  # it on only some of them or on none.
   # Only after the merge: before it there is nothing to watch and no channel has to be read.
-  if [[ "$running" = "[]" && "$(jq -r .paused <<<"$1")" != true ]] \
+  if [[ "$(jq -r .paused <<<"$1")" != true ]] \
     && jq -e 'any(.[]; .step == "promotion-merged")' "$D/events.json" >/dev/null; then
     channels_to_move || return 1
     if [[ "$(jq length "$D/moves.json")" -gt 0 ]]; then running="$TASKS"; WATCH_TASKS="$TASKS"; fi
