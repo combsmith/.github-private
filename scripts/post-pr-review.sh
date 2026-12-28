@@ -533,12 +533,8 @@ record_hold_at_decision() {
   [[ "$HOLD_AT_DECISION" = "false" ]] && return 0
   for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
     if ev=$(latest_hold_event "$pr_url"); then
-      if [[ "$attempt" -eq 1 ]]; then
-        HOLD_EVENT_AT_DECISION="$ev"
-        return 0
-      fi
-      # A recovered read may be of a later hold: keep it only if it provably predates
-      # the boundary (a missing timestamp does not prove it).
+      # Any read may be of a hold set after the boundary: keep it only if it provably
+      # predates it (a missing timestamp does not prove it).
       at=$(jq -r '.at // ""' <<<"$ev" 2>/dev/null) || at=""
       if [[ -n "$at" ]] && [[ "$at" < "$boundary" ]]; then
         HOLD_EVENT_AT_DECISION="$ev"
@@ -624,14 +620,21 @@ hold_unchanged_since_check() {
 # them. Returns 0 when the label is absent or is deliberately left in place, non-zero
 # when a hold this run should have cleared could not be confirmed removed.
 clear_automated_hold_label() {
-  local pr_url="$1" attempt present rc
+  local pr_url="$1" attempt present rc removal_attempted=false
   for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
     present=$(read_hold_label "$pr_url") || present="unknown"
-    [[ "$present" = "false" ]] && return 0
+    if [[ "$present" = "false" ]]; then
+      # A timed-out removal can still apply: verify the history before reporting success.
+      if [[ "$removal_attempted" = "true" ]]; then
+        hold_unchanged_since_check "$pr_url" || return 1
+      fi
+      return 0
+    fi
     rc=0
     hold_removable "$pr_url" || rc=$?
     [[ "$rc" -eq 1 ]] && return 0
     if [[ "$rc" -eq 0 ]]; then
+      removal_attempted=true
       gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
       present=$(read_hold_label "$pr_url") || present="unknown"
       if [[ "$present" = "false" ]]; then

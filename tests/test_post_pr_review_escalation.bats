@@ -102,6 +102,11 @@ if [ "$sub1" = "api" ]; then
       [ -z "${EVENT_READS_FAIL_FROM:-}" ] || [ "$n" -lt "$EVENT_READS_FAIL_FROM" ] || exit 1
       cat "${LABEL_EVENTS_FILE:-/dev/null}"
       exit 0 ;;
+    */pulls/*/reviews/*/dismissals)
+      echo "DISMISS ${path##*/pulls/}" >> "$EVENTS"
+      jq 'map(.state = "DISMISSED")' "${POSTED_REVIEWS_FILE:-/dev/null}" > "$POSTED_REVIEWS_FILE.tmp" \
+        && mv "$POSTED_REVIEWS_FILE.tmp" "$POSTED_REVIEWS_FILE"
+      exit 0 ;;
     */pulls/*/reviews)
       if [ "$method" = "POST" ]; then
         input="$(cat)"
@@ -771,6 +776,9 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   echo "$output" >&2
   [ "$status" -eq 100 ]
   [[ "$output" == *"after the carried-forward approval was posted"* ]]
+  grep -q 'DISMISS .*/reviews/1/dismissals' "$EVENTS"
+  [ "$(jq -r '.[0].state' "$POSTED_REVIEWS_FILE")" = "DISMISSED" ]
+  [ "$(jq -r '[.labels[].name] | index("needs-human-review") != null' "$LABELS_FILE")" = "true" ]
 }
 
 @test "#3060: a recovered history read does not adopt a hold set after the decision" {
