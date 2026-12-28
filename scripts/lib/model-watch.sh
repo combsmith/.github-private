@@ -75,11 +75,12 @@ mw_evaluate() {
 # ── Part 2: the next step ────────────────────────────────────────────────────
 
 # mw_next   (stdin: {events: mo_rollout_events, paused, runs, now, interval_hours, days_after_stable})
-# runs: does main still run the model on one of its tasks? Prints {action, reason, since?}.
+# runs: does main still run the model on one of its tasks? Prints {action, reason, from?, since?}.
 #   rollback  the record is paused for a regression after its merge, and that is not undone yet
-#   evaluate  the interval has passed; only calls from `since` on count: the last interval
-#             (plus the slack), never before the merge or a lifted pause, so healthy
-#             history cannot hide a regression
+#   evaluate  the interval has passed. `from` is the merge or a lifted pause: no call from
+#             before it counts. `since` is where the last interval (plus the slack) begins,
+#             never before `from`. It is judged first, so healthy history cannot hide a
+#             regression; everything since `from` counts when that interval has too few calls
 #   wait      not due yet
 #   none      nothing to watch
 # A step of the pipeline after a pause shows that a person lifted that pause: the same old
@@ -105,7 +106,8 @@ mw_next() {
       elif .runs | not then act("none"; "no target task runs it any more")
       elif $stable != null and $now >= ($stable | fromdateiso8601) + .days_after_stable * 86400 then act("none"; "the watch is over")
       elif $seen != null and $now < ($seen | fromdateiso8601) + .interval_hours * 3600 - $slack then act("wait"; "evaluated at \($seen)")
-      else act("evaluate"; "due") + {since: ([.events[$m].merged_at, $pause.at, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | max)} end'
+      else ([.events[$m].merged_at, $pause.at] | map(strings) | max) as $from
+        | act("evaluate"; "due") + {$from, since: ([$from, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | max)} end'
 }
 
 # mw_tasks_running <config.json> <provider> <tasks json> <model> — those of the tasks whose

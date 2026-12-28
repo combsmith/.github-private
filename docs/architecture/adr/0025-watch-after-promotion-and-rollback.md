@@ -30,6 +30,8 @@ Three facts limit the design:
   shorter.
 - **The baseline is the one the promotion recorded**: the previous default's calls before the change. All
   calls since the merge count, or since the last lifted pause.
+  The last interval is judged first, so weeks of healthy calls cannot hide a new regression. Everything
+  since the merge is judged when that interval has too few calls, so a task with little traffic is judged too.
 - **The bars are those of the ring canary**, plus `refusal.*`. A single refused call never decides, and
   the bar relative to the previous default applies only when that had refusals itself.
 - **INSUFFICIENT never rolls back.** Nor does a failed read, or a pause for a reason other than cost,

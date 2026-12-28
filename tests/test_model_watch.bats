@@ -93,12 +93,13 @@ _short() { _verdict "$@" | jq -c '[.verdict, .trigger]'; }
 # ── The next step (AC 4) ─────────────────────────────────────────────────────
 
 M='{"step":"promotion-merged","pr":70,"sha":"s","merged_at":"2027-01-06T00:00:00Z"}'
-# _next <now> <paused> <runs> [event...] — "<action> <since>"
+# _next <now> <paused> <runs> [event...] — "<action> <since>"; _from: the same with `from`
 _next() {
   local now="$1" paused="$2" runs="$3"; shift 3
   printf '%s\n' "$@" | jq -sc --arg now "$now" --argjson p "$paused" --argjson r "$runs" \
-    '{now: $now, paused: $p, runs: $r, interval_hours: 24, days_after_stable: 14, events: .}' | mw_next | jq -r '.action + (if .since then " " + .since else "" end)'
+    '{now: $now, paused: $p, runs: $r, interval_hours: 24, days_after_stable: 14, events: .}' | mw_next | jq -r --arg k "${KEY:-since}" '.action + (if .[$k] then " " + .[$k] else "" end)'
 }
+_from() { KEY=from _next "$@"; }
 
 @test "next: a long-running watch judges the last interval, so healthy history cannot hide a regression" {
   local w='{"step":"watch","verdict":"ok","at":"2027-01-14T00:00:00Z"}'
@@ -106,6 +107,9 @@ _next() {
   [ "$(_next 2027-01-15T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-13T23:00:00Z" ]
   # a merge or a lifted pause inside that window is still the lower bound
   [ "$(_next 2027-01-06T12:00:00Z false true "$M")" = "evaluate 2027-01-06T00:00:00Z" ]
+  # and it stays on hand for a task with too few calls in the last interval
+  [ "$(_from 2027-01-15T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-06T00:00:00Z" ]
+  [ "$(_from 2027-01-15T00:00:00Z false true "$M" '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-09T00:00:00Z"}' "$w")" = "evaluate 2027-01-09T00:00:00Z" ]
 }
 
 @test "next: nothing before the merge, an evaluation after it" {
@@ -283,6 +287,7 @@ case "$*" in
   "pr list"*"--head"*) jq -c --arg h "$(arg --head "$@")" '[.[] | select(.headRefName == $h) | {number, url, isCrossRepository}]' "$T/prs.json" ;;
   "pr list"*) jq -c '[.[] | select(.state == "open")]' "$T/prs.json" ;;
   "pr create"*)
+    [ ! -e "$T/create-fails" ] || exit 1
     cp "$(arg --body-file "$@")" "$T/sent/pr.md"
     edit "$T/prs.json" --arg h "$(arg --head "$@")" --arg b "$(arg --base "$@")" --arg s "$SHA" '(80 + length) as $n | . + [{number: $n, url: "https://github.com/o/r/pull/\($n)", state: "open", headRefName: $h,
       isCrossRepository: false, isDraft: false, draft: false, autoMergeRequest: null, auto_merge: null, merged: false, head: {sha: $s}, base: {ref: $b, repo: {default_branch: "main"}}}]'
@@ -307,8 +312,13 @@ case "$*" in
     [ ! -e "$T/dispatch-fails" ] || { echo "HTTP 403" >&2; exit 1; }
     [ -e "$T/no-move" ] || field to "$@" > "$T/tags/$(field agent "$@")-$(field ring "$@")" ;;
   *git/trees*)   cat > "$T/sent/tree.json"; echo "$SHA" ;;
+  *"git/commits/"*) jq -r .message "$T/branch-${2##*/}" ;;
   *git/commits*) cat > "$T/sent/commit.json"; echo "$SHA" ;;
-  *git/refs*) ;;
+  # one branch, kept as the commit it is on
+  *"git/refs -X POST"*) [ ! -e "$T/branch-$SHA" ] || { echo "HTTP 422" >&2; exit 1; }; cp "$T/sent/commit.json" "$T/branch-$SHA" ;;
+  *"git/ref/heads/"*) [ -e "$T/branch-$SHA" ] || exit 1; echo "$SHA" ;;
+  *"git/refs/heads/"*DELETE*) [ ! -e "$T/create-fails" ] || exit 1; unlink "$T/branch-$SHA" ;;
+  *"git/refs/heads/"*PATCH*) cp "$T/sent/commit.json" "$T/branch-$SHA" ;;
   *) echo "gh stub: unexpected call: $*" >&2; exit 1 ;;
 esac
 SH
@@ -430,6 +440,33 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -qE 'pr create|workflow run' "$GH_LOG" || false
 }
 
+@test "script: a regression of the last day is found after days of healthy calls" {
+  _run_setup
+  local d
+  for d in 06 07 08; do _calls 200 10000 1000 "2027-01-${d}T12:00:00Z"; done
+  _calls 60 13000 1000 2027-01-09T12:00:00Z
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == "pause:cost_beyond_tolerance "* ]]
+}
+
+@test "script: a task with too few calls in a day is judged on all of them since the merge" {
+  _run_setup
+  local d
+  for d in 06 07 08; do _calls 15 13000 1000 "2027-01-${d}T12:00:00Z"; done
+  MODEL_GATES_NOW=2027-01-09T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = "watch=insufficient" ]
+  _calls 15 13000 1000 2027-01-09T12:00:00Z
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  _paused
+  [[ "$(_steps)" == *" pause:cost_beyond_tolerance "* ]]
+}
+
 @test "script: off by default and under the kill switch nothing is read, evaluated or rolled back" {
   _run_setup
   _calls 60 13000
@@ -464,6 +501,19 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! _paused 44 || false
   [ "$(mg_events < "$T/comments-42.json" | jq -c '[.[-1].step, .[-1].trigger, .[-1].merged]')" = '["pause","cost_beyond_tolerance",false]' ]
   jq -r '.[-1].body' "$T/comments-42.json" | grep -q '#41'
+}
+
+@test "script: a rollout paused by an earlier one is not evaluated in the same run" {
+  _run_setup
+  # it runs triage on main, is merged and is due as well
+  _issue 42 claude-haiku-4-5-20251001 claude-haiku-4-5 '["triage","duck"]'
+  _event 42 "{\"incumbent\":\"claude-haiku-4-5\",\"step\":\"promotion-merged\",\"pr\":71,\"sha\":\"$SHA\",\"merged_at\":\"2027-01-06T00:00:00Z\"}"
+  _calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  _paused 42
+  [ "$(mg_events < "$T/comments-42.json" | jq -c 'map(.step)')" = '["promotion-merged","pause"]' ]
 }
 
 @test "script: a related rollout that could not be paused is paused by the next run" {
@@ -647,6 +697,19 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   _paused
 }
 
+@test "script: a channel of an agent that does not serve the task is not moved" {
+  _run_setup
+  # main and the channels moved action on; duck, which only pr-review serves, still runs it
+  jq --slurpfile old "$OLD_CONFIG" '.tasks.action = $old[0].tasks.action' "$T/cfg.json" > "$T/x" && cp "$T/x" "$T/cfg-new.json" && mv "$T/x" "$T/cfg.json"
+  _calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  _paused
+  [ "$(_at pr-review stable)" = v1.1.0 ]
+  [ "$(_at dev-lead stable)" = v1.2.0 ]
+  ! grep -q 'workflow run.*agent=dev-lead' "$GH_LOG" || false
+}
+
 @test "script: an open restore pull request is not merged once main has moved on" {
   _run_setup
   cp "$OLD_CONFIG" "$T/cfg.json"
@@ -672,6 +735,31 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   echo "$output"
   [ "$status" -eq 0 ]
   [ "$(grep -c 'pr create' "$GH_LOG")" -eq 1 ]
+  [[ "$(_steps)" == *rollback-pr* ]]
+}
+
+@test "script: a restore branch left over from a failed run is taken over, anyone else's is not" {
+  _run_setup
+  _calls 60 13000
+  touch "$T/create-fails"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  [ -e "$T/branch-$SHA" ]
+  [[ "$(_steps)" != *rollback-pr* ]]
+  rm "$T/create-fails"
+  # the same branch with a commit of a person
+  cp "$T/branch-$SHA" "$T/ours"
+  echo '{"message":"by hand"}' > "$T/branch-$SHA"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [ "$(jq -r .message "$T/branch-$SHA")" = "by hand" ]
+  ! grep -q 'git/refs/heads/.*PATCH' "$GH_LOG" || false
+  mv "$T/ours" "$T/branch-$SHA"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  grep -q '^pat api repos/o/r/git/refs/heads/model-rollback/41-.*PATCH.*force=true' "$GH_LOG"
   [[ "$(_steps)" == *rollback-pr* ]]
 }
 

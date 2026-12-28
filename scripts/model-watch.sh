@@ -71,18 +71,23 @@ record_watch() {
     || { error "could not update the watch comment on #$ISSUE"; return 1; }
 }
 
-# evaluate <since> — returns 0 done, 1 failed, 3 a regression that is now paused.
+# evaluate <from> <since> — returns 0 done, 1 failed, 3 a regression that is now paused.
+# The calls from <since> on are judged first. Too few of them: every call from <from> on, or
+# a task with little traffic would never be judged.
 evaluate() {
-  local streams inc cand result verdict
+  local streams inc cand result verdict start
   # Only the tasks that still run it: another change can have moved some on.
   streams="$(mo_traffic "$P" "${WATCH_TASKS:-$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")}")" \
     || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
   read_baseline && collect_rows "$1" || return 1
-  mo_stats "$MODEL" "$streams" "$1" "$NOW" < "$D/rows.tsv" > "$D/candidate.json" || return 1
   inc="$(price_for "$INCUMBENT" "$TODAY")" && cand="$(price_for "$MODEL" "$TODAY")" || return 1
-  result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams")" \
-    || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
-  verdict="$(jq -r .verdict <<<"$result")"
+  for start in "$2" "$1"; do
+    mo_stats "$MODEL" "$streams" "$start" "$NOW" < "$D/rows.tsv" > "$D/candidate.json" \
+      && result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams")" \
+      || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
+    verdict="$(jq -r .verdict <<<"$result")"
+    [[ "$verdict" = insufficient ]] || break
+  done
   say "- \`$MODEL\` (#$ISSUE): $verdict. $(jq -r .reason <<<"$result")"
   if [[ "$verdict" != regression ]]; then record_watch "$result"; return; fi
   start_rollback "$(jq -r .trigger <<<"$result")" "$(jq -r .reason <<<"$result")" || return 1
@@ -365,7 +370,7 @@ watch_record() {
       pause_family "$trigger" || RC=1
       rollback ;;
     evaluate)
-      evaluate "$(jq -r .since <<<"$next")" || rc=$?
+      evaluate "$(jq -r .from <<<"$next")" "$(jq -r .since <<<"$next")" || rc=$?
       [[ "$rc" -ne 3 ]] || { rc=0; rollback || rc=1; }
       return "$rc" ;;
     *) return 1 ;;
