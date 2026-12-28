@@ -489,7 +489,10 @@ calling repository, or at the organization level.
   default, even when `CLAUDE_TRIAGE_EFFORT` gives the incumbent another one. An unknown level means no
   shadow run. The report keeps runs at different efforts apart.
 - **The onboarding pipeline sets these variables too**, in this repository, when it is switched on. See
-  [the pipeline](evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates).
+  [the pipeline](evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates). It records its own shadow in
+  `TRIAGE_SHADOW_OWNER` and ends it when no open onboarding issue accounts for it. Never set that variable by hand:
+  without a match there, a shadow is yours and the pipeline does not end it. To take over a shadow the pipeline
+  started, delete `TRIAGE_SHADOW_OWNER` and close its issue.
 - **It stops by itself.** The end date is the last UTC day the shadow runs. It is
   required, and may be at most `shadow.window_cap_days` (14, in
   `config/model-rollout-policy.yml`) ahead. With a missing, invalid or more distant

@@ -131,6 +131,21 @@ _verdict() {
   [ "$(_verdict)" = infra ]
 }
 
+@test "A/B: more false approves than an incumbent that decided every case is a regression, whatever else is missing (#3062)" {
+  _ab accept '.sets[0] |= (.candidate_confusion = {false_approves: 3, false_escalates: 0, no_decision: 1})'
+  [ "$(_verdict)" = regression ]
+  # another set was not scored: running it again cannot make triage better
+  _ab infra '.sets[0].candidate_confusion = {false_approves: 3, false_escalates: 0, no_decision: 1}'
+  [ "$(_verdict failure)" = regression ]
+}
+
+@test "A/B: a candidate that skipped cases with no more false approves stays infra (#3062)" {
+  _ab accept '.sets[0].candidate_confusion = {false_approves: 1, false_escalates: 0, no_decision: 1}'
+  [ "$(_verdict)" = infra ]
+  _ab accept '.sets[0] |= (.candidate_confusion = {false_approves: 3, false_escalates: 0, no_decision: 1} | .incumbent_confusion.no_decision = 1)'
+  [ "$(_verdict)" = infra ]
+}
+
 @test "A/B: matching an incumbent that skipped cases is not a pass" {
   _ab accept '.sets[0].incumbent_confusion = {false_approves: 0, false_escalates: 0, no_decision: 1}'
   [ "$(_verdict)" = infra ]
@@ -235,11 +250,29 @@ _sresult() { mg_shadow_result "$T/policy.json" "$T/shadow.json" claude-new "${1:
   [ "$(_sresult)" = refusal ]
 }
 
+@test "shadow: one failed call does not spoil a window of min_prs pull requests (#3062)" {
+  local failure
+  for failure in timeout rate-limited error; do
+    _shadow ".candidates[0] |= (.shadow_prs = 51 | .compared_prs = 50 | .outcomes = {ok: 50, \"$failure\": 1})"
+    [ "$(_sresult)" = pass ]
+  done
+  # above shadow.max_failed_calls_pct
+  _shadow '.candidates[0] |= (.shadow_prs = 53 | .compared_prs = 50 | .outcomes = {ok: 50, timeout: 3})'
+  [ "$(_sresult)" = insufficient ]
+}
+
+@test "shadow: the limit for failed calls does not loosen the one for refusals and invalid JSON (#3062)" {
+  _shadow '.candidates[0] |= (.outcomes = {ok: 50, "invalid-json": 1})'
+  [ "$(_sresult)" = refusal ]
+  _shadow '.candidates[0] |= (.outcomes = {ok: 50, refusal: 1} | .refusals.rate = 0.0196)'
+  [ "$(_sresult)" = refusal ]
+}
+
 # ── The next step ────────────────────────────────────────────────────────────
 
 # _next <jq edit> — the next action of a triage record with no history, edited.
 _next() {
-  jq -n '{paused: false, routing: true, cap: 25, max_infra_retries: 2, live_spend_usd: 0, today: "2027-01-20", events: [],
+  jq -n '{paused: false, routing: true, cap: 25, max_infra_retries: 2, max_insufficient_windows: 2, live_spend_usd: 0, today: "2027-01-20", events: [],
     plan: [{effort: "", tasks: ["triage"], sets: ["triage"]}]}
     | def disp($n): {step: "ab-dispatch", request: $n, effort: "", sets: ["triage"], at: "2027-01-02T08:00:00Z"};
       def res($n; $r): {step: "ab-result", request: $n, effort: "", sets: ["triage"], result: $r, spend_usd: 1};
@@ -345,6 +378,18 @@ _next() {
   [ "$(_next '.events = ab("a"; "pass") + [start("2027-01-10"), sres("insufficient"), (start("2027-01-19") | .at = "2027-01-11T08:00:00Z")]' .since)" = '"2027-01-05T08:00:00Z"' ]
 }
 
+@test "next: inconclusive windows have a limit, then the rollout pauses (#3062)" {
+  local two='[start("2027-01-10"), sres("insufficient"), start("2027-01-19"), sres("insufficient")]'
+  [ "$(_next ".events = ab(\"a\"; \"pass\") + $two" '[.action, .trigger]')" = '["pause","shadow_inconclusive_after_windows"]' ]
+  # the limit does not cut off a window that is open
+  [ "$(_next ".max_insufficient_windows = 1 | .events = ab(\"a\"; \"pass\") + [start(\"2027-01-10\"), sres(\"insufficient\"), start(\"2027-01-30\")]")" = '"shadow-wait"' ]
+  # a window that was stopped is not an inconclusive one, and a person can allow more
+  [ "$(_next '.events = ab("a"; "pass") + [start("2027-01-10"), sres("insufficient"), start("2027-01-19"), sres("stopped")]')" = '"shadow-start"' ]
+  [ "$(_next ".events = ab(\"a\"; \"pass\") + $two + [pause]")" = '"shadow-start"' ]
+  # windows against another incumbent say nothing about this one
+  [ "$(_next ".incumbent = \"new\" | .events = ($two | map(.incumbent = \"old\")) + (ab(\"b\"; \"pass\") | map(.incumbent = \"new\"))")" = '"shadow-start"' ]
+}
+
 @test "next: reaching the cap stops further runs with budget_exhausted" {
   [ "$(_next '.cap = 1 | .events = ab("a"; "infra")' '[.action, .trigger]')" = '["pause","budget_exhausted"]' ]
   [ "$(_next '.cap = 1 | .events = ab("a"; "pass")' '[.action, .trigger]')" = '["pause","budget_exhausted"]' ]
@@ -423,8 +468,9 @@ _setup_run() {
 echo "$*" >> "$GH_LOG"
 arg() { local k="$1"; shift; while [ $# -gt 0 ]; do [ "$1" != "$k" ] || { echo "$2"; return; }; shift; done; }
 case "$*" in
-  *"/issues?labels="*) jq -c '[.]' "$T/issues.json" ;;
+  *"/issues?labels="*) jq -c '[map(select(.state == "open"))]' "$T/issues.json" ;;
   *"/issues/41/comments"*) [ ! -e "$T/read-fails" ] || exit 1; jq -c '[.]' "$T/comments.json" ;;
+  *"/issues/41") [ ! -e "$T/issue-gone" ] || { echo "gh: Not Found (HTTP 404)" >&2; exit 1; }; jq -c '.[0]' "$T/issues.json" ;;
   *"/workflows/model-ab.yml/runs"*) jq -c '{workflow_runs: .}' "$T/runs.json" ;;
   *"/runs/"*"/artifacts"*) (cd "$T/art" && ls) | jq -Rn '{artifacts: [inputs | {name: ., expired: false}]}' ;;
   "run download"*) cp "$T/art/$(arg -n "$@")"/* "$(arg -D "$@")/" ;;
@@ -435,6 +481,8 @@ case "$*" in
       "$T/runs.json" > "$T/r" && mv "$T/r" "$T/runs.json" ;;
   "issue comment"*)
     [ ! -e "$T/comment-fails" ] || exit 1
+    # the job is killed before it can write the comment
+    if [ -e "$T/killed" ]; then rm "$T/killed"; kill -9 "$PPID"; exit 1; fi
     jq --rawfile b "$(arg --body-file "$@")" '. + [{user: {login: "github-actions[bot]"}, body: $b}]' "$T/comments.json" > "$T/c" && mv "$T/c" "$T/comments.json" ;;
   "issue edit"*"--add-label"*)
     jq --arg l "$(arg --add-label "$@")" '.[0].labels += [{name: $l}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json" ;;
@@ -1017,13 +1065,193 @@ _to_shadow() { _haiku; run bash "$SCRIPT"; _finish success accept; run bash "$SC
   [ "$(_dispatches)" -eq 0 ]
 }
 
+# ── A shadow that no open record accounts for (#3062) ────────────────────────
+
+_close() { jq '.[0].state = "closed"' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"; }
+_reopen() { jq '.[0].state = "open"' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"; }
+_var() { cat "$T/vars/$1" 2>/dev/null || true; }
+# _daily [VAR=value ...] — a run on 10 January, with the variables the workflow would pass.
+_daily() {
+  SHADOW_MODEL_VALUE="$(_var TRIAGE_SHADOW_MODEL)" SHADOW_OWNER_VALUE="$(_var TRIAGE_SHADOW_OWNER)" \
+    MODEL_GATES_NOW=2027-01-10T08:30:00Z run env "$@" bash "$SCRIPT"
+}
+# _to_killed_start — an A/B pass, and a job killed between the shadow's variables and its comment.
+_to_killed_start() {
+  _haiku
+  run bash "$SCRIPT"
+  _finish success accept
+  # the result of the A/B is written by an earlier run, so the next comment is the start
+  jq --argjson e "$(jq -nc --arg i "$INC" '{incumbent: $i, step: "ab-result", request: "onboarding-41-1", effort: "", sets: ["triage"], result: "pass", spend_usd: 0.01}')" \
+    '. + [{user: {login: "github-actions[bot]"}, body: "<!-- model-onboarding-step: \($e | tojson) -->"}]' "$T/comments.json" > "$T/c" && mv "$T/c" "$T/comments.json"
+  touch "$T/killed"
+  TMPDIR="$T" run bash "$SCRIPT"
+  [ "$status" -ne 0 ]
+  [ ! -e "$T/killed" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass"]' ]
+  [ "$(_var TRIAGE_SHADOW_MODEL)" = "$MODEL" ]
+}
+
+@test "orphan: closing the issue ends its shadow and records the spend, in every switch position" {
+  local switch
+  for switch in GATES_SWITCH_VALUE=true GATES_SWITCH_VALUE=false KILL_SWITCH_VALUE=true AGENTS_PAUSED=true; do
+    rm -rf "$T/vars" "$T/art"
+    _to_shadow
+    _shadow_artifact 3
+    _close
+    _daily "$switch"
+    [ "$status" -eq 0 ]
+    [ "$(ls "$T/vars")" = TRIAGE_SHADOW_END_DATE ]
+    [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+    # 0.01 for the A/B and 0.01 for the shadow
+    jq -r '.[3].body' "$T/comments.json" | grep -q '\$0.02 of \$25.00'
+    # and only once
+    _daily "$switch"
+    [ "$status" -eq 0 ]
+    [ "$(jq length "$T/comments.json")" -eq 4 ]
+  done
+}
+
+@test "orphan: a shadow whose issue is not handled any more is ended" {
+  _to_shadow
+  _shadow_artifact 3
+  jq '.[0].labels += [{name: "model-onboarding:needs-task"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _daily
+  [ "$status" -eq 0 ]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+}
+
+@test "orphan: an unknown spend is said on the closed issue, and pauses the rollout if it is reopened" {
+  _to_shadow
+  _shadow_artifact 3
+  echo 'not a zip' > "$T/shadow.zip"
+  _close
+  _daily
+  [ "$status" -eq 0 ]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  jq -r '.[3].body' "$T/comments.json" | grep -q 'spend is not known'
+  _reopen
+  _daily
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped","pause"]' ]
+}
+
+@test "orphan: a shadow older than the records that are kept has an unknown spend" {
+  _to_shadow
+  _shadow_artifact 3
+  _close
+  SHADOW_MODEL_VALUE="$MODEL" MODEL_GATES_NOW=2027-02-20T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  jq -r '.[3].body' "$T/comments.json" | grep -q 'spend is not known'
+}
+
+@test "orphan: a shadow whose start was never recorded is ended and its spend counted, before a new window" {
+  _to_killed_start
+  _shadow_artifact 3
+  _daily
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-result:stopped","shadow-start"]' ]
+  jq -r '.[2].body' "$T/comments.json" | grep -q '\$0.02 of \$25.00'
+  [ "$(_var TRIAGE_SHADOW_END_DATE)" = 2027-01-24 ]
+}
+
+@test "orphan: a shadow whose start was never recorded is ended with the gates off or the kill switch set" {
+  local switch
+  for switch in GATES_SWITCH_VALUE=false KILL_SWITCH_VALUE=true; do
+    rm -rf "$T/vars" "$T/art"
+    _to_killed_start
+    _shadow_artifact 3
+    _daily "$switch"
+    [ "$status" -eq 0 ]
+    [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+    [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-result:stopped"]' ]
+  done
+}
+
+@test "orphan: who started the shadow is on record before the model is switched on" {
+  _to_shadow
+  [ "$(grep '^variable set' "$GH_LOG" | cut -d' ' -f3 | grep -nx TRIAGE_SHADOW_OWNER | cut -d: -f1)" = 1 ]
+  jq -e --arg m "$MODEL" '.issue == 41 and .model == $m and .end == "2027-01-20"' "$T/vars/TRIAGE_SHADOW_OWNER"
+}
+
+@test "orphan: when the spend cannot be written, the shadow is off and a later run writes it" {
+  _to_shadow
+  _shadow_artifact 3
+  _close
+  touch "$T/comment-fails"
+  _daily GATES_SWITCH_VALUE=false
+  [ "$status" -eq 1 ]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  rm "$T/comment-fails"
+  _daily GATES_SWITCH_VALUE=false
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+  [ -z "$(_var TRIAGE_SHADOW_OWNER)" ]
+}
+
+@test "orphan: a failed read of the issue ends nothing yet, an issue that is gone ends the shadow" {
+  _to_shadow
+  _close
+  touch "$T/issue-gone"
+  sed -i 's/HTTP 404/HTTP 502/' "$T/bin/gh"
+  _daily GATES_SWITCH_VALUE=false
+  [ "$status" -eq 1 ]
+  [ "$(_var TRIAGE_SHADOW_MODEL)" = "$MODEL" ]
+  sed -i 's/HTTP 502/HTTP 404/' "$T/bin/gh"
+  _daily GATES_SWITCH_VALUE=false
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"spend is not known"* ]]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  [ -z "$(_var TRIAGE_SHADOW_OWNER)" ]
+}
+
+@test "orphan: a shadow started by hand is never ended, also for the model of a closed issue" {
+  _to_shadow
+  _shadow_artifact 3
+  _close
+  # a person stopped the pipeline's shadow and started one, as docs/engine-configuration.md says
+  printf 2027-01-22 > "$T/vars/TRIAGE_SHADOW_END_DATE"
+  _daily
+  [ "$status" -eq 0 ]
+  [ "$(_var TRIAGE_SHADOW_MODEL)" = "$MODEL" ]
+  # the spend of the pipeline's own window is still recorded
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+  # and with no owner on record at all
+  [ -z "$(_var TRIAGE_SHADOW_OWNER)" ]
+  _daily
+  [ "$(_var TRIAGE_SHADOW_MODEL)" = "$MODEL" ]
+}
+
+@test "orphan: a new window does not replace a shadow a person runs for the same model" {
+  _haiku
+  run bash "$SCRIPT"
+  _finish success accept
+  printf %s "$MODEL" > "$T/vars/TRIAGE_SHADOW_MODEL"; printf 2027-01-09 > "$T/vars/TRIAGE_SHADOW_END_DATE"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass"]' ]
+  [ "$(_var TRIAGE_SHADOW_END_DATE)" = 2027-01-09 ]
+}
+
+@test "script: the second inconclusive window pauses the rollout with a reason (#3062)" {
+  _to_shadow
+  _shadow_artifact 49
+  MODEL_GATES_NOW=2027-01-21T08:30:00Z run bash "$SCRIPT"
+  MODEL_GATES_NOW=2027-02-05T08:30:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:insufficient","shadow-start","shadow-result:insufficient","pause"]' ]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  jq -r '.[6].body' "$T/comments.json" > "$T/pause.md"
+  grep -q 'trigger `shadow_inconclusive_after_windows`' "$T/pause.md"
+  grep -q 'only 49 shadow PRs, 50 are needed' "$T/pause.md"
+}
+
 # ── The workflows ────────────────────────────────────────────────────────────
 
 @test "workflow: the gate job runs after price, with its switches and no model credential" {
   yq -o=json . "$ROOT/.github/workflows/model-detection.yml" > "$T/wf.json" 2>/dev/null || yq . "$ROOT/.github/workflows/model-detection.yml" > "$T/wf.json"
   jq -e '.jobs.gate | (.needs == "price") and .permissions == {contents: "read", issues: "write", actions: "write"}' "$T/wf.json"
   jq -e '.jobs.gate.steps[-1] | .run == "bash scripts/model-gates.sh"
-    and (.env | has("KILL_SWITCH_VALUE") and has("GATES_SWITCH_VALUE") and has("AGENTS_PAUSED") and has("SHADOW_MODEL_VALUE"))
+    and (.env | has("KILL_SWITCH_VALUE") and has("GATES_SWITCH_VALUE") and has("AGENTS_PAUSED") and has("SHADOW_MODEL_VALUE") and has("SHADOW_OWNER_VALUE"))
     and (.env.GH_TOKEN == "${{ github.token }}")' "$T/wf.json"
   ! jq -c .jobs.gate "$T/wf.json" | grep -qE 'ANTHROPIC|CLAUDE_CODE' || false
 }

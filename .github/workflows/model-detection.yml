@@ -162,6 +162,7 @@ jobs:
           MODEL_GATES_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           GATES_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_GATES }}
           SHADOW_MODEL_VALUE: ${{ vars.TRIAGE_SHADOW_MODEL }}
+          SHADOW_OWNER_VALUE: ${{ vars.TRIAGE_SHADOW_OWNER }}
           KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
           AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
