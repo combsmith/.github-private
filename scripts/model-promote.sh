@@ -234,7 +234,8 @@ read_preflight() {
     grep -qxF "model-preflight-$id" <<<"$names" || continue
     rm -rf "$D/pf"; mkdir "$D/pf"
     gh run download "$id" -R "$REPO" -n "model-preflight-$id" -D "$D/pf" >/dev/null || { error "could not read the preflight of run $id"; return 1; }
-    if jq -e --arg m "$MODEL" '.candidate == $m' "$D/pf/model-preflight.json" >/dev/null 2>&1; then
+    jq . "$D/pf/model-preflight.json" >/dev/null 2>&1 || { error "corrupt preflight report from run $id"; return 1; }
+    if jq -e --arg m "$MODEL" '.candidate == $m' "$D/pf/model-preflight.json" >/dev/null; then
       cp "$D/pf/model-preflight.json" "$D/preflight.json"
       return 0
     fi

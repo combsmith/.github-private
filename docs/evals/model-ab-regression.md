@@ -259,7 +259,7 @@ merged. **It is off until the repository variable `MODEL_ONBOARDING_PROMOTION` i
 |---|---|
 | Decide | Combines pricing, preflight, the held-out A/B, shadow (triage only) and cost. Any failure is PAUSE. Anything missing or insufficient is WAIT. Only all passed is PROMOTE. |
 | Cost before promotion | The incumbent's calls of the baseline window, priced under both models. More than `cost.max_increase_pct` in USD on any stream pauses. |
-| Pull request | One change to `config/ai-engines.json`: `[candidate, fallback]` for every target task, with the fallback from `mc_select_chains`. It needs pr-review's approval and green CI like any other, and has auto-merge on. If no fallback qualifies, the rollout pauses. |
+| Pull request | One change to `config/ai-engines.json`: `[candidate]` for tasks where no fallback qualifies (shown as "none (one-model task)" in the PR), or `[candidate, fallback]` from `mc_select_chains` for tasks where one does. It needs pr-review's approval and green CI like any other, and has auto-merge on. If no fallback qualifies for any target, the rollout pauses. |
 | `next` | Each agent's `next` tag must hold the change within `rings.max_sweeps_to_next` sweeps of the Release Manager, or the rollout pauses. |
 | Rings | The Release Manager moves the tags; this job only watches. At each move the model's real calls since the merge are compared with the incumbent's baseline: cost, p50 and p95 latency, and the spike cap. Too few calls (`rings.min_calls`) waits. |
 | Finish | On `stable` for every agent, and judged there: a summary, and the issue is closed as completed. |
