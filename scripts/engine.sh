@@ -1538,7 +1538,6 @@ _claude_chain_invoke() {
   # Globals the caller reads after this returns:
   _CLAUDE_CHAIN_REFUSED=0
   _CLAUDE_CHAIN_CALL_START=""
-  _CLAUDE_CHAIN_CALL_END=""
 
   for model in "${models[@]}"; do
     # Trim whitespace
@@ -1630,10 +1629,6 @@ _claude_chain_invoke() {
     final_stderr="$stderr_tmp"
     final_model="$model"
 
-    if [[ -n "$_refusal_tier" ]]; then
-      _call_end="$(_now_ms)"
-    fi
-
     _CLAUDE_CHAIN_REFUSED=0
     if [[ "$_usage_json" -eq 1 ]] && claude_result_refused < "$stdout_tmp"; then
       _CLAUDE_CHAIN_REFUSED=1
@@ -1645,9 +1640,6 @@ _claude_chain_invoke() {
     if [[ "$rc" -eq 0 ]]; then
       final_rc=0
       succeeded=1
-      if [[ -n "$_refusal_tier" ]]; then
-        _CLAUDE_CHAIN_CALL_END="$_call_end"
-      fi
       break
     fi
     final_rc="$rc"
@@ -2249,7 +2241,7 @@ _run_agentic_direct() {
       fi
       ;;
   esac
-  _t_end="${_CLAUDE_CHAIN_CALL_END:-$(_now_ms)}"
+  _t_end="$(_now_ms)"
   _dur="$(_elapsed_ms "$_t_start" "$_t_end")"
   if [[ "$rc" -eq 0 ]]; then
     local _agentic_used="$model"
