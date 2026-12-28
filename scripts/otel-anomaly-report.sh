@@ -616,8 +616,9 @@ file_issues() {
   # Every open investigation left without its dev-lead label by a failed earlier
   # run gets it now, whatever this week's keys are and outside the new-issue cap.
   # Issues about to be closed are left alone.
-  # So are the daily surge check's issues (#3042): they share the label, but a
-  # person decides on those.
+  # So are the daily surge check's issues (#3042): they carry their own
+  # otel-surge label and are not listed here, but one labelled otel-anomaly by
+  # hand is still skipped by its marker. A person decides on those.
   local skip
   skip="$(jq -c '[.close[].number]' "$plan")"
   while IFS= read -r num; do

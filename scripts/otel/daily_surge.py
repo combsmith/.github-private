@@ -12,13 +12,18 @@
             public-repos.txt   the public repositories, one per line; without
                                it, the list in cost-per-outcome.sql is used
           A missing file means that part was not checked.
-  plan    Matches the candidates with the existing `otel-anomaly` issues (gh
-          JSON) and prints the issues to create and the bodies to update.
+  plan    Matches the candidates with the existing `otel-surge` issues (gh
+          JSON) and prints the issues to create, the bodies to update, the
+          issues a rerun leaves unchanged, and the parent issue new ones go
+          under (`parent_issue` in the config).
 
 One issue per key and week. The key is `surge:<Monday>:<persona>`, or
-`surge:<Monday>:runner-queue`, kept in an `otel-surge` marker. It is not the
-weekly report's `otel-anomaly key=` marker, so that job neither caps, routes nor
-closes these issues.
+`surge:<Monday>:runner-queue`, kept in an `otel-surge` marker, and the issues
+carry the `otel-surge` label. Neither is the weekly report's (`otel-anomaly`), so
+that job neither lists, caps, routes nor closes these issues.
+
+A rerun for a day already filed is idempotent: the day's line replaces itself,
+and an issue whose body would not change is not written. No issue is reopened.
 
 Every threshold is `daily_surge` in otel/anomaly-thresholds.json, documented in
 otel/athena/README.md ("Daily surge check"). Private repositories appear only as
@@ -67,6 +72,7 @@ def load_config(path):
         "min_baseline_days": ai._num(s.get("min_baseline_days"), "daily_surge.min_baseline_days", 1, True),
         "max_p90_minutes": ai._num(q.get("max_p90_minutes"), "daily_surge.queue.max_p90_minutes"),
         "min_jobs": ai._num(q.get("min_jobs"), "daily_surge.queue.min_jobs", 1, True),
+        "parent_issue": ai._num(cfg.get("parent_issue"), "parent_issue", 1, True),
     }
 
 
@@ -190,12 +196,17 @@ def parse_ts(text):
 
 
 def queue_minutes(jobs, now):
-    """Minutes each job waited for a runner. A job that finished with no runner
-    (skipped, or cancelled while queued) says nothing about the queue; one still
-    queued has waited at least until now."""
+    """Minutes each job waited, from its creation to its start. A job that
+    finished with no runner (skipped, or cancelled while queued) says nothing
+    about the queue, nor does one still pending or waiting (on a concurrency
+    group or an Environment); one still queued has waited at least until now.
+    A job that did start counts its whole wait, which can include time held by a
+    concurrency group or an Environment approval: the jobs API does not say."""
     out = []
     for j in jobs:
         created = parse_ts(j.get("created_at"))
+        if j.get("status") in ("pending", "waiting"):
+            continue
         if j.get("status") == "queued":
             end = now
         elif j.get("runner_id"):
@@ -233,6 +244,11 @@ def check_queue(path, day, cfg, now):
         "The sample is taken from this repository's runs, across the hours of the day. GitHub-hosted runners are "
         "limited per organization, so a queue here delays every repository. **This data is unsettled:** a job "
         "still queued when it was read counts at its wait so far.",
+        "",
+        "**Limitation:** the wait is from the job's creation to its start. That also counts time a job was held "
+        "by a `concurrency` group or waited for an Environment approval, which the jobs API does not tell apart "
+        "from waiting for a runner. Runs and jobs still pending or waiting are left out, but a job that waited "
+        "on either and then started is counted, so the figures can be higher than the runner queue alone.",
     ]
     return [{
         "key": QUEUE,
@@ -310,20 +326,29 @@ def days_in(body):
     return {m.group(1): m.group(0).rstrip() for m in re.finditer(r"^\| (\d{4}-\d{2}-\d{2}) \|.*$", text, re.M)}
 
 
-def plan(doc, issues):
+def same_body(a, b):
+    """Equal but for line ends and trailing white space (the web editor saves CRLF)."""
+    def norm(t):
+        return "\n".join(line.rstrip() for line in (t or "").replace("\r\n", "\n").split("\n")).strip()
+    return norm(a) == norm(b)
+
+
+def plan(doc, issues, parent):
     by_key = {}
     for i in sorted(issues, key=lambda i: i["number"]):
         m = KEY_RE.search(i.get("body") or "")
         if m:
             by_key.setdefault(m.group(1), i)
-    out = {"create": [], "update": []}
+    out = {"parent_issue": parent, "create": [], "update": [], "unchanged": []}
     day = doc["day"]
     for c in doc["candidates"]:
         issue = by_key.get(c["key"])
         days = days_in(issue.get("body") or "") if issue else {}
         days[day] = f"| {day} | " + " | ".join(c["row"]) + " |"
         entry = {"key": c["key"], "title": c["title"], "body": body_of(c, day, days)}
-        if issue:
+        if issue and same_body(issue.get("body"), entry["body"]):
+            out["unchanged"].append({"number": issue["number"], "key": c["key"]})
+        elif issue:
             out["update"].append({"number": issue["number"], **entry})
         else:
             out["create"].append(entry)
@@ -340,6 +365,7 @@ def main(argv):
     pl = sub.add_parser("plan")
     pl.add_argument("--surge", required=True)
     pl.add_argument("--issues", required=True)
+    pl.add_argument("--config", default=ai.CONFIG)
     a = p.parse_args(argv)
     if a.cmd == "detect":
         doc = detect(a.dir, a.day, load_config(a.config), datetime.datetime.now(datetime.timezone.utc))
@@ -348,7 +374,8 @@ def main(argv):
     issues = ai.read_json(a.issues, "issues")
     if not isinstance(issues, list):
         die("gh JSON must be a list")
-    sys.stdout.write(json.dumps(plan(ai.read_json(a.surge, "surge"), issues), indent=1) + "\n")
+    parent = load_config(a.config)["parent_issue"]
+    sys.stdout.write(json.dumps(plan(ai.read_json(a.surge, "surge"), issues, parent), indent=1) + "\n")
     return 0
 
 

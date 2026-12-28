@@ -1046,16 +1046,32 @@ python3 scripts/otel/anomaly_report.py detect --dir /tmp/report \
 ## Daily surge check
 
 [`.github/workflows/otel-daily-surge.yml`](../../.github/workflows/otel-daily-surge.yml)
-(#3042, part of #2882) looks at **yesterday** (UTC) every day at 08:11 UTC, so a
-surge shows up the next day. The weekly report reads settled runs only, about a
-week later.
+(#3042, part of #2882) looks at the newest day the [Parquet conversion](#how-the-conversion-runs)
+has written, at most **yesterday** (UTC), so a surge shows up the next day. The
+weekly report reads settled runs only, about a week later.
+
+**When it runs.** On `workflow_run`, when a **scheduled** `OTel Parquet` run
+completes with success on the default branch: that conversion is cron'd at 04:41
+UTC but has often started hours later, so a fixed early time would find no rows
+for yesterday. A dispatched conversion (a backfill) or a failed one does not
+trigger it. A cron at 15:37 UTC is the late fallback for a day the conversion did
+not trigger it. A second run for the same day is harmless: the day's line in an
+issue replaces itself, an issue whose body would not change is not written, and
+no issue is reopened or opened twice.
+
+**The day.** The day before the triggering conversion started (that run wrote
+event dates up to then), and never later than TODAY-1; on the cron or a dispatch,
+TODAY-1. TODAY is the UTC clock, or `ANOMALY_TODAY`. The script writes that day
+into the query in place of `(current_date - INTERVAL '1' DAY)`, so Athena's own
+clock never decides the window: a run that starts after midnight UTC still checks
+the day the conversion wrote.
 
 Logic: [`scripts/otel-daily-surge.sh`](../../scripts/otel-daily-surge.sh) and
 [`scripts/otel/daily_surge.py`](../../scripts/otel/daily_surge.py). Tests:
 `tests/otel_daily_surge.bats`.
 
-**The data is unsettled.** Yesterday is the newest day the 04:41 UTC conversion
-has written, and it is rewritten for 7 more days. Late records can change both
+**The data is unsettled.** The day checked is the newest day the conversion has
+written, and it is rewritten for 7 more days. Late records can change both
 the checked day and its baseline (the trailing days are unsettled too), so the
 check can miss a surge, and an alert raised on unsettled data can turn out to be
 a false positive. If the
@@ -1085,10 +1101,20 @@ each hour, up to 4 runs spread over the newest 100, and all of their jobs (at mo
 is sampled. GitHub-hosted runners are limited per organization, so a queue here
 delays every repository, and the job needs no organization token. Runs that ended
 skipped or cancelled are not sampled, and a job that never got a runner is left
-out. A job still queued counts at its wait so far.
+out, as are runs and jobs still pending or waiting (held by a `concurrency` group
+or an Environment). A job still queued counts at its wait so far.
+
+**Limitation:** the wait is `started_at - created_at`. For a job that did start,
+that also counts any time it was held by a `concurrency` group or waited for an
+Environment approval: the jobs API does not tell these apart from waiting for a
+runner. The figures can therefore be higher than the runner queue alone. The
+issue says so too.
 
 **The issue.** One per persona per week, and one for the queue, titled
-`OTel surge: ..., week of <Monday>` and labelled `otel-anomaly`. A later day over
+`OTel surge: ..., week of <Monday>`, labelled `otel-surge` and made a sub-issue of
+`parent_issue` (the OTel anomaly parent). It has its own label so that the weekly
+job, which lists `otel-anomaly` 500 issues deep for its cooldown and duplicate
+checks, never counts it. A later day over
 the threshold rewrites the evidence and adds a line to the week's table, even when
 the issue is closed; it is not reopened, and no second one is opened. The evidence
 lists the top 10 repositories and work items by runs. A repository is named only
@@ -1098,7 +1124,8 @@ other runs are only counted.
 
 It is **not** labelled `dev-lead`: a surge can be legitimate, so a person decides.
 It carries an `otel-surge` marker instead of the weekly job's `otel-anomaly` one,
-so that job does not route, cap or auto-close it, or count it for precision.
+and the weekly job also skips that marker, so even an issue with both labels is
+not routed, capped, auto-closed or counted for precision.
 
 **Identity and pause.** It uses the weekly report's Environment and read-only role
 ([`../aws/README.md`](../aws/README.md#weekly-anomaly-report-one-time-setup-2889)),

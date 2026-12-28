@@ -3,10 +3,12 @@
 #
 # AGENTS — READ BEFORE EDITING:
 #   • Daily surge check (#3042, part of #2882, epic #2703). Compares each
-#     persona's runs and list-price cost yesterday (UTC) with the trailing
-#     14-day median, without waiting for settled data, and checks how long jobs
-#     waited for a runner. Over a threshold it opens or updates one issue per
-#     persona (and one for the queue) per week, labelled otel-anomaly. Logic:
+#     persona's runs and list-price cost on the newest day the Parquet
+#     conversion has written (at most yesterday, UTC) with the trailing 14-day
+#     median, without waiting for settled data, and checks how long jobs waited
+#     for a runner. Over a threshold it opens or updates one issue per persona
+#     (and one for the queue) per week, labelled otel-surge, as sub-issues of
+#     the OTel anomaly parent. Logic:
 #     scripts/otel-daily-surge.sh and scripts/otel/daily_surge.py. Thresholds:
 #     `daily_surge` in otel/anomaly-thresholds.json. Tests:
 #     tests/otel_daily_surge.bats. Read otel/athena/README.md ("Daily surge
@@ -15,8 +17,14 @@
 #     otel-anomaly-report (main only), and assumes its read-only role in the
 #     otel-report workgroup, so this check needs no AWS change. It holds no
 #     issues permission. `publish` holds issues: write and no AWS identity.
+#   • When: after each scheduled OTel Parquet run that succeeded on the default
+#     branch (workflow_run). That conversion often starts hours after its 04:41
+#     cron, so a fixed early time would find no rows for yesterday. The cron
+#     below is a late fallback for a day the conversion did not trigger a run;
+#     a second run for the same day writes nothing new (rerun-safe).
 #   • The issues are NOT labelled dev-lead: a person decides whether the growth
-#     is expected. The weekly report's job skips them by their marker.
+#     is expected. They carry their own label, so the weekly report's job does
+#     not list them.
 #   • The role ARN is an Environment SECRET. It carries the account ID, and this
 #     repository and its logs are public: never write its value here.
 #   • No model call, but paused with the fleet (AGENTS_PAUSED): a paused fleet
@@ -27,10 +35,16 @@
 name: OTel Daily Surge
 
 on:
+  # The usual start: once the scheduled conversion has written yesterday. The
+  # job `if:` keeps only a successful scheduled run on the default branch.
+  workflow_run:
+    workflows: ["OTel Parquet"]
+    types: [completed]
   schedule:
-    # Daily at 08:11 UTC (off-peak minute), after the 04:41 Parquet conversion
-    # has written yesterday, with room for a slow start.
-    - cron: '11 8 * * *'
+    # Late fallback, daily at 15:37 UTC (off-peak minute): after the conversion
+    # has usually finished, even on a slow day. When the conversion's trigger
+    # already ran, this rerun changes nothing.
+    - cron: '37 15 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
@@ -48,7 +62,10 @@ concurrency:
 
 jobs:
   analyse:
-    if: vars.AGENTS_PAUSED != 'true'
+    # From the conversion, only a scheduled run that succeeded on the default
+    # branch: a dispatched backfill or a failed run is not a new day.
+    if: >-
+      vars.AGENTS_PAUSED != 'true' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: otel-anomaly-report
@@ -101,6 +118,8 @@ jobs:
           SURGE_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           SURGE_ATHENA_LIVE: ${{ steps.aws.outcome == 'success' && 'true' || 'false' }}
           SURGE_AWS_OUTCOME: ${{ steps.aws.outcome }}
+          # empty unless triggered by the conversion; it decides the day checked
+          SURGE_CONVERTED_AT: ${{ github.event.workflow_run.run_started_at }}
           SURGE_DIR: ${{ runner.temp }}/otel-daily-surge
         run: |
           rc=0
@@ -155,7 +174,8 @@ jobs:
   # docs/repo-standards/fleet-pause-and-budget-breaker.md and
   # scripts/lib/fleet-pause-registry.tsv.
   fleet-paused:
-    if: vars.AGENTS_PAUSED == 'true'
+    if: >-
+      vars.AGENTS_PAUSED == 'true' && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' && github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 2

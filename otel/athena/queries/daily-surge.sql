@@ -1,6 +1,6 @@
 -- otel/athena/queries/daily-surge.sql: runs and cost per day, persona,
--- repository and work item over the last 15 whole days, for the daily surge
--- check (#3042, part of #2882, epic #2703).
+-- repository and work item over the 15 whole days up to the day checked, for
+-- the daily surge check (#3042, part of #2882, epic #2703).
 --
 -- One row per (day, persona, repository, work item). A run is one
 -- (repository, workflow, run_id, run_attempt), with the run-features.sql
@@ -9,9 +9,18 @@
 -- A work item is the PR a run carries, else its issue; a run with neither has
 -- NULL in both columns.
 --
--- UNSETTLED on purpose: the newest day is yesterday, which the daily Parquet
--- conversion rewrites for 7 more days. Records that arrive late only add runs
--- and cost, so the newest day is a lower bound. Today is left out: it is not over.
+-- The day checked is written `(current_date - INTERVAL '1' DAY)`: yesterday,
+-- when the query is run as saved. scripts/otel-daily-surge.sh replaces every
+-- one of them with the day it checks (DATE 'YYYY-MM-DD'), the newest day the
+-- daily Parquet conversion has written, so a run that starts after midnight UTC,
+-- or one with ANOMALY_TODAY, checks the intended day. Write the day only that
+-- way: the script fails when any other `current_date` is left. A literal, not a
+-- params CTE, so that event_date partitions are still pruned. The window is
+-- that day and the 14 days before it.
+--
+-- UNSETTLED on purpose: the conversion rewrites each day for 7 more days.
+-- Records that arrive late only add runs and cost, so the newest day is a lower
+-- bound.
 --
 -- The result names private repositories: give their rows only as counts in
 -- anything public. Costs are Claude Code's list-price estimates, not billed
@@ -31,7 +40,7 @@ WITH run_events AS (
     sum(e.cost_usd) AS cost_usd,
     max(e.event_date) AS last_event_date
   FROM otel_agent.session_events e
-  WHERE e.event_date >= CAST(current_date - INTERVAL '17' DAY AS varchar)
+  WHERE e.event_date >= CAST((current_date - INTERVAL '1' DAY) - INTERVAL '16' DAY AS varchar)
     AND e.raw_source = 'ci'
   GROUP BY e.repository, e.workflow, e.run_id, e.run_attempt
 ),
@@ -44,8 +53,8 @@ item_runs AS (
     coalesce(r.pr_number, r.issue_number) AS work_item_number,
     r.cost_usd
   FROM run_events r
-  WHERE r.last_event_date >= CAST(current_date - INTERVAL '15' DAY AS varchar)
-    AND r.last_event_date < CAST(current_date AS varchar)
+  WHERE r.last_event_date >= CAST((current_date - INTERVAL '1' DAY) - INTERVAL '14' DAY AS varchar)
+    AND r.last_event_date <= CAST((current_date - INTERVAL '1' DAY) AS varchar)
 )
 SELECT
   i.day,
