@@ -357,3 +357,28 @@ cand() { jq -c ".candidates[0] | ${1#| }" "$JSON"; }
   [ "$(cand .confusion_matrix.candidate_approve_incumbent_escalate)" = "1" ]
   [ "$(cand .deep_agreement.candidate_approve_deep_escalate)" = "1" ]
 }
+
+@test "effort: records from before the setting are kept apart from the CLI default" {
+  shadow 1 ok false LOW false LOW
+  shadow 2 ok false LOW false LOW
+  # an explicit null is the CLI default; no key at all is unknown
+  jq -c 'if (.context | endswith("/2")) then .effort = null else . end' "$FILE" > "$FILE.new"
+  mv "$FILE.new" "$FILE"
+  report
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidates[] | [.effort_unknown, .shadow_prs]] | sort' "$JSON")" = '[[false,1],[true,1]]' ]
+  [[ "$output" == *'## Candidate `claude-cand` (effort not recorded)'* ]]
+}
+
+@test "effort: one model at two efforts is two candidates, and an unknown effort is malformed" {
+  shadow 1 ok false LOW false LOW
+  shadow 2 ok false LOW false LOW
+  shadow 3 ok false LOW false LOW
+  jq -c 'if (.context | endswith("/2")) then .effort = "low" elif (.context | endswith("/3")) then .effort = "turbo" else . end' "$FILE" > "$FILE.new"
+  mv "$FILE.new" "$FILE"
+  report
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.candidates[] | [.effort, .shadow_prs]]' "$JSON")" = '[[null,1],["low",1]]' ]
+  [ "$(jq .input.malformed_records_ignored "$JSON")" -eq 1 ]
+  [[ "$output" == *'## Candidate `claude-cand` at effort `low`'* ]]
+}

@@ -195,6 +195,46 @@ What to know when reading it, or when consuming the JSON:
 - **Records from fork or Dependabot runs are ignored** and counted, because anyone could
   upload them.
 
+## The onboarding pipeline runs both gates
+
+The `gate` job of `model-detection.yml` (`scripts/model-gates.sh`, #2127) does the above for every started
+`model-onboarding` issue whose price is merged. It runs daily. The rules are in
+`config/model-rollout-policy.yml`, and each result is a comment on the issue.
+
+**It is off until the repository variable `MODEL_ONBOARDING_GATES` is `true`.** Once on, it spends money on
+every open record, so first put the label `model-onboarding:paused` on any record you are handling by hand.
+
+Switching it off, or setting the rollout kill switch, starts nothing more. The next run also ends a shadow window
+the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`. If the issue's comments
+cannot be read, the run fails and the shadow stays on until a later run succeeds or its end date passes.
+
+| Step | What happens |
+|---|---|
+| A/B | Dispatches `model-ab.yml` with the union of the target tasks' sets (`quality_gate.sets_by_task`), both arms at the tasks' own effort: `high` for deep, audit and single, the CLI default for the rest. Tasks at different efforts get one A/B each. |
+| A/B result | Accept passes. A regression pauses. No verdict is run again up to `max_infra_retries` times, then pauses. The whole comparison runs again, sets that scored included, and the new result replaces the old one. A regression on a fully scored set is never retried. |
+| Triage counts | For triage, the candidate also needs no more false approves than the incumbent. A `no_decision` that is not 0, or missing counts, is "no verdict", never a pass. |
+| Shadow (triage only) | Sets the `TRIAGE_SHADOW_*` variables for `shadow.window_cap_days`, at the effort the A/B passed at. The day after the window ends it judges the report. |
+| Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs opens another window. |
+| Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow calls. The model's other live calls do not count. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
+| Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read (listing, download and run-lookup failures are retried via `COLLECT_ATTEMPTS`; extraction failures, malformed record files and unparseable provenance are counted as failed reads with no retry) or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
+
+What to know when reading a result:
+
+- **`dev-lead` and `security-lead` run without tools.** They are persona sets, which a manual dispatch refuses
+  unless `toolless_persona_sets` is on. Every set runs through `run_triage` with the arm's model pinned, so the
+  two models are compared fairly, but the live persona is not scored. They also have only 2 and 4 cases. A pass
+  there is weak evidence, and the comment says so.
+- **A confirmed false approve** is a run where the candidate approved while the incumbent and the deep review
+  both escalated. The incumbent has none on those PRs, so the bar is 0. A candidate approve with no deep result
+  on record cannot be judged, and makes the window INSUFFICIENT.
+- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that left neither a scored
+  set nor a token log. Such an A/B may still have made paid calls. `max_infra_retries` limits how many of them
+  can run, not what they cost. The cap is checked before each run and once a day during a shadow, so spend can
+  pass it by one run or one day.
+- **To resume a paused rollout,** remove the label `model-onboarding:paused`. The step that failed runs again.
+  Earlier passes and all spend still count.
+- **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.
+
 ## From a disagreement to a held-out case
 
 A disagreement shows that two models differ. It does not show which one is right, so the

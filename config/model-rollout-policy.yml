@@ -36,6 +36,18 @@ quality_gate:
   # The triage and deep-review held-out sets have 5 cases each, so a pass is a
   # floor, not proof; shadow and canary carry the rest.
   holdout_cases_per_set: 5
+  # The held-out sets each target task is judged on (#2127). A rollout runs the union
+  # for its tasks. dev-lead has 2 cases and security-lead 4, so a pass there is weak
+  # evidence and the canary carries more.
+  sets_by_task:
+    triage: [triage]
+    deep: [deep-review]
+    single: [deep-review]
+    audit: [deep-review, security-lead]
+    action: [dev-lead]
+    duck: [deep-review]
+  # An A/B that ends without a verdict is run again this many times, then pauses.
+  max_infra_retries: 2
 
 # Stage 7: cost per invocation, in USD (never tokens). The evidence method is to
 # re-price the incumbent's records with cost_usd under the candidate model.
@@ -53,7 +65,10 @@ latency:
   p50_max_increase_pct: 10
   p95_max_increase_pct: 25
 
-# Spend cap per model, evaluation plus shadow runs, by tier.
+# Spend cap per model, evaluation plus shadow runs, by tier. A rollout has one cap: the
+# smallest value among its target tasks. A task without a value (duck) adds none; a
+# rollout whose tasks all lack one pauses (#2127). What counts: every call in the
+# rollout's A/B token logs (both models and the judge), plus the candidate's shadow calls.
 spend_cap_usd:
   triage: 25
   action: 25
@@ -64,6 +79,9 @@ spend_cap_usd:
 # Stage 6: shadow runs on real PRs, for routing tiers.
 shadow:
   window_cap_days: 14
+  # The bars at the end of the window (#2127). Fewer compared PRs is INSUFFICIENT.
+  min_prs: 50
+  min_escalate_agreement_pct: 90
 
 rings:
   # Ring spike cap: the existing default in standards/canary-rings.json.
@@ -115,9 +133,11 @@ concurrency:
 
 # The only reasons the pipeline pauses for a human (discussion #2095, plus the
 # refinements on #2116). #2126 added price_missing_from_source: without a price there is
-# no cost evidence, so it extends trigger 5 of ADR-0022. INSUFFICIENT data waits and retries; it never passes.
+# no cost evidence, so it extends trigger 5 of ADR-0022. #2127 added
+# shadow_regression: the same finding as trigger 1, on real PRs. INSUFFICIENT data waits and retries; it never passes.
 pause_triggers:
   - holdout_regression
+  - shadow_regression
   - compatibility_mismatch
   - liveness_or_probe_failure
   - refusal_or_error_rate_spike

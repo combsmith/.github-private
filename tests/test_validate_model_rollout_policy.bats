@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[12]: TBD"
+  _fails_with "pause_triggers[13]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -264,7 +264,7 @@ del node[p[-1]]"
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[12]: must be one of"
+  _fails_with "pause_triggers[13]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {
@@ -364,6 +364,32 @@ PY
   _validate
   _fails_with "recursive YAML alias"
   [[ "$output" != *"Traceback"* ]]
+}
+
+@test "the held-out sets, retry limit and shadow bars are checked (#2127)" {
+  _mutate "d['quality_gate']['sets_by_task']['duck'] = []"
+  _validate
+  _fails_with "quality_gate.sets_by_task.duck: must not be empty"
+  _mutate "d['quality_gate']['sets_by_task']['fable'] = ['triage']"
+  _validate
+  _fails_with "quality_gate.sets_by_task.fable: unknown key"
+  _mutate "d['quality_gate']['sets_by_task']['deep'] = ['../deep']"
+  _validate
+  _fails_with "quality_gate.sets_by_task.deep[0]: must match"
+  _mutate "d['quality_gate']['max_infra_retries'] = -1"
+  _validate
+  _fails_with "quality_gate.max_infra_retries: must be >= 0"
+  _mutate "d['shadow']['min_prs'] = 0"
+  _validate
+  _fails_with "shadow.min_prs: must be >= 1"
+  _mutate "d['shadow']['min_escalate_agreement_pct'] = 101"
+  _validate
+  _fails_with "shadow.min_escalate_agreement_pct: must be <= 100"
+}
+
+@test "the decided shadow bars are 50 PRs and 90% agreement (#2127)" {
+  grep -qx '  min_prs: 50' "$POLICY"
+  grep -qx '  min_escalate_agreement_pct: 90' "$POLICY"
 }
 
 @test "required_days_by_model is optional, and its values are checked" {

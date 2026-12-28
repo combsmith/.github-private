@@ -285,7 +285,13 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   for each started rollout without a price, reports agreement when the merged price matches the price
   source, and pauses the rollout when it differs or the source has no price
   (`scripts/model-price-pr.sh`, tests in `tests/test_model_price_pr.bats`; see
-  [`docs/token-report.md`](../token-report.md#pricing-a-new-model)). It must not be removed by template syncs.
+  [`docs/token-report.md`](../token-report.md#pricing-a-new-model)). Its `gate` job (#2127) then takes each
+  priced rollout through the held-out A/B and, for triage, a shadow window, against the policy's spend cap
+  (checked before each A/B and once a day in shadow, so one run or one day can overshoot it). It is
+  off unless the repository variable `MODEL_ONBOARDING_GATES` is `true` (pure logic in `scripts/lib/model-gates.sh`,
+  I/O in `scripts/model-gates.sh`, tests in `tests/test_model_gates.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates)).
+  It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +
   `workflow_dispatch` post-merge canary that fires a **dry-run** dispatch of `initiative-driver.yml`
