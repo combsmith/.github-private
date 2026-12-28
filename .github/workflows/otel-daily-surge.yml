@@ -91,12 +91,16 @@ jobs:
           role-duration-seconds: 3600
 
       # A failed query fails this job, after what the queue check found is kept.
+      # Runs after a failed role assumption too: the queue check needs no AWS
+      # credentials, and the failed step still fails the job.
       - name: Check the day
         id: build
+        if: ${{ !cancelled() && steps.cfg.outcome == 'success' }}
         env:
           GH_TOKEN: ${{ github.token }}
           SURGE_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
           SURGE_ATHENA_LIVE: ${{ steps.aws.outcome == 'success' && 'true' || 'false' }}
+          SURGE_AWS_OUTCOME: ${{ steps.aws.outcome }}
           SURGE_DIR: ${{ runner.temp }}/otel-daily-surge
         run: |
           rc=0

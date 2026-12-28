@@ -23,6 +23,7 @@ set -euo pipefail
 #                       publish is also dry on any pull_request* event.
 #   SURGE_ATHENA_LIVE   "true" when AWS credentials are in the environment;
 #                       otherwise the persona check is skipped, and says so
+#   SURGE_AWS_OUTCOME   outcome of the AWS role step ("failure" is reported as such)
 #   SURGE_INPUT_DIR     read daily-surge.csv, queue-jobs.jsonl and
 #                       public-repos.txt from here instead (tests, by hand)
 #   GITHUB_REPOSITORY   the repository sampled and the one issues are opened in
@@ -113,6 +114,11 @@ surge_build() {
   fi
   [[ "$REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || die "GITHUB_REPOSITORY is not owner/repo"
   mkdir -p "$dir"
+  if [[ -n "${SURGE_INPUT_DIR:-}" ]]; then
+    [[ -d "$SURGE_INPUT_DIR" && -r "$SURGE_INPUT_DIR" ]] || die "SURGE_INPUT_DIR is not a readable directory: ${SURGE_INPUT_DIR}"
+    [[ "$(cd "$SURGE_INPUT_DIR" && pwd -P)" != "$(cd "$dir" && pwd -P)" ]] \
+      || die "SURGE_INPUT_DIR must differ from the build directory (it is cleaned first)"
+  fi
   rm -f "${dir}/daily-surge.csv" "${dir}/queue-jobs.jsonl" "${dir}/public-repos.txt" "${dir}/surge.json"
 
   if [[ -n "${SURGE_INPUT_DIR:-}" ]]; then
@@ -123,7 +129,13 @@ surge_build() {
     command -v gh >/dev/null 2>&1 || die "required tool missing: gh"
     collect_queue "${dir}/queue-jobs.jsonl"
     if [[ "${SURGE_ATHENA_LIVE:-false}" != true ]]; then
-      printf -- '- personas: not checked: no AWS role is configured\n'
+      if [[ "${SURGE_AWS_OUTCOME:-}" == failure ]]; then
+        printf -- '- personas: FAILED: AWS authentication failed\n'
+        echo "::error title=OTel daily surge::the persona check did not run: AWS authentication failed" >&2
+        rc=1
+      else
+        printf -- '- personas: not checked: no AWS role is configured\n'
+      fi
     elif ! collect_personas "$dir"; then
       printf -- '- personas: FAILED: %s\n' "$Q_ERR"
       echo "::error title=OTel daily surge::the persona check did not run: ${Q_ERR}" >&2

@@ -1055,8 +1055,10 @@ Logic: [`scripts/otel-daily-surge.sh`](../../scripts/otel-daily-surge.sh) and
 `tests/otel_daily_surge.bats`.
 
 **The data is unsettled.** Yesterday is the newest day the 04:41 UTC conversion
-has written, and it is rewritten for 7 more days. Late records only add runs and
-cost, so the check can miss a surge but late data does not undo one. If the
+has written, and it is rewritten for 7 more days. Late records can change both
+the checked day and its baseline (the trailing days are unsettled too), so the
+check can miss a surge, and an alert raised on unsettled data can turn out to be
+a false positive. If the
 conversion has not written the day yet, the run warns that no persona was checked.
 
 **Runs and spend.** One query, [`queries/daily-surge.sql`](./queries/daily-surge.sql).

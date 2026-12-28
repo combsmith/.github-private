@@ -459,3 +459,27 @@ PY
   grep -Pq '^otel-daily-surge\.yml\tjob-gate\tanalyse\t' "${REPO_ROOT}/scripts/lib/fleet-pause-registry.tsv"
   grep -q 'tests/otel_daily_surge.bats' "${REPO_ROOT}/.github/workflows/lint.yml"
 }
+
+@test "build: a nonexistent SURGE_INPUT_DIR is rejected, not read as no findings" {
+  SURGE_DRY_RUN=false SURGE_INPUT_DIR="${BATS_TEST_TMPDIR}/nope" run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"not a readable directory"* ]]
+}
+
+@test "build: SURGE_INPUT_DIR equal to the build directory is rejected before cleanup" {
+  mkdir -p "$OUT"
+  { rows 14 100 50; day 300 90; } | csv
+  cp "${IN}/daily-surge.csv" "${OUT}/daily-surge.csv" 2>/dev/null || echo x > "${OUT}/daily-surge.csv"
+  ln -s "$OUT" "${BATS_TEST_TMPDIR}/alias"
+  SURGE_DRY_RUN=false SURGE_INPUT_DIR="${BATS_TEST_TMPDIR}/alias" run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"must differ from the build directory"* ]]
+  [ -f "${OUT}/daily-surge.csv" ]
+}
+
+@test "build: a failed AWS role step is reported as an authentication failure" {
+  SURGE_DRY_RUN=false SURGE_AWS_OUTCOME=failure run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"AWS authentication failed"* ]]
+  [[ "$output" != *"no AWS role is configured"* ]]
+}
