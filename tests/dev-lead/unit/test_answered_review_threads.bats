@@ -321,3 +321,7 @@ _marked() { _advisory "$(printf 'minor: x.\n\n%s' "$MARK")" "${1:-}"; }
   [ "$status" -eq 0 ]
   [[ "$output" == *"::warning::could not post"* ]]
 }
+
+@test "decline (#3035): a bare \"you're right\" retraction keeps the thread open" {
+  _stays_open "Not changing this here. You're right."
+}
