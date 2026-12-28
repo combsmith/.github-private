@@ -291,7 +291,7 @@ case "$*" in
   "api repos/o/r/commits/$SHA"*) echo parent ;;
   *"/contents/config/ai-engines.json?ref=parent"*) cat "$OLD_CONFIG" ;;
   *"/contents/config/ai-engines.json?ref="*) r="$(release "${all##*ref=}")"
-    [[ "$r" != v0.* ]] || { echo "gh: ($(cat "$T/no-config"))" >&2; exit 1; }
+    [[ "$r" != v0.* && "$r" != "$(cat "$T/bare" 2>/dev/null)" ]] || { echo "gh: ($(cat "$T/no-config"))" >&2; exit 1; }
     if [[ "$r" < v1.2.0 ]]; then cat "$OLD_CONFIG"; else cat "$T/cfg-new.json"; fi ;;
   *"/compare/$SHA..."*) r="${all#*...}"; r="$(release "${r%%\?*}")"; if [[ "$r" < v1.2.0 || "$r" = v2.0.0 ]]; then echo behind; else echo ahead; fi ;;
   *"/compare/"*) l="${all#*/compare/}"; r="${l#*...}"; if [ "$(release "${l%%...*}")" = "$(release "${r%%\?*}")" ]; then echo identical; else echo ahead; fi ;;
@@ -526,6 +526,18 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   echo "$output"
   [ "$status" -eq 0 ]
   [ "$(_steps)" = "watch=ok" ]
+}
+
+@test "script: a rollback release without a model config does not stop the watch, and a person picks the release" {
+  _run_setup
+  cp "$OLD_CONFIG" "$T/cfg.json"
+  echo v1.1.0 > "$T/bare"; echo 'HTTP 404' > "$T/no-config"
+  _calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"; cat "$T/comments-41.json"
+  _paused
+  grep -q 'no release from before the change with a model config was found for dev-lead, pr-review' "$T/comments-41.json"
+  ! grep -q 'workflow run' "$GH_LOG" || false
 }
 
 @test "script: a model that main has moved on from is watched while a channel still serves it" {

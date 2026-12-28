@@ -213,7 +213,7 @@ prior_release() {
 
 # channels_to_move — writes $D/moves.json: [{agent, channel, tag, to, tasks}] for every channel whose
 # config still runs the model on a target task. The last channel comes first: it has the most
-# consumers. `to` is null when no release from before the change exists. `channel` names the
+# consumers. `to` is null when no usable release from before the change exists. `channel` names the
 # major (`v1-stable`): the Release Manager reads a bare `stable` as the newest major's.
 channels_to_move() {
   local agent channel tag tags to sha major gone serves rc moves='[]'
@@ -246,9 +246,14 @@ channels_to_move() {
         # The destination's own models must still be on offer, whether or not main needs a restore.
         gone="[]"
         if [[ -n "$to" ]]; then
-          config_at "$agent/$to" "$D/dest.json" || return 1
-          gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
-          [[ "$gone" = "[]" ]] || to=""
+          rc=0; config_at "$agent/$to" "$D/dest.json" may-lack || rc=$?
+          case "$rc" in
+            0) gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
+               [[ "$gone" = "[]" ]] || to="" ;;
+            # Its models cannot be checked: a person picks the release. The watch goes on.
+            4) to="" ;;
+            *) return 1 ;;
+          esac
         fi
         moves="$(jq -c --arg a "$agent" --arg c "${tag#"$agent"/}" --arg tag "$tag" --arg to "$to" --argjson gone "$gone" --argjson tasks "$serves" \
           '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end), tasks: $tasks, gone: ($gone | map("`\(.)`") | join(", "))}]' <<<"$moves")" || return 1
@@ -282,7 +287,7 @@ rollback_channels() {
   channels_to_move || return 1
   if jq -e 'any(.[]; .to == null and .gone == "")' "$D/moves.json" >/dev/null; then
     rc=1
-    stop_rollback "no release from before the change was found for $(jq -r '[.[] | select(.to == null and .gone == "") | .agent] | unique | join(", ")' "$D/moves.json")" || true
+    stop_rollback "no release from before the change with a model config was found for $(jq -r '[.[] | select(.to == null and .gone == "") | .agent] | unique | join(", ")' "$D/moves.json")" || true
   fi
   if jq -e 'any(.[]; .gone != "")' "$D/moves.json" >/dev/null; then
     rc=1
