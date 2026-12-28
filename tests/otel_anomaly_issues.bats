@@ -716,6 +716,15 @@ PY
   run ! grep -q $'issue edit 40 .*--add-label dev-lead' "$GH_LOG"
 }
 
+@test "publish: a daily surge issue shares the label but is left alone (#3042)" {
+  jq -n '[{number: 60, title: "OTel surge: x", state: "OPEN", closedAt: null, createdAt: "2026-12-21T09:00:00Z",
+    body: "<!-- otel-surge key=surge:2026-12-21:dev-lead -->", labels: [{name: "otel-anomaly"}]}]' > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -Eq 'issue (edit|close) 60 |issues/60' "$GH_LOG"
+}
+
 @test "publish: a failed sub-issue link leaves the issue unlabelled and the next run retries the link" {
   built
   GH_FAIL_SUB=1 publish

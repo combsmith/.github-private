@@ -99,6 +99,15 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   separate `dev-lead` label call made with dev-lead's credential `GH_PAT_DON_PETRY` (a PAT bridge, §5 of the
   agentic interaction model); it holds `actions: read` to check a dev-lead run started (logic:
   `scripts/otel/anomaly_issues.py`; tests: `tests/otel_anomaly_issues.bats`). It must not be removed by template syncs.
+- **Exception:** `otel-daily-surge.yml` (#3042, part of #2882) is a documented repo-specific workflow with no org
+  template. Daily (and on dispatch) it compares each persona's runs and list-price cost on the newest complete UTC day
+  with the trailing 14-day median, from one Athena query over unsettled data, and samples how long this repository's jobs
+  waited for a runner. Over a threshold (`daily_surge` in `otel/anomaly-thresholds.json`) it opens or updates one
+  `OTel surge:` issue per persona, or for the queue, per week, labelled `otel-anomaly` and not `dev-lead`. Its `analyse`
+  job declares the weekly report's `otel-anomaly-report` Environment and assumes the same read-only role, so it adds no
+  OIDC principal; the separate `publish` job holds `issues: write` and no AWS identity. It makes no model call and is
+  paused with the fleet (logic: `scripts/otel-daily-surge.sh`, `scripts/otel/daily_surge.py`; tests:
+  `tests/otel_daily_surge.bats`). It must not be removed by template syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.
   It is one half of the #655 **stale-base / semantic-revert** guard: it fails a PR that deletes any file under
   `tests/` unless a maintainer adds the `ack-test-deletion` label, so a silent test removal becomes a deliberate,

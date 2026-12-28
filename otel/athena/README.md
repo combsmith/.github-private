@@ -34,6 +34,7 @@ from the Environment secret of the same name.
 | [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when a measure reaches both its floor (defaults 8, 4, 6, in the `params` CTE) and its persona's p99 (#2886, #2914). See [Tool loops](#tool-loops) and [what it cannot see](#what-tool-loopssql-cannot-see) |
 | [`queries/work-item-churn.sql`](./queries/work-item-churn.sql) | Per work item (PR or issue) and 7-day week: agent runs, cost, and the share of runs with no Edit or Write tool result and with 2 turns or fewer (#3037). See [Work-item churn](#work-item-churn) |
 | [`queries/prompt-cache.sql`](./queries/prompt-cache.sql) | Prompt-cache efficiency per persona and model, and per persona the request gaps a TTL recommendation needs, over the weekly report's window (#3040). See [Prompt cache](#prompt-cache) |
+| [`queries/daily-surge.sql`](./queries/daily-surge.sql) | Runs and cost per day, persona, repository and work item over the last 15 whole days, unsettled ones included (#3042). Input to the [daily surge check](#daily-surge-check) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -230,6 +231,16 @@ confirmation on #2710:
      --name prompt-cache \
      --description "Prompt-cache efficiency and request gaps per persona (#3040)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/prompt-cache.sql)"
+   ```
+
+   And the daily surge query (#3042). The daily check renders it from this
+   repository, so the saved copy is only for looking at a day by hand:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name daily-surge \
+     --description "Runs and cost per day, persona, repository and work item (#3042)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/daily-surge.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -977,6 +988,7 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `precision_weeks` | 8 | The precision table's look-back, by issue creation date. |
 | `parent_issue` | 2882 | Every new issue is made a sub-issue of this issue. |
 | `max_flag_share` | 0.05 | Flag-rate guard. A run-based detection (MAD, tool loops) that flags more than this share of the window's settled runs files no issues that week; the weekly report lists it under "Needs tuning" with the measured share. Only flags on a key whose flags together reach the detection's impact floor (`mad`.`min_impact_usd` a week, `loop`.`min_cost_usd`) count: cheaper ones would not file anyway (#3041). |
+| `daily_surge` | | The [daily surge check](#daily-surge-check), whose section defines its keys. The weekly report does not read it. |
 | `detections` | | One object per detection, below. |
 | `changepoint` | | Change points (#2885). Key `changepoint:<persona>:<series>`. |
 | `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate`, `fallback_rate`, `cache_write_cost_share`, `p50_turn1_write_tokens` | The series that can file. |
@@ -1029,6 +1041,84 @@ To try it by hand over a build directory:
 ```sh
 python3 scripts/otel/anomaly_report.py detect --dir /tmp/report \
   --start 2026-11-30 --end 2026-12-13 --week 2026-12-21
+```
+
+## Daily surge check
+
+[`.github/workflows/otel-daily-surge.yml`](../../.github/workflows/otel-daily-surge.yml)
+(#3042, part of #2882) looks at **yesterday** (UTC) every day at 08:11 UTC, so a
+surge shows up the next day. The weekly report reads settled runs only, about a
+week later.
+
+Logic: [`scripts/otel-daily-surge.sh`](../../scripts/otel-daily-surge.sh) and
+[`scripts/otel/daily_surge.py`](../../scripts/otel/daily_surge.py). Tests:
+`tests/otel_daily_surge.bats`.
+
+**The data is unsettled.** Yesterday is the newest day the 04:41 UTC conversion
+has written, and it is rewritten for 7 more days. Late records only add runs and
+cost, so the check can miss a surge but late data does not undo one. If the
+conversion has not written the day yet, the run warns that no persona was checked.
+
+**Runs and spend.** One query, [`queries/daily-surge.sql`](./queries/daily-surge.sql).
+Each persona's runs and list-price cost that day are compared with their medians
+over the 14 days before it. It files when either is at least `surge_ratio` times
+its median **and** the day cost more than `min_cost_usd`. A day the persona did
+not run counts as 0, so a new persona files on its first costly day. A day with no
+row for any persona is a gap in the store and is left out.
+
+| Column | Definition |
+|---|---|
+| `day` | Event date (UTC) of the run's last session event. |
+| `persona` | The run's persona. |
+| `repository` | The repository the run worked on. The result names private ones. |
+| `work_item_kind` | `pr` when the run carries a PR number, else `issue`; NULL with neither. |
+| `work_item_number` | That PR or issue number. |
+| `runs` | Run attempts, as in [Run features](#run-features). |
+| `cost_usd` | Their summed list-price cost estimate. |
+
+**Runner queue time.** The median and p90 of the minutes a job waited, from its
+creation to its start, over a sample of the day's jobs from the Actions API: in
+each hour, up to 4 runs spread over the newest 100, and all of their jobs (at most
+120 calls). It files when the p90 is over `max_p90_minutes`. Only this repository
+is sampled. GitHub-hosted runners are limited per organization, so a queue here
+delays every repository, and the job needs no organization token. Runs that ended
+skipped or cancelled are not sampled, and a job that never got a runner is left
+out. A job still queued counts at its wait so far.
+
+**The issue.** One per persona per week, and one for the queue, titled
+`OTel surge: ..., week of <Monday>` and labelled `otel-anomaly`. A later day over
+the threshold rewrites the evidence and adds a line to the week's table, even when
+the issue is closed; it is not reopened, and no second one is opened. The evidence
+lists the top 10 repositories and work items by runs. A repository is named only
+when the organization lists it as public at that moment (the committed
+`public_repositories` list when that call fails) and it is not a `*-ghsa-*` fork;
+other runs are only counted.
+
+It is **not** labelled `dev-lead`: a surge can be legitimate, so a person decides.
+It carries an `otel-surge` marker instead of the weekly job's `otel-anomaly` one,
+so that job does not route, cap or auto-close it, or count it for precision.
+
+**Identity and pause.** It uses the weekly report's Environment and read-only role
+([`../aws/README.md`](../aws/README.md#weekly-anomaly-report-one-time-setup-2889)),
+so there is nothing to deploy. Without them, only the queue is checked. It makes
+no model call but is paused with the fleet (`AGENTS_PAUSED`): a paused fleet
+cannot surge.
+
+Thresholds, under `daily_surge` in [`otel/anomaly-thresholds.json`](../anomaly-thresholds.json):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `surge_ratio` | 2 | Runs or cost at least this many times the median. |
+| `min_cost_usd` | 20 | The day must also cost more than this (list-price estimate). |
+| `min_baseline_days` | 7 | With fewer days of history than this, no persona is checked. |
+| `queue`.`max_p90_minutes` | 10 | A p90 queue time over this files. |
+| `queue`.`min_jobs` | 20 | With fewer sampled jobs than this, the queue is not checked. |
+
+To see a day without filing anything, run it by hand with a `gh` login (the
+persona check also needs AWS credentials and `SURGE_ATHENA_LIVE=true`):
+
+```sh
+GITHUB_REPOSITORY=combsmith/.github-private SURGE_DRY_RUN=false scripts/otel-daily-surge.sh build /tmp/surge
 ```
 
 ## Cost against the ADR-0019 ceiling ($50/month)

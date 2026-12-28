@@ -616,6 +616,8 @@ file_issues() {
   # Every open investigation left without its dev-lead label by a failed earlier
   # run gets it now, whatever this week's keys are and outside the new-issue cap.
   # Issues about to be closed are left alone.
+  # So are the daily surge check's issues (#3042): they share the label, but a
+  # person decides on those.
   local skip
   skip="$(jq -c '[.close[].number]' "$plan")"
   while IFS= read -r num; do
@@ -638,6 +640,7 @@ file_issues() {
     fi
   done < <(jq -r --argjson skip "$skip" '.[] | select((.state // "" | ascii_upcase) == "OPEN")
       | select((.labels // []) | any(.name == "dev-lead") | not)
+      | select((.body // "") | contains("<!-- otel-surge key=") | not)
       | select(.number as $n | $skip | index($n) | not) | .number' "$issues")
 
   n="$(jq '.close | length' "$plan")"
@@ -809,6 +812,9 @@ cmd_publish() {
   fi
   return "$rc"
 }
+
+# Sourced by otel-daily-surge.sh (#3042) for the functions above: run no command.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 case "${1:-}" in
   window) cmd_window ;;
