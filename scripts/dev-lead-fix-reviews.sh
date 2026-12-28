@@ -1215,7 +1215,10 @@ post_stale_pass_start() {
     echo "[dry-run] would post stale-disposition pass start marker: ${marker}"
     return 0
   fi
-  gh pr comment "$PR_NUMBER" --repo "$REPO" --body "$marker" >/dev/null 2>&1 \
+  # The visible line keeps the comment from rendering blank; the sweep minimizes
+  # the comment once it is spent (#2200, retry-marker-comments.sh).
+  gh pr comment "$PR_NUMBER" --repo "$REPO" --body "${marker}
+_dev-lead: fix-reviews pass started for a bot comment edited after dev-lead answered it._" >/dev/null 2>&1 \
     || echo "::warning::could not post the stale-disposition pass start marker on PR #${PR_NUMBER} — the sweep's pass cap will not count this pass if it dies before its terminal marker (#2247)"
   return 0
 }
