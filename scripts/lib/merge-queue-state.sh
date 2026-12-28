@@ -138,28 +138,26 @@ mq_last_queue_event() {
 
 # mq_removed_at_head <event-json> <head>
 #   Pure. 0 when the latest queue event is a removal that may be at <head>: 1
-#   only when there is no removal, or when <head> is the PR's live head and the
-#   branch's activity log shows it was pushed after the removal
-#   (mqe_removal_head moved: a new commit since). beforeCommit is the merge-group
-#   commit, not the head (#3072), so it is not compared. A removal the log cannot
-#   tie to a head (unknown), or a <head> other than the live one, counts as at
-#   <head> (fail closed): the PR stays unarmed, with a warning, until a new push
-#   or a person enqueues it (the latest event is then an add).
+#   only when there is no removal, or when the branch's activity log shows
+#   <head> was pushed after the enqueue that removal ended (mqe_removal_head
+#   <pr> <head> moved: a new commit the queue never had). <head> need not be the
+#   live head the read saw: just after a push the GraphQL head can lag the log.
+#   beforeCommit is the merge-group commit, not the head (#3072), so it is not
+#   compared. A removal the log cannot tie to <head> (unknown) counts as at
+#   <head> (fail closed): the PR stays unarmed, with a warning, until the log
+#   shows a new push or a person enqueues it (the latest event is then an add).
 #   Non-JSON input counts as a removal at <head>.
 mq_removed_at_head() {
-  local ev="$1" head="$2" live
+  local ev="$1" head="$2"
   jq -e '.removal == null' <<<"$ev" >/dev/null 2>&1 && return 1
-  live=$(jq -r '.pr.head // ""' <<<"$ev" 2>/dev/null) || live=""
-  if [[ -n "$live" && "$head" = "$live" ]] \
-     && [[ "$(mqe_removal_head "$(jq -c '.pr' <<<"$ev" 2>/dev/null)")" = "moved" ]]; then
-    return 1
-  fi
+  [[ "$(_mqs_removal_head "$ev" "$head")" = "moved" ]] && return 1
   return 0
 }
 
-# _mqs_removal_head <event-json> — same | moved | unknown for the event's removal.
+# _mqs_removal_head <event-json> [head] — same | moved | unknown for the
+# event's removal against <head> (default: the live head in the read).
 _mqs_removal_head() {
-  mqe_removal_head "$(jq -c '.pr' <<<"$1" 2>/dev/null)"
+  mqe_removal_head "$(jq -c '.pr' <<<"$1" 2>/dev/null)" "${2:-}"
 }
 
 # _mqs_dequeue_reason <reason> — 0 when <reason> can be a dequeue's: empty, or
@@ -274,7 +272,7 @@ mq_auto_merge_gate() {
   actor=$(jq -r '.removal.actor // ""' <<<"$ev")
   reason=$(jq -r '.removal.reason // ""' <<<"$ev")
   if [[ -n "$actor" && "$actor" = "$(prfr_pr_review_login "$_MQS_LIB_DIR/..")" ]] \
-     && [[ "$(_mqs_removal_head "$ev")" = "same" ]]; then
+     && [[ "$(_mqs_removal_head "$ev" "$head")" = "same" ]]; then
     is_pr_review=1
     if ! _mqs_dequeue_reason "$reason"; then
       is_pr_review=0
@@ -318,8 +316,8 @@ mq_auto_merge_gate() {
   fi
   reason=$(jq -r '.removal.reason // ""' <<<"$ev")
   reason="${reason//[^A-Za-z0-9_ -]/?}"
-  if [[ "$(_mqs_removal_head "$ev")" != "same" ]]; then
-    echo "::warning::PR #${pr}: dev-lead cannot tell which head its latest merge-queue removal was at${reason:+ (reason: ${reason})} (the branch's activity log is unreadable or does not cover it) — auto-merge not armed (fail closed); a maintainer can enqueue it by hand"
+  if [[ "$(_mqs_removal_head "$ev" "$head")" != "same" ]]; then
+    echo "::warning::PR #${pr}: dev-lead cannot tell whether its latest merge-queue removal${reason:+ (reason: ${reason})} was at ${head:0:12} (the branch's activity log is unreadable, does not cover it, or does not show this push yet) — auto-merge not armed (fail closed). A later pass decides again; a maintainer can enqueue it by hand"
   else
     echo "::notice::PR #${pr} was removed from the merge queue at ${head:0:12}${reason:+ (reason: ${reason})} — auto-merge not armed, so it does not rejoin the queue at the same head. A new commit lifts this, or a maintainer enqueues it by hand."
   fi

@@ -188,36 +188,50 @@ _mqe_jq_defs() {
       .events_truncated == false
       or ($since != "" and (.events | length) > 0 and (.events[0].at // "") != "" and .events[0].at <= $since);
     def mqe_ts: tostring | sub("\\.[0-9]+Z$"; "Z");
-    # Which head the removal $ev was at, from the branch activity log (newest
-    # first): "same" when the `after` of the newest entry at or before the
-    # removal is the current head; "moved" when it is another commit and an
-    # entry after the removal reaches the current head; "unknown" otherwise
-    # (log unread or malformed, no entry that old, a deletion). beforeCommit,
-    # the merge-group commit, says nothing about the head.
-    def removal_head($ev):
+    # Which head the removal $ev was at, against <head> (removal_head: the
+    # current head), from the branch activity log. The queue tests the head it
+    # was given at the enqueue, and a push to a queued branch dequeues it with a
+    # removal logged AFTER the push, so the cut is the enqueue this removal
+    # ended (the last add at or before it; the removal itself when none is in
+    # view, which can only read a push-dequeue as "same", the stop).
+    # "same": the `after` of the newest entry at or before the cut is <head>.
+    # "moved": it is another commit, and an entry after the cut reaches <head>
+    # (a new commit since the queue took the PR).
+    # "unknown" otherwise: log unread or malformed, no entry that old, a
+    # deletion, or entries in the newest second before the cut that disagree.
+    # The entries are ordered here, not trusted to come newest first.
+    # beforeCommit, the merge-group commit, says nothing about the head.
+    def removal_head_at($ev; $head):
       . as $pr
       | if ($ev | type) != "object" or $ev.type != "removed" or ($ev.at // "") == ""
+           or ($head | type) != "string" or ($head | test("^[0-9a-f]{40}$") | not)
            or ($pr.head_activity | type) != "array"
            or any($pr.head_activity[]; (type != "object")
                                        or ((.at // "") | tostring | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$") | not)
                                        or ((.after // "") | tostring | test("^[0-9a-f]{40}$") | not))
         then "unknown"
         else ($ev.at | mqe_ts) as $t
-          | ([$pr.head_activity[] | select((.at | mqe_ts) <= $t)] | first) as $at_removal
-          | if $at_removal == null or $at_removal.after == "0000000000000000000000000000000000000000" then "unknown"
-            elif $at_removal.after == $pr.head then "same"
-            elif any($pr.head_activity[]; (.at | mqe_ts) > $t and .after == $pr.head) then "moved"
+          | ([($pr.events // [])[] | select(.type == "added" and (.at // "") != "" and (.at | mqe_ts) <= $t) | .at | mqe_ts]
+             | max // $t) as $cut
+          | [$pr.head_activity[] | {at: (.at | mqe_ts), after} | select(.at <= $cut)] as $before
+          | ($before | map(.at) | max) as $newest
+          | ([$before[] | select(.at == $newest) | .after] | unique) as $at_cut
+          | if ($at_cut | length) != 1 or $at_cut[0] == "0000000000000000000000000000000000000000" then "unknown"
+            elif $at_cut[0] == $head then "same"
+            elif any($pr.head_activity[]; (.at | mqe_ts) > $cut and .after == $head) then "moved"
             else "unknown" end
         end;
+    def removal_head($ev): removal_head_at($ev; .head);
   '
 }
 
-# mqe_removal_head <pr_json>
-#   Pure. same | moved | unknown: the PR's latest queue removal against its
-#   current head (removal_head above). unknown when the latest event is not a
-#   removal, or on unreadable input.
+# mqe_removal_head <pr_json> [head]
+#   Pure. same | moved | unknown: the PR's latest queue removal against <head>
+#   (default: the PR's current head; removal_head_at above). unknown when the
+#   latest event is not a removal, or on unreadable input.
 mqe_removal_head() {
-  jq -r "$(_mqe_jq_defs)"' (.events | last) as $ev | removal_head($ev)' <<<"$1" 2>/dev/null || echo unknown
+  jq -r --arg h "${2:-}" "$(_mqe_jq_defs)"' (.events | last) as $ev
+    | removal_head_at($ev; (if $h == "" then .head else $h end))' <<<"$1" 2>/dev/null || echo unknown
 }
 
 # mqe_decide <pr_json> <dev_lead_login>

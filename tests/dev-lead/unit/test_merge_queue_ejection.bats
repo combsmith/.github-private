@@ -444,3 +444,45 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   [ "$(jq -c '.head_activity' <<<"$output")" = null ]
   run ! grep -q '/activity' "$BATS_TEST_TMPDIR/calls"
 }
+
+@test "removal_head: a push that dequeued the PR (logged just before the removal) is a new commit, cut at the enqueue" {
+  # Enqueued at 10:00 at H1; H2 pushed at 10:05; the queue removed it at 10:05:01.
+  local pj; pj=$(pr_json "[$(added 2026-12-27T10:00:00Z),$(removed 2026-12-27T10:05:01Z MANUAL)]" '[]' '[]' '[]' "$H2")
+  pj=$(with_activity "$pj" "[[\"2026-12-27T10:05:00Z\",\"$H2\"],[\"2026-12-27T08:00:00Z\",\"$H1\"]]")
+  [ "$(mqe_removal_head "$pj")" = moved ]
+  # Against the head the queue had, it is the same.
+  [ "$(mqe_removal_head "$pj" "$H1")" = same ]
+  # With no enqueue in view the removal is the cut: the stop (same), never moved.
+  pj=$(jq -c '.events |= map(select(.type == "removed"))' <<<"$pj")
+  [ "$(mqe_removal_head "$pj")" = same ]
+}
+
+@test "removal_head: the log's order is not trusted; disagreeing entries in one second are unknown" {
+  local pj; pj=$(pr_json "[$(removed 2026-12-27T10:00:00Z CI_FAILURE)]" '[]' '[]' '[]' "$H2")
+  # Oldest first: the same answer as newest first.
+  [ "$(mqe_removal_head "$(with_activity "$pj" "[[\"2026-12-27T08:00:00Z\",\"$H1\"],[\"2026-12-27T10:30:00Z\",\"$H2\"]]")")" = moved ]
+  # Two updates in the newest second before the cut, to different commits.
+  [ "$(mqe_removal_head "$(with_activity "$pj" "[[\"2026-12-27T10:30:00Z\",\"$H2\"],[\"2026-12-27T09:00:00Z\",\"$H1\"],[\"2026-12-27T09:00:00Z\",\"$H2\"]]")")" = unknown ]
+  # The same commit twice in that second is fine.
+  [ "$(mqe_removal_head "$(with_activity "$pj" "[[\"2026-12-27T09:00:00Z\",\"$H2\"],[\"2026-12-27T09:00:00Z\",\"$H2\"]]")")" = same ]
+  # A head that is not a commit id.
+  [ "$(mqe_removal_head "$pj" "not-a-sha")" = unknown ]
+}
+
+@test "mqe_read_pr: a failed or malformed later page of the activity log leaves it unread (null)" {
+  gh() {
+    case "$*" in
+      *"api graphql"*) cat "$FIX/pr3056-mqe-read.json" ;;
+      *"/activity?"*)
+        printf '[{"timestamp":"2026-12-28T00:14:44Z","after":"c257d790b64184dffb7e8a5fb4850cab48be0cc7"}]'
+        [ "${PAGE2:-}" = fail ] && return 1
+        printf '{"message":"Server Error"}' ;;
+      *) return 1 ;;
+    esac
+  }
+  run mqe_read_pr combsmith/.github-private 3056
+  [ "$(jq -c '.head_activity' <<<"$output")" = null ]
+  PAGE2=fail run mqe_read_pr combsmith/.github-private 3056
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.head_activity' <<<"$output")" = null ]
+}

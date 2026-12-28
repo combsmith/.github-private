@@ -230,6 +230,9 @@ moved_activity() {
   [ "$status" -eq 1 ]
   run mq_removed_at_head "$moved" "$HEAD1"
   [ "$status" -eq 0 ]
+  # Just after a push the read's head can lag the log: the pushed head is lifted.
+  run mq_removed_at_head "$(jq -c --arg h "$HEAD1" '.pr.head = $h' <<<"$moved")" "$HEAD2"
+  [ "$status" -eq 1 ]
   # The log unread, or not reaching back to the removal: the stop at any head.
   run mq_removed_at_head "$(ev_with "$HEAD2" null)" "$HEAD2"
   [ "$status" -eq 0 ]
@@ -504,7 +507,7 @@ reenqueue_marker() {  # [login] [head] [removal]
   EVENT=removed ACTIVITY_FAIL=1
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
-  [[ "$output" == *"::warning::"*"cannot tell which head"* ]]
+  [[ "$output" == *"::warning::"*"cannot tell whether its latest merge-queue removal"* ]]
   # The log does not reach back to the removal.
   ACTIVITY_FAIL=0 ACTIVITY='[{"timestamp":"2026-12-27T10:30:00Z","activity_type":"push","after":"1111111111111111111111111111111111111111"}]'
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"

@@ -772,13 +772,19 @@ ruling and the MQ2f consult), and the MQ5 ruling on which head a removal was at 
 **Which head the removal was at.** `beforeCommit` is the merge-group commit (a squash onto the base), not the PR head,
 and no queue event names the head (trial T5, #3056). dev-lead reads the head branch's activity log instead
 (`GET repos/{repo}/activity?ref=refs/heads/<ref>`, every page), which is GitHub's own timestamped record of each update
-to the branch (`mqe_removal_head`). The head at the removal is the `after` of the newest entry at or before the removal.
-- **same**: that commit is the current head. The removal is at the current head.
-- **moved**: it is another commit, and an entry after the removal reaches the current head. A new commit came since, so
-  there is nothing to do, and the re-enqueue stop lifts.
-- **unknown**: anything else. For example, the log cannot be read or is malformed, no entry is that old, the entry is a
-  deletion, or the head is in a fork. The sweep escalates (`head-unknown`), and the re-enqueue stop
-  (`mq_removed_at_head`) stands. Unknown is never read as a new commit.
+to the branch (`mqe_removal_head`). The cut is the enqueue that the removal ended: the last add at or before it, or the
+removal itself when no add is in view. A push to a queued branch dequeues the PR, and GitHub logs that removal after
+the push, so the queue's head is the one at the enqueue. The head the queue had is the `after` of the newest entry at
+or before the cut. The entries are sorted by time, not taken in the API's order.
+- **same**: that commit is the head being checked. The removal is at that head.
+- **moved**: it is another commit, and an entry after the cut reaches the head. A new commit came since, so there is
+  nothing to do, and the re-enqueue stop lifts for that head. The head being checked can be the one just pushed, even
+  if the PR read still shows the old one.
+- **unknown**: anything else. For example: the log cannot be read or is malformed, no entry is that old, the entry is a
+  deletion, entries in the same second disagree, or the head is in a fork. The sweep escalates (`head-unknown`), and the
+  re-enqueue stop (`mq_removed_at_head`) stands. Unknown is never read as a new commit. A PR whose log cannot be read
+  (a fork head, or a token without access) therefore stays unarmed after an ejection until a maintainer enqueues it.
+  SHA-256 repositories always give unknown, because the check expects 40-hex commit ids.
 
 `beforeCommit` is only a cross-check: the merge group the sweep finds must be that commit.
 
