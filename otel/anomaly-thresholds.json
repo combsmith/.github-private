@@ -5,6 +5,15 @@
   "precision_weeks": 8,
   "parent_issue": 2882,
   "max_flag_share": 0.05,
+  "daily_surge": {
+    "surge_ratio": 2,
+    "min_cost_usd": 20,
+    "min_baseline_days": 7,
+    "queue": {
+      "max_p90_minutes": 10,
+      "min_jobs": 20
+    }
+  },
   "detections": {
     "changepoint": {
       "series": ["p90_cost_usd", "hold_rate", "failure_rate", "fallback_rate", "cache_write_cost_share", "p50_turn1_write_tokens"],
