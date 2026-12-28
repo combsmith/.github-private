@@ -1969,8 +1969,18 @@ resolve_deferred_bot_threads() {
   # the no-change path is disabled for this pass.
   local stamp_ok=1
   local nochange_epoch=""
+  # Global read by clear_spent_hold_marker: set when this pass leaves deferral work
+  # pending without counting a failure (stamping failed, or a deferred thread was
+  # skipped), so the retry hold must stay. Do not run this function in a subshell.
+  _DEFERRED_PENDING=0
+  # An unset or invalid DEV_LEAD_NOCHANGE_EPOCH disables the no-change path by
+  # design (the default); it leaves no work pending, so only a failed stamp keeps
+  # the retry hold (#3099).
   nochange_epoch=$(nochange_epoch_cutoff) || stamp_ok=0
-  stamp_pass_replies || stamp_ok=0
+  if ! stamp_pass_replies; then
+    stamp_ok=0
+    _DEFERRED_PENDING=1
+  fi
   local ids
   ids=$(list_unresolved_bot_thread_ids) || {
     echo "::error::resolve_deferred_bot_threads: could not enumerate review threads on PR #${PR_NUMBER}"
@@ -2028,6 +2038,7 @@ resolve_deferred_bot_threads() {
     # the deferral and we would not see them.
     if [[ "$page_state" = "more" ]]; then
       echo "::notice::skipping thread ${id} — more than 100 comments; leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
     comments_json=$(printf '%s' "$node_json" | jq -c '.data.node.comments.nodes' 2>/dev/null || echo "[]")
@@ -2136,6 +2147,7 @@ resolve_deferred_bot_threads() {
         elif $o.lastEditedAt > $r then "yes" else "no" end' 2>/dev/null || echo "unknown")
     if [[ "$edited_after" = "yes" ]]; then
       echo "::notice::skipping thread ${id} — the bot finding was edited after our deferral; leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     elif [[ "$edited_after" != "no" ]]; then
       # Unreadable is a resolver failure, not a skip: a terminal marker must not
@@ -2149,6 +2161,7 @@ resolve_deferred_bot_threads() {
     post_reason=$(acv_post_marker_clear "$comments_json" "$reply_idx" "$bot_user") || post_rc=$?
     if [ "$post_rc" -ne 0 ]; then
       echo "::notice::skipping thread ${id} — an unaddressed comment landed after our deferral (${post_reason}); leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -2159,6 +2172,7 @@ resolve_deferred_bot_threads() {
     acv_latest_maintainer_disposition "$comments_json" "__no-such-account__" >/dev/null && disp_rc=0 || disp_rc=$?
     if [ "$disp_rc" -ne 1 ]; then
       echo "::notice::skipping thread ${id} — a maintainer disposition is present (or unparseable); a deferral cannot overrule it; leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -2176,6 +2190,7 @@ resolve_deferred_bot_threads() {
     if [ "$verdict_rc" -ne 0 ]; then
       { [[ "$verdict" = "comments-unreadable" ]] || [[ "$verdict" = "issue-unreadable" ]]; } && failed_count=$((failed_count + 1))
       echo "::notice::skipping thread ${id} — tracking issue #${ref} cannot back the deferral (${verdict}); leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -2186,6 +2201,7 @@ resolve_deferred_bot_threads() {
     if [ "$verdict_rc" -ne 0 ]; then
       { [[ "$verdict" = "comments-unreadable" ]] || [[ "$verdict" = "issue-unreadable" ]]; } && failed_count=$((failed_count + 1))
       echo "::notice::skipping thread ${id} — tracking issue #${ref} no longer backs the deferral (${verdict}); leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -2205,6 +2221,7 @@ resolve_deferred_bot_threads() {
        then .data.node.comments.nodes else "changed" end' 2>/dev/null || echo '"changed"')
     if [[ "$fresh_comments" != "$comments_json" ]]; then
       echo "::notice::skipping thread ${id} — thread changed while verifying the tracking issue; leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -3033,6 +3050,9 @@ has_hard_blockers() {
 has_tier1_blockers() {
   local changes_requested unresolved_bot_threads
 
+  # Sets the global _BOT_THREADS_UNREADABLE (read by clear_spent_hold_marker), so it
+  # must not be run in a subshell: the assignment would be lost in the parent.
+  _BOT_THREADS_UNREADABLE=0
   changes_requested=$(printf '%s' "${ALL_REVIEWS_JSON:-[]}" | \
     jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' \
     2>/dev/null || echo "0")
@@ -3059,6 +3079,7 @@ has_tier1_blockers() {
         -F owner="${REPO%%/*}" -F repo="${REPO##*/}" -F pr="$PR_NUMBER" \
         "${cursor_args[@]}" 2>/dev/null) || {
         echo "::warning::has_tier1_blockers: bot-thread query failed — treating as blocked"
+        _BOT_THREADS_UNREADABLE=1
         return 0
       }
       page_count=$(printf '%s' "$page_response" | jq \
@@ -3402,7 +3423,7 @@ expire_stale_terminal_markers() {
 # scan indefinitely instead of extending the backoff. Both tokens are matched so a
 # reason switch (or a pre-#1568 marker) is still cleaned up.
 expire_stale_rate_limited_marker() {
-  local intent="$1"
+  local intent="$1" mode="${2:-all}"
   local sha="${HEAD_SHA:-}"
   [[ -z "$sha" ]] && return 0
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
@@ -3411,13 +3432,42 @@ expire_stale_rate_limited_marker() {
   fi
   local pattern="${REVIEWS_MARKER_PREFIX}${PR_NUMBER} sha=${sha} intent=${intent} status=(rate-limited|blocked|history-unavailable)"
   local stale_ids
+  # expired-only: keep a hold whose reset= is still in the future, or whose expiry
+  # cannot be established (no parseable reset=); only a past reset= is spent.
+  local now_iso
+  now_iso=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   stale_ids=$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments?per_page=100" 2>/dev/null \
-    | jq -r --arg pat "$pattern" '[.[] | select(.body | test($pat))] | .[].id' 2>/dev/null || true)
+    | jq -r --arg pat "$pattern" --arg mode "$mode" --arg now "$now_iso" '
+        [.[] | select(.body | test($pat))
+         | select($mode != "expired-only" or (
+             (.body | capture("reset=(?<r>[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z)")? // null) as $c
+             | $c != null and $c.r < $now))] | .[].id' 2>/dev/null || true)
   for comment_id in $stale_ids; do
     echo "::notice::expire_stale_rate_limited_marker: deleting stale rate-limited comment ${comment_id} for intent=${intent} SHA=${sha}"
     gh api -X DELETE "repos/${REPO}/issues/comments/${comment_id}" 2>/dev/null || \
       echo "::warning::expire_stale_rate_limited_marker: failed to delete comment ${comment_id}" >&2
   done
+}
+
+# clear_spent_hold_marker <intent> <deferred_rc>: call when a no-commit pass ran to the
+# end and only bot review threads are left. The pass answered the hold it was retrying,
+# but that hold's reset= has passed and no terminal marker is posted here, so leaving it
+# makes dev-lead-retry.sh dispatch the same head again on every sweep (#3099).
+# Threads nobody answered still have their own bounded retry (bot-thread-retry.sh).
+# Keeps the hold when the thread list was unreadable, or when this pass left a
+# deferral or a comment disposition unresolved (it may be that failure's retry marker).
+clear_spent_hold_marker() {
+  local intent="$1" deferred_rc="${2:-0}"
+  [ "${_BOT_THREADS_UNREADABLE:-0}" -eq 0 ] || return 0
+  [ "$deferred_rc" -eq 0 ] || return 0
+  [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 0 ] || return 0
+  # Stamping failed or a deferred thread was skipped: the retained hold is its retry.
+  [ "${_DEFERRED_PENDING:-0}" -eq 0 ] || return 0
+  if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
+    echo "[dry-run] would clear the spent hold for intent=${intent} sha=${HEAD_SHA:-}"
+    return 0
+  fi
+  expire_stale_rate_limited_marker "$intent" expired-only
 }
 
 # has_reviews_rate_limited_marker: returns 0 if a hold marker with the same reason
@@ -5026,6 +5076,7 @@ case "$INTENT_TYPE" in
           post_reviews_rate_limited "fix-reviews" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"
+          clear_spent_hold_marker "fix-reviews" "$deferred_rc"
         elif [ "$deferred_rc" -eq 0 ]; then
           post_no_changes "fix-reviews"
         fi
@@ -5308,6 +5359,7 @@ case "$INTENT_TYPE" in
           post_reviews_rate_limited "review-changes" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"
+          clear_spent_hold_marker "review-changes" "$deferred_rc"
         elif [ "$deferred_rc" -eq 0 ]; then
           post_reviews_terminal "review-changes" "no-changes" "No changes were needed for this PR."
         fi

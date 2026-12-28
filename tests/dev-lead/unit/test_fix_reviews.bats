@@ -1921,6 +1921,11 @@ _2045_run_case() {
               comments:{nodes:[{author:{login:"chatgpt-codex-connector",__typename:$t}}]}}]}}}}}' > "$fx/threads.json"
   printf '%s' "${DEFER_ISSUE_JSON:-}" > "$fx/issue.json"
   printf '%s' "${DEFER_ISSUE_COMMENTS:-[]}" > "$fx/issue-comments.json"
+  # DEFER_SPENT_HOLD non-empty -> the PR carries an expired blocked hold on this head (#3099).
+  if [ -n "${DEFER_SPENT_HOLD:-}" ]; then
+    printf '[{"id":7009,"body":"<!-- dev-lead-fix-reviews pr=54 sha=%s intent=%s status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' \
+      "$base_sha" "${DEFER_INTENT:-fix-reviews}" > "$fx/pr-comments.json"
+  fi
 
   cat > "$STUB_BIN_DIR/gh" << GHEOF
 #!/usr/bin/env bash
@@ -1960,6 +1965,11 @@ case "\$ARGS" in
   *"pulls/"*"--jq .head.sha"*) echo "${base_sha}" ;;
   *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
+  *"pr comment"*"reason=resolve-failed"*)
+    # Later listings return the retry marker this pass posted.
+    echo '[{"id":7002,"body":"<!-- dev-lead-fix-reviews pr=54 sha=${base_sha} intent=fix-reviews status=blocked reason=resolve-failed -->"}]' > "$fx/pr-comments.json"
+    exit 0 ;;
+  *"issues/54/comments"*) if [ -s "$fx/pr-comments.json" ]; then cat "$fx/pr-comments.json"; else echo "[]"; fi ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
@@ -2066,6 +2076,24 @@ _2045_open_issue() {
   [[ "$_HARNESS_OUTPUT" == *"more than 100 comments"* ]]
   run grep -q "PRRT_2045" "$_MUTATIONS_FILE"
   [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): a deferred thread longer than one page keeps the spent hold" {
+  export DEFER_HAS_NEXT_PAGE=true DEFER_SPENT_HOLD=1
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  _2045_run_case
+  [[ "$_HARNESS_OUTPUT" == *"more than 100 comments"* ]]
+  run grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
+  [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): control — the same pass on a one-page thread clears the spent hold" {
+  export DEFER_SPENT_HOLD=1
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  _2045_run_case
+  grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
 }
 
 @test "resolve_deferred_bot_threads (#2045): thread with no reply from us does not abort under set -e" {
@@ -5150,6 +5178,110 @@ STUB
   [[ "$output" == *"COMMENT_POSTED"* ]]
   rm -rf "$tmpdir"
   rm -f "$deletions_file"
+}
+
+# ── Spent hold markers (#3099) ─────────────────────────────────────────────────
+
+# _spent_hold_case <intent> <threads: open|unreadable> — a no-commit pass with green
+# CI on a head that still carries an expired status=blocked hold (comment 9103).
+# Records deletions in $BATS_TEST_TMPDIR/deletions.
+_spent_hold_case() {
+  local intent="$1" workdir="$BATS_TEST_TMPDIR/workdir"
+  export SPENT_THREADS="$2" SPENT_INTENT="$1" SPENT_DELETIONS="$BATS_TEST_TMPDIR/deletions"
+  : > "$SPENT_DELETIONS"
+  mkdir -p "$workdir"
+  git -C "$workdir" init -q
+  echo "initial" > "$workdir/file.txt"
+  git -C "$workdir" add .
+  git -C "$workdir" -c user.email="t@test" -c user.name="T" commit -q -m "init"
+
+  cat > "$STUB_BIN_DIR/gh" << 'GHEOF'
+#!/usr/bin/env bash
+ARGS="$*"
+case "$ARGS" in
+  *"check-runs"*)
+    echo '{"check_runs":[{"name":"Lint","status":"completed","conclusion":"success","details_url":"https://example.com"}]}' ;;
+  *"statuses"*) echo '[]' ;;
+  *"pulls/"*"reviews"*) echo '[]' ;;
+  *"graphql"*)
+    # has_tier1_blockers is the one query selecting only isResolved and the first author.
+    if [ "$SPENT_THREADS" = "unreadable" ] && [[ "$ARGS" == *"nodes{isResolved comments(first:1){nodes{author{login __typename}}}}"* ]]; then
+      echo "secondary rate limit" >&2; exit 1
+    fi
+    echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_3099","isResolved":false,"isOutdated":false,"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"body":"finding"}]}}]},"reviewDecision":null}}}}' ;;
+  *"-X DELETE"*) echo "$ARGS" >> "$SPENT_DELETIONS" ;;
+  *"issues/"*"comments"*)
+    echo '[{"id":9103,"body":"<!-- dev-lead-fix-reviews pr=54 sha=abc123 intent='"$SPENT_INTENT"' status=blocked reason=blocked reset='"${SPENT_RESET:-2020-01-01T00:00:00Z}"' -->"},{"id":9104,"body":"<!-- dev-lead-fix-reviews pr=54 sha=0ther intent='"$SPENT_INTENT"' status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' ;;
+  *"pr checkout"*|*"pr comment"*|*"pr merge"*) exit 0 ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
+  *) echo "{}" ;;
+esac
+GHEOF
+  printf '#!/usr/bin/env bash\necho "No actionable items."\n' > "$STUB_BIN_DIR/claude"
+  chmod +x "$STUB_BIN_DIR/gh" "$STUB_BIN_DIR/claude"
+
+  run bash -c "
+    cd '$workdir'
+    export INTENT_TYPE='$intent' DEV_LEAD_DRY_RUN=false
+    export PR_NUMBER=54 HEAD_SHA=abc123 REPO='combsmith/.github-private'
+    export REVIEW_ENGINE=claude BASE_REF=main PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    bash '$FIX_REVIEWS_SCRIPT'
+  " 2>&1
+}
+
+@test "fix-reviews (#3099): a pass left with only bot threads deletes the hold it was retrying" {
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+  # A hold on another head is not this pass's to clear.
+  run grep -q "issues/comments/9104" "$SPENT_DELETIONS"
+  [ "$status" -eq 1 ]
+}
+
+@test "review-changes (#3099): a pass left with only bot threads deletes the hold it was retrying" {
+  _spent_hold_case review-changes open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+}
+
+@test "fix-reviews (#3099): a pass whose replies could not be stamped keeps the hold" {
+  export PASS_REPLIES_UNKNOWN=1
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  [[ "$output" == *"ran without a reply recorder"* ]]
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
+@test "fix-reviews (#3099): a hold whose reset= is still in the future is kept" {
+  export SPENT_RESET="2099-01-01T00:00:00Z"
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  run grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+  [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): an unreadable thread list keeps the hold, so the pass is retried" {
+  _spent_hold_case fix-reviews unreadable
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"bot-thread query failed"* ]]
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
+@test "fix-reviews (#3099): the resolve-failed marker this pass posted is not cleared as spent" {
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  export DEFER_RESOLVE_FAIL=1
+  _2045_run_case
+  [ "$_HARNESS_STATUS" -eq 1 ]
+  [[ "$_HARNESS_OUTPUT" == *"Unresolved bot review threads remain"* ]]
+  grep -q "status=blocked reason=resolve-failed" "$BATS_TEST_TMPDIR/gh-calls"
+  run grep -q "DELETE.*comments/7002" "$BATS_TEST_TMPDIR/gh-calls"
+  [ "$status" -eq 1 ]
 }
 
 # ── No-op guard (#1340): never push a fix that nets base…head to zero ──────────
