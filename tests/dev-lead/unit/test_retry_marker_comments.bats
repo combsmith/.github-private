@@ -348,16 +348,50 @@ _spent_three() {
   [[ "$output" == *"::warning::spent markers: could not minimize 3"* ]]
 }
 
-@test "sweep: main cleans up every open PR of a repo, after that repo's retries" {
-  list_repos_for_org() { echo '["o/r"]'; }
+# _stub_main — main over two repos with two open PRs each; scans and cleanups are logged.
+_stub_main() {
+  list_repos_for_org() { echo '["o/r","o/s"]'; }
+  DISPATCH_DELAY_SEC=0 DELEGATION_ORGS=""
   dcg_init() { DCG_SWEEP_REF=""; }
   budget_hold_init() { :; }
   scan_repo() { echo "SCAN $1"; }
   minimize_spent_retry_markers() { echo "CLEAN $1 $2"; }
   gh_api_list() { echo '[7,8]'; }
+}
+
+@test "sweep: main cleans up every open PR, after every repo's retries" {
+  _stub_main
   run main
   [ "$status" -eq 0 ]
-  [[ "$output" == *"SCAN o/r"*"CLEAN o/r 7"*"CLEAN o/r 8"* ]]
+  [ "$(grep -oE '^(SCAN|CLEAN) .*' <<< "$output" | tr '\n' ';')" = \
+    "SCAN o/r;SCAN o/s;CLEAN o/r 7;CLEAN o/r 8;CLEAN o/s 7;CLEAN o/s 8;" ]
+}
+
+@test "sweep: past the deadline main still scans every repo and leaves the cleanup" {
+  _stub_main
+  RETRY_MARKER_CLEANUP_DEADLINE_SEC=0
+  run main
+  [ "$status" -eq 0 ]
+  [ "$(grep -oE '^(SCAN|CLEAN) .*' <<< "$output" | tr '\n' ';')" = "SCAN o/r;SCAN o/s;" ]
+  [[ "$output" == *"leaving any remaining marker cleanup to the next one"* ]]
+}
+
+@test "sweep: the deadline is checked before each PR" {
+  minimize_spent_retry_markers() { echo "CLEAN $1 $2"; SECONDS=1500; }
+  gh_api_list() { echo '[7,8]'; }
+  SECONDS=0
+  run minimize_repo_spent_markers o/r
+  [ "$status" -eq 0 ]
+  [ "$output" = "CLEAN o/r 7" ]
+}
+
+@test "sweep: comments that cannot be read hide nothing and do not fail the scan" {
+  bcr_fetch_pr_comments() { return 1; }
+  : > "$GH_LOG"
+  run minimize_spent_retry_markers o/r 7
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"hiding none"* ]]
+  run ! grep -q minimizeComment "$GH_LOG"
 }
 
 @test "sweep: an unreadable PR list cleans up nothing and does not fail the sweep" {

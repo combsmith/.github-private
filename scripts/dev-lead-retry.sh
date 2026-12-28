@@ -67,6 +67,9 @@ set -euo pipefail
 #                         the workflow's time limit on a busy scan
 #   RETRY_MARKER_MINIMIZE_MAX — spent marker comments to minimize per PR per
 #                         sweep (default: 20, #2200)
+#   RETRY_MARKER_CLEANUP_DEADLINE_SEC — once the sweep has run this many seconds,
+#                         start no more marker cleanup (default: 1500), so the
+#                         cleanup cannot use up the workflow's time limit
 #
 # Retryable intents: fix-reviews, review-changes, rebase
 #   These intents fetch all needed context (open threads, PR metadata) fresh
@@ -2360,13 +2363,23 @@ minimize_spent_retry_markers() {
   return 0
 }
 
+# marker_cleanup_time_left: 1 once the sweep has run RETRY_MARKER_CLEANUP_DEADLINE_SEC.
+marker_cleanup_time_left() {
+  local deadline="${RETRY_MARKER_CLEANUP_DEADLINE_SEC:-1500}"
+  [[ "$deadline" =~ ^[0-9]+$ ]] || deadline=1500
+  [ "$SECONDS" -lt "$deadline" ]
+}
+
 # minimize_repo_spent_markers <repo>: minimize_spent_retry_markers on every open
-# PR. Its own pass, after the repo's retries, so the cleanup never delays or
-# decides a dispatch. An unreadable PR list is a warning and no cleanup.
+# PR. main runs it once every repo's retries are done, so the cleanup never delays
+# or decides a dispatch. It stops at the deadline; the next sweep goes on. An
+# unreadable PR list is a warning and no cleanup.
 minimize_repo_spent_markers() {
   local repo="$1" numbers pr_number
+  marker_cleanup_time_left || return 0
   numbers=$(gh_api_list "$repo" "pulls?state=open&per_page=100" '[.[] | .number]') || true
   while IFS= read -r pr_number; do
+    marker_cleanup_time_left || return 0
     minimize_spent_retry_markers "$repo" "$pr_number"
   done < <(jq -r '.[] | numbers' <<< "$numbers" 2>/dev/null || true)
 }
@@ -2621,9 +2634,14 @@ main() {
       sleep "$DISPATCH_DELAY_SEC"
     fi
     scan_repo "$repo"
-    minimize_repo_spent_markers "$repo"
     repo_index=$(( repo_index + 1 ))
   done
+
+  for repo in "${all_repos[@]}"; do
+    minimize_repo_spent_markers "$repo"
+  done
+  marker_cleanup_time_left \
+    || echo "  [cleanup] the sweep has run ${SECONDS}s — leaving any remaining marker cleanup to the next one"
 
   echo "[retry] done at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 }
