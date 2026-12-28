@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[15]: TBD"
+  _fails_with "pause_triggers[16]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -276,7 +276,7 @@ del node[p[-1]]"
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[15]: must be one of"
+  _fails_with "pause_triggers[16]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {

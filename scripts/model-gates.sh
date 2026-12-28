@@ -168,11 +168,11 @@ ab_check() {
   fi
 
   # the incumbent of the dispatch: a retirement can change the one of the record meanwhile
-  jq -c --arg c "$MODEL" --arg i "$INCUMBENT" --argjson r "$ROUTING" \
-    '{candidate: $c, incumbent: (.incumbent // $i), effort, sets, routing: ($r and (.sets | index("triage") != null))}' <<<"$a" > "$D/want.json" || return 1
+  jq -c --arg c "$MODEL" --argjson r "$ROUTING" \
+    '{candidate: $c, incumbent, effort, sets, routing: ($r and (.sets | index("triage") != null))}' <<<"$a" > "$D/want.json" || return 1
   result="$(mg_ab_result "$conclusion" "$D/want.json" "$evidence")" || return 1
   event="$(jq -c --argjson r "$result" --argjson spend "$spend" --arg url "$url" \
-    '{step: "ab-result", incumbent, request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)} | del(.incumbent | nulls)' <<<"$a")" || return 1
+    '{step: "ab-result", incumbent, request, effort, sets, result: $r.result, reason: $r.reason, spend_usd: $spend, run_url: (if $url == "" then null else $url end)}' <<<"$a")" || return 1
   if [[ -n "$why" ]]; then
     # The verdict stands, so a pass is not paid for twice, but nothing more is started.
     event="$(jq -c --arg why "$why" --arg t "$trigger" '. + {pause: $t, reason: "\(.reason); \($why), so what it spent is unknown and is not counted"}' <<<"$event")" || return 1

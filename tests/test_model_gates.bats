@@ -316,6 +316,8 @@ _next() {
   [ "$(_next '.incumbent = "old" | .routing = false | .events = (ab("a"; "pass") + [{step: "gates-passed", tasks: ["triage"]}] | map(.incumbent = "old"))')" = '"none"' ]
   [ "$(_next '.incumbent = "new" | .events = (ab("a"; "regression") | map(.incumbent = "old"))')" = '"ab-dispatch"' ]
   [ "$(_next '.incumbent = "new" | .events = (ab("a"; "pass") + [start("2027-01-10"), sres("pass")] | map(.incumbent = "old")) + (ab("b"; "pass") | map(.incumbent = "new"))')" = '"shadow-start"' ]
+  # an event that names no incumbent proves nothing about this one
+  [ "$(_next '.incumbent = "new" | .routing = false | .events = ab("a"; "pass")')" = '"ab-dispatch"' ]
   # what it spent still counts, and a shadow against the old incumbent ends first
   [ "$(_next '.incumbent = "new" | .cap = 1 | .events = (ab("a"; "pass") | map(.incumbent = "old"))' .trigger)" = '"budget_exhausted"' ]
   [ "$(_next '.incumbent = "new" | .events = (ab("a"; "pass") + [start("2027-01-30")] | map(.incumbent = "old"))' '[.action, .reason]')" = '["shadow-stop","the incumbent of this rollout changed"]' ]

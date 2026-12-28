@@ -49,7 +49,7 @@ say() {
 
 # open_pr <entry of mr_fallbacks, json> — one commit on a new branch, through the API.
 open_pr() {
-  local e="$1" model branch prs pr title tree commit url
+  local e="$1" model branch prs pr title tree commit url stale head
   model="$(jq -r .model <<<"$e")"
   branch="model-fallback/$(printf '%s' "$model" | tr -c 'A-Za-z0-9._-' '-')"
   prs="$(gh pr list -R "$REPO" --head "$branch" --state all --json number,state,isCrossRepository)" \
@@ -58,8 +58,18 @@ open_pr() {
     | "#\(.number) (\(.state | ascii_downcase))"' <<<"$prs")" || return 1
   if [[ -n "$pr" ]]; then
     say "- \`$model\`: its replacement is pull request $pr, and no second one is opened"
-    [[ "$pr" == *"(open)" ]] \
-      || printf '::warning::model-fallback-pr: %s is retiring and is still a fallback, but pull request %s is no longer open. Replace it by hand, or reopen the pull request.\n' "$model" "$pr" >&2
+    if [[ "$pr" != *"(open)" ]]; then
+      printf '::warning::model-fallback-pr: %s is retiring and is still a fallback, but pull request %s is no longer open. Replace it by hand, or reopen the pull request.\n' "$model" "$pr" >&2
+      return 0
+    fi
+    # A person may have changed it, so it is never rewritten. But what it chose, or a chain
+    # it left alone, can be retiring by now.
+    gh api "repos/$REPO/contents/$CONFIG_PATH?ref=$branch" -H "Accept: application/vnd.github.raw+json" > "$DIR/pr-config.json" \
+      && stale="$(jq -r --arg p "$PROVIDER" --argjson e "$e" --slurpfile r "$DIR/retiring.json" '
+        [($e.chains | keys[]) as $t | .tasks[$t][$p][1]? as $m | select(any($r[0][]; .model == $m)) | "\($t) (\($m))"] | join(", ")' "$DIR/pr-config.json")" \
+      || { error "could not read the chains of pull request $pr"; return 1; }
+    [[ -z "$stale" ]] \
+      || printf '::warning::model-fallback-pr: pull request %s still has a fallback that is retiring or not listed: %s. Correct it by hand.\n' "$pr" "$stale" >&2
     return 0
   fi
 
@@ -73,8 +83,14 @@ open_pr() {
       '{message: $m, tree: $t, parents: [$p]}' \
     | gh api "repos/$REPO/git/commits" -X POST --input - --jq .sha)" \
     || { error "could not write the commit that replaces $model"; return 1; }
-  gh api "repos/$REPO/git/refs" -X POST -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null \
-    || { error "could not create the branch $branch. If it exists without a pull request, delete it"; return 1; }
+  # No pull request, but the branch can be there: a run that could neither open the pull
+  # request nor delete its branch leaves it. Only a commit of this script is replaced.
+  head="$(gh api "repos/$REPO/commits/$branch" --jq .commit.message 2>/dev/null)" || head=""
+  if [[ "$head" = "$title (#2130)" ]]; then
+    gh api "repos/$REPO/git/refs/heads/$branch" -X PATCH -f sha="$commit" -F force=true >/dev/null
+  else
+    gh api "repos/$REPO/git/refs" -X POST -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null
+  fi || { error "could not create the branch $branch. If it exists without a pull request, delete it"; return 1; }
 
   # The sections are the ones PR triage requires: without them it escalates to a human.
   jq -r --arg path "$CONFIG_PATH" '

@@ -150,7 +150,7 @@ mg_shadow_result() {
 mg_next() {
   jq -c '
     . as $s
-    | def mine: (.incumbent // $s.incumbent) == $s.incumbent;
+    | def mine: .incumbent == $s.incumbent;
     ([.events | to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
     | .events[$p + 1:] as $new
     | (([.events[].spend_usd // 0] | add // 0) + .live_spend_usd) as $spent

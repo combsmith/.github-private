@@ -220,6 +220,10 @@ _get() { jq -c "$1" <<<"$output"; }
   run _plan
   [ "$(_get '.candidates | map([.model, .retirement.models, .retirement.deadline])')" = \
     '[["big-3",["big-1","big-2"],"2027-06-01"]]' ]
+  # one comparison cannot clear the successor for both
+  [ "$(_get '.candidates[0].retirement.pause')" = '"retirement_several_incumbents"' ]
+  run mr_text "$(_get '.candidates[0]')" 30
+  [[ "$output" == *"the tasks run different models today"*"retirement_several_incumbents"* ]]
 }
 
 @test "retirement without a successor: an orphan, paused with that reason" {
@@ -321,6 +325,20 @@ R='"provider":"claude","line":"small","incumbent":"small-1"'
   jq '.[0].state = "open"' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
   run _plan
   [ "$(_get '.candidates[0].link | [.reopen, .patch.tasks, .patch.incumbent]')" = '[false,["deep","audit"],null]' ]
+}
+
+@test "link: an open record measured against another model is paused for the new task, once" {
+  _set '.tasks.audit.claude = ["big-1", "mid-1"]'
+  _retire big-1 2027-06-01
+  _issue 41 open model-onboarding '{"provider":"claude","model":"big-2","line":"big","tasks":["deep"],"incumbent":"big-0"}'
+  run _plan
+  [ "$(_get '.candidates[0].link | [.patch.tasks, .patch.incumbent, .patch.retirement.pause]')" = '[["deep","audit"],null,"retirement_several_incumbents"]' ]
+  # told once: a person who lifts the pause is not overruled the next day
+  local r='"retirement":{"models":["big-1"],"tasks":["audit"],"deadline":"2027-06-01","pause":"retirement_several_incumbents"}'
+  echo '[]' > "$T/issues.json"
+  _issue 41 open model-onboarding "{\"provider\":\"claude\",\"model\":\"big-2\",\"line\":\"big\",\"tasks\":[\"deep\",\"audit\"],\"incumbent\":\"big-0\",$r}"
+  run _plan
+  [ "$(_get '.candidates[0] | has("link")')" = false ]
 }
 
 @test "link: a record that gains a task another open rollout has is queued behind it" {
@@ -430,8 +448,11 @@ case "$*" in
   *"/issues?labels="*) jq -c '[.]' "$T/issues.json" ;;
   "issue create"*)  body "$@" > "$T/sent/issue.md"; echo https://github.com/o/r/issues/77 ;;
   "issue comment"*) [ ! -e "$T/comment-fails" ] || exit 1; body "$@" >> "$T/sent/comment.md" ;;
-  "issue edit"*--body-file*) body "$@" > "$T/sent/body.md" ;;
+  "issue edit"*--body-file*) [ ! -e "$T/body-fails" ] || exit 1; body "$@" > "$T/sent/body.md" ;;
   "pr list"*)    cat "$T/prs.json" ;;
+  *"/contents/"*) jq '.tasks.deep.claude[1] = "mid-2" | .tasks.audit.claude[1] = "mid-2"' "$T/config.json" ;;
+  *"/commits/model-fallback/"*) [ -e "$T/branch-message" ] || exit 1; cat "$T/branch-message" ;;
+  *"git/refs -X POST"*) [ ! -e "$T/branch-message" ] || exit 1 ;;
   *git/trees*)   cat > "$T/sent/tree.json"; echo $sha ;;
   *git/commits*) cat > /dev/null; echo $sha ;;
   "pr create"*)  [ ! -e "$T/pr-fails" ] || exit 1; body "$@" > "$T/sent/pr.md"; echo https://github.com/o/r/pull/88 ;;
@@ -499,6 +520,30 @@ SH
   ! grep -q '^issue create' "$GH_LOG" || false
 }
 
+@test "script: a closed issue is labelled before it is reopened, and closed again when its marker cannot be written" {
+  _model small-2 small 2026-10-01
+  _retire small-1 2027-01-10
+  _issue 41 closed model-onboarding "{$R,\"model\":\"small-2\",\"tasks\":[]}"
+  _stubs
+  touch "$T/body-fails"
+  run bash "$ROOT/scripts/model-detection.sh"
+  [ "$status" -eq 1 ]
+  [ "$(grep -oE '^issue (edit 41 .*--add-label|reopen|edit 41 .*--body-file|close)' "$GH_LOG" | sed 's/ -R o.r//; s/41 --/--/; s/ 41$//' | tr '\n' ',')" = \
+    'issue edit --add-label,issue reopen,issue edit --body-file,issue close,' ] || { cat "$GH_LOG"; return 1; }
+}
+
+@test "script: a chain model the provider does not list is handed on as one never to choose" {
+  _retire big-1 2027-06-01
+  sed -i '/"id":"mid-2"/d' "$T/rows"
+  _stubs
+  run bash "$ROOT/scripts/model-detection.sh"
+  [ "$status" -eq 1 ]
+  grep -qxF 'retiring=[{"model":"big-1","deadline":"2027-06-01"},{"model":"mid-2","unlisted":true}]' "$T/output"
+  RETIRING="$(sed 's/^retiring=//' "$T/output")" run bash "$ROOT/scripts/model-fallback-pr.sh" open
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [ "$(jq -r '.tree[0].content' "$T/sent/tree.json" | jq -c .tasks.deep.claude)" = '["big-2","small-1"]' ]
+}
+
 @test "script: a forced run does not look for retiring models" {
   _model small-2 small 2026-10-01
   _retire small-1 2027-06-01
@@ -546,6 +591,24 @@ SH
   [ "$status" -eq 0 ]
   [[ "$output" == *"#9 (open)"* ]]
   [[ "$output" != *"::warning::"* ]]
+  # until the fallback it chose is retiring as well
+  RETIRING='[{"model":"big-1","deadline":null},{"model":"mid-2","deadline":null}]' run bash "$ROOT/scripts/model-fallback-pr.sh" open
+  [[ "$output" == *"::warning::"*"pull request #9 (open) still has a fallback that is retiring"*"deep (mid-2)"* ]]
+}
+
+@test "fallback script: a branch a failed run left behind is reused, any other is not touched" {
+  _stubs
+  export RETIRING='[{"model":"big-1","deadline":null}]'
+  echo 'fix(engine): replace the retiring fallback big-1 (#2130)' > "$T/branch-message"
+  run bash "$ROOT/scripts/model-fallback-pr.sh" open
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  grep -q 'git/refs/heads/model-fallback/big-1 -X PATCH' "$GH_LOG"
+  grep -q '^pr create' "$GH_LOG"
+  : > "$GH_LOG"
+  echo 'work of a person' > "$T/branch-message"
+  run bash "$ROOT/scripts/model-fallback-pr.sh" open
+  [ "$status" -eq 1 ]
+  ! grep -q -- '-X PATCH' "$GH_LOG" || false
 }
 
 @test "fallback script: nothing qualifies fails the run; a failed pull request leaves no branch" {

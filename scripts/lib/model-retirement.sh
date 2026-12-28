@@ -29,10 +29,12 @@ source "$_MR_DIR/model-chain.sh"
 MR_KIND="model-retirement"
 
 # mr_retiring <provider> <config.json> <models.json>
-# Prints {retiring, errors}: each retiring model of the provider's chains as
+# Prints {retiring, unlisted, errors}: each retiring model of the provider's chains as
 #   {model, line, released, retired, deadline, current: [tasks], fallback: [tasks]}
 # A fallback the provider does not list is an error: it was not checked. (A current
 # model that is not listed is already an error of md_detect.)
+# unlisted: every model of the chains the provider does not list. None may be chosen as a
+# replacement, because nothing shows that it is still active.
 mr_retiring() {
   jq -n --arg p "$1" --slurpfile cfg "$2" --slurpfile api "$3" '
     ($api[0] | INDEX(.id)) as $by_id
@@ -44,6 +46,7 @@ mr_retiring() {
           | {model: .id, line, released, retired: (.lifecycle == "retired"), deadline: .retires,
              current: [$u[] | select(.current) | .task], fallback: [$u[] | select(.current | not) | .task]}
         ],
+        unlisted: [$uses[].model | select($by_id[.] == null)] | unique,
         errors: [
           $uses | map(select(.current | not)) | group_by(.model)[] | select($by_id[.[0].model] == null)
           | "\(.[0].model), the fallback of \(map(.task) | join(", ")), is not in the provider model list, so its retirement cannot be checked"
@@ -58,7 +61,8 @@ mr_retiring() {
 #   orphans     each retiring current model without a successor.
 # Both carry `retirement`, with `pause` set when a person has to look: there is no
 # successor, or fewer than <min lead days> are left and the retiring model still runs
-# (it is first in its chain, so the rollout has not been promoted).
+# (it is first in its chain, so the rollout has not been promoted), or the tasks run
+# different models today, because a record is measured against one incumbent only.
 mr_plan() {
   jq -n --arg p "$1" --arg today "$2" --argjson min "$3" \
     --slurpfile r "$4" --slurpfile api "$5" --slurpfile d "$6" '
@@ -67,7 +71,8 @@ mr_plan() {
     def retirement:
       {models: map(.model), tasks: ([.[].current[]] | unique), deadline: (map(.deadline | values) | min),
        pause: (if any(.[]; .retired or (.deadline != null and (.deadline | day) - ($today | day) < $min))
-               then "retirement_deadline_too_close" else null end)};
+               then "retirement_deadline_too_close"
+               elif length > 1 then "retirement_several_incumbents" else null end)};
     $api[0] as $models | $d[0] as $detected
     | [$r[0].retiring[] | select(.current != [])
        | . as $old
@@ -80,7 +85,9 @@ mr_plan() {
     | $detected
     | .candidates |= (map(. as $c | ([$needed[] | select(.model == $c.model)] | first) as $n
                           | if $n then .tasks |= union($n.tasks) | .incumbent //= $n.incumbent
-                                       | .retirement = $n.retirement else . end)
+                                       | .retirement = $n.retirement
+                                       | if .incumbent != $n.incumbent then .retirement.pause //= "retirement_several_incumbents" else . end
+                              else . end)
                       + [$needed[] | select(.model as $m | any($detected.candidates[]; .model == $m) | not)])
     | .orphans = [$all[] | select(.successor | not)
                   | {provider: $p, model, line, tasks: .current, incumbent: null,
@@ -103,6 +110,9 @@ mr_decide() {
       . as $c
       | if .retirement == null or .action != "exists" then . else
           ([$records[] | select(.number == $c.issue)] | first) as $rec
+          # an open record keeps its incumbent, which need not be the model of the new tasks
+          | (if $rec.state == "open" and $rec.incumbent != null and $c.incumbent != null and $rec.incumbent != $c.incumbent
+             then .retirement.pause //= "retirement_several_incumbents" else . end)
           | ($rec.retirement // {}) as $was | .retirement as $now
           | ($rec.tasks // []) as $had
           | ($now.tasks - $had) as $new
@@ -143,6 +153,8 @@ mr_text() {
     .retirement as $r
     | (if $r.pause == "retirement_without_successor" then
          "**Paused: no successor.** The provider lists no newer active model in the \(.line // "unnamed") line (trigger \($r.pause | code)). A person chooses what the task moves to. If a newer model of the line appears, the daily job starts its onboarding by itself. Close this issue once no chain starts with the model."
+       elif $r.pause == "retirement_several_incumbents" then
+         "**Paused: the tasks run different models today.** The quality gates measure the new model against one of them only, the incumbent of this issue (trigger \($r.pause | code)). If that comparison is enough for every task, remove the label \($label | code) to let the rollout go on."
        elif $r.pause then
          "**Paused: the deadline is too close.** The policy wants at least \($min) days between now and the retirement, and the successor has not been promoted (trigger \($r.pause | code)). To let the rollout go on anyway, remove the label \($label | code)."
        else empty end),
@@ -180,7 +192,8 @@ mr_patch_body() {
 }
 
 # mr_fallbacks <provider> <config.json> <retiring.json>
-# retiring.json: [{model, deadline}], every retiring model of the provider's chains.
+# retiring.json: [{model, deadline}], every retiring model of the provider's chains, and
+# [{model, unlisted: true}], those the provider does not list: not replaced, never chosen.
 # Prints one entry per retiring fallback still in the config:
 #   {model, deadline, chains: {<task>: [current, new fallback]}, stops: [{task, stop, considered?}]}
 # mc_select_chains chooses, on a copy of the config in which every retiring model has a
@@ -201,7 +214,7 @@ _mr_fallbacks() {
     reduce $r[0][] as $m (.; if .models[$m.model] then .models[$m.model].retirement_date = ($m.deadline // "not scheduled") else . end)' \
     "$2" > "$4" || return 1
   entries="$(jq -c --arg p "$p" --slurpfile c "$2" '
-    .[] | .model as $m | select(any($c[0].tasks[]; .[$p][1]? == $m)) | {model, deadline, chains: {}, stops: []}' "$3")" || return 1
+    .[] | select(.unlisted | not) | .model as $m | select(any($c[0].tasks[]; .[$p][1]? == $m)) | {model, deadline, chains: {}, stops: []}' "$3")" || return 1
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     uses="$(jq -r --arg p "$p" --argjson e "$entry" '

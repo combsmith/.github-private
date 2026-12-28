@@ -47,6 +47,7 @@ PAUSE_TRIGGERS = (
     "data_retention_not_acceptable",
     "retirement_without_successor",
     "retirement_deadline_too_close",
+    "retirement_several_incumbents",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
 

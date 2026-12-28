@@ -148,7 +148,6 @@ link_record() {
   jq -j --argjson n "$n" 'add[] | select(.number == $n) | .body' "$dir/pages-issues.json" \
     | mr_patch_body "$kind" "$(jq -c .link.patch <<<"$c")" > "$dir/body.md" || return 1
   mr_text "$c" "$MIN_LEAD" > "$dir/comment.md" || return 1
-  [[ "$(jq -r .link.reopen <<<"$c")" != true ]] || gh issue reopen "$n" -R "$REPO" >/dev/null || return 1
   [[ "$(jq -r '.retirement.pause // empty' <<<"$c")" = "" ]] || edit+=(--add-label "$MD_LABEL:paused")
   [[ "$(jq '.link.behind | length' <<<"$c")" -eq 0 ]] || edit+=(--add-label "$MD_LABEL:queued")
   [[ "$kind" = "$MR_KIND" || "$(jq -r .link.had_no_task <<<"$c")" != true ]] || edit+=(--remove-label "$MD_LABEL:needs-task")
@@ -156,7 +155,16 @@ link_record() {
     gh issue edit "$n" -R "$REPO" "${edit[@]}" >/dev/null || return 1
   fi
   gh issue comment "$n" -R "$REPO" --body-file "$dir/comment.md" >/dev/null || return 1
-  gh issue edit "$n" -R "$REPO" --body-file "$dir/body.md" >/dev/null || return 1
+  # Open with its old marker, the record would be ready for the tasks it was closed for.
+  # So its labels come first, and it is closed again when the marker cannot be written.
+  if [[ "$(jq -r .link.reopen <<<"$c")" = true ]]; then
+    gh issue reopen "$n" -R "$REPO" >/dev/null || return 1
+  fi
+  if ! gh issue edit "$n" -R "$REPO" --body-file "$dir/body.md" >/dev/null; then
+    [[ "$(jq -r .link.reopen <<<"$c")" != true ]] || gh issue close "$n" -R "$REPO" >/dev/null \
+      || printf '::error::model-detection: #%s was reopened with its old tasks; close it\n' "$n" >&2
+    return 1
+  fi
 }
 
 # find_retiring <dir> <provider> — adds the retirement needs to detected.json, and hands
@@ -168,7 +176,7 @@ find_retiring() {
     && jq --slurpfile r "$dir/retiring.json" '.errors += $r[0].errors' "$dir/planned.json" > "$dir/detected.json" \
     || die "could not check the configured models for a retirement date"
   [[ -z "${GITHUB_OUTPUT:-}" ]] \
-    || printf 'retiring=%s\n' "$(jq -c '[.retiring[] | {model, deadline}]' "$dir/retiring.json")" >> "$GITHUB_OUTPUT"
+    || printf 'retiring=%s\n' "$(jq -c '[.retiring[] | {model, deadline}] + [.unlisted[] | {model: ., unlisted: true}]' "$dir/retiring.json")" >> "$GITHUB_OUTPUT"
   while IFS= read -r line; do
     say "- $line"
   done < <(jq -r '.retiring[] | "Retiring: `\(.model)`, " + (if .deadline then "on \(.deadline)" else "no date given yet" end)
