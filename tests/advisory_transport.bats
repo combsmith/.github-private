@@ -76,7 +76,8 @@ import ast, sys
 tree = ast.parse(open(sys.argv[1], encoding="utf-8").read())
 names = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
 names |= {"." * n.level + (n.module or "") for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-other = sorted(n for n in names if n.split(".")[0] not in sys.stdlib_module_names)
+stdlib = getattr(sys, "stdlib_module_names", {"__future__", "http", "io", "json", "re", "socket", "ssl", "urllib", "time"})
+other = sorted(n for n in names if n.split(".")[0] not in stdlib)
 print("not of the standard library:", other)
 sys.exit(1 if other or not names else 0)
 PYTHON
