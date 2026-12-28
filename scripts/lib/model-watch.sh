@@ -81,8 +81,8 @@ mw_evaluate() {
 #   rollback  the record is paused for a regression after its merge, and that is not undone yet
 #   evaluate  the interval has passed. `from` is the merge or a lifted pause: no call from
 #             before it counts. `latest` is where the last interval (plus the slack) begins,
-#             never before `from`. `since` is the same, or the previous evaluation when that is
-#             older, so no span of calls goes unjudged. The last interval is judged on its own,
+#             never before `from`. `since` is the same, or the previous evaluation (`from` when
+#             there is none) if that is older, so no span of calls goes unjudged. The last interval is judged on its own,
 #             so healthy history cannot hide a regression; everything since `from` counts when
 #             there are too few calls. After the end of the watch one last evaluation is due when
 #             the previous one predates it; it carries `until`, the end, which bounds the calls
@@ -122,9 +122,10 @@ mw_next() {
       elif $over and $seen != null and ($seen | fromdateiso8601) >= $end then act("none"; "the watch is over")
       elif ($over | not) and $seen != null and $now < ($seen | fromdateiso8601) + .interval_hours * 3600 - $slack then act("wait"; "evaluated at \($seen)")
       else ([.events[$m].merged_at, $pause.at] | map(strings) | max) as $from
-        # The window starts at the previous evaluation when that is older than one interval,
+        # The window starts at the previous evaluation, or at `from` when there is none, if
+        # that is older than one interval,
         # so a late run leaves no span of calls unjudged.
-        | ([$seen, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | min) as $lo
+        | ([$seen // $from, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | min) as $lo
         | act("evaluate"; (if $over then "final evaluation of the last interval" else "due" end))
           + {$from, $accepted, since: ([$from, $lo] | map(strings) | max),
              latest: ([$from, (([$now, $end] | map(numbers) | min) - .interval_hours * 3600 - $slack | todate)] | map(strings) | max)}

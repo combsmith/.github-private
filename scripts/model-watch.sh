@@ -77,18 +77,19 @@ record_watch() {
 # other. A regression in any of them counts. Too few calls in all of them: every call from
 # <from> on, or a task with little traffic would never be judged.
 evaluate() {
-  local streams inc cand result verdict window end="${3:-$NOW}"
+  local streams inc cand result verdict i end="${3:-$NOW}"
   local windows=("$5 $end")
   [[ ! "$2" < "$5" ]] || windows+=("$2 $5" "$2 $end")
+  # Only for too few calls in the others.
+  windows+=("$1 $end")
   # Only the tasks that still run it: another change can have moved some on.
   streams="$(mo_traffic "$P" "${WATCH_TASKS:-$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")}")" \
     || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
   read_baseline && collect_rows "$1" || return 1
   inc="$(price_for "$INCUMBENT" "$TODAY")" && cand="$(price_for "$MODEL" "$TODAY")" || return 1
-  for window in "${windows[@]}" "$1 $end"; do
-    # The last window is only for too few calls in the others.
-    [[ "$window" != "$1 $end" || "${verdict:-insufficient}" = insufficient ]] || break
-    mo_stats "$MODEL" "$streams" "${window% *}" "${window#* }" <"$D/rows.tsv" > "$D/candidate.json" \
+  for i in "${!windows[@]}"; do
+    [[ $((i + 1)) -lt ${#windows[@]} || "$verdict" = insufficient ]] || break
+    mo_stats "$MODEL" "$streams" "${windows[i]% *}" "${windows[i]#* }" <"$D/rows.tsv" > "$D/candidate.json" \
       && result="$(mw_evaluate "$P" "$D/baseline.json" "$D/candidate.json" "$inc" "$cand" "$COMPLETE" "$streams" "$4")" \
       || { error "could not evaluate $MODEL (#$ISSUE)"; return 1; }
     verdict="$(jq -r .verdict <<<"$result")"

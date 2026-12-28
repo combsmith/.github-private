@@ -114,7 +114,9 @@ _from() { KEY=from _next "$@"; }
 
 @test "next: nothing before the merge, an evaluation after it" {
   [ "$(_next 2027-01-08T00:00:00Z false true '{"step":"promotion-pr","pr":70}')" = none ]
-  [ "$(_next 2027-01-08T00:00:00Z false true "$M")" = "evaluate 2027-01-06T23:00:00Z" ]
+  # a late first one leaves nothing out: it starts at the merge
+  [ "$(_next 2027-01-08T00:00:00Z false true "$M")" = "evaluate 2027-01-06T00:00:00Z" ]
+  [ "$(KEY=latest _next 2027-01-08T00:00:00Z false true "$M")" = "evaluate 2027-01-06T23:00:00Z" ]
 }
 
 @test "next: the policy interval sets the pace, with an hour of slack for a late or early run" {
@@ -125,9 +127,9 @@ _from() { KEY=from _next "$@"; }
 
 @test "next: the watch ends the policy's number of days after stable, not before" {
   local p='{"step":"promoted","at":"2027-01-10T00:00:00Z"}'
-  [ "$(_next 2027-01-23T23:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T22:00:00Z" ]
+  [ "$(KEY=latest _next 2027-01-23T23:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T22:00:00Z" ]
   # no evaluation since the end is due: one last one, bounded by the end
-  [ "$(_next 2027-01-24T00:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T23:00:00Z" ]
+  [ "$(KEY=latest _next 2027-01-24T00:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T23:00:00Z" ]
   [ "$(KEY=until _next 2027-01-24T04:00:00Z false true "$M" "$p")" = "evaluate 2027-01-24T00:00:00Z" ]
   # once an evaluation at or after the end is on record, the watch is over
   [ "$(_next 2027-01-24T08:00:00Z false true "$M" "$p" '{"step":"watch","verdict":"ok","at":"2027-01-24T04:00:00Z"}')" = none ]
@@ -272,6 +274,8 @@ _calls() {
     | {ts: $ts, workflow: $s[0], tier: $s[1], engine: "claude", model: "claude-sonnet-5-6", input_tokens: $i, cache_read_tokens: 0, cache_creation_tokens: 0,
        output_tokens: 0, duration_ms: $ms, context: "x", provenance: {trusted: true, run_id: 5}}' >> "$T/calls.jsonl"
 }
+# _refused — one refused call in every stream, at that time.
+_refused() { _calls 1 10000 1000 "$1"; tail -n 3 "$T/calls.jsonl" | jq -c '.outcome = "refusal"' > "$T/r"; head -n -3 "$T/calls.jsonl" > "$T/c"; cat "$T/c" "$T/r" > "$T/calls.jsonl"; }
 # _on <channel>=<release>... — both agents' channels. v1.2.0 and later hold the new model.
 _on() {
   local a c
@@ -338,6 +342,7 @@ case "$*" in
       isCrossRepository: false, isDraft: false, draft: false, autoMergeRequest: null, auto_merge: null, merged: false, head: {sha: $s}, base: {ref: $b, repo: {default_branch: "main"}}}]'
     jq -r '.[-1].url' "$T/prs.json" ;;
   "pr merge"*"--auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = {} | .auto_merge = {} else . end)' ;;
+  "pr merge"*"--disable-auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = null | .auto_merge = null else . end)' ;;
   "pr ready"*"--undo"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = true | .draft = true else . end)' ;;
   "api repos/o/r/pulls/"*) jq -c --argjson n "${2##*/}" '.[] | select(.number == $n)' "$T/prs.json" ;;
   *timelineItems*) jq -c '.[-1] | {data: {repository: {pullRequest: {number, state: "OPEN", headRefOid: .head.sha, baseRefName: "main",
@@ -568,6 +573,18 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [[ "$(_steps)" == *"pause:cost_beyond_tolerance "* ]]
 }
 
+@test "script: a late first evaluation also judges the missed days and the last one together" {
+  _run_setup
+  # one refusal in each part is no spike, two in both together are
+  _calls 60 10000 1000 2027-01-06T12:00:00Z; _refused 2027-01-06T12:00:00Z
+  _calls 60 10000 1000 2027-01-08T06:00:00Z; _refused 2027-01-08T06:00:00Z
+  jq -c 'if .outcome then . else .outcome = "ok" end' "$T/calls.jsonl" > "$T/c" && mv "$T/c" "$T/calls.jsonl"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == "pause:refusal_or_error_rate_spike "* ]]
+}
+
 @test "script: a task with too few calls in a day is judged on all of them since the merge" {
   _run_setup
   local d
@@ -708,7 +725,8 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   _calls 60 13000
   run bash "$SCRIPT"
   echo "$output"
-  [ "$(jq -c '.[] | select(.number == 90) | [.isDraft]' "$T/prs.json")" = '[true]' ]
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[] | select(.number == 90) | [.isDraft, .autoMergeRequest]' "$T/prs.json")" = '[true,null]' ]
   grep -q 'pr merge 90 .*--disable-auto' "$GH_LOG"
   [ ! -e "$T/comments-42.json" ]
 }
