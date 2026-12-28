@@ -18,7 +18,7 @@
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125), and a pull request with its prices (#2126); starts the successor's onboarding, or replaces the fallback, when a configured model is retiring (#2130)
+# readme-report: Daily model detection — opens an onboarding issue per line for a newer model (#2125) and a prices pull request (#2126); on a retiring model, starts the successor's onboarding or replaces the fallback (#2130)
 
 on:
   schedule:
