@@ -21,6 +21,9 @@ FIX_REVIEWS_SCRIPT="$SCRIPT_DIR/scripts/dev-lead-fix-reviews.sh"
 
 HEAD1="1111111111111111111111111111111111111111"
 HEAD2="2222222222222222222222222222222222222222"
+# RemovedFromMergeQueueEvent.beforeCommit is the merge-group commit, never the
+# PR head (trial T5, #3072).
+GRP="9999999999999999999999999999999999999999"
 
 setup() {
   # These tests stub the queue reads themselves: drop the suite's shim.
@@ -41,12 +44,17 @@ setup() {
   #   STATE_FAIL      0|1|N             1: every state read fails; N>1: the first N-1 fail
   #   EVENT           none|added|removed   the latest queue timeline event
   #   EVENT_BEFORE / EVENT_AT / EVENT_REASON / EVENT_ACTOR   the removal's fields
-  #                                     (EVENT_ACTOR empty: a null actor)
+  #                                     (EVENT_ACTOR empty: a null actor;
+  #                                     EVENT_BEFORE: the merge-group commit)
+  #   ACTIVITY        the head branch's activity log (REST entries, newest first);
+  #                   default: LIVE_HEAD pushed at 08:00, before the removal
+  #   ACTIVITY_FAIL   0|1               the activity-log read fails
   #   EVENT_FAIL      0|1               every timeline read fails
   #   COMMENTS_JSON                     GraphQL comment nodes (array)
   #   COMMENTS_FAIL   0|1|N             1: every comment read fails; N>1: the first N-1 fail
   export PR_QUEUED=false PR_APPROVED=true LIVE_HEAD="$HEAD1" STATE_FAIL=0
-  export EVENT=none EVENT_BEFORE="$HEAD1" EVENT_AT="2026-12-27T10:00:00Z" EVENT_REASON="" EVENT_ACTOR="" EVENT_FAIL=0
+  export ACTIVITY="" ACTIVITY_FAIL=0
+  export EVENT=none EVENT_BEFORE="$GRP" EVENT_AT="2026-12-27T10:00:00Z" EVENT_REASON="" EVENT_ACTOR="" EVENT_FAIL=0
   export COMMENTS_JSON='[]' COMMENTS_FAIL=0
   export AM_STATE="" PR_STATE="open" HEAD_SHA_API="$HEAD1" GH_MERGE_RC=0
   export STATE_COUNT="$BATS_TEST_TMPDIR/state-count"
@@ -96,7 +104,8 @@ case "$*" in
     # The one queue-timeline read (merge-queue-ejection.sh mqe_read_pr):
     # MQE_COMMENTS are its comment nodes (dev-lead's ejection markers).
     jq -cn --arg h "$LIVE_HEAD" --argjson ev "$nodes" --argjson c "${MQE_COMMENTS:-[]}" \
-      '{data: {repository: {pullRequest: {number: 77, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
+      '{data: {repository: {pullRequest: {number: 77, state: "OPEN", headRefOid: $h, baseRefName: "main",
+        headRefName: "feature", headRepository: {nameWithOwner: "owner/repo"}, mergeQueueEntry: null,
         labels: {nodes: []}, timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: $ev},
         comments: {totalCount: ($c | length), nodes: $c}, reviews: {nodes: []}}}}}' ;;
   *"api graphql"*"lastEditedAt"*)
@@ -106,6 +115,10 @@ case "$*" in
       echo "gh: HTTP 502" >&2; exit 1
     fi
     printf '{"data":{"repository":{"pullRequest":{"first":{"nodes":%s},"last":{"nodes":%s}}}}}' "${FIRST_COMMENTS_JSON:-[]}" "$COMMENTS_JSON" ;;
+  *"repos/owner/repo/activity?ref=refs%2Fheads%2Ffeature&"*)
+    [ "${ACTIVITY_FAIL:-0}" = "1" ] && { echo "gh: HTTP 502" >&2; exit 1; }
+    if [ -n "${ACTIVITY:-}" ]; then printf '%s' "$ACTIVITY"
+    else printf '[{"timestamp":"2026-12-27T08:00:00Z","activity_type":"push","after":"%s"}]' "$LIVE_HEAD"; fi ;;
   *"pr merge"*)            exit "${GH_MERGE_RC:-0}" ;;
   *"commit_title"*)        printf '' ;;
   *"commit_message"*)      printf '' ;;
@@ -133,6 +146,12 @@ load_try_enable() {
 pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [isMinimized]
   printf '[{"author":{"login":"%s"},"createdAt":"%s","lastEditedAt":%s,"isMinimized":%s,"body":"<!-- pr-review-agent dequeued sha=%s -->\\n## Removed from the merge queue: approval withdrawn"}]' \
     "$1" "$2" "${4:-null}" "${5:-false}" "$3"
+}
+
+# moved_activity <old> <new>: <old> was the head at the removal (10:00), <new>
+# was pushed after it.
+moved_activity() {
+  printf '[{"timestamp":"2026-12-27T10:30:00Z","activity_type":"push","after":"%s"},{"timestamp":"2026-12-27T08:00:00Z","activity_type":"push","after":"%s"}]' "$2" "$1"
 }
 
 # ── reads ─────────────────────────────────────────────────────────────────────
@@ -164,7 +183,7 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   EVENT=removed EVENT_REASON="MERGE_GROUP_FAILED"
   run mq_last_queue_event owner/repo 77
   [ "$status" -eq 0 ]
-  [ "$(jq -r .removal.before <<<"$output")" = "$HEAD1" ]
+  [ "$(jq -r .removal.before <<<"$output")" = "$GRP" ]
   [ "$(jq -r .removal.reason <<<"$output")" = "MERGE_GROUP_FAILED" ]
   EVENT=added
   run mq_last_queue_event owner/repo 77
@@ -177,16 +196,56 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   [ "$status" -ne 0 ]
 }
 
-@test "mq_removed_at_head: at the head, at another head, and with no beforeCommit (fail closed)" {
+@test "mq_removed_at_head: the real T5 removal (#3056: beforeCommit is the group commit) is at the head" {
   source "$MQS_LIB"
-  run mq_removed_at_head "{\"removal\":{\"before\":\"$HEAD1\",\"at\":\"x\"}}" "$HEAD1"
+  local fix="$SCRIPT_DIR/tests/dev-lead/fixtures/merge-queue"
+  gh() {
+    case "$*" in
+      *"api graphql"*) cat "$fix/pr3056-mqe-read.json" ;;
+      *"/activity?ref=refs%2Fheads%2Ftrial%2Fmerge-queue-t5-eject&"*) cat "$fix/pr3056-activity-after-close.json" ;;
+      *) return 1 ;;
+    esac
+  }
+  local ev; ev=$(_mqs_read_last_queue_event combsmith/.github-private 3056)
+  [ "$(jq -r .removal.before <<<"$ev")" = 256e26160926a39b994904ab808260924592fd7d ]
+  run mq_removed_at_head "$ev" c257d790b64184dffb7e8a5fb4850cab48be0cc7
   [ "$status" -eq 0 ]
-  run mq_removed_at_head "{\"removal\":{\"before\":\"$HEAD1\",\"at\":\"x\"}}" "$HEAD2"
+  [ "$(_mqs_removal_head "$ev" c257d790b64184dffb7e8a5fb4850cab48be0cc7)" = same ]
+  # beforeCommit is not the head: against the merge-group commit the log says
+  # nothing (unknown, still the stop), never same.
+  [ "$(_mqs_removal_head "$ev" 256e26160926a39b994904ab808260924592fd7d)" = unknown ]
+}
+
+@test "mq_removed_at_head: lifted only by a push after the removal (activity log); unknown is the stop (fail closed)" {
+  source "$MQS_LIB"
+  ev_with() {  # <live head> <activity entries json | null>
+    jq -cn --arg h "$1" --arg g "$GRP" --argjson a "$2" '{removal: {at: "2026-12-27T10:00:00Z", before: $g, reason: "failed_checks"},
+      pr: {head: $h, events: [{type: "removed", at: "2026-12-27T10:00:00Z", before: $g, reason: "failed_checks"}], head_activity: $a}}'
+  }
+  # Same head at the removal and now.
+  run mq_removed_at_head "$(ev_with "$HEAD1" "[{\"at\":\"2026-12-27T08:00:00Z\",\"after\":\"$HEAD1\"}]")" "$HEAD1"
+  [ "$status" -eq 0 ]
+  # A new commit since: lifted for the live head only.
+  local moved; moved=$(ev_with "$HEAD2" "[{\"at\":\"2026-12-27T10:30:00Z\",\"after\":\"$HEAD2\"},{\"at\":\"2026-12-27T08:00:00Z\",\"after\":\"$HEAD1\"}]")
+  run mq_removed_at_head "$moved" "$HEAD2"
   [ "$status" -eq 1 ]
-  run mq_removed_at_head '{"removal":{"before":"","at":"x"}}' "$HEAD2"
+  run mq_removed_at_head "$moved" "$HEAD1"
+  [ "$status" -eq 0 ]
+  # Just after a push the read's head can lag the log: the pushed head is lifted.
+  run mq_removed_at_head "$(jq -c --arg h "$HEAD1" '.pr.head = $h' <<<"$moved")" "$HEAD2"
+  [ "$status" -eq 1 ]
+  # The log unread, or not reaching back to the removal: the stop at any head.
+  run mq_removed_at_head "$(ev_with "$HEAD2" null)" "$HEAD2"
+  [ "$status" -eq 0 ]
+  run mq_removed_at_head "$(ev_with "$HEAD2" "[{\"at\":\"2026-12-27T10:30:00Z\",\"after\":\"$HEAD2\"}]")" "$HEAD2"
+  [ "$status" -eq 0 ]
+  # beforeCommit equal to the head proves nothing either way.
+  run mq_removed_at_head "$(ev_with "$HEAD2" null | jq -c --arg h "$HEAD2" '.removal.before = $h')" "$HEAD1"
   [ "$status" -eq 0 ]
   run mq_removed_at_head '{"removal":null}' "$HEAD1"
   [ "$status" -eq 1 ]
+  run mq_removed_at_head 'not json' "$HEAD1"
+  [ "$status" -eq 0 ]
 }
 
 # ── mq_auto_merge_gate (the re-enqueue stop) ──────────────────────────────────
@@ -195,7 +254,8 @@ pr_review_marker_comment() {  # <login> <created_at> <sha> [lastEditedAt|null] [
   source "$MQS_LIB"
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 0 ]
-  EVENT=removed EVENT_BEFORE="$HEAD2"
+  # Removed at HEAD2; HEAD1 was pushed after the removal.
+  EVENT=removed ACTIVITY=$(moved_activity "$HEAD2" "$HEAD1")
   run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 0 ]
 }
@@ -443,12 +503,35 @@ reenqueue_marker() {  # [login] [head] [removal]
   [[ "$output" == *"::warning::"* ]]
 }
 
-@test "mq_auto_merge_gate: a removal with no beforeCommit is stopped at any head (fail closed)" {
+@test "mq_auto_merge_gate: a removal the activity log cannot tie to a head is stopped (fail closed), with a warning" {
   source "$MQS_LIB"
-  EVENT=removed EVENT_BEFORE=""
-  run mq_auto_merge_gate owner/repo 77 "$HEAD2"
+  # A failed log read is an unreadable timeline (2), after the bounded retry.
+  EVENT=removed ACTIVITY_FAIL=1
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 2 ]
+  # The log does not reach back to the removal.
+  ACTIVITY_FAIL=0 ACTIVITY='[{"timestamp":"2026-12-27T10:30:00Z","activity_type":"push","after":"1111111111111111111111111111111111111111"}]'
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
-  [[ "$output" == *"::warning::"* ]]
+  [[ "$output" == *"::warning::"*"cannot tell whether its latest merge-queue removal"* ]]
+  # No beforeCommit: tied by the log as usual (at the head: the stop, a notice).
+  ACTIVITY="" EVENT_BEFORE=""
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  [[ "$output" == *"does not rejoin the queue at the same head"* ]]
+}
+
+@test "mq_auto_merge_gate: the pr-review exemption needs the removal tied to the head" {
+  source "$MQS_LIB"
+  # The log does not reach back to the removal: unknown, the stop.
+  EVENT=removed EVENT_ACTOR="donpetry-bot" EVENT_REASON="MANUAL"
+  ACTIVITY='[{"timestamp":"2026-12-27T10:30:00Z","activity_type":"push","after":"1111111111111111111111111111111111111111"}]'
+  COMMENTS_JSON=$(pr_review_marker_comment donpetry-bot 2026-12-27T10:01:00Z "$HEAD1")
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 3 ]
+  ACTIVITY=""
+  run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 0 ]
 }
 
 # ── pass start: hold_auto_merge ───────────────────────────────────────────────
@@ -730,7 +813,7 @@ _diverged_push_stubs='
 
 @test "try_enable_auto_merge: a new commit since the removal arms again" {
   load_try_enable
-  EVENT=removed EVENT_BEFORE="$HEAD2"
+  EVENT=removed ACTIVITY=$(moved_activity "$HEAD2" "$HEAD1")
   run try_enable_auto_merge
   [ "$status" -eq 0 ]
   grep -q -- '--auto' "$GH_CALLS"
@@ -766,7 +849,7 @@ _diverged_push_stubs='
 
 @test "mq_auto_merge_gate: no valid head to check against fails closed (2), never arms without a head" {
   source "$MQS_LIB"
-  EVENT=removed EVENT_BEFORE="$HEAD2" STATE_FAIL=1
+  EVENT=removed ACTIVITY=$(moved_activity "$HEAD2" "$HEAD1") STATE_FAIL=1
   run mq_auto_merge_gate owner/repo 77 ""
   [ "$status" -eq 2 ]
   run mq_auto_merge_gate owner/repo 77 "not-a-sha"

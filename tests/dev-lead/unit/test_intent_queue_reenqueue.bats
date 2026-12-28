@@ -36,12 +36,16 @@ case "$*" in
     [ -n "$STATE_FAIL" ] && exit 1
     if [ "$APPROVED" = true ]; then rv=$(printf '[{"state":"APPROVED","commit":{"oid":"%s"},"author":{"login":"donpetry-bot"}}]' "$LIVE_HEAD"); else rv='[]'; fi
     printf '{"data":{"repository":{"pullRequest":{"id":"PR_1","state":"OPEN","headRefOid":"%s","mergeQueueEntry":%s,"latestOpinionatedReviews":{"nodes":%s}}}}}' "$LIVE_HEAD" "$QUEUED" "$rv" ;;
+  *"repos/owner/repo/activity?ref=refs%2Fheads%2Ffeature&"*)
+    # The head branch's activity log: the head pushed before the removal.
+    printf '[{"timestamp":"2026-12-27T08:00:00Z","activity_type":"push","after":"%s"}]' "$LIVE_HEAD" ;;
   *"api graphql"*"timelineItems"*)
     m="<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=${LIVE_HEAD} class=timeout action=reenqueue -->"
     jq -cn --arg h "$LIVE_HEAD" --arg r "$REASON" --arg m "$m" --arg ml "$MARKER_LOGIN" --arg ma "$MARKER_AT" \
-      '{data: {repository: {pullRequest: {state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
+      '{data: {repository: {pullRequest: {state: "OPEN", headRefOid: $h, baseRefName: "main",
+        headRefName: "feature", headRepository: {nameWithOwner: "owner/repo"}, mergeQueueEntry: null,
         labels: {nodes: []},
-        timelineItems: {nodes: [{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: $r, beforeCommit: {oid: $h}}], pageInfo: {hasPreviousPage: false}},
+        timelineItems: {nodes: [{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: $r, beforeCommit: {oid: "9999999999999999999999999999999999999999"}}], pageInfo: {hasPreviousPage: false}},
         comments: {totalCount: 1, nodes: [{author: {login: $ml}, createdAt: $ma, lastEditedAt: null, isMinimized: false, body: $m}]},
         reviews: {nodes: []}}}}}' ;;
   *"/pulls/"*) printf '%s|%s' "$PR_AUTHOR" "$CROSS" ;;

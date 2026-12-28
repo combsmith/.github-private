@@ -4,7 +4,14 @@ set -euo pipefail
 # its PRs (merge-queue ruling, 2026-12-27; sf-architect MQ2f consult).
 #
 # The queue removes a PR with a RemovedFromMergeQueueEvent{createdAt, reason,
-# beforeCommit}. The dev-lead-retry.sh sweep (scan_pr_for_queue_ejections) reads
+# beforeCommit}. beforeCommit is the MERGE-GROUP commit (a squash onto the base),
+# never the PR head (trial T5, #3072), and no queue event names the head. The
+# head at the removal comes from the branch's activity log instead
+# (mqe_removal_head: GET repos/{repo}/activity?ref=refs/heads/<ref>, GitHub's own
+# timestamped record of every branch update; sf-architect MQ5 ruling): same,
+# moved (a new commit since) or unknown. Unknown is never read as a new commit:
+# the sweep escalates and the re-enqueue stop stands (fail closed).
+# The dev-lead-retry.sh sweep (scan_pr_for_queue_ejections) reads
 # the PR's queue timeline and acts once per removal:
 #   failed group  -> fix-ci (dev-lead-ci-failure) with the merge group's failed
 #                    check runs; none found -> escalate (fail closed)
@@ -77,11 +84,20 @@ mqe_classify_reason() {
 # mqe_read_pr <owner/repo> <pr>
 #   One GraphQL read: the PR's head, state, queued state, labels, merge-queue
 #   timeline and recent comments and reviews, normalised to
-#   {state, head, base, queued, labels:[..],
+#   {state, head, base, head_ref, queued, labels:[..],
 #    events:[{type: added|removed, at, reason, before, actor}], events_truncated,
 #    comments:[{login, at, edited, minimized, body}],
-#    reviews:[{login, at, body}]}
-#   Non-zero when the read fails or is not a readable PR.
+#    reviews:[{login, at, body}],
+#    head_activity: null | [{at, after}]}
+#   When the latest queue event is a removal and the head branch is in <repo>,
+#   one more read: the branch's activity log, every page, newest first
+#   (head_activity, for mqe_removal_head). It is null when not read (no
+#   removal, a fork's branch, or a 4xx answer such as no access), so the head
+#   at the removal is unknown (fail closed: the sweep escalates).
+#   head_activity_error is true when the log read failed otherwise (5xx, the
+#   network, a malformed page): unreadable, a wait, never a hold. Callers that
+#   need no head (the held-PR reconcile) are not stopped by it.
+#   Non-zero when the GraphQL read fails or is not a readable PR.
 mqe_read_pr() {
   local repo="$1" pr="$2" raw
   [[ "$repo" == */* && "$pr" =~ ^[0-9]+$ ]] || return 1
@@ -89,7 +105,8 @@ mqe_read_pr() {
     query($owner:String!, $name:String!, $number:Int!) {
       repository(owner:$owner, name:$name) {
         pullRequest(number:$number) {
-          number state headRefOid baseRefName
+          number state headRefOid baseRefName headRefName
+          headRepository { nameWithOwner }
           mergeQueueEntry { id }
           labels(first: 100) { nodes { name } }
           timelineItems(last: 100, itemTypes: [ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT]) {
@@ -105,12 +122,14 @@ mqe_read_pr() {
         }
       }
     }' 2>/dev/null) || return 1
-  printf '%s' "$raw" | jq -ce '
+  local pr_json ref activity
+  pr_json=$(printf '%s' "$raw" | jq -ce '
     .data.repository.pullRequest
     | select(. != null and (.headRefOid // "") != "" and (.state // "") != ""
              and (.timelineItems.nodes | type) == "array"
              and (.comments.nodes | type) == "array" and (.reviews.nodes | type) == "array")
     | {number: (.number // null), state, head: .headRefOid, base: (.baseRefName // ""),
+       head_ref: (.headRefName // ""), head_repo: (.headRepository?.nameWithOwner // ""),
        queued: (.mergeQueueEntry != null),
        labels: [(.labels.nodes // [])[]?.name],
        events: [.timelineItems.nodes[]
@@ -127,8 +146,37 @@ mqe_read_pr() {
        comments: [.comments.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""), at: (.createdAt // ""),
                   edited: (.lastEditedAt != null), minimized: (.isMinimized == true), body: (.body // "")}],
        reviews: [.reviews.nodes[] | {login: (.author?.login // ""), assoc: (.authorAssociation // ""),
-                 at: (.submittedAt // ""), body: (.body // "")}]}
-  ' 2>/dev/null
+                 at: (.submittedAt // ""), body: (.body // "")}],
+       head_activity: null, head_activity_error: false}
+  ' 2>/dev/null) || return 1
+  # The head at the removal: only for a removal on a branch in this repository
+  # (a fork's branch is not in its activity log).
+  ref=$(jq -r --arg repo "$repo" 'select((.events | last | .type) == "removed" and .head_repo == $repo and .head_ref != "") | .head_ref' \
+          <<<"$pr_json" 2>/dev/null) || ref=""
+  if [[ -n "$ref" ]]; then
+    ref=$(jq -rn --arg r "refs/heads/$ref" '$r | @uri')
+    # Newest first. Every page must be a list of entries: a partial log could
+    # place an older push as the latest before the removal.
+    local raw_act act_rc=0 err=false
+    raw_act=$(gh api --paginate "repos/${repo}/activity?ref=${ref}&per_page=100" 2>/dev/null) || act_rc=$?
+    if [[ "$act_rc" -eq 0 ]] \
+       && activity=$(jq -cse 'if length > 0 and all(.[]; type == "array") then [.[][] | {at: (.timestamp // ""), after: (.after // "")}]
+                              else error("unreadable") end' <<<"$raw_act" 2>/dev/null); then
+      :
+    else
+      activity=null
+      # A lasting answer (gh prints its body: 401, 404, 410, or a 403 that is
+      # not a rate limit) is not read: unknown. Anything else may pass (a rate
+      # limit, a 5xx, the network, a malformed page): unreadable.
+      jq -se 'any(.[]?; type == "object"
+                 and (((.status // "") | tostring) as $s
+                      | $s == "401" or $s == "404" or $s == "410"
+                        or ($s == "403" and ((.message // "") | tostring | test("rate limit"; "i") | not))))' \
+        <<<"$raw_act" >/dev/null 2>&1 || err=true
+    fi
+    pr_json=$(jq -c --argjson a "$activity" --argjson e "$err" '.head_activity = $a | .head_activity_error = $e' <<<"$pr_json") || return 1
+  fi
+  printf '%s' "$pr_json"
 }
 
 # _mqe_jq_defs: shared jq for the pure functions. $login is dev-lead's login.
@@ -157,16 +205,71 @@ _mqe_jq_defs() {
     def events_complete($since):
       .events_truncated == false
       or ($since != "" and (.events | length) > 0 and (.events[0].at // "") != "" and .events[0].at <= $since);
+    def mqe_ts: tostring | sub("\\.[0-9]+Z$"; "Z");
+    # Which head the removal $ev was at, against <head> (removal_head: the
+    # current head), from the branch activity log. The queue tests the head it
+    # was given at the enqueue, and a push to a queued branch dequeues it with a
+    # removal logged AFTER the push, so the cut is the enqueue this removal
+    # ended (the last add at or before it; the removal itself when none is in
+    # view, which can only read a push-dequeue as "same", the stop).
+    # "same": the `after` of the newest entry at or before the cut is <head>.
+    # "moved": it is another commit, and an entry after the cut reaches <head>
+    # (a new commit since the queue took the PR).
+    # "unreadable": the log read failed in a way that may pass (a wait).
+    # "unknown" otherwise: log not read or malformed, no entry that old, a
+    # deletion, entries in the newest second before the cut that disagree, or
+    # an entry in the same second as the cut (it cannot be ordered against it).
+    # The entries are ordered here, not trusted to come newest first.
+    # beforeCommit, the merge-group commit, says nothing about the head.
+    def removal_head_at($ev; $head):
+      . as $pr
+      | if ($ev | type) != "object" or $ev.type != "removed" or ($ev.at // "") == ""
+           or ($head | type) != "string" or ($head | test("^[0-9a-f]{40}$") | not)
+        then "unknown"
+        elif $pr.head_activity_error == true then "unreadable"
+        elif ($pr.head_activity | type) != "array"
+           or any($pr.head_activity[]; (type != "object")
+                                       or ((.at // "") | tostring | test("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]+)?Z$") | not)
+                                       or ((.after // "") | tostring | test("^[0-9a-f]{40}$") | not))
+        then "unknown"
+        else ($ev.at | mqe_ts) as $t
+          | ([($pr.events // [])[] | select(.type == "added" and (.at // "") != "" and (.at | mqe_ts) <= $t) | .at | mqe_ts]
+             | max // $t) as $cut
+          | [$pr.head_activity[] | {at: (.at | mqe_ts), after} | select(.at <= $cut)] as $before
+          | ($before | map(.at) | max) as $newest
+          | ([$before[] | select(.at == $newest) | .after] | unique) as $at_cut
+          | if ($at_cut | length) != 1 or $at_cut[0] == "0000000000000000000000000000000000000000"
+               or $newest == $cut then "unknown"
+            elif $at_cut[0] == $head then "same"
+            elif any($pr.head_activity[]; (.at | mqe_ts) > $cut and .after == $head) then "moved"
+            else "unknown" end
+        end;
+    def removal_head($ev): removal_head_at($ev; .head);
   '
+}
+
+# mqe_removal_head <pr_json> [head]
+#   Pure. same | moved | unreadable | unknown: the PR's latest queue removal against <head>
+#   (default: the PR's current head; removal_head_at above). unknown when the
+#   latest event is not a removal, or on unreadable input.
+mqe_removal_head() {
+  local r
+  r=$(jq -r --arg h "${2:-}" "$(_mqe_jq_defs)"' (.events | last) as $ev
+    | removal_head_at($ev; (if $h == "" then .head else $h end))' <<<"$1" 2>/dev/null) || r=""
+  case "$r" in same|moved|unreadable) printf '%s\n' "$r" ;; *) echo unknown ;; esac
 }
 
 # mqe_decide <pr_json> <dev_lead_login>
 #   Pure. What the sweep does about the PR's latest queue event. Prints
 #   {action, class, removal_at, reason, count, why}, action one of:
-#     none      no unhandled ejection at the current head (why says which)
+#     none      no unhandled ejection at the current head (why says which;
+#               log-unreadable: the activity log read failed, the next
+#               sweep tries again)
 #     done      this removal already has dev-lead's marker
 #     fix-ci | rebase | reenqueue   act (class failed | conflict | timeout)
-#     escalate  needs a human (why: exhausted | unknown-reason | no-commit |
+#     escalate  needs a human (why: exhausted | unknown-reason |
+#               head-unknown: the activity log cannot tie the removal to the
+#                 current head (mqe_removal_head unknown) |
 #               history-truncated: more comments than the read sees, or
 #                 more queue events and the count may be short |
 #               timeout-again: a timeout at a head dev-lead already re-enqueued |
@@ -196,12 +299,13 @@ mqe_decide() {
         | {class: $class, removal_at: $ev.at,
            reason: ($ev.reason | tostring | gsub("[^A-Za-z0-9_ -]"; "?") | .[0:60]), count: $count}
         + (if $class == "manual" then out("none"; "manual-dequeue")
-           elif ($ev.before // "") != "" and $ev.before != $pr.head then out("none"; "new-commit-since")
+           elif ($pr | removal_head($ev)) == "unreadable" then out("none"; "log-unreadable")
+           elif ($pr | removal_head($ev)) == "moved" then out("none"; "new-commit-since")
            elif (($ev.at | sub("\\.[0-9]+Z$"; "Z") | try fromdateiso8601 catch 0) < $cutoff) then out("none"; "stale-removal")
            elif ([$pr | trusted_markers($login)[] | select(.removal == $ev.at)] | length) > 0 then out("done"; "marked")
            elif $pr.comments_truncated == true or ($pr | events_complete($since) | not)
              then out("escalate"; "history-truncated")
-           elif ($ev.before // "") == "" then out("escalate"; "no-commit")
+           elif ($pr | removal_head($ev)) != "same" then out("escalate"; "head-unknown")
            elif $class == "unknown" then out("escalate"; "unknown-reason")
            elif $count >= $max then out("escalate"; "exhausted")
            elif $class == "failed" and ([$pr.comments[] | .body
@@ -241,7 +345,7 @@ mqe_reenqueue_allowed_pure() {
     | [$pr | trusted_markers($login)[] | select(.sha == $head and .action == "reenqueue")] as $re_marks
     | $pr.state == "OPEN" and $pr.queued == false
       and $pr.comments_truncated != true and ($pr | events_complete($since))
-      and $ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
+      and $ev != null and $ev.type == "removed" and $pr.head == $head and ($pr | removal_head($ev)) == "same"
       and ($ev.reason | mqe_class) == "timeout"
       and ($re_marks | length) == 1
       and $re_marks[0].removal == $ev.at and $re_marks[0].at >= $ev.at
@@ -265,15 +369,19 @@ mqe_reenqueue_allowed() {
 #   A rate-limited fix-ci retry uses it to re-send the group's failed checks,
 #   which a lookup on the (green) PR head cannot find. Prints "?" when the latest
 #   event is a failed-group removal at <head> but the PR has more comments than
-#   the read sees, so the marker may be out of view (the caller fails closed).
+#   the read sees, so the marker may be out of view, or when the removal cannot
+#   be tied to <head> (activity log unreadable or unknown): the caller fails closed.
 mqe_fixci_removal() {
   local pr_json="$1" login="$2" head="$3"
   [[ "$head" =~ ^[0-9a-f]{40}$ ]] || return 0
   jq -r --arg login "$login" --arg head "$head" "$(_mqe_jq_defs)"'
     . as $pr | ($pr.events | last) as $ev
-    | select($ev != null and $ev.type == "removed" and $ev.before == $head and $pr.head == $head
+    | select($ev != null and $ev.type == "removed" and $pr.head == $head
              and ($ev.reason | mqe_class) == "failed")
-    | if ([$pr | trusted_markers($login)[]
+    | ($pr | removal_head($ev)) as $rh
+    | if $rh == "moved" then empty
+      elif $rh != "same" then "?"
+      elif ([$pr | trusted_markers($login)[]
            | select(.removal == $ev.at and .sha == $head and .action == "fix-ci")] | length > 0) then $ev.at
       elif $pr.comments_truncated == true then "?"
       else empty end' <<<"$pr_json" 2>/dev/null || true
@@ -290,16 +398,21 @@ mqe_marker() {
   printf '%sremoval=%s sha=%s class=%s action=%s -->' "$MQE_MARKER_PREFIX" "$1" "$2" "$3" "$4"
 }
 
-# mqe_merge_group_checks <owner/repo> <pr> <base> <removal_at> [added_at]
+# mqe_merge_group_checks <owner/repo> <pr> <base> <removal_at> [added_at] [before]
 #   The check runs of the PR's last merge group before <removal_at>: the newest
 #   merge_group workflow run on gh-readonly-queue/<base>/pr-<pr>-* created at or
 #   before the removal, and at or after <added_at> (the enqueue that removal
-#   ended), names the merge-group commit. Without <added_at> no group is trusted. Prints
+#   ended), names the merge-group commit. Without <added_at> no group is trusted.
+#   With <before> (the removal's beforeCommit, the merge-group commit) the group
+#   found must be that commit. Prints
 #   {sha, runs: [{name, conclusion, details_url, id, app_slug}], contexts: [..]}
-#   where contexts are the names of every check run and commit status on it.
+#   where runs are the check runs that completed at or before the removal (the
+#   newest per name): a run that ended after it (CodeQL's upload to the deleted
+#   queue branch, T5) did not eject the PR. contexts are the names of every check
+#   run and commit status on the group, whenever it reported.
 #   Non-zero when nothing can be read or no such run exists.
 mqe_merge_group_checks() {
-  local repo="$1" pr="$2" base="$3" at="$4" since="${5:-}" runs sha checks statuses
+  local repo="$1" pr="$2" base="$3" at="$4" since="${5:-}" before="${6:-}" runs sha checks statuses
   [[ -n "$since" ]] || return 1
   [[ "$since" =~ ^[0-9T:.Z-]+$ && "$at" =~ ^[0-9T:.Z-]+$ ]] || return 1
   # Only the window between the enqueue and the removal, every page: a retry can
@@ -310,13 +423,23 @@ mqe_merge_group_checks() {
            | select((.created_at // "") <= $at and (.created_at // "") >= $since)]
           | sort_by(.created_at) | last | .head_sha // empty' <<<"$runs" 2>/dev/null) || return 1
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+  [[ -z "$before" || "$sha" = "$before" ]] || return 1
   # Every page must be a check-runs object: a page without the list would make a
   # check that ran look missing (a false config defect).
-  checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?per_page=100" 2>/dev/null \
-    | jq -cse 'if length > 0 and all(.[]; type == "object" and (.check_runs | type) == "array") then . else error("unreadable") end
-              | [.[].check_runs[]] | group_by(.name) | map(sort_by(.started_at // "") | last)
-              | map({name, conclusion: (.conclusion // ""), details_url: (.details_url // ""),
-                     id, app_slug: (.app?.slug // "")})' 2>/dev/null) || return 1
+  # Filter by completion BEFORE taking the newest run per name: a later
+  # collateral run of the same name must not hide the failure that ejected.
+  # filter=all: GitHub's default (latest) drops an earlier run of a name that
+  # was re-run after the removal, the run the cut below must keep.
+  checks=$(gh api --paginate "repos/${repo}/commits/${sha}/check-runs?filter=all&per_page=100" 2>/dev/null \
+    | jq -cse --arg at "$at" '
+              def ts: tostring | sub("\\.[0-9]+Z$"; "Z");
+              if length > 0 and all(.[]; type == "object" and (.check_runs | type) == "array") then . else error("unreadable") end
+              | [.[].check_runs[]] as $all
+              | {names: ([$all[].name] | unique),
+                 runs: ([$all[] | select((.completed_at // "") != "" and (.completed_at | ts) <= ($at | ts))]
+                        | group_by(.name) | map(sort_by(.started_at // "") | last)
+                        | map({name, conclusion: (.conclusion // ""), details_url: (.details_url // ""),
+                               id, app_slug: (.app?.slug // "")}))}' 2>/dev/null) || return 1
   # Unreadable statuses must not read as "no statuses": a required context
   # reported only as a commit status would look missing (a false config defect).
   # Every page: past 100 contexts a required one would fall off the first.
@@ -324,8 +447,8 @@ mqe_merge_group_checks() {
     | jq -cse 'if length > 0 and all(.[]; type == "object" and (.statuses | type) == "array")
                then [.[].statuses[] | .context? // empty] else error("unreadable") end' 2>/dev/null) || return 1
   [[ "$(jq -r 'type' <<<"$statuses" 2>/dev/null)" = "array" ]] || return 1
-  jq -cn --arg sha "$sha" --argjson runs "$checks" --argjson st "$statuses" \
-    '{sha: $sha, runs: $runs, contexts: (([$runs[].name] + $st) | unique)}'
+  jq -cn --arg sha "$sha" --argjson c "$checks" --argjson st "$statuses" \
+    '{sha: $sha, runs: $c.runs, contexts: (($c.names + $st) | unique)}'
 }
 
 # mqe_required_contexts <owner/repo> <base>

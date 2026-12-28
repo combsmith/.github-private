@@ -27,10 +27,14 @@ case "$args" in
     jq -cn --argjson am "$AUTO_MERGE" --arg b "${PR_BASE:-main}" '{auto_merge: $am, base: {ref: $b, repo: {default_branch: "main"}}}' ;;
   *"api graphql"*"latestOpinionatedReviews"*)
     printf '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","headRefOid":"%s","mergeQueueEntry":%s,"latestOpinionatedReviews":{"nodes":[]}}}}}' "$HEAD_SHA" "${MQ_ENTRY:-null}" ;;
+  *"repos/combsmith/example/activity?ref=refs%2Fheads%2Ffeature&"*)
+    # The head branch's activity log: the head pushed before the removal.
+    printf '[{"timestamp":"2026-12-27T08:00:00Z","activity_type":"push","after":"%s"}]' "$HEAD_SHA" ;;
   *"api graphql"*"REMOVED_FROM_MERGE_QUEUE_EVENT"*)
     [ "${TIMELINE_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
     jq -cn --arg h "$HEAD_SHA" --argjson ev "$QUEUE_EVENTS" --argjson c "$QUEUE_COMMENTS" \
-      '{data: {repository: {pullRequest: {number: 7, state: "OPEN", headRefOid: $h, baseRefName: "main", mergeQueueEntry: null,
+      '{data: {repository: {pullRequest: {number: 7, state: "OPEN", headRefOid: $h, baseRefName: "main",
+        headRefName: "feature", headRepository: {nameWithOwner: "combsmith/example"}, mergeQueueEntry: null,
         labels: {nodes: []}, timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: $ev},
         comments: {totalCount: ($c | length), nodes: $c}, reviews: {nodes: []}}}}}' ;;
   "pr merge"*) ;;
@@ -76,7 +80,7 @@ STUB
 }
 
 @test "does not re-arm auto-merge at the head the merge queue just removed the PR at" {
-  export QUEUE_EVENTS=$(jq -cn --arg h "$SHA" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}, actor: null}]')
+  export QUEUE_EVENTS=$(jq -cn --arg h "$SHA" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: "9999999999999999999999999999999999999999"}, actor: null}]')
   run bash "$SCRIPT" false
   echo "$output" >&2
   [[ "$output" == *"removed from the merge queue"* ]]
@@ -91,7 +95,7 @@ STUB
 }
 
 @test "arms auto-merge once for dev-lead's authorised re-enqueue after a queue timeout" {
-  export QUEUE_EVENTS=$(jq -cn --arg h "$SHA" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: $h}, actor: null}]')
+  export QUEUE_EVENTS=$(jq -cn --arg h "$SHA" '[{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "CI_TIMEOUT", beforeCommit: {oid: "9999999999999999999999999999999999999999"}, actor: null}]')
   export QUEUE_COMMENTS=$(jq -cn --arg b "<!-- dev-lead-mq-ejection removal=2026-12-27T10:00:00Z sha=$SHA class=timeout action=reenqueue -->" \
     '[{author: {login: "don-petry"}, authorAssociation: "OWNER", createdAt: "2026-12-27T10:01:00Z", lastEditedAt: null, isMinimized: false, body: $b}]')
   run bash "$SCRIPT" false
