@@ -1965,6 +1965,26 @@ fi
 DEEP_RC=0
 wait $DEEP_PID || DEEP_RC=$?
 
+# Every deep model left in the chain refused (#3000, ADR-0024): hand the PR to a
+# person. This runs before the checks below because a digit run in the envelope's
+# metadata can match the rate-limit pattern, and because a verdict file is no verdict
+# after a refusal. The exit code is part of the test: an answered call's stdout is
+# model text, which could quote such an envelope. Risk HIGH keeps the PR away from the
+# automated fixer, and post_verdict is called directly because tier 4 could approve.
+if [[ "$DEEP_RC" -ne 0 ]] && claude_result_refused < /tmp/cascade/deep-stdout.txt; then
+  echo "    [tier2] every deep model left in the chain refused — handing the PR to a person"
+  [[ -n "$DUCK_PID" ]] && kill "$DUCK_PID" 2>/dev/null || true
+  [[ -n "$DUCK_PID" ]] && wait "$DUCK_PID" 2>/dev/null || true
+  VERDICT_JSON="/tmp/cascade/deep-refusal-verdict.json"
+  jq -n '"The deep review model refused this diff (stop_reason: refusal) and no other model in the chain reviewed it, so there is no automated verdict. A person needs to review this PR." as $why
+    | {decision: "escalate", risk: "HIGH", summary: $why, findings: [], body: $why}' > "$VERDICT_JSON"
+  export FINAL_TIER="deep"
+  post_rc=0
+  post_verdict "$VERDICT_JSON" || post_rc=$?
+  echo "    [done]  $PR_URL"
+  exit "$post_rc"
+fi
+
 # Validate primary deep review (required).
 OUTPUT_FILE="/tmp/cascade/deep.json"
 if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then

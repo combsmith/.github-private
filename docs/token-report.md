@@ -122,16 +122,18 @@ reported zero cache.
 - **Cache-write** (cache-creation, billed at 1.25× input by Anthropic) is now both captured
   and priced. One-shot agent calls typically show more cache-write than cache-read.
 
-### Triage outcome (refusal rate)
+### Triage and deep outcome (refusal rate)
 
-A `tier: "triage"` record carries an `outcome` (#2117):
+A `tier: "triage"` record (#2117) and a Claude `tier: "deep"` record (#3000) carry an `outcome`:
 
 - `"ok"`: the model answered.
 - `"refusal"`: the model's safety classifier refused (`stop_reason: "refusal"` in the Claude CLI's
-  JSON envelope). The PR goes to deep review and the call's tokens are still counted.
+  JSON envelope). The call's tokens are still counted. After a triage refusal the PR goes to deep
+  review. After a deep refusal the next deep model is tried, so one review can leave several deep
+  records, one per call; if none is left, the PR goes to a person.
 
 The refusal rate of a model is `refusal / (ok + refusal)`. Leave out records with no `outcome`: they
-are older than the field and say nothing about refusals. Detection needs the JSON envelope, so with
+are older than the field or from another engine, and say nothing about refusals. Detection needs the JSON envelope, so with
 `ENGINE_USAGE_JSON=0` a refusal fails the review and leaves no record.
 
 ### Reliability guarantees
