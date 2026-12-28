@@ -52,7 +52,8 @@ tokens re-read within 5 minutes > 0.25 / (1 − r) × tokens written under 5m
 A session's first request can re-read only what an earlier session wrote. The
 report measures it from the persona's previous request in the same repository
 (dev-lead runs in many at once, each with its own prefix), and credits it at most
-what it actually read, so cross-session reuse is a lower bound.
+its own turn-1 prefix (read plus written), so an expired cache still counts as reuse
+a longer TTL would have bought.
 
 The weekly OTel report applies both rules to each persona's request gaps and
 recommends `none`, `5m` or `1h` (#3040, [how it is measured](../otel/athena/README.md#prompt-cache)).

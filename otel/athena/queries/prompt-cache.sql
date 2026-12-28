@@ -90,10 +90,12 @@ shared AS (
   GROUP BY persona, model
 ),
 g AS (
-  -- a session's first request is credited the shared prefix, but never more than it
-  -- actually read: a session in another repository, or with another prefix, shares less
+  -- a session's first request is credited the shared prefix, but never more than its own
+  -- turn-1 prefix (read plus written): a session with a shorter prefix shares less. Not capped
+  -- at the read alone: under a short TTL an expired cache reads nothing, and capping there
+  -- would hide exactly the reuse a longer TTL would have bought.
   SELECT w.*, CASE WHEN prev_cached IS NOT NULL THEN least(rd + wr, prev_cached)
-    ELSE least(rd, coalesce(shared.prefix, 0)) END AS reusable
+    ELSE least(rd + wr, coalesce(shared.prefix, 0)) END AS reusable
   FROM w LEFT JOIN shared ON shared.persona = w.persona AND shared.model = w.model
   WHERE is_main
 )

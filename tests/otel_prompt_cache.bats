@@ -98,12 +98,12 @@ q.request(db, "a", 100, rd=1000, wr=200)             # under 5: 1000 re-read
 q.request(db, "a", 1000, rd=0, wr=1300)              # 15 minutes: 1200 could have been re-read
 q.request(db, "a", 1000 + 3700, rd=0, wr=1300)       # over 60: nothing
 q.request(db, "b", 4800, rd=400, wr=600)             # another session 100 s later shares a 400-token prefix
-q.request(db, "c", 4800 + 600, rd=0, wr=1000)        # 10 minutes later, but it read nothing: no credit (the cap)
+q.request(db, "c", 4800 + 600, rd=0, wr=1000)        # 10 minutes later: expired, so it read nothing, but a 1h TTL would have re-read the 400 prefix
 q.request(db, "x", 5500, rd=0, wr=50, persona="qa-lead")   # another persona's gap is its own
 rows = {r["persona"]: r for r in q.run(db, "prompt-cache.sql") if r["grain"] == "persona"}
 d = rows["dev-lead"]
 assert (d["gaps_under_5m"], d["gaps_5_60m"], d["gaps_over_60m"]) == (2, 2, 2), d
-assert (d["cacheable_tokens"], d["reread_under_5m_tokens"], d["reread_5_60m_tokens"]) == (6800, 1400, 1200), d
+assert (d["cacheable_tokens"], d["reread_under_5m_tokens"], d["reread_5_60m_tokens"]) == (6800, 1400, 1600), d
 assert d["sessions"] == 3 and d["input_usd_per_mtok"] == 2.0 and d["read_price_ratio"] == 0.1, d
 assert rows["qa-lead"]["gaps_over_60m"] == 1 and rows["qa-lead"]["reread_under_5m_tokens"] == 0, rows
 print("ok")
@@ -111,7 +111,7 @@ PY
   [ "$output" = "ok" ] || { echo "$output"; false; }
 }
 
-@test "prompt-cache.sql: a session's first request is measured within its repository and credited at most what it read" {
+@test "prompt-cache.sql: a session's first request is measured within its repository and credited at most its own turn-1 prefix" {
   run python3 - <<'PY'
 import otel_athena_sqlite as q
 db = q.connect()
@@ -119,11 +119,11 @@ db = q.connect()
 q.request(db, "a1", 0, wr=1000, repository="ra")                # the first in ra: over 60 minutes
 q.request(db, "b1", 4000, wr=1000, repository="rb")             # the first in rb: over 60 minutes
 q.request(db, "a2", 4100, rd=400, wr=600, repository="ra")      # 100 s after rb's, but 4100 s after ra's: over 60
-q.request(db, "b2", 4200, rd=100, wr=900, repository="rb")      # 200 s after b1: credited its own 100, not the 400 median
+q.request(db, "b2", 4200, rd=100, wr=150, repository="rb")      # 200 s after b1: credited its own 250-token prefix, not the 400 median
 q.request(db, "a3", 4300, rd=400, wr=600, repository="ra")      # 200 s after a2: the 400 median
 d = next(r for r in q.run(db, "prompt-cache.sql") if r["grain"] == "persona")
 assert (d["gaps_under_5m"], d["gaps_5_60m"], d["gaps_over_60m"]) == (2, 0, 3), d
-assert d["reread_under_5m_tokens"] == 500, d
+assert d["reread_under_5m_tokens"] == 650, d
 print("ok")
 PY
   [ "$output" = "ok" ] || { echo "$output"; false; }

@@ -762,20 +762,20 @@ apply to the row is NULL.
 | `write_5m_tokens`, `write_1h_tokens` | `persona_model` | Of those, the ones reported with each lifetime (#3039). Both 0: not reported |
 | `gaps_under_5m`, `gaps_5_60m`, `gaps_over_60m` | `persona` | Requests by the time since the session's previous request on the same model; for a session's first, since the persona's previous request on that model in the same repository. None before it counts as over 60 minutes |
 | `cacheable_tokens` | `persona` | Cache reads plus cache writes |
-| `reread_under_5m_tokens`, `reread_5_60m_tokens` | `persona` | Of those, the prefix that was cached before a gap of that length, so that a long enough TTL would have re-read it. For a session's first request, the prefix is estimated as the median turn-1 read of the persona's sessions that read any, capped at what that request actually read |
+| `reread_under_5m_tokens`, `reread_5_60m_tokens` | `persona` | Of those, the prefix that was cached before a gap of that length, so that a long enough TTL would have re-read it. For a session's first request, the prefix is estimated as the median turn-1 read of the persona's sessions that read any, capped at that request's own turn-1 prefix (read plus written) |
 | `input_usd_per_mtok` | `persona` | The input price, averaged over the cacheable tokens |
 | `read_price_ratio` | both | The cache-read price over the input price, from `scripts/lib/model-pricing.tsv`, weighted by the input price of the cacheable tokens: 0.1 on most models, 0.05 on Opus and Sonnet 5.5/5.6. NULL when no price is known |
 
 **Cross-session reuse.** A session's first request has no earlier request of its
 own, so its gap is measured from the persona's previous request on the same model
 **in the same repository**, and it is credited the shared prefix (the median
-turn-1 read) **capped at what it actually read** (`least(rd, prefix)`). Both
-guard against crediting reads that could not have happened: dev-lead runs in
-many repositories at once, and each has its own prefix (CLAUDE.md, tools), so a
-session in one repository does not warm the cache for another. The cap makes the
-cross-session part a lower bound: when the cache had expired under the configured
-TTL, the session read nothing and is credited nothing, so the measured 5 to 60
-minute reuse comes from gaps within sessions.
+turn-1 read) **capped at its own turn-1 prefix** (`least(rd + wr, prefix)`, what it
+read plus what it wrote). The repository partition guards against crediting reads that
+could not have happened: dev-lead runs in many repositories at once, and each has its own
+prefix (CLAUDE.md, tools), so a session in one repository does not warm the cache for
+another. The cap counts writes as well as reads on purpose: under a 5-minute TTL a
+session that starts 10 minutes after the last one finds the cache expired and reads
+nothing, and capping at the read would hide exactly the reuse a 1-hour TTL would buy.
 
 **The TTL recommendation** is the cheapest of `none`, `5m` and `1h` for those
 tokens, with reads priced at `read_price_ratio` (0.1 where it is NULL, and the
