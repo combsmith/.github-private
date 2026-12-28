@@ -334,6 +334,14 @@ mo_channel_tag() {
     | max_by(.v | tonumber) | .tag // empty'
 }
 
+# mo_channel_tags <agent> <channel>   (stdin: git/matching-refs) — every tag of the channel,
+# one per major, highest major first. Empty when there is none.
+mo_channel_tags() {
+  jq -r --arg a "$1" --arg c "$2" '
+    [.[].ref | capture("^refs/tags/(?<tag>(?<a>.+)/v(?<v>[0-9]+)-(?<c>[a-z0-9]+))$") | select(.a == $a and .c == $c)]
+    | sort_by(.v | tonumber) | reverse[] | .tag'
+}
+
 # mo_watch   (stdin: {agents: [mo_rings entry + {on: [channels that hold the change]}], sweeps, max_sweeps, events})
 # Prints {arrived: [{agent, channel}], judge: [{agent, channel}], lost: [agent], finished, reason}.
 #   arrived  a channel that holds the change and has no `ring` event yet

@@ -133,6 +133,19 @@ mw_restore() {
               else null end)}'
 }
 
+# mw_unavailable <current config.json> <destination config.json> <provider> <tasks json>
+#                <retirement json> <today>
+# Prints the models of the destination's chains on those tasks that the current catalog marks
+# retired, no longer offers, or retires by today: moving a channel there would break its tasks.
+mw_unavailable() {
+  jq -nc --slurpfile now "$1" --slurpfile dest "$2" --arg p "$3" --argjson t "$4" --argjson r "$5" --arg today "$6" '
+    [$t[] as $k | $dest[0].tasks[$k][$p][]?] | unique as $models
+    | [$models[] | . as $id | $now[0].models[$id] as $e
+       | ([$e.retirement_date, (if ($r.models // []) | index($id) then $r.deadline else null end)]
+          | map(strings | select(test("^[0-9]{4}-[0-9]{2}-[0-9]{2}$"))) | min) as $end
+       | select($e == null or $e.status == "retired" or ($end != null and $end <= $today))]'
+}
+
 # mw_releases <agent> <channel tag>   (stdin: git/matching-refs) — the agent's releases
 # (vX.Y.Z) of the major that channel is on, newest first, one per line.
 mw_releases() {

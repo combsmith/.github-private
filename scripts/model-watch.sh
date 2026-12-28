@@ -195,7 +195,7 @@ prior_release() {
 # config still runs the model on a target task. The last channel comes first: it has the most
 # consumers. `to` is null when no release from before the change exists.
 channels_to_move() {
-  local agent channel tag to sha major moves='[]'
+  local agent channel tag tags to sha major gone moves='[]'
   local -A target=()
   sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
   read_rings || return 1
@@ -206,8 +206,10 @@ channels_to_move() {
     pat gh api --paginate --slurp "repos/$REPO/git/matching-refs/tags/$agent/v?per_page=100" | jq 'add // []' > "$D/refs.json" \
       || { error "could not read the tags of $agent"; return 1; }
     while IFS= read -r channel; do
-      tag="$(mo_channel_tag "$agent" "$channel" < "$D/refs.json")" || return 1
-      [[ -n "$tag" ]] || { error "$agent has no $channel channel tag"; return 1; }
+      tags="$(mo_channel_tags "$agent" "$channel" < "$D/refs.json")" || return 1
+      [[ -n "$tags" ]] || { error "$agent has no $channel channel tag"; return 1; }
+      # Every major has its own tag of the channel, and callers pinned to any of them are served.
+      while IFS= read -r tag; do
       config_at "$tag" "$D/channel.json" || return 1
       [[ "$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" != "[]" ]] || continue
       # The target is a release of the channel's own major: one per major, not one per agent.
@@ -216,8 +218,16 @@ channels_to_move() {
         target[$major]="$(prior_release "$agent" "$tag" "$sha")" || return 1
       fi
       to="${target[$major]}"
-      moves="$(jq -c --arg a "$agent" --arg c "$channel" --arg tag "$tag" --arg to "$to" \
-        '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end)}]' <<<"$moves")" || return 1
+      # The destination's own models must still be on offer, whether or not main needs a restore.
+      gone="[]"
+      if [[ -n "$to" ]]; then
+        config_at "$agent/$to" "$D/dest.json" || return 1
+        gone="$(mw_unavailable "$CONFIG" "$D/dest.json" "$PROVIDER" "$TASKS" "$RETIREMENT" "$TODAY")" || return 1
+        [[ "$gone" = "[]" ]] || to=""
+      fi
+      moves="$(jq -c --arg a "$agent" --arg c "$channel" --arg tag "$tag" --arg to "$to" --argjson gone "$gone" \
+        '. + [{agent: $a, channel: $c, tag: $tag, to: (if $to == "" then null else $to end), gone: ($gone | map("`\(.)`") | join(", "))}]' <<<"$moves")" || return 1
+      done <<<"$tags"
     done < <(jq -r --arg a "$agent" '.[] | select(.agent == $a) | .channels | reverse[]' "$D/rings.json")
   done < <(jq -r '.[].agent' "$D/rings.json")
   printf '%s\n' "$moves" > "$D/moves.json"
@@ -245,9 +255,13 @@ move_channel() {
 rollback_channels() {
   local move agent rc=0 moved='[]' refused=false skip="" one
   channels_to_move || return 1
-  if jq -e 'any(.[]; .to == null)' "$D/moves.json" >/dev/null; then
+  if jq -e 'any(.[]; .to == null and .gone == "")' "$D/moves.json" >/dev/null; then
     rc=1
-    stop_rollback "no release from before the change was found for $(jq -r '[.[] | select(.to == null) | .agent] | unique | join(", ")' "$D/moves.json")" || true
+    stop_rollback "no release from before the change was found for $(jq -r '[.[] | select(.to == null and .gone == "") | .agent] | unique | join(", ")' "$D/moves.json")" || true
+  fi
+  if jq -e 'any(.[]; .gone != "")' "$D/moves.json" >/dev/null; then
+    rc=1
+    stop_rollback "the release before the change runs a model that is no longer available: $(jq -r '[.[] | select(.gone != "") | "\(.agent)/\(.channel) (\(.gone))"] | join(", ")' "$D/moves.json")" || true
   fi
   while IFS= read -r move; do
     agent="$(jq -r .agent <<<"$move")"

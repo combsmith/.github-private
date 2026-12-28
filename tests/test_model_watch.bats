@@ -175,6 +175,19 @@ _restore() { mw_restore "$T/now.json" "$OLD_CONFIG" claude '["action","duck"]' c
   _restore '{"models":["claude-sonnet-5-5"],"deadline":null}' | jq -e '.stop == null'
 }
 
+@test "unavailable: a destination model the current catalog retired is found, whether or not main needs a restore" {
+  _new_config | jq '.models["claude-sonnet-5-5"].status = "retired"' > "$T/now.json"
+  mw_unavailable "$T/now.json" "$OLD_CONFIG" claude '["action","duck"]' '{"models":[],"deadline":null}' 2026-12-28 | jq -e 'index("claude-sonnet-5-5") != null'
+  _new_config > "$T/now.json"
+  [ "$(mw_unavailable "$T/now.json" "$OLD_CONFIG" claude '["action","duck"]' '{"models":[],"deadline":null}' 2026-12-28)" = "[]" ]
+}
+
+@test "channel tags: every major of a channel is listed, highest first" {
+  echo '[{"ref":"refs/tags/a/v1-stable"},{"ref":"refs/tags/a/v2-stable"},{"ref":"refs/tags/a/v2-next"},{"ref":"refs/tags/ab/v3-stable"}]' > "$T/refs.json"
+  source "$ROOT/scripts/lib/model-promote.sh"
+  [ "$(mo_channel_tags a stable < "$T/refs.json" | tr '\n' ' ')" = "a/v2-stable a/v1-stable " ]
+}
+
 @test "releases: those of the agent's channel major, newest first" {
   echo '[{"ref":"refs/tags/a/v2.9.0"},{"ref":"refs/tags/a/v2.10.0"},{"ref":"refs/tags/a/v3.0.0"},{"ref":"refs/tags/a/v2-next"},{"ref":"refs/tags/ab/v2.11.0"},{"ref":"refs/tags/a/v2.10.1"}]' > "$T/refs.json"
   [ "$(mw_releases a a/v2-stable < "$T/refs.json" | tr '\n' ' ')" = "v2.10.1 v2.10.0 v2.9.0 " ]
