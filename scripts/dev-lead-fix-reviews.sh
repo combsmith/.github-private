@@ -2273,6 +2273,8 @@ resolve_dispositioned_comments() {
   local all_comments
   all_comments=$(jq -s 'add // []' "$pages_file" 2>/dev/null || echo "[]")
   rm -f "$pages_file"
+  # #3100: the gate's own evidence that a Codex summary's findings are all resolved.
+  all_comments=$(maintainer_gate_mark_codex_threads "$REPO" "$PR_NUMBER" "$all_comments")
 
   # Candidate ids: comments in the gate's scope not already minimized RESOLVED.
   # The gate's own definition (#2209: our account, registered markers, review

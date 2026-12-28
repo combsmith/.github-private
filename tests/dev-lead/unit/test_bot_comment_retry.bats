@@ -546,6 +546,28 @@ The value is bounded by the caller.' 2026-10-02T00:10:00Z)")"
   [[ "$stderr" == *"did not advance"* ]]
 }
 
+# #3100: the read shared by the retry, the intent check and the fix-reviews prompt
+# records "no open Codex thread", so none of them chases a table the gate clears.
+@test "bcr_fetch_pr_comments: a Codex table with resolved findings is a candidate only while a Codex thread is open" {
+  local NODES THREADS='[]' cx
+  cx="$(sed 's/"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security/"has_any_findings":true,"has_unresolved_findings":false,"status":"completed"},"security/' \
+    "$_NF_FIX/codex/pr2467-review-summary-no-findings.md")"
+  [[ "$cx" == *'"has_any_findings":true'* ]]
+  NODES="[$(_bot IC_cx chatgpt-codex-connector "$cx" 2026-10-01T22:00:00Z)]"
+  gh() {
+    if [[ "$*" == *reviewThreads* ]]; then
+      jq -cn --argjson n "$THREADS" '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+    else
+      jq -cn --argjson n "$NODES" '{data:{repository:{pullRequest:{comments:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+    fi
+  }
+  out="$(_decide "$(bcr_fetch_pr_comments o/r 1 | jq -c '.[0]')")"
+  [ "$(_dispatches "$out")" = "0" ]
+  THREADS='[{"id":"T","isResolved":false,"comments":{"nodes":[{"body":"x","author":{"login":"chatgpt-codex-connector","__typename":"Bot"}}]}}]'
+  out="$(_decide "$(bcr_fetch_pr_comments o/r 1 | jq -c '.[0]')")"
+  [ "$(_dispatches "$out")" = "1" ]
+}
+
 # The temp file holds fetched comment bodies; it is removed on success and failure.
 @test "bcr_fetch_pr_comments: leaves no temp file behind" {
   export TMPDIR="$BATS_TEST_TMPDIR/tmp"

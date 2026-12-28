@@ -1406,6 +1406,127 @@ _expect_nf_open() { _expect_open "$@"; }
   _expect_nf_open "$bot" "$(_codex_body "$(_cxs 'false' 'true' '"completed"')")"
 }
 
+# #3100 / #2998: has_any_findings stays true for the life of the PR once Codex has
+# raised anything, so on combsmith/.github PR 1708 every push made its status table
+# stale again and bought a dev-lead pass that had nothing to act on. A completed
+# review with no unresolved finding clears once the harness has recorded that no
+# Codex review thread is open (codexThreadsClear).
+_CODEX_RESOLVED_BODY="$(_codex_body "$(_cxs true false '"completed"')")"
+
+# _codex_snap <body> [codexThreadsClear json] — a one-comment snapshot.
+_codex_snap() {
+  jq -cn --arg b "$1" --argjson c "${2:-null}" '{comments:[
+    {id:"IC_n", author:{login:"chatgpt-codex-connector", __typename:"Bot"}, authorAssociation:"NONE",
+     body:$b, isMinimized:false, minimizedReason:""} + (if $c == null then {} else {codexThreadsClear:$c} end)]}'
+}
+
+@test "Codex(#3100): resolved findings clear only with recorded proof that no Codex thread is open" {
+  _run_check "$(_codex_snap "$_CODEX_RESOLVED_BODY" true)"
+  [ "$status" -eq 0 ]
+  _open_ids "$(_codex_snap "$_CODEX_RESOLVED_BODY" true)"
+  [ -z "$output" ]
+  local v
+  for v in null false '"true"'; do
+    _run_check "$(_codex_snap "$_CODEX_RESOLVED_BODY" "$v")"
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "Codex(#3100): the thread proof never clears any other state" {
+  local b
+  for b in "$(_codex_body "$(_cxs true true '"completed"')")" \
+           "$(_codex_body "$(_cxs true false '"running"')")" \
+           "$(_codex_body "$(_cxs true false '"failed"')")" \
+           "$(_codex_body "$(_cxs null false '"completed"')")" \
+           "$(_codex_body "$(_cxs true false '"completed"')" "$(_cxs true false '"completed"')")" \
+           "$_CODEX_RESOLVED_BODY"$'\n\nActionable comments posted: 2'; do
+    _run_check "$(_codex_snap "$b" true)"
+    [ "$status" -eq 1 ]
+  done
+}
+
+# _mark <threads json|FAIL> <comments json> — run the marker against a gh shim that
+# serves one review-thread page; $GH_CALLS records each call.
+_mark() {
+  local bin="$BATS_TEST_TMPDIR/bin"; mkdir -p "$bin"
+  export GH_CALLS="$BATS_TEST_TMPDIR/gh-calls" THREADS="$1"
+  : > "$GH_CALLS"
+  cat > "$bin/gh" <<'SHIM'
+#!/usr/bin/env bash
+echo call >> "$GH_CALLS"
+[[ "$THREADS" != FAIL ]] || exit 1
+jq -cn --argjson n "$THREADS" '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+SHIM
+  chmod +x "$bin/gh"
+  run env PATH="$bin:$PATH" bash -c "source '$GATE'; maintainer_gate_mark_codex_threads o/r 1 \"\$1\" 2>/dev/null" _ "$2"
+}
+# _thread <isResolved> <author json>
+_thread() { jq -cn --argjson r "$1" --argjson a "$2" '{id:"T", isResolved:$r, comments:{nodes:[{body:"x", author:$a}]}}'; }
+_CX='{"login":"chatgpt-codex-connector","__typename":"Bot"}'
+
+@test "Codex(#3100): the marker records proof when every Codex thread is resolved" {
+  local c; c="$(_codex_snap "$_CODEX_RESOLVED_BODY" | jq -c .comments)"
+  _mark "[$(_thread true "$_CX"),$(_thread false '{"login":"coderabbitai","__typename":"Bot"}')]" "$c"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[0].codexThreadsClear' <<< "$output")" = "true" ]
+  [ "$(jq -c 'map(del(.codexThreadsClear))' <<< "$output")" = "$c" ]
+}
+
+@test "Codex(#3100): an open Codex thread, an unreadable thread author or a failed read records nothing" {
+  local c t; c="$(_codex_snap "$_CODEX_RESOLVED_BODY" | jq -c .comments)"
+  for t in "[$(_thread false "$_CX")]" \
+           "[$(_thread false '{"login":"chatgpt-codex-connector[bot]","__typename":"Bot"}')]" \
+           "[$(_thread false null)]" \
+           '[{"id":"T","isResolved":false,"comments":{"nodes":[]}}]' \
+           FAIL; do
+    _mark "$t" "$c"
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . <<< "$output")" = "$c" ]
+  done
+}
+
+@test "Codex(#3100): the marker reads no threads when no comment could use the answer" {
+  local c b
+  for b in "$_CODEX_NF_BODY" "$(_codex_body "$(_cxs true true '"completed"')")" "plain text"; do
+    c="$(_codex_snap "$b" | jq -c .comments)"
+    _mark '[]' "$c"
+    [ "$status" -eq 0 ]
+    [ "$(jq -c . <<< "$output")" = "$c" ]
+    [ ! -s "$GH_CALLS" ]
+  done
+  _mark '[]' 'not json'
+  [ "$status" -eq 0 ]
+  [ "$output" = "not json" ]
+}
+
+@test "Codex(#3100): the edit-time merge both pr-review callers use carries the proof into the gate" {
+  local bin="$BATS_TEST_TMPDIR/bin" t; mkdir -p "$bin"
+  cat > "$bin/gh" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "$*" == *reviewThreads* ]]; then
+  jq -cn --argjson n "$THREADS" '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+else
+  printf '%s' '{"data":{"resource":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"IC_n","lastEditedAt":"2026-12-12T01:27:14Z","author":{"__typename":"Bot"}}]}}}}'
+fi
+SHIM
+  chmod +x "$bin/gh"
+  # gh pr view gives no __typename: the merge supplies it before the marker runs.
+  t="$(_codex_snap "$_CODEX_RESOLVED_BODY" | jq -c 'del(.comments[0].author.__typename)')"
+  local cmd="source '$GATE'; check_maintainer_comments \"\$(maintainer_gate_merge_edit_times https://github.com/o/r/pull/1 \"\$1\")\""
+  run env PATH="$bin:$PATH" THREADS='[]' bash -c "$cmd" _ "$t"
+  [ "$status" -eq 0 ]
+  run env PATH="$bin:$PATH" THREADS="[$(_thread false "$_CX")]" bash -c "$cmd" _ "$t"
+  [ "$status" -eq 1 ]
+}
+
+@test "Wiring(#3100): the resolver marks Codex threads before it picks candidates" {
+  local fn mark pick
+  fn="$(sed -n '/^resolve_dispositioned_comments()/,/^}/p' "$SCRIPT_DIR/dev-lead-fix-reviews.sh")"
+  mark=$(grep -n 'maintainer_gate_mark_codex_threads' <<< "$fn" | head -1 | cut -d: -f1)
+  pick=$(grep -n 'candidate_ids=$(maintainer_gate_open_comment_ids' <<< "$fn" | head -1 | cut -d: -f1)
+  [ -n "$mark" ] && [ "$mark" -lt "$pick" ]
+}
+
 @test "Codex: a failed, running or unknown review still needs a disposition" {
   local bot='{"login":"chatgpt-codex-connector","__typename":"Bot"}'
   _expect_nf_open "$bot" "$(_codex_body "$(_cxs 'true' 'true' '"failed"')")"

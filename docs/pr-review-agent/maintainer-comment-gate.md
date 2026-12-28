@@ -165,7 +165,13 @@ minimized with classifier `RESOLVED`. In practice:
   bot says, in its own structured state, that the review found nothing now needs no
   disposition, edited or not. Codex: one `codex-review-state:v1` JSON with a
   `completed` code review whose `has_any_findings` and `has_unresolved_findings` are
-  `false` (the security review never ran, or completed the same way). CodeRabbit:
+  `false` (the security review never ran, or completed the same way).
+  `has_any_findings` never goes back to `false` once Codex has raised a finding, so a
+  `completed` review with `has_unresolved_findings: false` also clears when no Codex
+  review thread is open (`maintainer_gate_mark_codex_threads`, #3100); unreadable
+  threads still block. The retry sweep also leaves a table that says `running` alone
+  for up to 30 minutes (`CODEX_RUNNING_MAX_SEC`), because Codex edits it again when the
+  review ends. The gate still blocks meanwhile. CodeRabbit:
   one `final_review_risk_label` reading Merge Risk `⚪ Minimal` (a `🔵 Low` rating
   comes with follow-ups and still blocks), one `final_review_risk_coverage` JSON with
   kind `reviewed`, and only `passed` pre-merge check badges. The author must be the
