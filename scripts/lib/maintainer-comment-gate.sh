@@ -609,10 +609,12 @@ maintainer_gate_merge_edit_times() {
      && comments=$(printf '%s' "$merged" | jq -ce '.comments | arrays' 2>/dev/null); then
     marked=$(maintainer_gate_mark_codex_threads "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$comments")
     if [[ "$marked" != "$comments" ]]; then
-      merged=$(printf '%s' "$merged" | jq -c --argjson comments "$marked" '.comments = $comments' 2>/dev/null) || {
-        printf '%s' "$snapshot"
-        return 0
-      }
+      # Both documents go in on stdin, never as a jq argument: one argument is
+      # capped near 128 KB on Linux. On failure keep the merged edit times.
+      local with_marks
+      if with_marks=$(printf '%s\n%s' "$merged" "$marked" | jq -cs '.[0] + {comments: .[1]}' 2>/dev/null); then
+        merged="$with_marks"
+      fi
     fi
   fi
   printf '%s' "$merged"

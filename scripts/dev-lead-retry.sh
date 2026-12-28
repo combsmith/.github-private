@@ -1291,6 +1291,19 @@ scan_pr_for_undispositioned_bot_comments() {
   local info_patterns now_epoch
   info_patterns=$(_maintainer_gate_info_patterns_json) || true
   now_epoch=$(get_now_epoch) || true
+  # #3100: a Codex summary whose review is still running is left out, as the
+  # stale-disposition scan does, until it was last edited CODEX_RUNNING_MAX_SEC
+  # ago: Codex edits it again when the review ends. Other comments still run.
+  # An unreadable clock or state leaves every comment in.
+  local running_max="${CODEX_RUNNING_MAX_SEC:-1800}" running_ids filtered
+  [[ "$running_max" =~ ^[0-9]+$ ]] || running_max=1800
+  if running_ids=$(maintainer_gate_codex_running_ids "$comments" "$now_epoch" "$running_max" 2>/dev/null) \
+     && jq -e 'length > 0' <<< "$running_ids" >/dev/null 2>&1 \
+     && filtered=$(jq -c --argjson r "$running_ids" \
+          'map(select((type != "object") or ((.id // "") as $id | $r | index($id) | not)))' <<< "$comments" 2>/dev/null); then
+    echo "  [skip] bot-comment retry: Codex review still running on PR ${pr_number} — leaving its summary out" >&2
+    comments="$filtered"
+  fi
   # #2262: an earlier retry's run can be cancelled in the PR's lane before it
   # starts. Read the runs recorded on the retry markers whose state could change
   # a decision. Every unreadable step leaves the map without that run, which is

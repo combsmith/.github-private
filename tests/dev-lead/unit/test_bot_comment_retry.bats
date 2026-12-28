@@ -688,6 +688,28 @@ _graphql_page() {
   [ "$marker_line" -lt "$dispatch_line" ]
 }
 
+@test "sweep(#3100): a Codex summary still running is left out of the bot-comment retry, other comments still dispatch" {
+  _setup_sweep
+  export TRUSTED_BOTS="$TRUSTED"
+  export GRAPHQL_RESPONSE
+  local st cx
+  st='{"code_review":{"commit_sha":"c2862e90460fcf4375e40565a956921a1c61561c","has_any_findings":null,"has_unresolved_findings":null,"status":"running"},"security_review":{"commit_sha":null,"has_any_findings":null,"has_unresolved_findings":null,"status":null}}'
+  cx=$'<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 '"$st"$' -->\n\nCodex Review Summary'
+  # Edited 960s before NOW_ISO (past the 900s grace, inside CODEX_RUNNING_MAX_SEC).
+  GRAPHQL_RESPONSE="$(_graphql_page "$(_bot IC_cx chatgpt-codex-connector "$cx" 2026-10-01T22:00:00Z 2026-10-02T00:44:00Z)")"
+  run scan_pr_for_undispositioned_bot_comments "combsmith/.github-private" 2009
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "0" ]
+  if grep -q '/dispatches' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+
+  GRAPHQL_RESPONSE="$(_graphql_page \
+    "$(_bot IC_cx chatgpt-codex-connector "$cx" 2026-10-01T22:00:00Z 2026-10-02T00:44:00Z)" \
+    "$(_bot IC_cr coderabbitai 'Walkthrough' 2026-10-01T23:05:43Z)")"
+  run scan_pr_for_undispositioned_bot_comments "combsmith/.github-private" 2009
+  [ "${lines[-1]}" = "1" ]
+  [ "$(jq -r '.client_payload.comment_node_id' "$GH_LOG.payload")" = "IC_cr" ]
+}
+
 @test "sweep(#2086): a target whose pinned parser drops comment_node_id gets no retry marker and no dispatch" {
   _setup_sweep
   export TRUSTED_BOTS="$TRUSTED"

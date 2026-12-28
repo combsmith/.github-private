@@ -2032,3 +2032,24 @@ _ci_snap() {
   run bash -c "source '$GATE'; maintainer_gate_rejected_dispositions \"\$1\"" _ "$nodes"
   [ "$output" = "[]" ]
 }
+
+@test "Codex(#3100): a snapshot over the per-argument size limit still carries the proof and the merged edit data" {
+  local bin="$BATS_TEST_TMPDIR/bin" t big; mkdir -p "$bin"
+  cat > "$bin/gh" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "$*" == *reviewThreads* ]]; then
+  printf '%s' '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}'
+else
+  printf '%s' '{"data":{"resource":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"IC_n","lastEditedAt":"2026-12-12T01:27:14Z","author":{"__typename":"Bot"}}]}}}}'
+fi
+SHIM
+  chmod +x "$bin/gh"
+  head -c 150000 /dev/zero | tr '\0' x > "$BATS_TEST_TMPDIR/big"
+  _codex_snap "$_CODEX_RESOLVED_BODY" | jq -c --rawfile big "$BATS_TEST_TMPDIR/big" \
+    'del(.comments[0].author.__typename) | .comments += [{id:"IC_big", author:{login:"someone"}, body:$big}]' \
+    > "$BATS_TEST_TMPDIR/snap"
+  run env PATH="$bin:$PATH" bash -c "source '$GATE'; maintainer_gate_merge_edit_times https://github.com/o/r/pull/1 \"\$(cat '$BATS_TEST_TMPDIR/snap')\""
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.comments[0].codexThreadsClear' <<< "$output")" = "true" ]
+  [ "$(jq -r '.comments[0].author.__typename' <<< "$output")" = "Bot" ]
+}

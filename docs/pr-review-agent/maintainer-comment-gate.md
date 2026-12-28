@@ -169,7 +169,7 @@ minimized with classifier `RESOLVED`. In practice:
   `has_any_findings` never goes back to `false` once Codex has raised a finding, so a
   `completed` review with `has_unresolved_findings: false` also clears when no Codex
   review thread is open (`maintainer_gate_mark_codex_threads`, #3100); unreadable
-  threads still block. The retry sweep also leaves a table that says `running` alone
+  threads still block. The retry sweep (both the stale-disposition and the bot-comment scan) also leaves a table that says `running` alone
   for up to 30 minutes (`CODEX_RUNNING_MAX_SEC`), because Codex edits it again when the
   review ends. The gate still blocks meanwhile. CodeRabbit:
   one `final_review_risk_label` reading Merge Risk `⚪ Minimal` (a `🔵 Low` rating
