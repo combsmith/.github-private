@@ -163,6 +163,8 @@ mo_stats() {
 # shellcheck disable=SC2016  # a jq program
 _MO_JQ='
   def rates: split(" ") | map(tonumber) | if length == 4 then . else error("a model has no price") end;
+  # what the model that made the calls costs: a retirement can replace several models at once
+  def paid($inc): if .rates then (.rates | rates) else $inc end;
   def usd($r): (.tokens.in * $r[0] + .tokens.cr * $r[1] + .tokens.cw * $r[2] + .tokens.out * $r[3]) / 1000000 / .n;
   def rise($new; $old): if $old > 0 then ($new / $old - 1) * 100 elif $new > 0 then 1e9 else 0 end;
   def show: "\(. * 10 | round / 10)%";
@@ -174,7 +176,7 @@ _MO_JQ='
 mo_cost_stage() {
   jq -c --slurpfile b "$2" --arg inc "$3" --arg cand "$4" --argjson complete "$5" --argjson min "$MO_MIN_CALLS" "$_MO_JQ"'
     .cost.max_increase_pct as $max | ($inc | rates) as $i | ($cand | rates) as $c
-    | [$b[0] | to_entries[] | select(.value.n >= $min) | {key, up: (.value as $v | rise($v | usd($c); $v | usd($i)))}] as $all
+    | [$b[0] | to_entries[] | select(.value.n >= $min) | {key, up: (.value as $v | rise($v | usd($c); $v | usd(paid($i))))}] as $all
     | [$all[] | select(.up > $max + 1e-9)] as $bad
     | if $complete | not then st("cost"; "insufficient"; "some token records could not be read"; null)
       elif $all == [] then st("cost"; "insufficient"; "the incumbent has too few recorded calls to price"; null)
@@ -196,7 +198,7 @@ mo_canary_stages() {
     . as $p | ($inc | rates) as $i | ($cand | rates) as $r
     | [$streams[] as $k | $b[0][$k] as $old | $c[0][$k] as $new | select($old != null and $old.n >= $min)
        | {key: $k, old: $old, new: ($new // {n: 0, timed: 0, days: []}), need: ([$old.n, $p.rings.min_calls] | min)}
-       | . + {cost: (.old | usd($i))}] as $all
+       | . + {cost: (.old | usd(paid($i)))}] as $all
     | def judge($s; $t; f; g):
         [$all[] | select(f | not)] as $thin
         | [$all[] | select(f) | . as $x | g | select(.up > .max + 1e-9) | "\($x.key) \(.what) is \(.up | show) up, the policy accepts \(.max)%"] as $bad
@@ -288,13 +290,23 @@ mo_edit_config() {
   printf '%s\n' "$out"
 }
 
-# mo_current <config.json> <provider> <tasks json> <model> <incumbent>
+# mo_current <config.json> <provider> <tasks json> <model> <incumbent> [retirement json]
 # What the target tasks run now: `incumbent` (all of them, so the evidence applies),
-# `model` (all of them already), or `other`.
+# `model` (all of them already), or `other`. A task a retirement brought in may run any of
+# the retiring models: such a record is paused until a person accepts the evidence against
+# the one incumbent for every task (retirement_several_incumbents, #2130).
 mo_current() {
-  jq -r --arg p "$2" --argjson t "$3" --arg m "$4" --arg i "$5" '
-    [$t[] as $k | .tasks[$k][$p][0]] | unique
-    | if . == [$i] then "incumbent" elif . == [$m] then "model" else "other" end' "$1"
+  jq -r --arg p "$2" --argjson t "$3" --arg m "$4" --arg i "$5" --argjson r "${6:-{\}}" '
+    [$t[] as $k | .tasks[$k][$p][0] | {model: ., ok: (. == $i or ((. as $h | ($r.models // []) | index($h)) != null and (($r.tasks // []) | index($k)) != null))}]
+    | if all(.[]; .ok) then "incumbent" elif all(.[]; .model == $m) then "model" else "other" end' "$1"
+}
+
+# mo_running <config.json> <provider> <tasks json> <incumbent> — [{model, tasks}] of the
+# models the tasks run now, the incumbent last.
+mo_running() {
+  jq -c --arg p "$2" --argjson t "$3" --arg i "$4" '
+    [$t[] as $k | {task: $k, model: .tasks[$k][$p][0]}] | group_by(.model)
+    | map({model: .[0].model, tasks: map(.task)}) | sort_by(.model == $i)' "$1"
 }
 
 # ── Part 3: the rings ────────────────────────────────────────────────────────

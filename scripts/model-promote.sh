@@ -192,7 +192,7 @@ open_promotion_pr() {
       || { error "could not write the promotion commit of $MODEL"; return 1; }
     pat gh api "repos/$REPO/git/refs" -X POST -f ref="refs/heads/$branch" -f sha="$commit" >/dev/null \
       || { error "could not create the branch $branch. If it exists without a pull request, delete it"; return 1; }
-    mo_pr_body "$MODEL" "$INCUMBENT" "$ISSUE" "$chains" "$(cat "$D/stages.json")" > "$D/pr.md"
+    mo_pr_body "$MODEL" "$(mo_running "$CONFIG" "$PROVIDER" "$TASKS" "$INCUMBENT" | jq -r 'map(.model) | join("`, `")')" "$ISSUE" "$chains" "$(cat "$D/stages.json")" > "$D/pr.md"
     if ! url="$(pat gh pr create -R "$REPO" --base "$BRANCH" --head "$branch" --title "feat(models): make $MODEL the current model of its tasks" --body-file "$D/pr.md")"; then
       error "could not open the promotion pull request of $MODEL"
       pat gh api "repos/$REPO/git/refs/heads/$branch" -X DELETE >/dev/null || error "could not delete the branch $branch"
@@ -244,15 +244,26 @@ read_preflight() {
 # cost_stage — sets COST. The baseline goes on record with it: its calls are deleted
 # after 30 days, and every ring is compared with it.
 cost_stage() {
-  local since streams
+  local since streams group m rates
   COST="$(jq -c --argjson t "$TASKS" '([to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
     | [.[$p + 1:][] | select(.step == "stage" and .stage == "cost" and .status == "pass" and .baseline != null and ($t - (.tasks // [])) == [])] | last | select(. != null)
     | {stage, status, reason, trigger}' "$D/events.json")" || return 1
   [[ -z "$COST" ]] || return 0
   since="$(date -u -d "$NOW - $(jq -r .baseline_days "$WORK/ring-meta.json") days" +%Y-%m-%dT%H:%M:%SZ)" || return 1
-  streams="$(mo_traffic "$P" "$TASKS")" || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
   collect_rows "$since" || return 1
-  mo_stats "$INCUMBENT" "$streams" "$since" "$NOW" < "$D/rows.tsv" > "$D/baseline.json" || return 1
+  # Each stream is compared with the model that runs its task today.
+  echo '{}' > "$D/baseline.json"
+  while IFS= read -r group; do
+    m="$(jq -r .model <<<"$group")"; rates=""
+    streams="$(mo_traffic "$P" "$(jq -c .tasks <<<"$group")")" || { error "the policy names no traffic for a target task of #$ISSUE"; return 1; }
+    if [[ "$m" != "$INCUMBENT" ]]; then
+      rates="$(price_for "$m" "$TODAY")"
+      [[ -n "$rates" ]] || { error "$m has no price"; return 1; }
+    fi
+    mo_stats "$m" "$streams" "$since" "$NOW" < "$D/rows.tsv" \
+      | jq --arg r "$rates" --slurpfile b "$D/baseline.json" '$b[0] + map_values(if $r == "" then . else . + {rates: $r} end)' > "$D/baseline.new" \
+      && mv "$D/baseline.new" "$D/baseline.json" || return 1
+  done < <(mo_running "$CONFIG" "$PROVIDER" "$TASKS" "$INCUMBENT" | jq -c '.[]')
   COST="$(mo_cost_stage "$P" "$D/baseline.json" "$(price_for "$INCUMBENT" "$TODAY")" "$(price_for "$MODEL" "$TODAY")" "$COMPLETE")" || return 1
   # Only a pass keeps its baseline: it changes daily, and would repeat the comment of a wait.
   if [[ "$(jq -r .status <<<"$COST")" = pass ]]; then
@@ -264,7 +275,7 @@ cost_stage() {
 prepare() {
   local routing rc=0 pricing decision
   mo_gates_passed "$D/events.json" "$TASKS" || return 0
-  case "$(mo_current "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL" "$INCUMBENT")" in
+  case "$(mo_current "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL" "$INCUMBENT" "$RETIREMENT")" in
     incumbent) ;;
     model) record_wait "it is already the current model of its tasks, so there is nothing to promote; close this issue if that is right"; return ;;
     *) record_wait "a target task no longer runs the incumbent \`$INCUMBENT\`, so the evidence does not apply"; return ;;

@@ -775,6 +775,38 @@ _retiring() {
   [ "$(jq -r '.tree[0].content' "$T/sent/tree.json" | jq -c .tasks.action.claude)" = '["claude-sonnet-5-6","claude-sonnet-5"]' ]
 }
 
+@test "script: tasks on several retiring models are promoted once a person took the pause off, each priced against its own model" {
+  _run_setup
+  # duck runs Sonnet 5, which retires
+  export AI_ENGINES_CONFIG="$T/cfg.json"
+  sed '/^    "duck": {/,/^    }/s/"claude-sonnet-5-5"/"claude-sonnet-5"/' "$ROOT/tests/dev-lead/fixtures/ai-engines.json" > "$T/cfg.json"
+  _calls claude-sonnet-5 60 2027-01-05
+  # without the retirement the evidence does not apply
+  run bash "$SCRIPT"
+  [[ "$(_steps)" == *decision:WAIT ]]
+  jq 'map(if .number == 41 then .body |= sub("\"incumbent\":"; "\"retirement\":{\"models\":[\"claude-sonnet-5\"],\"tasks\":[\"duck\"],\"deadline\":null,\"pause\":\"retirement_several_incumbents\"},\"incumbent\":") else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *promotion-pr ]]
+  mg_events < "$T/comments-41.json" | jq -e '[.[] | select(.stage == "cost")] | last | .baseline["pr-review/duck"] | .n == 60 and (.rates | length) > 0'
+  grep -qF 'in place of `claude-sonnet-5`, `claude-sonnet-5-5`' "$T/sent/pr.md"
+}
+
+@test "script: a retiring model that is much cheaper than the new one stops the promotion" {
+  _run_setup
+  sed '/^    "duck": {/,/^    }/s/"claude-sonnet-5-5"/"claude-sonnet-5"/' "$ROOT/tests/dev-lead/fixtures/ai-engines.json" > "$T/cfg.json"
+  export AI_ENGINES_CONFIG="$T/cfg.json"
+  printf 'claude-sonnet-5\t2026-12-01\t0.50\t0.05\t0.60\t2.50\n' >> "$T/prices.tsv"
+  _calls claude-sonnet-5 60 2027-01-05
+  jq 'map(if .number == 41 then .body |= sub("\"incumbent\":"; "\"retirement\":{\"models\":[\"claude-sonnet-5\"],\"tasks\":[\"duck\"],\"deadline\":null,\"pause\":null},\"incumbent\":") else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  run bash "$SCRIPT"
+  echo "$output"
+  [[ "$(_steps)" == *"pause:cost_beyond_tolerance" ]]
+  jq -r '.[-1].body' "$T/comments-41.json" | grep -q 'pr-review/duck would cost 300% more'
+  _no_pr
+}
+
 @test "script: a record that is queued again holds its open pull request" {
   _run_setup
   run bash "$SCRIPT"
