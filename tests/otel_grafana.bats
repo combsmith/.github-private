@@ -287,7 +287,7 @@ code = re.sub(r"\s+", " ", code)
 split = "WHEN w5m + w1h > 0 THEN 0.25 * w5m + 1.0 * w1h"
 # Else 1.0x when what is left of the cost is nearer 2x input than 1.25x, for the write tokens.
 infer = ("WHEN (1e6 * cost_usd - price.p_in * inp - price.p_read * rd - price.p_out * outp) "
-         "/ (price.p_in * nullif(wr, 0)) >= 1.625 THEN 1.0 * wr")
+         "/ nullif(price.p_in * nullif(wr, 0), 0) >= 1.625 THEN 1.0 * wr")
 assert split in code and infer in code, code
 assert code.index(split) < code.index(infer) < code.index("ELSE 0.25 * wr END AS write_premium")
 assert "coalesce(cache_creation_5m_tokens, 0) AS w5m" in code and "coalesce(cache_creation_1h_tokens, 0) AS w1h" in code
