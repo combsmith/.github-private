@@ -1973,9 +1973,14 @@ resolve_deferred_bot_threads() {
   # pending without counting a failure (stamping failed, or a deferred thread was
   # skipped), so the retry hold must stay. Do not run this function in a subshell.
   _DEFERRED_PENDING=0
+  # An unset or invalid DEV_LEAD_NOCHANGE_EPOCH disables the no-change path by
+  # design (the default); it leaves no work pending, so only a failed stamp keeps
+  # the retry hold (#3099).
   nochange_epoch=$(nochange_epoch_cutoff) || stamp_ok=0
-  stamp_pass_replies || stamp_ok=0
-  [[ "$stamp_ok" -eq 1 ]] || _DEFERRED_PENDING=1
+  if ! stamp_pass_replies; then
+    stamp_ok=0
+    _DEFERRED_PENDING=1
+  fi
   local ids
   ids=$(list_unresolved_bot_thread_ids) || {
     echo "::error::resolve_deferred_bot_threads: could not enumerate review threads on PR #${PR_NUMBER}"
@@ -2195,6 +2200,7 @@ resolve_deferred_bot_threads() {
     if [ "$verdict_rc" -ne 0 ]; then
       { [[ "$verdict" = "comments-unreadable" ]] || [[ "$verdict" = "issue-unreadable" ]]; } && failed_count=$((failed_count + 1))
       echo "::notice::skipping thread ${id} — tracking issue #${ref} no longer backs the deferral (${verdict}); leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -2214,6 +2220,7 @@ resolve_deferred_bot_threads() {
        then .data.node.comments.nodes else "changed" end' 2>/dev/null || echo '"changed"')
     if [[ "$fresh_comments" != "$comments_json" ]]; then
       echo "::notice::skipping thread ${id} — thread changed while verifying the tracking issue; leaving unresolved (#2045)"
+      _DEFERRED_PENDING=1
       continue
     fi
 

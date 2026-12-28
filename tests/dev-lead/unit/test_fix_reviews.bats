@@ -5224,6 +5224,15 @@ GHEOF
   grep -q "issues/comments/9103" "$SPENT_DELETIONS"
 }
 
+@test "fix-reviews (#3099): a pass whose replies could not be stamped keeps the hold" {
+  export PASS_REPLIES_UNKNOWN=1
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  [[ "$output" == *"ran without a reply recorder"* ]]
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
 @test "fix-reviews (#3099): a hold whose reset= is still in the future is kept" {
   export SPENT_RESET="2099-01-01T00:00:00Z"
   _spent_hold_case fix-reviews open
