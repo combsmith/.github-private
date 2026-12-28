@@ -2363,13 +2363,28 @@ run_writer() {
         _writer_chain_var="CLAUDE_$(printf '%s' "$_writer_tier" | tr '[:lower:]' '[:upper:]')_MODEL_CHAIN"
         _writer_chain="${!_writer_chain_var:-$model}"
       fi
+      # Same cached foundation for every session (#3038, docs/prompt-foundation-prefix.md):
+      # per-checkout text leaves the system prompt, the git snapshot and built-in git
+      # instructions are off (the dev-lead prompts carry their own), and a prompt that
+      # foundation-prompt.sh split goes in as stable system text plus a run message.
+      # Append, never --system-prompt-file: that turns the first flag off. The other
+      # engines, and a prompt with no split, use the complete <prompt_file>.
+      local -x CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
+      local _claude_prompt="$prompt_file"
+      local -a _foundation_args=(--exclude-dynamic-system-prompt-sections)
+      if [[ -s "$prompt_file.system" ]] && [[ -s "$prompt_file.run" ]]; then
+        _claude_prompt="$prompt_file.run"
+        _foundation_args+=(--append-system-prompt-file "$prompt_file.system")
+      fi
       if [[ -n "$_tmp" ]]; then
-        _claude_chain_invoke "$_writer_chain" "$prompt_file" "$ACTION_TIMEOUT_SEC" \
+        _claude_chain_invoke "$_writer_chain" "$_claude_prompt" "$ACTION_TIMEOUT_SEC" \
+          "${_foundation_args[@]}" \
           --permission-mode acceptEdits --strict-mcp-config \
           --allowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch" \
           2>&1 | tee "$_tmp" || rc=${PIPESTATUS[0]}
       else
-        _claude_chain_invoke "$_writer_chain" "$prompt_file" "$ACTION_TIMEOUT_SEC" \
+        _claude_chain_invoke "$_writer_chain" "$_claude_prompt" "$ACTION_TIMEOUT_SEC" \
+          "${_foundation_args[@]}" \
           --permission-mode acceptEdits --strict-mcp-config \
           --allowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch" \
           || rc=$?

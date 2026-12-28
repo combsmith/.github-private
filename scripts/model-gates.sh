@@ -16,6 +16,11 @@ set -euo pipefail
 # Switching it off, or setting the kill switch, also ends a shadow window it started: the
 # next run does that, and starts nothing.
 #
+# Every run first ends a shadow that this pipeline started and that no open onboarding
+# record accounts for: its issue was closed, or its start was never recorded (#3062). The
+# variable TRIAGE_SHADOW_OWNER, written before the shadow is on, says who started it. A
+# shadow without a matching one was started by a person and is left alone.
+#
 # Environment:
 #   GH_TOKEN             issues: write and actions: write. The Actions token: only its
 #                        comments are read back as state
@@ -25,7 +30,9 @@ set -euo pipefail
 #   GATES_SWITCH_VALUE   value of MODEL_ONBOARDING_GATES
 #   KILL_SWITCH_VALUE    value of the kill-switch variable; `true` stops everything here
 #   SHADOW_MODEL_VALUE   value of TRIAGE_SHADOW_MODEL: is there a shadow to end when off?
-#   AGENTS_PAUSED        `true`: the fleet is paused, and model-ab.yml would not run
+#   SHADOW_OWNER_VALUE   value of TRIAGE_SHADOW_OWNER: or one whose spend is not recorded yet?
+#   AGENTS_PAUSED        `true`: the fleet is paused, and model-ab.yml would not run.
+#                        A shadow that nothing accounts for is still ended
 #   DEFAULT_BRANCH       default: main
 #   MODEL_ROLLOUT_POLICY, MODEL_GATES_NOW   overrides, for tests
 #
@@ -220,18 +227,35 @@ shadow_off() {
   delete_variable TRIAGE_SHADOW_MODEL
 }
 
+# owner_clear — forget who started the shadow, when that was this record. Only after its end
+# is on the issue: until then it is what a later run finds the window by.
+owner_clear() {
+  local owner
+  owner="$(mg_owner "$(variable TRIAGE_SHADOW_OWNER)")" || return 0
+  [[ "$(jq -r .issue <<<"$owner")" != "$ISSUE" ]] || delete_variable TRIAGE_SHADOW_OWNER
+}
+
 # shadow_start <effort> — returns 0 done, 1 failed, 2 wait.
 shadow_start() {
-  local effort="$1" other end event
+  local effort="$1" other end event owner
+  if [[ "$SWEPT" != true ]]; then
+    say "- \`$MODEL\` (#$ISSUE): waits, an earlier shadow could not be ended"
+    return 2
+  fi
   read_variables || return 1
   other="$(variable TRIAGE_SHADOW_MODEL)"; end="$(variable TRIAGE_SHADOW_END_DATE)"
-  if [[ -n "$other" && "$other" != "$MODEL" && ! "$end" < "$TODAY" ]]; then
+  # Also when it is this model: the pipeline's own was ended before, so a person runs it.
+  if [[ -n "$other" && ! "$end" < "$TODAY" ]]; then
     say "- \`$MODEL\` (#$ISSUE): waits, \`$other\` is in shadow until $end"
     return 2
   fi
   end="$(date -u -d "$TODAY +$(jq .shadow.window_cap_days "$P") days" +%Y-%m-%d)" || return 1
-  # The model goes first and comes last, so no run sees half of the settings.
+  owner="$(jq -nc --argjson n "$ISSUE" --arg m "$MODEL" --arg i "$INCUMBENT" --arg end "$end" --arg at "$NOW" \
+    '{issue: $n, model: $m, incumbent: $i, end: $end, at: $at}')" || return 1
+  # The model goes first and comes last, so no run sees half of the settings. The owner
+  # is there before it: this job can be killed before the event below is posted.
   delete_variable TRIAGE_SHADOW_MODEL || return 1
+  set_variable TRIAGE_SHADOW_OWNER "$owner" || return 1
   if [[ -n "$effort" ]]; then
     set_variable TRIAGE_SHADOW_EFFORT "$effort" || return 1
   else
@@ -243,7 +267,8 @@ shadow_start() {
   printf '**Shadow triage started.** `%s` runs next to the incumbent on pull requests in this repository through %s, effort: %s. It decides nothing.\n\nTo stop it now, delete the variable `TRIAGE_SHADOW_MODEL`. To stop it for good, also add the label `%s` to this issue.\n' \
     "$MODEL" "$end" "${effort:-CLI default}" "$MPP_PAUSED_LABEL" > "$D/text.md"
   if ! post_event "$event" "$D/text.md"; then
-    # no event means no open window: do not leave paid shadow calls running unjournaled
+    # no event means no open window: do not leave paid shadow calls running unjournaled.
+    # The owner stays, so the next run records what was spent until here.
     { read_variables && delete_variable TRIAGE_SHADOW_MODEL; } || error "could not roll back the shadow of $MODEL"
     return 1
   fi
@@ -286,10 +311,16 @@ shadow_spend() {
 # shadow_end <event json> <numbers json|null> — switch the shadow off and record why.
 shadow_end() {
   shadow_off || return 1
+  shadow_record "$1" "$2"
+}
+
+# shadow_record <event json> <numbers json|null> — write the end of a window that is off.
+shadow_record() {
   mg_shadow_text "$1" "$2" "$(spend_line "$(jq .spend_usd <<<"$1")")" > "$D/text.md" || return 1
   post_event "$1" "$D/text.md" || return 1
   LIVE=0
   say "- \`$MODEL\` (#$ISSUE): shadow $(jq -r .result <<<"$1")"
+  owner_clear
 }
 
 shadow_event() { # <result> <reason>
@@ -326,6 +357,68 @@ shadow_evaluate() {
   shadow_summary "$D/shadow" true | jq '.input.complete = true' > "$D/summary.json" || { error "the shadow records could not be read"; return 1; }
   result="$(mg_shadow_result "$P" "$D/summary.json" "$MODEL" "$(jq -r .effort <<<"$1")" "$INCUMBENT")" || return 1
   shadow_end "$(shadow_event "$(jq -r .result <<<"$result")" "$(jq -r .reason <<<"$result")")" "$(jq -c .numbers <<<"$result")"
+}
+
+# shadow_sweep — end the shadow this pipeline started when no open record accounts for it,
+# and write its spend on its issue. An unknown spend is said there, and pauses the rollout
+# if it goes on. Returns 1 when that could not be finished: the owner record then stays, and
+# the next run takes it up again.
+shadow_sweep() {
+  local owner end at ours=false handled=false state=unrecorded why event="" trigger="" started=""
+  rm -rf "$D"; mkdir "$D"
+  read_variables || return 1
+  owner="$(variable TRIAGE_SHADOW_OWNER)"
+  [[ -n "$owner" ]] || return 0
+  owner="$(mg_owner "$owner")" || { error "the variable TRIAGE_SHADOW_OWNER is damaged; delete it, and TRIAGE_SHADOW_MODEL too unless a person started that shadow"; return 1; }
+  ISSUE="$(jq -r .issue <<<"$owner")"; MODEL="$(jq -r .model <<<"$owner")"; INCUMBENT="$(jq -r .incumbent <<<"$owner")"
+  end="$(jq -r .end <<<"$owner")"; at="$(jq -r .at <<<"$owner")"
+  # A person who starts a shadow sets the model and the end date, not the owner.
+  [[ "$(variable TRIAGE_SHADOW_MODEL)" != "$MODEL" || "$(variable TRIAGE_SHADOW_END_DATE)" != "$end" ]] || ours=true
+
+  if ! gh api "repos/$REPO/issues/$ISSUE" > "$D/issue.json" 2> "$D/issue.err"; then
+    if ! grep -qE 'HTTP (404|410)' "$D/issue.err"; then
+      error "could not read #$ISSUE, which started the shadow of $MODEL"
+      return 1
+    fi
+    [[ "$ours" != true ]] || delete_variable TRIAGE_SHADOW_MODEL || return 1
+    delete_variable TRIAGE_SHADOW_OWNER || return 1
+    error "#$ISSUE is gone, so the shadow of $MODEL it started is ended; its spend is not known"
+    return 1
+  fi
+  if mg_handles "$MODEL" < "$D/issue.json"; then handled=true; fi
+  # Stop paying first: nothing that can fail below may keep the shadow of a closed issue on.
+  if [[ "$handled" != true && "$ours" = true ]]; then delete_variable TRIAGE_SHADOW_MODEL || return 1; fi
+  gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events > "$D/events.json" \
+    || { error "could not read the steps on #$ISSUE, so the spend of its shadow is not recorded yet"; return 1; }
+  state="$(mg_window_state "$at" "$D/events.json")" || return 1
+  case "$state" in
+    settled) delete_variable TRIAGE_SHADOW_OWNER; return ;;
+    open)
+      [[ "$handled" != true ]] || return 0  # advance ends it when it is due
+      why="no open onboarding record accounts for this shadow any more" ;;
+    *)
+      why="the start of this shadow was never recorded"
+      started="$at"
+      if [[ "$handled" = true && "$ours" = true ]]; then delete_variable TRIAGE_SHADOW_MODEL || return 1; fi ;;
+  esac
+
+  # A record that cannot be read has no cap to show; its spend is recorded all the same.
+  CAP="$(jq -s . "$D/issue.json" | md_records 2>/dev/null | jq -c '.[0].tasks // []')" || CAP='[]'
+  CAP="$(mg_cap "$P" "${CAP:-[]}" 2>/dev/null)" || CAP=null
+  LIVE=0
+  if (( ($(epoch "$TODAY") - $(epoch "${at:0:10}")) / 86400 >= RETENTION_DAYS )); then
+    trigger=infra_failure_after_retries; why="$why, and some of its records are no longer kept"
+  elif ! shadow_collect "$at" || [[ "$COMPLETE" != true ]]; then
+    trigger=infra_failure_after_retries; why="$why, and some of its records could not be read"
+  fi
+  if [[ -d "$D/shadow" ]] && ! LIVE="$(shadow_spend "$at")"; then
+    LIVE=0; trigger=price_missing_from_source; why="$why, and its records could not all be priced"
+  fi
+  [[ -z "$trigger" ]] || why="$why, so its spend is not known and the amount below is a minimum"
+  event="$(shadow_event stopped "$why")" || return 1
+  event="$(jq -c --arg s "$started" --arg t "$trigger" \
+    '. + (if $s == "" then {} else {started: $s} end) + (if $t == "" then {} else {pause: $t} end)' <<<"$event")" || return 1
+  shadow_record "$event" null
 }
 
 # ── One record ───────────────────────────────────────────────────────────────
@@ -395,6 +488,7 @@ advance() {
     action="$(jq -nc --arg incumbent "$INCUMBENT" --argjson paused "$paused" --argjson routing "$ROUTING" --argjson cap "$CAP" --argjson live "$LIVE" \
         --argjson plan "$plan" --arg today "$TODAY" --slurpfile events "$D/events.json" --slurpfile p "$P" \
         '{incumbent: $incumbent, paused: $paused, routing: $routing, cap: $cap, max_infra_retries: $p[0].quality_gate.max_infra_retries,
+          max_insufficient_windows: $p[0].shadow.max_insufficient_windows,
           live_spend_usd: $live, today: $today, plan: $plan, events: $events[0]}' | mg_next)" \
       || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
     kind="$(jq -r .action <<<"$action")"; rc=0
@@ -421,7 +515,7 @@ advance() {
 }
 
 run_gates() {
-  local record rc=0 n=0 kind OFF=""
+  local record rc=0 n=0 kind OFF="" SWEPT=true fleet_paused=false
   say "## Model quality gates"
   if [[ "${GATES_SWITCH_VALUE:-}" != true ]]; then
     OFF="the quality gates are switched off"
@@ -430,12 +524,13 @@ run_gates() {
     OFF="the rollout kill switch is set"
     say "Stopped: the rollout kill switch is set. Nothing is started."
   fi
+  if [[ -z "$OFF" && "${AGENTS_PAUSED:-}" = true ]]; then
+    fleet_paused=true
+    say "Stopped: the agent fleet is paused. Nothing is started."
+  fi
   # pr-review reads neither switch, so a shadow left on would keep spending with no cap.
-  if [[ -n "$OFF" ]]; then
-    [[ -n "${SHADOW_MODEL_VALUE:-}" ]] || return 0
-  elif [[ "${AGENTS_PAUSED:-}" = true ]]; then
-    say "Stopped: the agent fleet is paused. Nothing was started."
-    return 0
+  if [[ -n "$OFF" || "$fleet_paused" = true ]]; then
+    [[ -n "${SHADOW_MODEL_VALUE:-}${SHADOW_OWNER_VALUE:-}" ]] || return 0
   fi
   REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
   : "${GH_TOKEN:?GH_TOKEN is not set}" "${MODEL_GATES_PAT:?MODEL_GATES_PAT is not set}"
@@ -445,6 +540,8 @@ run_gates() {
   trap 'rm -rf "$WORK"' EXIT
   D="$WORK/record"; P="$WORK/policy.json"
   yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
+  shadow_sweep || { rc=1; SWEPT=false; }
+  [[ "$fleet_paused" != true ]] || return "$rc"
   gh api --paginate --slurp "repos/$REPO/issues?labels=$MD_LABEL&state=open&per_page=100" | jq 'add // []' > "$WORK/issues.json" \
     || die "could not read the onboarding issues"
   # Held records (paused or queued) first: a shadow that must stop frees the slot for another one.

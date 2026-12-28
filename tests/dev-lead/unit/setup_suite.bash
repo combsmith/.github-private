@@ -23,6 +23,13 @@ setup_suite() {
   # this shell, so the unset reaches them all; a test that needs a ledger sets
   # its own. tests/setup_suite.bash and the integration one load this file.
   unset TOKEN_LOG_FILE GEMINI_LEDGER_FILE _ENGINE_USAGE_OUT
+
+  # Nor to the dev-lead run it was started from (#3059). The dispatch job exports
+  # these, and its agent session runs these suites: a test that reached
+  # dlh_hand_off wrote its PR #54 fixture as that run's handoff, and the push job
+  # acted on it. A test that needs a phase, a handoff directory or a workflow
+  # command file sets its own.
+  unset DEV_LEAD_HANDOFF_DIR DEV_LEAD_PHASE GITHUB_OUTPUT GITHUB_ENV
   git_identity_guard_install suite
 
   # Every test file gets the merge-queue read shim (mq_gh_shim.bash): a gh stub

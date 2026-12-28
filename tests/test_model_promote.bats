@@ -598,6 +598,8 @@ _merged() {
     > "$T/art/model-ab-evidence-900/model-ab-evidence.json"
   head -1 "$T/calls.jsonl" > "$T/art/model-ab-tokens-900/model-ab-tokens.jsonl"
   sed -i 's|echo .{"workflow_runs":.*|echo "{\\"workflow_runs\\":[{\\"id\\":900,\\"status\\":\\"completed\\",\\"conclusion\\":\\"failure\\",\\"html_url\\":\\"u\\",\\"display_title\\":\\"Model A/B: claude-sonnet-5-6 vs claude-sonnet-5-5 [onboarding-41-1]\\"}]}" ;;|' "$T/bin/gh"
+  # the gates look for a shadow left on before anything else
+  sed -i 's|^case "$\*" in$|&\n  "variable list"*) echo "[]" ;;|' "$T/bin/gh"
   MODEL_GATES_PAT=pat GATES_SWITCH_VALUE=true AGENTS_PAUSED="" SHADOW_MODEL_VALUE="" run bash "$ROOT/scripts/model-gates.sh"
   echo "$output"
   [ "$status" -eq 0 ]

@@ -32,6 +32,7 @@ ${ISSUE_BODY}
 
 ${ISSUE_COMMENTS}
 
+<!-- FOUNDATION:BEGIN -->
 ## Execution Phases
 
 Work through each phase in order. **Do not skip phases.**
@@ -211,3 +212,4 @@ If you have nothing provisional to add, you may skip posting in this phase entir
 - Do not suppress or skip failing tests with `skip`, `xfail`, `t.Skip()`, or equivalent unless the issue explicitly authorizes it
 - Do not modify unrelated files
 - Do not commit, push, or open PRs — the CI workflow handles all git operations after you finish
+<!-- FOUNDATION:END -->

@@ -395,3 +395,106 @@ PY
   [ "$status" -eq 0 ]
   [ "$output" = "ok" ]
 }
+
+# --- the dispatch job publishes only its own handoff (#3059) -------------------
+
+# _outputs [intent] [pr] — the outputs file dlh_hand_off writes, in $PUB_DIR.
+_outputs() {
+  PUB_DIR="$BATS_TEST_TMPDIR/handoff"
+  mkdir -p "$PUB_DIR"
+  printf '%s\n' "handoff=true" "handoff_sha256=$(printf 'a%.0s' {1..64})" \
+    "intent=${1-fix-bot-comment}" "pr_number=${2-54}" \
+    "base_sha=f8e4475d579398727941214ac8902915efb0729e" \
+    "pass_start_iso=2026-12-28T00:00:00Z" > "$PUB_DIR/outputs"
+}
+
+# _handoff_step <intent> <context_json> — run the real "Hand off" step's script the
+# way the runner does. Its job outputs land in $PUB_OUT.
+_handoff_step() {
+  PUB_OUT="$BATS_TEST_TMPDIR/github_output"
+  : > "$PUB_OUT"
+  mkdir -p "$BATS_TEST_TMPDIR/ws"
+  ln -sfn "$SCRIPT_DIR" "$BATS_TEST_TMPDIR/ws/.dev-lead"
+  python3 - "$WF" > "$BATS_TEST_TMPDIR/step.sh" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["dispatch"]["steps"]
+print(next(s for s in steps if s.get("id") == "handoff")["run"])
+PY
+  run env -C "$BATS_TEST_TMPDIR/ws" GITHUB_OUTPUT="$PUB_OUT" ARTIFACT=artifact-1 \
+    DEV_LEAD_HANDOFF_DIR="$BATS_TEST_TMPDIR/handoff" RUN_INTENT="$1" RUN_CONTEXT="$2" \
+    bash --noprofile --norc -eo pipefail "$BATS_TEST_TMPDIR/step.sh"
+  echo "$output"
+}
+
+@test "#3059: an issue-intent run with a stray outputs file publishes no handoff and fails" {
+  _outputs fix-bot-comment 54
+  _handoff_step issue '{"issue_number":3037}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"*"#3059"* ]]
+  [ ! -s "$PUB_OUT" ]
+}
+
+@test "#3059: a handoff for another PR or another intent is refused" {
+  _outputs fix-reviews 54
+  _handoff_step fix-reviews '{"pr_number":3054}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+  _handoff_step fix-bot-comment '{"pr_number":54}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+}
+
+@test "#3059: a run with no PR, no intent or no readable context never matches a handoff" {
+  _outputs issue ""
+  _handoff_step issue '{"issue_number":3037}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+  _outputs "" 54
+  _handoff_step "" '{"pr_number":54}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+  _outputs fix-reviews 54
+  _handoff_step fix-reviews 'not json'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+}
+
+@test "#3059: an outputs file with a repeated or unknown key is refused" {
+  _outputs fix-reviews 3054
+  echo "pr_number=54" >> "$PUB_DIR/outputs"
+  _handoff_step fix-reviews '{"pr_number":3054}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+  _outputs fix-reviews 3054
+  echo "artifact=other" >> "$PUB_DIR/outputs"
+  _handoff_step fix-reviews '{"pr_number":3054}'
+  [ "$status" -ne 0 ]
+  [ ! -s "$PUB_OUT" ]
+}
+
+@test "#3059: the run's own handoff is published unchanged, with the artifact name" {
+  _outputs fix-reviews 3054
+  _handoff_step fix-reviews '{"pr_number":3054,"head_sha":"abc"}'
+  [ "$status" -eq 0 ]
+  diff <(cat "$PUB_DIR/outputs"; echo "artifact=artifact-1") "$PUB_OUT"
+}
+
+@test "#3059: a run that wrote no handoff publishes nothing and succeeds" {
+  _handoff_step issue '{"issue_number":3037}'
+  [ "$status" -eq 0 ]
+  [ ! -s "$PUB_OUT" ]
+}
+
+# The session can append to GITHUB_ENV, so env.INTENT_* is not proof of what the
+# run was dispatched for; the classify step's outputs are fixed when it ends.
+@test "#3059: the Hand off step compares against the classify step's outputs" {
+  run python3 - "$WF" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["dispatch"]["steps"]
+env = next(s for s in steps if s.get("id") == "handoff")["env"]
+assert env["RUN_INTENT"] == "${{ steps.intent.outputs.intent_type }}", env
+assert env["RUN_CONTEXT"] == "${{ steps.intent.outputs.intent_context }}", env
+PY
+  echo "$output"
+  [ "$status" -eq 0 ]
+}

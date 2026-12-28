@@ -9,6 +9,7 @@ against SCHEMA below. It fails when the file:
   - cannot be read, is not valid YAML, or is not a mapping;
   - lacks a key SCHEMA requires, or has a key SCHEMA does not know;
   - holds a value of the wrong type, out of range, or outside its allowed set;
+  - has a failed-call limit so low that one failure in shadow.min_prs calls breaks it;
   - holds `TBD` anywhere, in any case, at any depth. Every value in the policy
     is a maintainer decision (discussion #2095), so an open value is an error.
 
@@ -34,6 +35,7 @@ GATED_TASKS = CHAIN_TIERS + ("duck",)
 PAUSE_TRIGGERS = (
     "holdout_regression",
     "shadow_regression",
+    "shadow_inconclusive_after_windows",
     "compatibility_mismatch",
     "liveness_or_probe_failure",
     "refusal_or_error_rate_spike",
@@ -116,6 +118,8 @@ SCHEMA = {
         "window_cap_days": integer(1),
         "min_prs": integer(1),
         "min_escalate_agreement_pct": PCT,
+        "max_failed_calls_pct": PCT,
+        "max_insufficient_windows": integer(1),
     },
     "rings": {
         "spike_cap_multiplier": number(1),
@@ -312,6 +316,18 @@ def _check_node(node, schema, path, problems):
             problems.append(f"{_join(path, key)}: unknown key")
 
 
+def _check_failed_calls(policy, problems):
+    """One failed call must not make a window of min_prs pull requests inconclusive (#3062)."""
+    shadow = policy.get("shadow")
+    if not isinstance(shadow, dict):
+        return
+    prs, pct = shadow.get("min_prs"), shadow.get("max_failed_calls_pct")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (prs, pct)):
+        return  # already reported as missing or the wrong type
+    if prs >= 1 and pct * prs < 100:
+        problems.append("shadow.max_failed_calls_pct: must allow one failed call in shadow.min_prs calls")
+
+
 def check(policy):
     """Return the list of problems with a parsed policy (empty when valid)."""
     problems = []
@@ -319,6 +335,7 @@ def check(policy):
         return ["the file: must be a mapping"]
     _find_tbd(policy, "", problems)
     _check_node(policy, SCHEMA, "", problems)
+    _check_failed_calls(policy, problems)
     version = policy.get("version")
     if isinstance(version, int) and not isinstance(version, bool) and version not in SUPPORTED_VERSIONS:
         problems.append(

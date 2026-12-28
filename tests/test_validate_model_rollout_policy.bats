@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[17]: TBD"
+  _fails_with "pause_triggers[18]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -276,7 +276,7 @@ del node[p[-1]]"
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[17]: must be one of"
+  _fails_with "pause_triggers[18]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {
@@ -440,4 +440,25 @@ PY
   _mutate "d['default']['rate_limit_source']['claude'] = 'http://x'"
   _validate
   _fails_with "default.rate_limit_source.claude"
+}
+
+@test "the limits on inconclusive windows and failed calls are checked (#3062)" {
+  _mutate "del d['shadow']['max_insufficient_windows']"
+  _validate
+  _fails_with "shadow.max_insufficient_windows: missing"
+  _mutate "d['shadow']['max_insufficient_windows'] = 0"
+  _validate
+  _fails_with "shadow.max_insufficient_windows: must be >= 1"
+  _mutate "d['shadow']['max_failed_calls_pct'] = 101"
+  _validate
+  _fails_with "shadow.max_failed_calls_pct: must be <= 100"
+}
+
+@test "a failed-call limit that one failure in min_prs calls would break fails (#3062)" {
+  _mutate "d['shadow'].update(min_prs=50, max_failed_calls_pct=1.9)"
+  _validate
+  _fails_with "shadow.max_failed_calls_pct: must allow one failed call in shadow.min_prs"
+  _mutate "d['shadow'].update(min_prs=50, max_failed_calls_pct=2)"
+  _validate
+  [ "$status" -eq 0 ]
 }
