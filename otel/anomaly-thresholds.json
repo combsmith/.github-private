@@ -7,8 +7,9 @@
   "max_flag_share": 0.05,
   "detections": {
     "changepoint": {
-      "series": ["p90_cost_usd", "hold_rate", "failure_rate"],
+      "series": ["p90_cost_usd", "hold_rate", "failure_rate", "fallback_rate"],
       "min_relative_increase": 0.25,
+      "min_absolute_increase": {"fallback_rate": 0.05},
       "min_sustained_days": 5
     },
     "mad": {

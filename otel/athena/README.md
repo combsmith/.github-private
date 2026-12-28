@@ -818,6 +818,7 @@ outcome label.
 | `otel-anomaly:wont-fix` | Real, but not worth a change. |
 | `otel-anomaly:false-positive` | Not a real anomaly. |
 | `otel-anomaly:not-seen-again` | Closed by the job after the quiet weeks. |
+| `otel-anomaly:duplicate` | Closed by the job as a second open issue for the same key (#3041). Not an outcome: the precision table does not count it. |
 
 The weekly report gains a precision table per detection type over the last
 `precision_weeks` weeks: issues filed, how many are open, and how many carry
@@ -848,11 +849,12 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `closed_cooldown_days` | 14 | A key whose issue closed fewer days ago than this files nothing. |
 | `precision_weeks` | 8 | The precision table's look-back, by issue creation date. |
 | `parent_issue` | 2882 | Every new issue is made a sub-issue of this issue. |
-| `max_flag_share` | 0.05 | Flag-rate guard. A run-based detection (MAD, tool loops) that flags more than this share of the window's settled runs files no issues that week; the weekly report lists it under "Needs tuning" with the measured share. |
+| `max_flag_share` | 0.05 | Flag-rate guard. A run-based detection (MAD, tool loops) that flags more than this share of the window's settled runs files no issues that week; the weekly report lists it under "Needs tuning" with the measured share. Only flags on a key whose flags together reach the detection's impact floor (`mad`.`min_impact_usd` a week, `loop`.`min_cost_usd`) count: cheaper ones would not file anyway (#3041). |
 | `detections` | | One object per detection, below. |
 | `changepoint` | | Change points (#2885). Key `changepoint:<persona>:<series>`. |
-| `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate` | The series that can file. |
+| `changepoint`.`series` | `p90_cost_usd`, `hold_rate`, `failure_rate`, `fallback_rate` | The series that can file. |
 | `changepoint`.`min_relative_increase` | 0.25 | Upward shift, after over before, at least this much (25%). A downward shift never files. |
+| `changepoint`.`min_absolute_increase` | `fallback_rate`: 0.05 | Per series, the upward shift must also be at least this much in the series' own unit (0.05 is 5 points of a rate). A series not named here has no such minimum. |
 | `changepoint`.`min_sustained_days` | 5 | Days the new level holds: to the next change point of the series, or to the window's last day. |
 | `mad` | | Median/MAD outliers (#2884). Key `mad:<persona>:<metric>`. |
 | `mad`.`min_runs` | 3 | Runs of one persona flagged on the same metric ... |
@@ -868,14 +870,16 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `cpo`.`min_ratio_to_persona` | 2 | Cost per success at least this multiple of the persona's org-wide figure ... |
 | `cpo`.`min_attempts` | 20 | ... over at least this many attempts ... |
 | `cpo`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs. Each report carries a hidden `otel-anomaly-streaks` marker; the next week's run reads it. |
-| `nosuccess` | | Work items with no success (#2887). One weekly roll-up, key `nosuccess:<YYYY-Www>`. Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
+| `nosuccess` | | Work items with no success (#2887). One issue per work item, key `nosuccess:<repository>:<kind>-<number>`, kind `pr` or `issue`. The key names no week, because the items span 30 days: a later week updates the item's open issue, and a closed issue's cooldown holds back only that item (#3041). An issue filed under the older weekly roll-up keys (`nosuccess:<YYYY-Www>`) stands for each work item it links to. Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
 | `nosuccess`.`min_cost_usd` | 5 | Total spend of a work item with no successful attempt at least this. |
 | `iforest` | | Isolation Forest (#2888). |
 | `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |
 
 **Estimated weekly cost impact** (for ranking only; list-price estimates): a
-change point, the relative increase (capped at 10x) times the persona's weekly
-spend in the window; a MAD key, the excess over the median for `cost_usd`, else
+change point in a cost series, the relative increase (capped at 10x) times the
+persona's weekly spend in the window, and in a rate series, the absolute
+increase times that spend (1% to 3% is 0.02 of it, and a rise from 0 is
+finite); a MAD key, the excess over the median for `cost_usd`, else
 the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
 query's 30 days; no success, the items' spend per week of the 30 days.

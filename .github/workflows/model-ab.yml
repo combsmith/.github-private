@@ -14,10 +14,12 @@ name: Model A/B (non-regression)
 # the candidate and incumbent it records, not against the history above.
 #
 # workflow_dispatch ONLY (no schedule, no pull_request): every run spends tokens
-# (2 models x N held-out sets, plus a live probe), so it is a deliberate maintainer
-# action, never automatic. The maintainer's session dispatches it once after merge
-# with the defaults below (see #1950 maintainer decision) — do NOT dispatch it from
-# the PR.
+# (2 models x N held-out sets, plus a live probe). Two callers dispatch it: a
+# maintainer, by hand, and the model onboarding pipeline (scripts/model-gates.sh,
+# #2127), within the policy's spend cap per model. ADR-0022
+# (docs/architecture/adr/0022-model-rollout-default-promotion-and-pause.md) allows the
+# second; it replaces the earlier rule that a dispatch is never automatic. Do NOT
+# dispatch it from a PR.
 #
 # EVAL SAFEGUARD (unchanged from #1897): frozen held-out sets, judge held fixed at
 # the AB_JUDGE_MODEL default, and each skill markdown at its incumbent file. There
@@ -62,6 +64,19 @@ on:
         required: false
         default: "1"
         type: string
+      toolless_persona_sets:
+        description: "Accept persona sets (dev-lead, security-lead). Both models then run without the persona's tools"
+        required: false
+        default: false
+        type: boolean
+      request_id:
+        description: "Set by the onboarding pipeline to find its run. Leave empty"
+        required: false
+        default: ""
+        type: string
+
+# The pipeline finds its run by the id at the end of the title (#2127).
+run-name: "Model A/B: ${{ inputs.candidate }} vs ${{ inputs.incumbent }}${{ inputs.request_id && format(' [{0}]', inputs.request_id) || '' }}"
 
 # Least-privilege: reset the default write-all grant to nothing at the top level;
 # the single job re-grants only the read scope it needs (AC #5).
@@ -116,6 +131,7 @@ jobs:
       INCUMBENT_EFFORT: ${{ inputs.incumbent_effort }}
       SETS: ${{ inputs.sets }}
       RUNS: ${{ inputs.runs }}
+      PERSONA_FLAG: ${{ inputs.toolless_persona_sets && '--toolless-persona-sets' || '' }}
       # Per-call budget for the A/B matrix (every arm runs through run_triage). Pinned
       # tighter than engine.sh's 300s stock so runs x 30 calls fits timeout-minutes
       # above even on the clamped-max runs=3 retry path (#1952, cubic P1). A call that
@@ -167,6 +183,7 @@ jobs:
             --candidate-effort "$CANDIDATE_EFFORT" \
             --incumbent-effort "$INCUMBENT_EFFORT" \
             --sets "$SETS" \
+            ${PERSONA_FLAG:+"$PERSONA_FLAG"} \
             --runs "$RUNS"
 
       - name: Set up Node
@@ -267,6 +284,7 @@ jobs:
             --candidate-effort "$CANDIDATE_EFFORT" \
             --incumbent-effort "$INCUMBENT_EFFORT" \
             --sets "$SETS" \
+            ${PERSONA_FLAG:+"$PERSONA_FLAG"} \
             --runs "$RUNS" \
             --out model-ab-evidence.json || rc=$?
           echo "rc=$rc" >> "$GITHUB_OUTPUT"
@@ -305,6 +323,9 @@ jobs:
             echo "- **EVAL SAFEGUARD:** frozen held-out sets, judge held fixed (\`AB_JUDGE_MODEL\`), skill markdown at its incumbent file. No prompt/corpus override is accepted by this workflow."
             echo -n "- **Effort is per dispatch:** \`model-ab.sh\` drives the deep-review generator through \`run_triage\`, so it does **not** apply the deep tier's \`--effort high\` pin that #1898 added to \`run_agentic\`. "
             echo "The A/B covers the deep, audit and single tiers' effort only when both effort inputs were \`high\`; the effort finding above is a separate direct probe."
+            if [[ -n "$PERSONA_FLAG" ]]; then
+              echo "- **Persona sets ran without tools:** the scores compare the two models, not the live persona."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
           # Propagate model-ab.sh's verdict as the job's exit status (AC #2).

@@ -308,6 +308,8 @@ jobs:
       # 14 days ahead). Guide: docs/engine-configuration.md ("Shadow triage").
       TRIAGE_SHADOW_MODEL: ${{ vars.TRIAGE_SHADOW_MODEL || '' }}
       TRIAGE_SHADOW_END_DATE: ${{ vars.TRIAGE_SHADOW_END_DATE || '' }}
+      # The candidate's reasoning effort only; empty = the CLI default (#2127).
+      TRIAGE_SHADOW_EFFORT: ${{ vars.TRIAGE_SHADOW_EFFORT || '' }}
       # Pin via vars.CLAUDE_CODE_VERSION for fully reproducible caching; default
       # 'latest' caches an install indefinitely under that key — flush via the
       # Actions cache UI or bump the variable to pick up new releases.

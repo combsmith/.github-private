@@ -122,22 +122,31 @@ mpp_append_only() {
     END { exit (bad || !added) }' old=1 "$1" old=0 -
 }
 
+# mpp_has_row <table> <model id> <date> — true when the model has a price row of its own
+# in force on that date. A wider glob that happens to match it does not count.
+mpp_has_row() {
+  local stem own
+  stem="$(mpp_stem "$2")"
+  own="$(awk -F'\t' -v a="$stem*" -v b="$stem" -v c="$2" -v d="$3" '
+    /^[[:space:]]*#/ || NF < 6 { next }
+    ($1 == a || $1 == b || $1 == c) && $2 <= d { print 1 }' "$1")" || return 2
+  [[ -n "$own" ]]
+}
+
 # mpp_compare <table> <model id> <date> <tiers.json>
 # Compares the table with the source, for a prompt of every size. First line:
 #   missing  the model has no row of its own (a wider glob may still match it)
 #   same     every rate is equal
 #   changed  otherwise; one line per difference follows
 mpp_compare() {
-  local model="$2" date="$3" stem own overs glob eff over prompt want got diff=""
+  local model="$2" date="$3" has=0 overs glob eff over prompt want got diff=""
   local PRICING_TABLE="$1"
-  stem="$(mpp_stem "$model")"
-  own="$(awk -F'\t' -v a="$stem*" -v b="$stem" -v c="$model" -v d="$date" '
-    /^[[:space:]]*#/ || NF < 6 { next }
-    ($1 == a || $1 == b || $1 == c) && $2 <= d { print 1 }' "$PRICING_TABLE")" || return 1
-  if [[ -z "$own" ]]; then
-    echo missing
-    return 0
-  fi
+  mpp_has_row "$PRICING_TABLE" "$model" "$date" || has=$?
+  case "$has" in
+    0) ;;
+    1) echo missing; return 0 ;;
+    *) return 1 ;;
+  esac
   # Every row that can price this model sets a threshold to check, also one of another
   # glob: price_for takes the most specific match, which can be a tier of a dated glob.
   overs="$( {

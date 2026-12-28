@@ -483,6 +483,12 @@ gh variable set TRIAGE_SHADOW_MODEL --body <candidate-id> --repo combsmith/.gith
 As with tier 4, a called workflow reads the **caller's** variables, so set both in each
 calling repository, or at the organization level.
 
+- **The candidate's effort.** `TRIAGE_SHADOW_EFFORT` (optional: `low`, `medium`, `high`, `xhigh`, `max`)
+  sets the reasoning effort of the candidate's call only (#2127). Unset, the candidate runs at the CLI
+  default, even when `CLAUDE_TRIAGE_EFFORT` gives the incumbent another one. An unknown level means no
+  shadow run. The report keeps runs at different efforts apart.
+- **The onboarding pipeline sets these variables too**, in this repository, when it is switched on. See
+  [the pipeline](evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates).
 - **It stops by itself.** The end date is the last UTC day the shadow runs. It is
   required, and may be at most `shadow.window_cap_days` (14, in
   `config/model-rollout-policy.yml`) ahead. With a missing, invalid or more distant
@@ -499,7 +505,7 @@ calling repository, or at the organization level.
   already near the 60-minute `review` limit when the shadow starts can end before the
   review posts.
 - **What is logged.** Each run adds a `kind: "triage_shadow"` record to
-  `TOKEN_LOG_FILE`: `model`, `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
+  `TOKEN_LOG_FILE`: `model`, `effort` (`null` = the CLI default), `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
   `error` or `invalid-json`), `escalate` and `risk`, the same for the incumbent
   (`incumbent_*`), and `comparison` (`MATCH`, `DIVERGED` or `REGRESSION`, as in
   [shadow mode](release/shadow-mode.md)). A would-be false approve is
