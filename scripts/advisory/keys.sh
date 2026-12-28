@@ -23,6 +23,7 @@ AZ_LOCATION="${ADVISORY_AZ_LOCATION:-northcentralus}"
 AWS_ADMIN_PROFILE="${ADVISORY_AWS_PROFILE:-root}"
 IAM_USER="${ADVISORY_IAM_USER:-pr-review-advisory-reader}"
 IAM_POLICY="advisory-reader-invoke"
+AZ_ASTRA="gpt-6.2-astra"
 BEDROCK_REGION="us-west-2"
 BEDROCK_PROFILE="global.moonshotai.kimi-k3.1"
 BEDROCK_MODEL="moonshotai.kimi-k3.1"
@@ -91,7 +92,7 @@ free_quota() {
 
 azure_key() {
   need_gh; need_az
-  local key free
+  local key free body
   if [[ "$(az group exists -n "$AZ_GROUP")" != true ]]; then
     change az group create -n "$AZ_GROUP" -l "$AZ_LOCATION"
   fi
@@ -101,7 +102,7 @@ azure_key() {
     change az cognitiveservices account create -g "$AZ_GROUP" -n "$AZ_ACCOUNT" -l "$AZ_LOCATION" \
       --kind AIServices --sku S0 --custom-domain "$AZ_ACCOUNT" --yes
   fi
-  deploy gpt-6.2-astra OpenAI gpt-6.2-astra 2026-11-17 125
+  deploy "$AZ_ASTRA" OpenAI gpt-6.2-astra 2026-11-17 125
   # The Azure quota for Kimi is one pool for the whole subscription, and software-factory
   # may hold all of it. Never take it from there: leave the fallback out and say so.
   free="$(free_quota AIServices.GlobalStandard.Kimi-K3.1-Pro)"
@@ -113,10 +114,11 @@ azure_key() {
   if [[ "$DRY_RUN" = true ]]; then say "would set ADVISORY_AZURE_KEY on $REPO"; return 0; fi
   key="$(az cognitiveservices account keys list -g "$AZ_GROUP" -n "$AZ_ACCOUNT" --query key1 -o tsv)"
   [[ -n "$key" ]] || die "Azure gave no key; the secret was not changed"
-  # Lists models: free, and it proves the key and the host. A key is stored only once it answers.
-  answers "api-key: $key" "https://$AZ_ACCOUNT.services.ai.azure.com/openai/v1/models" \
-    || die "the Azure key did not answer, so the secret was not changed; run 'keys.sh azure' again in a few minutes"
-  say "Azure key answers at $AZ_ACCOUNT.services.ai.azure.com"
+  # One short real answer: listing models would not show that the deployment serves requests.
+  body="$(jq -nc --arg m "$AZ_ASTRA" '{model: $m, max_output_tokens: 16, input: "Reply with: ready"}')"
+  answers "api-key: $key" "https://$AZ_ACCOUNT.services.ai.azure.com/openai/v1/responses" "$body" \
+    || die "$AZ_ASTRA did not answer, so the secret was not changed; run 'keys.sh azure' again in a few minutes"
+  say "Azure key answers for $AZ_ASTRA"
   store ADVISORY_AZURE_KEY "$key" || die "GitHub did not take ADVISORY_AZURE_KEY"
 }
 

@@ -5,14 +5,14 @@ setup() {
   T="$(mktemp -d)"; export T
   SCRIPT="${BATS_TEST_DIRNAME}/../scripts/advisory/keys.sh"
   export ADVISORY_VERIFY_TRIES=1 ADVISORY_VERIFY_WAIT=0
-  export OLD_IDS="" USER_EXISTS=0 KIMI_USED=100 CODE=200 GH_FAIL=0
+  export OLD_IDS="" USER_EXISTS=0 KIMI_USED=100 CODE=200 GH_FAIL=0 AZ_EXISTS=0 FAIL_FIRST=0
   mkdir "$T/bin"
   cat > "$T/bin/az" <<'E'
 #!/usr/bin/env bash
 echo "az $*" >> "$T/log"
 case "$*" in
-  "group exists"*) echo false ;;
-  *"deployment show"* | *"account show -g"*) exit 1 ;;
+  "group exists"*) if [ "$AZ_EXISTS" = 1 ]; then echo true; else echo false; fi ;;
+  *"deployment show"* | *"account show -g"*) [ "$AZ_EXISTS" = 1 ] ;;
   *"usage list"*) echo "[{\"name\":{\"value\":\"AIServices.GlobalStandard.Kimi-K3.1-Pro\"},\"currentValue\":$KIMI_USED,\"limit\":100.0}]" ;;
   *"keys list"*) echo AZKEY-secret ;;
 esac
@@ -34,7 +34,8 @@ if [ "$1 $2" = "secret set" ]; then [ "$GH_FAIL" = 0 ] || exit 1; cat > "$T/secr
 E
   cat > "$T/bin/curl" <<'E'
 #!/usr/bin/env bash
-echo "curl $*" >> "$T/log"; cat > "$T/curl.stdin"; printf '%s' "$CODE"
+echo "curl $*" >> "$T/log"; cat > "$T/curl.stdin"
+if [ "$(grep -c '^curl' "$T/log")" -le "$FAIL_FIRST" ]; then printf 403; else printf '%s' "$CODE"; fi
 E
   chmod +x "$T"/bin/*
   export PATH="$T/bin:$PATH"
@@ -49,6 +50,7 @@ teardown() { rm -rf "$T"; }
   grep -q 'account create .*combsmith-pr-review' "$T/log"
   grep -q 'deployment create .*gpt-6.2-astra' "$T/log"
   grep -q 'api-key: AZKEY-secret' "$T/curl.stdin"
+  grep -q '^curl .*"model":"gpt-6.2-astra".*/openai/v1/responses' "$T/log"
   [[ "$output" != *AZKEY* ]]
   run grep -c AZKEY "$T/log"
   [ "$output" = 0 ]
@@ -94,6 +96,37 @@ teardown() { rm -rf "$T"; }
   grep -q 'delete-service-specific-credential.*NEWID' "$T/log"
   run grep -c 'delete-service-specific-credential.*OLDID' "$T/log"
   [ "$output" = 0 ]
+}
+
+@test "azure: what exists already is not made again, and the key is still stored" {
+  export AZ_EXISTS=1 KIMI_USED=0
+  run "$SCRIPT" azure
+  [ "$status" -eq 0 ]
+  [ -e "$T/secret.ADVISORY_AZURE_KEY" ]
+  run grep -c ' create ' "$T/log"
+  [ "$output" = 0 ]
+}
+
+@test "a new key that is refused at first is asked again" {
+  export ADVISORY_VERIFY_TRIES=3 FAIL_FIRST=2
+  run "$SCRIPT" bedrock
+  [ "$status" -eq 0 ]
+  [ -e "$T/secret.ADVISORY_BEDROCK_KEY" ]
+  [ "$(grep -c '^curl' "$T/log")" = 3 ]
+}
+
+@test "bedrock: the policy allows the one model from the one region, by bearer token" {
+  sed '/^main "\$@"/d' "$SCRIPT" > "$T/keys-lib.sh"
+  source "$T/keys-lib.sh"
+  policy 111122223333 > "$T/policy.json"
+  profile=arn:aws:bedrock:us-west-2:111122223333:inference-profile/global.moonshotai.kimi-k3.1
+  jq -e --arg p "$profile" '
+    ([.Statement[] | select(.Effect == "Allow") | .Action] | flatten | unique) == ["bedrock:CallWithBearerToken", "bedrock:InvokeModel"]
+    and ([.Statement[] | select(.Effect == "Allow" and .Action != "bedrock:CallWithBearerToken") | .Resource] | flatten | unique)
+      == (["arn:aws:bedrock:*::foundation-model/moonshotai.kimi-k3.1", "arn:aws:bedrock:::foundation-model/moonshotai.kimi-k3.1", $p] | unique)
+    and ([.Statement[] | select(.Sid == "KimiModelThroughProfile") | .Condition.StringEquals["bedrock:InferenceProfileArn"]] == [$p])
+    and ([.Statement[] | select(.Effect == "Deny")] | length == 1 and (.[0].Action == "bedrock:*") and (.[0].Condition | tostring | contains("us-west-2")))
+  ' "$T/policy.json"
 }
 
 @test "azure: a key that does not answer is not stored" {
