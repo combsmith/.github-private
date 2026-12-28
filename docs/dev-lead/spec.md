@@ -767,11 +767,24 @@ When the merge queue removes a dev-lead PR, the `dev-lead-retry.sh` sweep (`scan
 `scripts/lib/merge-queue-ejection.sh`) classifies the removal from the PR's timeline
 (`RemovedFromMergeQueueEvent{createdAt, reason, beforeCommit}`). It acts only on the latest queue event, only when that
 event is a removal at the current head, and only once per removal. Rulings: sf-architect, 2026-12-27 (merge-queue
-ruling and the MQ2f consult).
+ruling and the MQ2f consult), and the MQ5 ruling on which head a removal was at (#3072).
+
+**Which head the removal was at.** `beforeCommit` is the merge-group commit (a squash onto the base), not the PR head,
+and no queue event names the head (trial T5, #3056). dev-lead reads the head branch's activity log instead
+(`GET repos/{repo}/activity?ref=refs/heads/<ref>`, every page), which is GitHub's own timestamped record of each update
+to the branch (`mqe_removal_head`). The head at the removal is the `after` of the newest entry at or before the removal.
+- **same**: that commit is the current head. The removal is at the current head.
+- **moved**: it is another commit, and an entry after the removal reaches the current head. A new commit came since, so
+  there is nothing to do, and the re-enqueue stop lifts.
+- **unknown**: anything else. For example, the log cannot be read or is malformed, no entry is that old, the entry is a
+  deletion, or the head is in a fork. The sweep escalates (`head-unknown`), and the re-enqueue stop
+  (`mq_removed_at_head`) stands. Unknown is never read as a new commit.
+
+`beforeCommit` is only a cross-check: the merge group the sweep finds must be that commit.
 
 | Removal reason (exact allow-list, case and separators normalised) | Class | Action |
 |---|---|---|
-| `CI_FAILURE`, `FAILED_CHECKS`, `CHECKS_FAILED`, `STATUS_CHECK_FAILED` | failed | `dev-lead-ci-failure` (fix-ci) with the failed check runs of the PR's last merge group: the newest `merge_group` run on `gh-readonly-queue/<base>/pr-<N>-*` created at or before the removal. If none can be identified, escalate. If fix-ci already posted a terminal result at the head, or its exhaustion marker is on the PR, escalate too: its own idempotency check would skip the dispatch. |
+| `CI_FAILURE`, `FAILED_CHECKS`, `CHECKS_FAILED`, `STATUS_CHECK_FAILED` | failed | `dev-lead-ci-failure` (fix-ci) with the failed check runs of the PR's last merge group: the newest `merge_group` run on `gh-readonly-queue/<base>/pr-<N>-*` created at or before the removal. Only runs that completed at or before the removal count, and the newest run per name is taken after that filter. A run that ended after the removal did not eject the PR: in T5, CodeQL's upload failed on the deleted queue branch. If none can be identified, escalate. If fix-ci already posted a terminal result at the head, or its exhaustion marker is on the PR, escalate too: its own idempotency check would skip the dispatch. |
 | `MERGE_CONFLICT`, `CONFLICT`, `MERGE_CONFLICTS` | conflict | `dev-lead-reviews-retry` with `intent_type=rebase` |
 | `CI_TIMEOUT`, `TIMEOUT`, `TIMED_OUT`, `CHECKS_TIMED_OUT` | timeout | Escalate. If a required context had no check run or status on the group, also file one issue per context (marker `<!-- dev-lead-mq-config-defect context=<ctx> key=<sha256 of the full name, 16 hex> -->`, no `dev-lead` label). The commit-status list is read on every page. An unreadable group, commit-status list or rule set proves nothing missing, and the notice says so. A timeout escalated for another reason (the bound, a partial read, a second timeout at the head) gets the same check. The notice names each context as filed, already reported, or not filed. The one automatic re-enqueue comes in a follow-up (see below). |
 | `MANUAL`, `DEQUEUED`, `REMOVED_BY_USER` | manual | Not an ejection: nothing, and not counted |

@@ -1867,13 +1867,20 @@ scan_pr_for_qa_advisories() {
 
 # ── merge-queue ejections (merge-queue-ejection.sh) ──────────────────────────
 
+# _mqe_removal_before <pr_json> <removal_at> — the removal's beforeCommit (the
+# merge-group commit), empty when it names none.
+_mqe_removal_before() {
+  jq -r --arg at "$2" '[.events[] | select(.type == "removed" and .at == $at) | .before // ""] | last // ""' <<<"$1" 2>/dev/null || true
+}
+
 # _mqe_group_failed_checks <repo> <pr> <pr_json> <removal_at> — the failed
-# check runs of the merge group the removal ended, as fix-ci's checks array.
+# check runs of the merge group the removal ended (those that completed by the
+# removal: mqe_merge_group_checks), as fix-ci's checks array.
 # Non-zero when the group cannot be read; prints [] when none failed.
 _mqe_group_failed_checks() {
   local repo="$1" pr="$2" pr_json="$3" at="$4" mg
   mg=$(mqe_merge_group_checks "$repo" "$pr" "$(jq -r '.base' <<<"$pr_json")" "$at" \
-       "$(mqe_added_before "$pr_json" "$at")") || return 1
+       "$(mqe_added_before "$pr_json" "$at")" "$(_mqe_removal_before "$pr_json" "$at")") || return 1
   jq -c '[.runs[] | select(.conclusion | IN("failure", "timed_out", "startup_failure"))
           | {name, conclusion: "failure", details_url,
              app_slug: (if .app_slug == "" then "github-actions" else .app_slug end), id}]' <<<"$mg" 2>/dev/null
@@ -2063,7 +2070,8 @@ Filed by dev-lead's merge-queue ejection handling (scripts/lib/merge-queue-eject
 # checks could not be read (not proven either way).
 _mqe_timeout_defects() {
   local repo="$1" pr="$2" pr_json="$3" base="$4" at="$5" mg required missing=""
-  if ! mg=$(mqe_merge_group_checks "$repo" "$pr" "$base" "$at" "$(mqe_added_before "$pr_json" "$at")") \
+  if ! mg=$(mqe_merge_group_checks "$repo" "$pr" "$base" "$at" "$(mqe_added_before "$pr_json" "$at")" \
+              "$(_mqe_removal_before "$pr_json" "$at")") \
      || ! required=$(mqe_required_contexts "$repo" "$base") \
      || [[ "$(jq -r 'type' <<<"$required" 2>/dev/null)" != "array" ]]; then
     return 2
@@ -2248,7 +2256,7 @@ scan_pr_for_queue_ejections() {
       case "$why" in
         exhausted)      detail="This is ejection ${count} since the last human comment or review, the bound." ;;
         unknown-reason) detail="The queue gave a removal reason dev-lead does not recognise (\`${reason}\`), so it does not guess." ;;
-        no-commit)      detail="The removal names no commit, so it cannot be tied to the current head." ;;
+        head-unknown)   detail="dev-lead cannot tell which head the queue removed the PR at: the branch's activity log could not be read, or has no update at or before the removal. It does not guess that a new commit came since." ;;
         timeout-again)  detail="The queue timed out again at a head dev-lead already re-added once. A required check that never reports on merge groups would do this." ;;
         history-truncated) detail="This PR has more comments or merge-queue events than dev-lead reads, so its own ejection markers or earlier ejections may be out of view; it does not act blind." ;;
         fix-ci-spent)   detail="The merge group failed, but fix-ci has already finished at this head (or is exhausted on this PR), so a new fix-ci run would skip it." ;;
