@@ -34,6 +34,7 @@ from the Environment secret of the same name.
 | [`queries/tool-loops.sql`](./queries/tool-loops.sql) | Sessions that loop, from `session_events` alone: the longest same-tool run, the longest failure streak and the retries after a failure, ordered by `event_sequence`, with cost and model turns. A session is listed when a measure reaches both its floor (defaults 8, 4, 6, in the `params` CTE) and its persona's p99 (#2886, #2914). See [Tool loops](#tool-loops) and [what it cannot see](#what-tool-loopssql-cannot-see) |
 | [`queries/work-item-churn.sql`](./queries/work-item-churn.sql) | Per work item (PR or issue) and 7-day week: agent runs, cost, and the share of runs with no Edit or Write tool result and with 2 turns or fewer (#3037). See [Work-item churn](#work-item-churn) |
 | [`queries/prompt-cache.sql`](./queries/prompt-cache.sql) | Prompt-cache efficiency per persona and model, and per persona the request gaps a TTL recommendation needs, over the weekly report's window (#3040). See [Prompt cache](#prompt-cache) |
+| [`queries/model-mix.sql`](./queries/model-mix.sql) | Cost per run, turns per run and output tokens per turn by persona, task tier, model and work-item kind, over the weekly report's window (#3044). See [Model mix](#model-mix) |
 | [`queries/daily-surge.sql`](./queries/daily-surge.sql) | Runs and cost per day, persona, repository and work item over the last 15 whole days, unsettled ones included (#3042). Input to the [daily surge check](#daily-surge-check) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
@@ -231,6 +232,15 @@ confirmation on #2710:
      --name prompt-cache \
      --description "Prompt-cache efficiency and request gaps per persona (#3040)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/prompt-cache.sql)"
+   ```
+
+   And the model-mix query (#3044):
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name model-mix \
+     --description "Cost, turns and output per run by persona, tier and model (#3044)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/model-mix.sql)"
    ```
 
    And the daily surge query (#3042). The daily check renders it from this
@@ -794,6 +804,54 @@ report says so), by the break-even rule in
 [`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md#break-even-rule). It
 needs `cachettl`.`min_sessions` sessions.
 
+## Model mix
+
+`queries/model-mix.sql` and
+[`scripts/otel/model_mix.py`](../../scripts/otel/model_mix.py) (#3044, part
+of #2882) answer: *does each task tier use the right model for its work?* The
+[weekly report](#weekly-anomaly-report) lists the models that stand out, and the
+Agent KPIs dashboard shows the whole table for any time range
+([`../grafana/sql/model-mix.sql`](../grafana/sql/model-mix.sql)). Tests:
+`tests/otel_model_mix.bats`.
+
+The query reads the API requests of CI runs whose first request is in the report's
+window (today − 21 .. today − 8). `grain` is `persona_tier_model`, or
+`persona_model` for the same over every tier.
+
+| Column | Definition |
+|---|---|
+| `grain`, `persona`, `model` | What the row is about. A NULL persona is `(no persona)` |
+| `tier` | The engine's task tier: `triage`, `deep`, `audit`, `action`, `single`, `duck` or `adjudicate`. `(not recorded)` for events from before #3044 and calls outside a tier; NULL in a `persona_model` row |
+| `work_item_kind` | `pr` when the run carries a PR number, else `issue` when it carries an issue number, else `none` |
+| `runs` | Run attempts in which the model answered at least once in the row's tier. A run with two models counts in both rows |
+| `model_turns` | API requests |
+| `cost_usd` | Their cost, a list-price estimate |
+| `cost_per_run_usd` | `cost_usd` / `runs`: what the model costs in a run that uses it |
+| `turns_per_run` | `model_turns` / `runs` |
+| `p50_output_tokens`, `p95_output_tokens`, `p99_output_tokens` | Percentiles of the output tokens of one request |
+| `persona_runs` | The persona's runs on that kind of work item, on any model |
+| `persona_median_run_cost_usd` | The median cost of those runs, each on all its models |
+| `cost_ratio` | Cost per run / that median, from unrounded costs |
+
+A rate, percentile, median or ratio is NULL under 20 runs.
+
+**The rule.** The report lists each `persona_model` row whose `cost_ratio` is more
+than 3, with its run count. Models with no ratio are named with their run count
+and not judged. A listed model is a candidate to look at, not a verdict: a tier
+can get the harder work.
+
+**Where the tier comes from.** `scripts/engine.sh` adds `tier` to
+`OTEL_RESOURCE_ATTRIBUTES` for each Claude call, and the persona runner sets it for
+its one call. The conversion keeps it in the `attributes` map, so no table column
+was added and no `ddl` run is needed.
+
+**Haiku 5.5 costs 5x more above 100,000 input tokens.** The step depends on the size of
+each request (input, cache reads and cache writes together) and applies to all of its
+tokens: input goes from $0.10 to $0.50 per million and output from $0.50 to $2.50
+([`model-pricing.tsv`](../../scripts/lib/model-pricing.tsv)). About 5% of the current
+Haiku requests exceed 107K input tokens (CI, 2026-12-20 to 26), so an estimate of the
+swap from Haiku 4.5 (#2113) at the base price alone is too low.
+
 ## Weekly anomaly report
 
 [`.github/workflows/otel-anomaly-report.yml`](../../.github/workflows/otel-anomaly-report.yml)
@@ -826,14 +884,15 @@ only flags on those runs.
 personas skipped for low volume), then clusters, then change points with the
 Claude Code version or ring change beside them, then **Prompt cache** (#3040, see
 [Prompt cache](#prompt-cache)): a row per persona and model, and the recommended
-TTL per persona, then **Churn** (#3037): the 10
+TTL per persona, then **Model mix** (#3044, see [Model mix](#model-mix)): the models that
+cost over 3x their persona's median run, then **Churn** (#3037): the 10
 work items with the most runs in the window (at least 2), with their cost, no-edit
 share and share of runs with 2 turns or fewer; private ones only as a count.
 Then single flags (folded) and the checklist. A **cluster** joins runs that share persona, flagged metric and
 tool (the metric of an Isolation Forest flag is its most deviant feature; only
 tool loops carry a tool). One is listed when it has two or more runs, or one run
 flagged by two or more methods. Its one-line hypothesis is a rule of thumb from
-the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Prompt cache section, and the Churn section when
+the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Prompt cache and Model mix sections, and the Churn section when
 any work item had 2 or more runs.
 
 **Privacy.** The issue is public. A repository is named only when it is on the
@@ -874,7 +933,7 @@ To build the report by hand from CSVs downloaded from the console (named after
 their query, for example `run-features.csv`):
 
 ```sh
-ANOMALY_INPUT_DIR=<dir with the six CSVs> scripts/otel-anomaly-report.sh build /tmp/report
+ANOMALY_INPUT_DIR=<dir with the seven CSVs> scripts/otel-anomaly-report.sh build /tmp/report
 ```
 
 **Refresh saved queries after a detector change.** Neither the Grafana apply
@@ -892,7 +951,7 @@ report says the change points were not run. Check that
 `run-outliers-mad.csv` has `log_mad` and `run_kind` columns and `tool-loops.csv` a
 `longest_same_tool_run_p99` column before trusting an offline build.
 
-Cost: six queries a week, each billed at the 10 MB minimum at the measured
+Cost: seven queries a week, each billed at the 10 MB minimum at the measured
 volume, about $0.00 a week; each live run prints its scan cost in its summary.
 
 ## Investigation issues

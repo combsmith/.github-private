@@ -456,6 +456,8 @@ jobs:
           OTELCOL_OTLP_PORT: '4318'
           OTEL_WAIT_SEC: '30'
           OTEL_PERSONA: ${{ inputs.persona }}
+          # The one Claude call below runs the deep tier's model (#3044).
+          OTEL_TIER: deep
           SOURCE_REPO: ${{ inputs.source_repo }}
           ITEM_NUMBER: ${{ inputs.item_number }}
           ITEM_KIND: ${{ inputs.item_kind }}

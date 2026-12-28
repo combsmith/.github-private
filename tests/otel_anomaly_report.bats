@@ -18,7 +18,7 @@
 #   - privacy: no private repository by name, PR or run link, and no account
 #     ID, ARN, s3:// URI or bucket name in the report;
 #   - a week with no flags is one line;
-#   - live mode against an aws stub: the six queries in the report workgroup,
+#   - live mode against an aws stub: the seven queries in the report workgroup,
 #     the MAD window widened to 21 days, a failed query reported as not run;
 #   - publish: edits the week's existing issue, else creates one with the label;
 #   - the workflow's shape and the report role's scope.
@@ -76,6 +76,7 @@ csv_for() {
   case "$q" in
     *longest_same_tool_run*) echo tool-loops ;;
     *rebuilds_over_ttl*) echo prompt-cache ;;
+    *persona_median_run_cost_usd*) echo model-mix ;;
     *public_repositories*) echo cost-per-outcome ;;
     *too_few_runs*) echo run-outliers-mad ;;
     *outcome_runs*) echo persona-daily-series ;;
@@ -175,7 +176,7 @@ build_fixture() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"DRY-RUN"* ]]
   [[ "$output" == *"2026-11-30 .. 2026-12-13"* ]]
-  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache; do
+  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix; do
     [[ "$output" == *"${q}.sql"* ]] || { echo "missing $q"; false; }
   done
   [ ! -s "$AWS_LOG" ]
@@ -323,7 +324,7 @@ PY
 
 @test "no flags: the report body is one line" {
   mkdir -p "${T}/empty"
-  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series prompt-cache; do
+  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series prompt-cache model-mix; do
     head -n 1 "${FIX}/${f}.csv" > "${T}/empty/${f}.csv"
   done
   # settled runs that nothing flagged
@@ -351,18 +352,18 @@ PY
 # live, against the aws stub
 # ---------------------------------------------------------------------------
 
-@test "live: runs the six queries in the report workgroup and builds the report" {
+@test "live: runs the seven queries in the report workgroup and builds the report" {
   export AWS_FIXTURES="$FIX"
   ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
   [ "$status" -eq 0 ] || { echo "$output"; cat "$AWS_LOG"; false; }
-  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 6 ]
+  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 7 ]
   run ! grep -q 'work-group otel ' "$AWS_LOG"
   # the MAD window is widened to cover the settled window, then filtered
   grep -l 'too_few_runs' "$AWS_Q"/*.sql | xargs grep -q 'SELECT 21 AS window_days'
   run ! grep -l 'SELECT 14 AS window_days' "$AWS_Q"/*.sql
   # results are fetched only from the report's own prefix
   grep '^s3 cp s3://' "$AWS_LOG" | grep -q 'athena-results/anomaly-report/'
-  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 6 ]
+  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 7 ]
   [ -s "${OUT}/report.md" ]
   grep -Eq '^\| Runs analysed .*\| 9 \|$' "${OUT}/report.md"
 }

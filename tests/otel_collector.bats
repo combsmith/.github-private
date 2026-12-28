@@ -181,7 +181,7 @@ _resource_attr() {
     input_tokens output_tokens cost_usd success error status_code attempt model \
     cache_creation_5m_tokens cache_creation_1h_tokens ttft_ms query_source effort speed request_status \
     source persona ring github.repository github.workflow github.run_id github.run_attempt \
-    github.pr_number github.issue_number service.name; do
+    github.pr_number github.issue_number tier service.name; do
     grep -qxF -- "$key" <<< "$allowed" || { echo "missing from allowlist: $key"; false; }
   done
 }
@@ -808,6 +808,16 @@ _case_key_count() {
   for key in effort speed request_status query_source; do
     [ "$(_case_key_count "$key")" = "4" ] || { echo "$key dropped"; false; }
   done
+}
+
+@test "collector: tier keeps only a short lowercase word (#3044)" {
+  _require_collector
+  _send_attrs '[{"key":"tier","value":{"stringValue":"Free text TIERSECRET"}}]'
+  [ "$(_case_key_count tier)" = "0" ]
+  run grep -F TIERSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  _send_attrs '[{"key":"tier","value":{"stringValue":"adjudicate"}}]'
+  [ "$(_case_key_count tier)" = "4" ]
 }
 
 @test "collector: a word on success is deleted; a bool and true/false survive" {

@@ -18,6 +18,9 @@
 #   github.run_attempt  GITHUB_RUN_ATTEMPT
 #   github.pr_number    extracted from GITHUB_REF (refs/pull/<n>/merge)
 #   github.issue_number ISSUE_NUMBER
+#   tier                OTEL_TIER: the task tier (triage, deep, action, ...), set by
+#                       a job whose one Claude call has a fixed tier. engine.sh adds
+#                       it per call instead (_claude_chain_invoke, #3044)
 #
 # Ring source. The decision record takes the ring from the OIDC `job_workflow_ref`
 # claim: it names the CALLED reusable and the ref it ran at, e.g.
@@ -179,5 +182,6 @@ otel_resource_attributes() {
     github.run_id "${GITHUB_RUN_ID:-}" \
     github.run_attempt "${GITHUB_RUN_ATTEMPT:-}" \
     github.pr_number "$pr_number" \
-    github.issue_number "${ISSUE_NUMBER:-}"
+    github.issue_number "${ISSUE_NUMBER:-}" \
+    tier "${OTEL_TIER:-}"
 }
