@@ -89,6 +89,13 @@ assert_each_pr_comment_marked() {
   [ "$status" -eq 0 ]
 }
 
+@test "fix-bot-comment.md: the auto-cleared case never applies to the triggering comment (#3117)" {
+  local case1
+  case1=$(grep -F '1. **Registered clean-status re-post' "$PROMPTS_DIR/fix-bot-comment.md")
+  grep -qF 'never applies to the triggering comment `${COMMENT_NODE_ID}`' <<<"$case1"
+  grep -qF 'when it has no finding, it is case 2' <<<"$case1"
+}
+
 @test "fix-bot-comment.md dispositions non-actionable bot-notice comments (#1919)" {
   # A non-actionable bot issue-comment notice (trial-ended, usage-limit, rate-limit)
   # is NOT auto-cleared by the info-status classifier, so a plain ack or suppression
