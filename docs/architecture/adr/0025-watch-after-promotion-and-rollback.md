@@ -46,6 +46,9 @@ Three facts limit the design:
   paused too. A person decides when newer models go on.
 - **It ships switched off**, behind `MODEL_ONBOARDING_WATCH`. The kill switch stops it as well.
 
+- **A person's decision to keep the model holds.** Lifting the pause before the rollback is finished accepts
+  that measure for this promotion: the watch does not pause for it again. The other measures still count.
+
 ## Consequences
 
 - A wrong promotion is undone without a person, within one interval once there are enough calls.
@@ -55,6 +58,11 @@ Three facts limit the design:
   the watch judges them without a change.
 - `initiative-planner`, `decision-brief` and `persona-runner` run from `main` and are in no traffic stream of
   the policy, so their calls are not judged. The same pull request restores them.
+- Moving a channel back takes out everything released since the change, also fixes to the agent that have
+  nothing to do with the model. No person approves that move. They come back with the first release after
+  the restore pull request is merged, once it has gone through the rings.
+- A measure a person accepted can get worse without a new pause. The spike cap still limits the cost of a day,
+  unless that is what was accepted.
 - The release a channel goes back to may never have been on that channel. Everything in it had already
   reached the channel with the later release.
 - With the promotion on and the watch off, a regression after the merge only pauses. The two switches

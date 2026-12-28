@@ -57,16 +57,18 @@ mw_refusal_stage() {
 }
 
 # mw_evaluate <policy.json> <baseline.json> <candidate.json> <incumbent rates>
-#             <candidate rates> <complete> <streams json>
+#             <candidate rates> <complete> <streams json> [accepted triggers json]
 # Judges the promoted model's real calls against the previous default's records, on the
 # same bars as the ring canary plus the refusal rate. Prints {verdict, trigger, reason, stages}:
 #   regression    a measure is beyond tolerance; trigger is one of pause_triggers
 #   ok            every measure that exists is within tolerance
 #   insufficient  otherwise. It never causes a rollback
+# A trigger a person accepted, by lifting its pause, passes: that decision holds. The others count.
 mw_evaluate() {
-  local stages refusal decision
-  stages="$(mo_canary_stages "$@")" && refusal="$(mw_refusal_stage "$1" "$2" "$3" "$6" "$7")" || return 1
-  stages="$(jq -c --argjson r "$refusal" '. + [$r]' <<<"$stages")" || return 1
+  local stages refusal decision accepted="${8:-[]}"
+  stages="$(mo_canary_stages "${@:1:7}")" && refusal="$(mw_refusal_stage "$1" "$2" "$3" "$6" "$7")" || return 1
+  stages="$(jq -c --argjson r "$refusal" --argjson ok "$accepted" '. + [$r]
+    | map(if .status == "fail" and (.trigger | IN($ok[])) then . + {status: "pass", trigger: null, reason: "\(.reason). A person kept the model with this"} else . end)' <<<"$stages")" || return 1
   decision="$(jq -c '{required: [.[] | select(.status != "unmeasured") | .stage], stages: .}' <<<"$stages" | mo_decide)" || return 1
   jq -c --argjson s "$stages" '{verdict: {PROMOTE: "ok", PAUSE: "regression", WAIT: "insufficient"}[.decision], trigger, reason, stages: $s}
     | if .verdict == null then error("no verdict") else . end' <<<"$decision"
@@ -84,6 +86,8 @@ mw_evaluate() {
 #             cannot hide a regression; everything since `from` counts when that interval has
 #             too few calls. After the end of the watch one last evaluation is due when the
 #             previous one predates it; it carries `until`, the end, which bounds the calls
+#             `accepted`: the triggers of regressions after the merge whose pause a person lifted
+#             before the rollback was done. The model was kept with those
 #   wait      not due yet
 #   none      nothing to watch
 # A step of the pipeline after a pause shows that a person lifted that pause: the same old
@@ -93,6 +97,7 @@ mw_next() {
     . as $s | (.now | fromdateiso8601) as $now
     | def last_index(f): [$s.events | to_entries[] | select(.value | f) | .key] | last;
       def act($a; $why): {action: $a, reason: $why};
+      def regression: IN("cost_beyond_tolerance", "latency_beyond_tolerance", "spike_cap_breach", "refusal_or_error_rate_spike");
     last_index(.step == "promotion-merged") as $m
     | last_index(.step == "pause") as $p
     | (if $p != null and $m != null and $p > $m then .events[$p] else null end) as $pause
@@ -101,10 +106,15 @@ mw_next() {
     | ([.events[([$m, $p] | map(numbers) | max // 0):][] | select(.step == "watch") | .at] | last) as $seen
     | (if $stable != null then ($stable | fromdateiso8601) + .days_after_stable * 86400 else null end) as $end
     | ($end != null and $now >= $end) as $over
+    # A finished rollback clears the list: its pause was lifted for newer models, not for this one.
+    | (reduce .events[($m // -1) + 1:][] as $e ([];
+        if $e.step == "rolled-back" then []
+        elif $e.step == "pause" and $e.merged == true and ($e.trigger | regression) then . + [$e.trigger]
+        else . end) | unique) as $accepted
     | if $m == null then act("none"; "nothing is merged")
       elif .paused then
         if $pause.merged == true
-           and ($pause.trigger | IN("cost_beyond_tolerance", "latency_beyond_tolerance", "spike_cap_breach", "refusal_or_error_rate_spike"))
+           and ($pause.trigger | regression)
            and (any($after[]; .step | IN("rolled-back", "watch", "canary", "decision")) | not)
         then act("rollback"; $pause.trigger)
         else act("none"; "it is paused") end
@@ -116,7 +126,7 @@ mw_next() {
         # so a late run leaves no span of calls unjudged.
         | ([$seen, ($now - .interval_hours * 3600 - $slack | todate)] | map(strings) | min) as $lo
         | act("evaluate"; (if $over then "final evaluation of the last interval" else "due" end))
-          + {$from, since: ([$from, $lo] | map(strings) | max)}
+          + {$from, $accepted, since: ([$from, $lo] | map(strings) | max)}
           + (if $over then {until: ($end | todate)} else {} end) end'
 }
 

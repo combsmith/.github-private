@@ -299,7 +299,8 @@ What to know when it runs:
 
 - **A pause by the promotion job** for cost, latency or a spike after the merge is rolled back in the same way. Any
   other pause is left to a person.
-- **To keep the model,** close the restore pull request, then remove the label. Only calls from after the pause count then.
+- **To keep the model,** close the restore pull request, then remove the label. Only calls from after the pause count then,
+  and the watch does not act on that measure (cost, latency, spike or refusals) again for this promotion. It still acts on the others.
 - **To let newer models start** after a rollback, remove the label and close the issue.
 - **`next` can get the model back** while the pull request waits, because the Release Manager cuts releases from `main`.
   The next run, at most 4 hours later, rolls that back again.

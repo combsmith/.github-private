@@ -97,7 +97,7 @@ M='{"step":"promotion-merged","pr":70,"sha":"s","merged_at":"2027-01-06T00:00:00
 _next() {
   local now="$1" paused="$2" runs="$3"; shift 3
   printf '%s\n' "$@" | jq -sc --arg now "$now" --argjson p "$paused" --argjson r "$runs" \
-    '{now: $now, paused: $p, runs: $r, interval_hours: 24, days_after_stable: 14, events: .}' | mw_next | jq -r --arg k "${KEY:-since}" '.action + (if .[$k] then " " + .[$k] else "" end)'
+    '{now: $now, paused: $p, runs: $r, interval_hours: 24, days_after_stable: 14, events: .}' | mw_next | jq -r --arg k "${KEY:-since}" '.action + (if .[$k] then " " + (.[$k] | tostring) else "" end)'
 }
 _from() { KEY=from _next "$@"; }
 
@@ -166,6 +166,20 @@ _from() { KEY=from _next "$@"; }
   local p='{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-07T00:00:00Z"}' w='{"step":"watch","verdict":"ok","at":"2027-01-08T00:00:00Z"}'
   [ "$(_next 2027-01-08T00:00:00Z false true "$M" "$p")" = "evaluate 2027-01-07T00:00:00Z" ]
   [ "$(_next 2027-01-09T00:00:00Z true true "$M" "$p" "$w")" = none ]
+}
+
+@test "next: the measures of lifted pauses are accepted for this promotion, unless the rollback was finished" {
+  local p='{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-07T00:00:00Z"}'
+  local l='{"step":"pause","trigger":"latency_beyond_tolerance","merged":true,"at":"2027-01-08T00:00:00Z"}'
+  _accepted() { KEY=accepted _next 2027-01-10T00:00:00Z false true "$@"; }
+  [ "$(_accepted "$M")" = 'evaluate []' ]
+  [ "$(_accepted "$M" "$p")" = 'evaluate ["cost_beyond_tolerance"]' ]
+  [ "$(_accepted "$M" "$p" "$l")" = 'evaluate ["cost_beyond_tolerance","latency_beyond_tolerance"]' ]
+  # a finished rollback, a pause that came from another rollout, another reason, an earlier promotion
+  [ "$(_accepted "$M" "$p" '{"step":"rolled-back","at":"2027-01-07T08:00:00Z"}' "$l")" = 'evaluate ["latency_beyond_tolerance"]' ]
+  [ "$(_accepted "$M" "${p/\"merged\":true/\"merged\":false}")" = 'evaluate []' ]
+  [ "$(_accepted "$M" "${p/cost_beyond_tolerance/infra_failure_after_retries}")" = 'evaluate []' ]
+  [ "$(_accepted "$p" "$M")" = 'evaluate []' ]
 }
 
 # ── What to restore (AC 2) ───────────────────────────────────────────────────
@@ -466,6 +480,23 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   [ "$status" -eq 0 ]
   [ "$(jq -r '.[-1].headRefName' "$T/prs.json")" = model-rollback/41-claude-sonnet-5-6-2 ]
   [[ "$(_steps)" == *"rollback-pr $ALL_BACK" ]]
+}
+
+@test "script: a model that a person kept with a higher cost is not paused for its cost again, but is for its latency" {
+  _run_setup
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-07T04:00:00Z"}'
+  _calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *watch=ok ]]
+  ! grep -qE 'workflow run|--add-label' "$GH_LOG" || false
+  jq -r '.[-1].body' "$T/comments-41.json" | grep -q 'A person kept the model with this'
+  _calls 60 13000 9000
+  MODEL_GATES_NOW=2027-01-10T08:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *"pause:latency_beyond_tolerance "* ]]
 }
 
 @test "script: a promotion that paused on its way through the rings is rolled back on the channels it reached" {
