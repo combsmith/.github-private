@@ -375,11 +375,15 @@ assert_paused() {
 @test "#3060: the carried-forward verdict tells post-pr-review.sh that it is one" {
   # post-pr-review.sh re-checks the hold before submitting only when it sees this flag.
   write_snapshot
-  local verdict=/tmp/cascade/carry-forward-verdict.json
-  rm -f "$verdict"
+  # The output channel is a path relative to the working directory: put a stand-in
+  # there that keeps the verdict file it is handed.
+  mkdir -p "$TEST_DIR/cwd/scripts"
+  printf 'cp "$2" "$TEST_DIR/verdict.json"\n' > "$TEST_DIR/cwd/scripts/post-pr-review.sh"
+  cd "$TEST_DIR/cwd"
   run timeout 40 bash "$REVIEW_SCRIPT" "$PR_URL"
   echo "$output" >&2
-  jq -e '.decision == "approve" and .carried_forward == true' "$verdict"
+  [ "$status" -eq 100 ]
+  jq -e '.decision == "approve" and .carried_forward == true' "$TEST_DIR/verdict.json"
 }
 
 @test "#3060 control: once a person removed the label, the approval is carried forward as before" {
