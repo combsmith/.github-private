@@ -118,6 +118,7 @@ pause_family() {
       gh issue comment "$n" -R "$REPO" --body-file "$D/family.md" >/dev/null || { error "could not comment the reason on #$n; it is retried on the next run"; rc=1; continue; }
     fi
     gh issue edit "$n" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$n as paused"; rc=1; continue; }
+    PAUSED_RUN+="$n "
     say "- #$n: paused, it shares a task with #$ISSUE"
   done < <(jq -c --argjson t "$TASKS" --arg p "$PROVIDER" --argjson n "$ISSUE" \
     '.[] | select(.state == "open" and (.queued | not) and (.paused | not) and .provider == $p and .number != $n and any((.tasks // [])[]; IN($t[])))' "$WORK/all.json")
@@ -216,7 +217,7 @@ prior_release() {
 # consumers. `to` is null when no usable release from before the change exists. `channel` names the
 # major (`v1-stable`): the Release Manager reads a bare `stable` as the newest major's.
 channels_to_move() {
-  local agent channel tag tags to sha major gone serves rc moves='[]'
+  local agent channel tag tags to sha major gone serves rc moves='[]' mine'
   local -A target=()
   sha="$(jq -r '[.[] | select(.step == "promotion-merged") | .sha] | last' "$D/events.json")"
   read_rings || return 1
@@ -224,6 +225,8 @@ channels_to_move() {
     || { error "the ring registry does not describe the agents of #$ISSUE"; return 1; }
   while IFS= read -r agent; do
     target=()
+    # Only the promotion's tasks this agent serves: another agent's task says nothing here.
+    mine="$(jq -c --argjson t "$TASKS" --arg a "$agent" '.rings.traffic_by_task as $by | [$t[] | select(any($by[.][]?; startswith($a + "/")))]' "$P")" || return 1
     pat gh api --paginate --slurp "repos/$REPO/git/matching-refs/tags/$agent/v?per_page=100" | jq 'add // []' > "$D/refs.json" \
       || { error "could not read the tags of $agent"; return 1; }
     while IFS= read -r channel; do
@@ -235,7 +238,7 @@ channels_to_move() {
         # A release from before the config file cannot run the model from it.
         [[ "$rc" -ne 4 ]] || continue
         [[ "$rc" -eq 0 ]] || return 1
-        serves="$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$TASKS" "$MODEL")" || return 1
+        serves="$(mw_tasks_running "$D/channel.json" "$PROVIDER" "$mine" "$MODEL")" || return 1
         [[ "$serves" != "[]" ]] || continue
         # The target is a release of the channel's own major: one per major, not one per agent.
         major="$(sed -E "s|^$agent/v([0-9]+)-.*|\\1|" <<<"$tag")"
@@ -333,20 +336,23 @@ rollback() {
 
 # watch_record <record json>
 watch_record() {
-  local next rc=0 running trigger
+  local next rc=0 running trigger paused
   load_record "$1" || return 1
+  # The snapshot of the run start is stale for a record an earlier one has paused since.
+  paused="$(jq -c .paused <<<"$1")"
+  [[ "${PAUSED_RUN:-}" != *" $ISSUE "* ]] || paused=true
   STATE="$(jq -r .state <<<"$1")"
   running="$(mw_tasks_running "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL")"; WATCH_TASKS=""; FAMILY_PENDING=0
   # Another promotion on main does not end the watch of a task while a channel still serves
   # the model on it.
   # Only after the merge: before it there is nothing to watch and no channel has to be read.
-  if [[ "$running" != "$TASKS" && "$(jq -r .paused <<<"$1")" != true ]] \
+  if [[ "$running" != "$TASKS" && "$paused" != true ]] \
     && jq -e 'any(.[]; .step == "promotion-merged")' "$D/events.json" >/dev/null; then
     channels_to_move || return 1
     running="$(jq -c --argjson t "$TASKS" --argjson on "$running" '[$on[], .[].tasks[]] as $served | $t | map(select(IN($served[])))' "$D/moves.json")" || return 1
     WATCH_TASKS="$running"
   fi
-  next="$(jq -nc --slurpfile e "$D/events.json" --slurpfile p "$P" --arg now "$NOW" --argjson paused "$(jq .paused <<<"$1")" \
+  next="$(jq -nc --slurpfile e "$D/events.json" --slurpfile p "$P" --arg now "$NOW" --argjson paused "$paused" \
     --argjson running "$running" \
     '{events: $e[0], paused: $paused, runs: ($running != []), now: $now} + $p[0].post_promotion_watch' | mw_next)" \
     || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
@@ -378,7 +384,7 @@ run_watch() {
   fi
   REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
   : "${GH_TOKEN:?GH_TOKEN is not set}" "${MODEL_PROMOTE_PAT:?MODEL_PROMOTE_PAT is not set}"
-  BRANCH="${DEFAULT_BRANCH:-main}"; RC=0
+  BRANCH="${DEFAULT_BRANCH:-main}"; RC=0; PAUSED_RUN=" "
   WORK="$(mktemp -d)"
   trap 'rm -rf "$WORK"' EXIT
   D="$WORK/record"; P="$WORK/policy.json"

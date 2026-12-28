@@ -100,20 +100,28 @@ _next() {
     '{now: $now, paused: $p, runs: $r, interval_hours: 24, days_after_stable: 14, events: .}' | mw_next | jq -r '.action + (if .since then " " + .since else "" end)'
 }
 
+@test "next: a long-running watch judges the last interval, so healthy history cannot hide a regression" {
+  local w='{"step":"watch","verdict":"ok","at":"2027-01-14T00:00:00Z"}'
+  # merged eight days ago: the window is the last 24h plus the hour of slack, not the merge
+  [ "$(_next 2027-01-15T00:00:00Z false true "$M" "$w")" = "evaluate 2027-01-13T23:00:00Z" ]
+  # a merge or a lifted pause inside that window is still the lower bound
+  [ "$(_next 2027-01-06T12:00:00Z false true "$M")" = "evaluate 2027-01-06T00:00:00Z" ]
+}
+
 @test "next: nothing before the merge, an evaluation after it" {
   [ "$(_next 2027-01-08T00:00:00Z false true '{"step":"promotion-pr","pr":70}')" = none ]
-  [ "$(_next 2027-01-08T00:00:00Z false true "$M")" = "evaluate 2027-01-06T00:00:00Z" ]
+  [ "$(_next 2027-01-08T00:00:00Z false true "$M")" = "evaluate 2027-01-06T23:00:00Z" ]
 }
 
 @test "next: the policy interval sets the pace, with an hour of slack for a late or early run" {
   local w='{"step":"watch","verdict":"ok","at":"2027-01-07T09:00:00Z"}'
   [ "$(_next 2027-01-08T07:30:00Z false true "$M" "$w")" = wait ]
-  [ "$(_next 2027-01-08T08:10:00Z false true "$M" "$w")" = "evaluate 2027-01-06T00:00:00Z" ]
+  [ "$(_next 2027-01-08T08:10:00Z false true "$M" "$w")" = "evaluate 2027-01-07T07:10:00Z" ]
 }
 
 @test "next: the watch ends the policy's number of days after stable, not before" {
   local p='{"step":"promoted","at":"2027-01-10T00:00:00Z"}'
-  [ "$(_next 2027-01-23T23:00:00Z false true "$M" "$p")" = "evaluate 2027-01-06T00:00:00Z" ]
+  [ "$(_next 2027-01-23T23:00:00Z false true "$M" "$p")" = "evaluate 2027-01-22T22:00:00Z" ]
   [ "$(_next 2027-01-24T00:00:00Z false true "$M" "$p")" = none ]
 }
 
