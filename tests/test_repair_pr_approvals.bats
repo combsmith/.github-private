@@ -22,9 +22,11 @@ case "$args" in
   *"--json reviews"*) echo 0 ;;
   *"--json headRefOid"*) echo "$HEAD_SHA" ;;
   *"--json autoMerge"*) echo "unknown JSON field: autoMerge" >&2; exit 1 ;;
-  "api repos/combsmith/example/pulls/7") jq -cn --argjson am "$AUTO_MERGE" '{auto_merge: $am, base: {ref: "main", repo: {default_branch: "main"}}}' ;;
+  "api repos/combsmith/example/pulls/7")
+    [ "${PR_READ_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
+    jq -cn --argjson am "$AUTO_MERGE" --arg b "${PR_BASE:-main}" '{auto_merge: $am, base: {ref: $b, repo: {default_branch: "main"}}}' ;;
   *"api graphql"*"latestOpinionatedReviews"*)
-    printf '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","headRefOid":"%s","mergeQueueEntry":null,"latestOpinionatedReviews":{"nodes":[]}}}}}' "$HEAD_SHA" ;;
+    printf '{"data":{"repository":{"pullRequest":{"id":"PR_7","state":"OPEN","headRefOid":"%s","mergeQueueEntry":%s,"latestOpinionatedReviews":{"nodes":[]}}}}}' "$HEAD_SHA" "${MQ_ENTRY:-null}" ;;
   *"api graphql"*"REMOVED_FROM_MERGE_QUEUE_EVENT"*)
     [ "${TIMELINE_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
     jq -cn --arg h "$HEAD_SHA" --argjson ev "$QUEUE_EVENTS" --argjson c "$QUEUE_COMMENTS" \
@@ -95,4 +97,19 @@ STUB
   run bash "$SCRIPT" false
   echo "$output" >&2
   [ "$(grep -c "^pr merge https://github.com/combsmith/example/pull/7 --auto --squash --match-head-commit $SHA" "$CALLS")" -eq 1 ]
+}
+
+@test "does not arm auto-merge into a non-default base, on an unreadable PR, or on a queued PR" {
+  PR_BASE=release run bash "$SCRIPT" false
+  echo "$output" >&2
+  [[ "$output" == *"base is not the default branch"* ]]
+  run ! grep -q "^pr merge" "$CALLS"
+  PR_READ_FAIL=1 run bash "$SCRIPT" false
+  echo "$output" >&2
+  [[ "$output" == *"base is not the default branch (or unreadable)"* ]]
+  run ! grep -q "^pr merge" "$CALLS"
+  MQ_ENTRY='{"id":"MQE_7"}' run bash "$SCRIPT" false
+  echo "$output" >&2
+  [[ "$output" == *"merge queue"* ]]
+  run ! grep -q "^pr merge" "$CALLS"
 }

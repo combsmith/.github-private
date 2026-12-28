@@ -250,6 +250,13 @@ reenqueue_marker() {  # [login] [head] [removal]
   MQE_COMMENTS=$(jq -cn --argjson a "$(reenqueue_marker)" --argjson b "$(reenqueue_marker don-petry "$HEAD1" 2026-12-27T09:00:00Z)" '$a + $b') \
     run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
+  # Production sets no DEV_LEAD_USER: the persona manifest supplies the login, the
+  # account dev-lead posts its markers as.
+  local persona_login
+  persona_login=$(bash "$SCRIPT_DIR/scripts/lib/resolve-persona-identity.sh" dev-lead "$SCRIPT_DIR/personas" account)
+  [ -n "$persona_login" ]
+  MQE_COMMENTS=$(reenqueue_marker "$persona_login") DEV_LEAD_USER="" run mq_auto_merge_gate owner/repo 77 "$HEAD1"
+  [ "$status" -eq 0 ]
   # No dev-lead login resolvable: the stop stands (fail closed).
   MQE_COMMENTS=$(reenqueue_marker) DEV_LEAD_USER="" _MQS_PERSONAS_DIR=/nonexistent run mq_auto_merge_gate owner/repo 77 "$HEAD1"
   [ "$status" -eq 3 ]
@@ -711,6 +718,14 @@ _diverged_push_stubs='
   run try_enable_auto_merge true
   [ "$status" -eq 0 ]
   run ! grep -q 'pr merge' "$GH_CALLS"
+}
+
+@test "try_enable_auto_merge: dev-lead's authorised re-enqueue after a timeout arms exactly once, strict mode" {
+  load_try_enable
+  EVENT=removed EVENT_REASON="CI_TIMEOUT" MQE_COMMENTS=$(reenqueue_marker)
+  run try_enable_auto_merge true
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'pr merge.*--auto' "$GH_CALLS")" -eq 1 ]
 }
 
 @test "try_enable_auto_merge: a new commit since the removal arms again" {
