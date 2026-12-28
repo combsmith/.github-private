@@ -1154,9 +1154,9 @@ _to_killed_start() {
   [ "$(_var TRIAGE_SHADOW_END_DATE)" = 2027-01-24 ]
 }
 
-@test "orphan: a shadow whose start was never recorded is ended with the gates off or the kill switch set" {
+@test "orphan: a shadow whose start was never recorded is ended with the gates off, the kill switch set or the fleet paused" {
   local switch
-  for switch in GATES_SWITCH_VALUE=false KILL_SWITCH_VALUE=true; do
+  for switch in GATES_SWITCH_VALUE=false KILL_SWITCH_VALUE=true AGENTS_PAUSED=true; do
     rm -rf "$T/vars" "$T/art"
     _to_killed_start
     _shadow_artifact 3
@@ -1186,6 +1186,52 @@ _to_killed_start() {
   [ "$status" -eq 0 ]
   [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
   [ -z "$(_var TRIAGE_SHADOW_OWNER)" ]
+}
+
+@test "orphan: a closed issue's shadow is switched off before its comments are read" {
+  _to_shadow
+  _shadow_artifact 3
+  _close
+  touch "$T/read-fails"
+  _daily
+  [ "$status" -eq 1 ]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  [ -n "$(_var TRIAGE_SHADOW_OWNER)" ]
+  rm "$T/read-fails"
+  _daily
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass","shadow-start","shadow-result:stopped"]' ]
+}
+
+@test "orphan: a window whose end is recorded is not recorded twice when the job died before the clean-up" {
+  local start owner
+  for start in _to_shadow _to_killed_start; do
+    rm -rf "$T/vars" "$T/art"
+    "$start"
+    _shadow_artifact 3
+    owner="$(_var TRIAGE_SHADOW_OWNER)"
+    _close
+    _daily
+    [ "$status" -eq 0 ]
+    cp "$T/comments.json" "$T/before.json"
+    printf %s "$owner" > "$T/vars/TRIAGE_SHADOW_OWNER"
+    _daily
+    [ "$status" -eq 0 ]
+    cmp "$T/before.json" "$T/comments.json"
+    [ -z "$(_var TRIAGE_SHADOW_OWNER)" ]
+  done
+}
+
+@test "orphan: a damaged owner record fails the run, says what to do and starts no shadow" {
+  _haiku
+  run bash "$SCRIPT"
+  _finish success accept
+  printf '{"issue":' > "$T/vars/TRIAGE_SHADOW_OWNER"
+  _daily
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"TRIAGE_SHADOW_OWNER is damaged; delete it"* ]]
+  [ -z "$(_var TRIAGE_SHADOW_MODEL)" ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:pass"]' ]
 }
 
 @test "orphan: a failed read of the issue ends nothing yet, an issue that is gone ends the shadow" {
