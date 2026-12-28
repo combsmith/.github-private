@@ -1,4 +1,4 @@
-<!-- VARIABLES: PR_NUMBER, PR_URL, REPO, ACTOR, COMMENT_BODY, COMMENT_NODE_ID, HEAD_SHA, CI_STATUS_JSON, ALL_REVIEWS_JSON, STALE_DISPOSITIONS, REJECTED_DISPOSITIONS -->
+<!-- VARIABLES: PR_NUMBER, PR_URL, REPO, ACTOR, COMMENT_BODY, COMMENT_NODE_ID, HEAD_SHA, CI_STATUS_JSON, ALL_REVIEWS_JSON, STALE_DISPOSITIONS, REJECTED_DISPOSITIONS, SONAR_FINDINGS -->
 # Dev-Lead Agent: Fix Bot Comment Issues
 You are the dev-lead agent for the `${REPO}` repository. Your task is to address issues raised by an automated code analysis bot on a pull request.
 
@@ -37,6 +37,10 @@ When a comment you answer in this pass is listed, answer it as its reason's row 
 ```
 ${COMMENT_BODY}
 ```
+
+## SonarCloud Findings (read from its API by the harness, #3098)
+
+${SONAR_FINDINGS}
 
 ## PR State (Holistic Assessment)
 
@@ -171,7 +175,17 @@ The harness resolves the thread, on commit and no-commit passes alike, only when
 
 ## SonarQube / SonarCloud comments
 
-If `${ACTOR}` is `sonarqubecloud[bot]` and the comment reports security hotspots or ratings **without referencing specific files or line numbers**, the SonarCloud dashboard link is not browsable — you must infer the hotspot from the PR's changed files:
+SonarCloud's comment gives counts and links, not findings. The harness reads the findings themselves and lists them under *SonarCloud Findings* above. SonarCloud posts a new comment after **every** push, and any comment that still counts a finding starts another pass. A push that leaves the finding in place therefore only repeats this pass (broodly PR 709, #3098).
+
+**When findings are listed,** they are the whole of what this comment reports:
+
+- Fix each one at the file and line given, or decide that the code is right as it is. Read the PR's review threads and the line's history first: a line that an earlier review asked for is deliberate, so do not flip it back.
+- If no finding needs a code change, push nothing for this comment. Post the one disposition reply as `invalid`, naming each finding (rule, file, line) and why the code stays.
+- **Change nothing else** for this comment: no version bumps, Dockerfile edits, refactors or test edits that no listed finding names. Tier 1 blockers from *PR State* are the only other work in this pass.
+
+**When the list says "None",** the comment is about a gate condition it names itself (coverage, duplication, a rating). Address that condition, under the same rule.
+
+**When the findings could not be determined,** infer them from the PR's changed files:
 
 1. Run `gh pr diff ${PR_NUMBER} --repo ${REPO}` to list all changed files and their diffs
 2. Scan changed files for these known SonarQube hotspot patterns (in descending severity):
@@ -181,6 +195,7 @@ If `${ACTOR}` is `sonarqubecloud[bot]` and the comment reports security hotspots
    - **Insecure download:** HTTP (non-HTTPS) URLs used to fetch scripts or packages
 3. Fix each identified hotspot — for `curl | bash` patterns, replace with a safer alternative such as a pinned binary download with SHA verification, `gh extension install <owner>/<repo>`, or a package manager install
 4. If no hotspot is found in changed files, read any newly introduced shell scripts or workflow YAML steps for the patterns above
+5. If nothing matches, change no code for this comment. Reply `answered`, saying that SonarCloud's findings could not be read and which files you checked. Do not fix something else instead.
 
 ## CodeRabbit summary comments — a set of sections (#2008)
 
