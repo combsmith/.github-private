@@ -104,7 +104,7 @@
       "gridPos": {
         "x": 0,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -160,9 +160,9 @@
       "title": "Cache write share",
       "description": "Cache-write tokens / all input-side tokens. Writes cost more than plain input, so a high share means the cache is being rebuilt instead of reused. Orange from 10%, red from 20%.",
       "gridPos": {
-        "x": 6,
+        "x": 5,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -213,14 +213,55 @@
       ]
     },
     {
+      "id": 10,
+      "type": "stat",
+      "title": "Cache write $ share",
+      "description": "What cache writes cost / all spend, over requests with a known price; a list-price estimate. A write is priced at 1.25x input (5-minute lifetime) or 2x (1-hour), from the reported split or, for older events, the lifetime the cost implies. The weekly report tests this share per persona for change points.",
+      "gridPos": {
+        "x": 10,
+        "y": 0,
+        "w": 5,
+        "h": 4
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percent",
+          "decimals": 1,
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "blue"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^write_cost_share$/"
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "textMode": "value"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/cache-kpis.sql"
+        }
+      ]
+    },
+    {
       "id": 3,
       "type": "stat",
       "title": "Reuse per written token",
       "description": "Cache-read tokens / cache-write tokens: how many times, on average, each token written to the cache was read back. Higher is better.",
       "gridPos": {
-        "x": 12,
+        "x": 15,
         "y": 0,
-        "w": 6,
+        "w": 5,
         "h": 4
       },
       "fieldConfig": {
@@ -259,9 +300,9 @@
       "title": "Input tokens saved (est.)",
       "description": "Net input tokens saved by the cache, priced as plain input: 0.9 x cache read - the write premium (a read costs 0.1x input; a 5-minute cache write costs 1.25x, premium 0.25x; a 1-hour write 2x, premium 1.0x). The lifetime is the one the event reports, or for older events the one its cost implies. An estimate.",
       "gridPos": {
-        "x": 18,
+        "x": 20,
         "y": 0,
-        "w": 6,
+        "w": 4,
         "h": 4
       },
       "fieldConfig": {
@@ -405,13 +446,115 @@
       ]
     },
     {
+      "id": 11,
+      "type": "barchart",
+      "title": "Session inter-arrival by persona",
+      "description": "Sessions by how long after the same persona's previous session they started; the bar is the share, the tooltip the counts. The prefix sessions share is still cached under 5 minutes with either lifetime, from 5 to 60 minutes only with the 1-hour one, and after 60 with neither. A session with no other in the 7 days before the range counts as over 60 minutes. A persona with few sessions says little.",
+      "gridPos": {
+        "x": 0,
+        "y": 13,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "decimals": 0,
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 80
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "under_5m"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "under 5 min"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "light-blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "from_5_to_60m"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "5 to 60 min"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "over_60m"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "over 60 min"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "dark-blue"
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "xField": "persona",
+        "orientation": "horizontal",
+        "stacking": "percent",
+        "showValue": "never",
+        "legend": {
+          "showLegend": true,
+          "displayMode": "list",
+          "placement": "bottom"
+        },
+        "tooltip": {
+          "mode": "multi"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/cache-session-gaps.sql"
+        }
+      ]
+    },
+    {
       "id": 7,
       "type": "table",
       "title": "Cache use by persona, model and thread",
       "description": "Largest token volume first. thread is main or the subagent type. reuse = reads per written token; saved_input_equiv is an estimate that prices every cache write at the 5-minute rate, so it is higher than the tile above when 1-hour writes were used. Costs are list-price estimates, not billed amounts. hit_ratio is red under 80%, orange under 90%.",
       "gridPos": {
         "x": 0,
-        "y": 13,
+        "y": 21,
         "w": 24,
         "h": 10
       },
@@ -552,7 +695,7 @@
       "description": "The 50 sessions (5+ model turns in range) whose main thread rebuilt its cache the most. rebuild_tokens: cache writes on main-thread requests after turn 1 that read nothing from cache, so the whole prefix was written again (cold_restarts counts those requests). later_write_tokens: every main-thread write after turn 1; most of it is normal incremental caching of new turns, so it is context, not the ranking. gaps_over_ttl: main-thread pauses longer than the session's cache lifetime, cache_ttl_min (5 or 60 minutes); a shorter pause does not expire the cache. The lifetime is the one most main-thread cache writes used; when the events do not record it, 60 minutes is assumed (the default on a subscription, which CI uses), so a session set to 5 minutes is then under-counted. hit_ratio and reuse are the main thread's; model_turns and cost_usd the whole session's. subagent_write_tokens: what the subagents wrote; each subagent run starts cold by design. A session_id opens the session drill-down for its span in range. Costs are list-price estimates.",
       "gridPos": {
         "x": 0,
-        "y": 23,
+        "y": 31,
         "w": 24,
         "h": 12
       },
@@ -752,7 +895,7 @@
       "description": "Each session's first main-thread request, by persona, ring, repository, Claude Code version and model; most written tokens first. Only another session can have cached what turn 1 reads, so read_p50 is the prefix sessions share and write_p50 is what each one pays to build. Compare rings on the same version and model. read_share = read / (read + written). Medians are empty under 20 sessions.",
       "gridPos": {
         "x": 0,
-        "y": 35,
+        "y": 43,
         "w": 24,
         "h": 11
       },

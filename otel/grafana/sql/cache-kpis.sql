@@ -6,6 +6,8 @@
 -- saved_input_equiv: input tokens saved, net, priced as uncached input: cache read x (1 - read price / input
 -- price, 0.9 when a read costs 0.1x input) less the write premium. A 5-minute cache write costs 1.25x input and a
 -- 1-hour write 2x (Anthropic's multipliers), so the premium is 0.25x or 1.0x.
+-- write_cost_share: what the cache writes cost (input price x (tokens + write premium)) as a share of cost_usd, over
+-- requests with a cost and a known price (#3040).
 -- The premium of a request comes from (#3039):
 --   1. its reported split, cache_creation_5m_tokens and cache_creation_1h_tokens. Both are 0
 --      when the API reported none, so 0 and 0 is not a split;
@@ -39,7 +41,7 @@ priced AS (
   FROM e CROSS JOIN p
 ),
 r AS (
-  SELECT inp, rd, wr,
+  SELECT inp, rd, wr, price.p_in AS p_in, cost_usd,
     -- a read saves (1 - read price / input price) of the input price; 0.9 when the price is unknown
     rd * coalesce(1 - price.p_read / nullif(price.p_in, 0), 0.9) AS read_saving,
     CASE
@@ -55,5 +57,7 @@ SELECT
   round(100.0 * sum(rd) / nullif(sum(inp + rd + wr), 0), 1) AS hit_ratio,
   round(100.0 * sum(wr) / nullif(sum(inp + rd + wr), 0), 1) AS write_share,
   round(1.0 * sum(rd) / nullif(sum(wr), 0), 1) AS reuse,
-  CAST(round(sum(read_saving) - sum(write_premium)) AS bigint) AS saved_input_equiv
+  CAST(round(sum(read_saving) - sum(write_premium)) AS bigint) AS saved_input_equiv,
+  round(100.0 * sum(CASE WHEN cost_usd IS NOT NULL THEN p_in * (wr + write_premium) / 1e6 END)
+    / nullif(sum(CASE WHEN p_in IS NOT NULL THEN cost_usd END), 0), 1) AS write_cost_share
 FROM r

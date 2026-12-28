@@ -10,9 +10,10 @@ CSV is the result of otel/athena/queries/persona-daily-series.sql, as Athena
 writes it (header row, every value quoted, NULL as an empty field); "-" reads
 standard input. Standard library only.
 
-Each persona has six series: p50_cost_usd, p90_cost_usd and p90_model_turns,
-whose day count is `runs`; hold_rate, failure_rate and fallback_rate, whose day
-count is `outcome_runs`. A series runs from the persona's first day in the CSV
+Each persona has eight series: p50_cost_usd, p90_cost_usd, p90_model_turns and
+cache_write_cost_share, whose day count is `runs`; hold_rate, failure_rate and
+fallback_rate, whose day count is `outcome_runs`; and p50_turn1_write_tokens,
+whose day count is `cache_sessions` (#3040). A series runs from the persona's first day in the CSV
 to its last; a calendar day the persona has no row for counts as a day of 0
 runs. A rate series with no value on any day (every persona but dev-lead has no
 outcome record) is not a series and is not reported.
@@ -72,8 +73,10 @@ SERIES = {
     "hold_rate": ("outcome_runs", 3),
     "failure_rate": ("outcome_runs", 3),
     "fallback_rate": ("outcome_runs", 3),
+    "cache_write_cost_share": ("runs", 3),
+    "p50_turn1_write_tokens": ("cache_sessions", 0),
 }
-COLUMNS = ["day", "persona", "runs", "outcome_runs", *SERIES,
+COLUMNS = ["day", "persona", "runs", "outcome_runs", "cache_sessions", *SERIES,
            "service_versions", "rings", "settled"]
 CONTEXT = (("service_version", "service_versions"), ("ring", "rings"))
 
@@ -154,7 +157,8 @@ def read_rows(handle, include_unsettled):
         if settled == "false" and not include_unsettled:
             continue
         rec = {"runs": number(row, "runs", line, int) or 0,
-               "outcome_runs": number(row, "outcome_runs", line, int) or 0}
+               "outcome_runs": number(row, "outcome_runs", line, int) or 0,
+               "cache_sessions": number(row, "cache_sessions", line, int) or 0}
         for name in SERIES:
             rec[name] = number(row, name, line)
         for _, col in CONTEXT:

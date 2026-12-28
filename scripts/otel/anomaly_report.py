@@ -13,6 +13,8 @@ scripts/otel-anomaly-report.sh collects them in one directory:
   tool-loops.csv            otel/athena/queries/tool-loops.sql (#2886)
   cost-per-outcome.csv      otel/athena/queries/cost-per-outcome.sql (#2887)
   iforest.tsv               scripts/otel/run_anomalies.py (#2888)
+  prompt-cache.csv          otel/athena/queries/prompt-cache.sql (#3040), for the
+                            Prompt cache section (prompt_cache.py)
 
 An analysis whose file is missing, or that left <name>.error beside it, is
 reported as "not run" with the error's first line.
@@ -55,7 +57,12 @@ import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import prompt_cache  # noqa: E402
+
 PUBLIC_SQL = os.path.join(HERE, "..", "..", "otel", "athena", "queries", "cost-per-outcome.sql")
+
+THRESHOLDS = os.path.join(HERE, "..", "..", "otel", "anomaly-thresholds.json")
 
 MARKER = "<!-- otel-anomaly-report week-of={week} -->"
 
@@ -561,6 +568,13 @@ def churn_section(runs, start, end, public):
     return out
 
 
+def cache_section(d, start, end):
+    """The report's Prompt cache section (#3040)."""
+    path = os.path.join(d, "prompt-cache.csv")
+    err = error_of(d, "prompt-cache") or (None if os.path.exists(path) else "no result")
+    return prompt_cache.section([] if err else read_csv(path), err, start, end, THRESHOLDS)
+
+
 # ---------------------------------------------------------------------------
 # render
 # ---------------------------------------------------------------------------
@@ -582,12 +596,13 @@ def render(d, start, end, week, public):
     cp_err, changes, cp_short = load_changepoints(d, start, end)
 
     head = [MARKER.format(week=week), ""]
-    churn = churn_section(runs, start, end, public)
+    # the two sections that do not depend on a flag
+    extra = cache_section(d, start, end) + churn_section(runs, start, end, public)
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)
         return head + [f"No flags for {start} .. {end}: {n} settled run{'s' if n != 1 else ''} analysed; "
-                       "none of the five analyses flagged a run or found a change point."] + churn
+                       "none of the five analyses flagged a run or found a change point."] + extra
 
     flagged = {f[1] for f in flags.items}
     private_flagged = sum(1 for k in flagged if not is_public(k[0], public))
@@ -604,12 +619,12 @@ def render(d, start, end, week, public):
     ]
     for m, name, issue in METHODS:
         err = flags.status.get(m)
-        extra = {
+        detail = {
             IFOREST: f", top {IFOREST_TOP} per persona",
             CPO: f", work items with no success and {CPO_MIN_FAILED_OR_HELD}+ failed or held attempts",
         }.get(m, "")
         value = f"not run: {err}" if err else str(len(flags.runs(m)))
-        out.append(f"| Runs flagged: {name} ({issue}{extra}) | {value} |")
+        out.append(f"| Runs flagged: {name} ({issue}{detail}) | {value} |")
     out.append(f"| Change points (#2885) | {f'not run: {cp_err}' if cp_err else len(changes)} |")
     out.append(f"| Flagged runs in private repositories (counted above, never named) | {private_flagged} |")
     for m, label in ((MAD, "MAD baselines (persona under 20 runs)"),
@@ -691,7 +706,7 @@ def render(d, start, end, week, public):
         body = list(out)
         for blk in cluster_blocks[:n_blocks]:
             body += blk
-        body += cp_head + cp_rows[:n_rows] + churn
+        body += cp_head + cp_rows[:n_rows] + extra
         if with_singles:
             body += single_block
         if notes:

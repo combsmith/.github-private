@@ -198,7 +198,7 @@ OLD EVIDENCE
   [ "$(jq '.closed_cooldown_days' "$CONFIG")" -eq 14 ]
   [ "$(jq '.precision_weeks' "$CONFIG")" -eq 8 ]
   [ "$(jq '.parent_issue' "$CONFIG")" -eq 2882 ]
-  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate","fallback_rate"],"min_relative_increase":0.25,"min_absolute_increase":{"fallback_rate":0.05},"min_sustained_days":5}' ]
+  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate","fallback_rate","cache_write_cost_share","p50_turn1_write_tokens"],"min_relative_increase":0.25,"min_absolute_increase":{"fallback_rate":0.05,"cache_write_cost_share":0.05},"min_sustained_days":5}' ]
   [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6,"min_impact_usd":5}' ]
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
