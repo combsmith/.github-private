@@ -785,7 +785,8 @@ or before the cut. The entries are sorted by time, not taken in the API's order.
   skips the PR until the next run (`log-unreadable`), the gate does not arm (rc 2), and a fix-ci retry does not fall
   back to the head. A transient error is never a hold. The held-PR reconcile needs no head and is not stopped by it.
 - **unknown**: anything else. For example: the log was not read (a fork head, or a lasting answer: 401, 404, 410, or a
-  403 that is not a rate limit, such as a token without access), no entry is that old, the entry is a deletion, or entries in the same second disagree. The sweep escalates (`head-unknown`), and the
+  403 that is not a rate limit, such as a token without access), no entry is that old, the entry is a deletion, entries in the same second disagree,
+  or an entry falls in the cut's own second (it cannot be ordered against the enqueue). The sweep escalates (`head-unknown`), and the
   re-enqueue stop (`mq_removed_at_head`) stands. Unknown is never read as a new commit. A PR whose log is never read
   (a fork head, or a token without access) therefore stays unarmed after an ejection until a maintainer enqueues it.
   The group's check runs are read with `filter=all`, so an earlier run of a check that was re-run after the removal is

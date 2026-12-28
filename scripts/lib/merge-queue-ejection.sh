@@ -217,7 +217,8 @@ _mqe_jq_defs() {
     # (a new commit since the queue took the PR).
     # "unreadable": the log read failed in a way that may pass (a wait).
     # "unknown" otherwise: log not read or malformed, no entry that old, a
-    # deletion, or entries in the newest second before the cut that disagree.
+    # deletion, entries in the newest second before the cut that disagree, or
+    # an entry in the same second as the cut (it cannot be ordered against it).
     # The entries are ordered here, not trusted to come newest first.
     # beforeCommit, the merge-group commit, says nothing about the head.
     def removal_head_at($ev; $head):
@@ -237,7 +238,8 @@ _mqe_jq_defs() {
           | [$pr.head_activity[] | {at: (.at | mqe_ts), after} | select(.at <= $cut)] as $before
           | ($before | map(.at) | max) as $newest
           | ([$before[] | select(.at == $newest) | .after] | unique) as $at_cut
-          | if ($at_cut | length) != 1 or $at_cut[0] == "0000000000000000000000000000000000000000" then "unknown"
+          | if ($at_cut | length) != 1 or $at_cut[0] == "0000000000000000000000000000000000000000"
+               or $newest == $cut then "unknown"
             elif $at_cut[0] == $head then "same"
             elif any($pr.head_activity[]; (.at | mqe_ts) > $cut and .after == $head) then "moved"
             else "unknown" end

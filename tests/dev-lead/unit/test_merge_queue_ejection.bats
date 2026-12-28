@@ -287,9 +287,10 @@ with_activity() {  # <pr_json> <[[at, after], ...] newest first | null>
   # A push after the removal and a force push back to the same head: still same.
   pj=$(with_activity "$pj" "[[\"2026-12-27T10:40:00Z\",\"$H1\"],[\"2026-12-27T10:20:00Z\",\"$H2\"],[\"2026-12-27T08:00:00Z\",\"$H1\"]]")
   [ "$(mqe_removal_head "$pj")" = same ]
-  # An entry in the removal's second counts as before it (the stop, not a new commit).
+  # An entry in the cut's own second cannot be ordered against it: unknown
+  # (the stop and an escalation), never same or moved.
   pj=$(with_activity "$pj" "[[\"2026-12-27T10:00:00Z\",\"$H1\"],[\"2026-12-27T08:00:00Z\",\"$H2\"]]")
-  [ "$(mqe_removal_head "$pj")" = same ]
+  [ "$(mqe_removal_head "$pj")" = unknown ]
   # Fractional seconds on the removal do not matter.
   pj=$(pr_json "[$(removed 2026-12-27T10:00:00.250Z CI_FAILURE)]")
   [ "$(mqe_removal_head "$pj")" = same ]
@@ -469,6 +470,12 @@ t5_gh() {  # gh stub answering #3056's reads from the fixtures
   # With no enqueue in view the removal is the cut: the stop (same), never moved.
   pj=$(jq -c '.events |= map(select(.type == "removed"))' <<<"$pj")
   [ "$(mqe_removal_head "$pj")" = same ]
+}
+
+@test "removal_head: a push in the enqueue's own second is ambiguous (unknown); an earlier push is same" {
+  local pj; pj=$(pr_json "[$(added 2026-12-27T10:00:00Z),$(removed 2026-12-27T10:20:00Z CI_FAILURE)]" '[]' '[]' '[]' "$H2")
+  [ "$(mqe_removal_head "$(with_activity "$pj" "[[\"2026-12-27T10:00:00Z\",\"$H2\"],[\"2026-12-27T08:00:00Z\",\"$H1\"]]")")" = unknown ]
+  [ "$(mqe_removal_head "$(with_activity "$pj" "[[\"2026-12-27T09:59:59Z\",\"$H2\"],[\"2026-12-27T08:00:00Z\",\"$H1\"]]")")" = same ]
 }
 
 @test "removal_head: the log's order is not trusted; disagreeing entries in one second are unknown" {
