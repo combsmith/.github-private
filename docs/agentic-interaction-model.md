@@ -752,7 +752,8 @@ acts as the owner, `pr-review` as the machine user `donpetry-bot`). That shared 
 
 Because **login cannot separate the agent from the maintainer** in this case, the discriminator is
 the **automation marker** in a thread's originating comment (`<!-- pr-review-agent … -->`,
-`<!-- persona:… -->`, `<!-- dev-lead … -->`, `<!-- dependency-advisory -->`), exactly as the
+`<!-- persona:… -->`, `<!-- dev-lead … -->`, `<!-- dependency-advisory -->`,
+`<!-- org-pr-review:v1 <sha> -->`), exactly as the
 issue-comment gate discriminates. The rule is enforced by two **coupled** halves — a resolve-guard
 that stops the agent clearing a marker-less (maintainer) thread, and an approval gate that withholds
 pr-review's approval while an unresolved maintainer thread postdates the last push. The gate can
