@@ -531,7 +531,7 @@ record_hold_at_decision() {
   for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
     HOLD_EVENT_AT_DECISION=$(latest_hold_event "$pr_url") && return 0
     HOLD_EVENT_AT_DECISION=""
-    [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
+    [[ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ]] && sleep "$LABEL_RETRY_DELAY"
   done
   return 0
 }

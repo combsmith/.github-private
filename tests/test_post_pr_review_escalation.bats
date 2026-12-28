@@ -84,7 +84,7 @@ if [ "$sub1" = "api" ]; then
       # before it cleans up the hold. The hook runs once, on the first listing.
       if [ -f "$TEST_DIR/before_cleanup.sh" ] && [ ! -f "$TEST_DIR/hook_ran" ]; then
         touch "$TEST_DIR/hook_ran"
-        # NOSONAR test fixture, not user-controlled
+        # The hook is a test fixture written by the test itself.
         bash "$TEST_DIR/before_cleanup.sh"
       fi
       if [ "$slurp" = "true" ]; then
