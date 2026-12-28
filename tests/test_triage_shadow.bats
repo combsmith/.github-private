@@ -130,7 +130,7 @@ case "$*" in
       disagree) envelope '{"escalate":true,"risk":"HIGH","type":"security","signals":["x"],"summary":"ok"}' ;;
       nonjson)  envelope 'Looks good to me.' ;;
       badshape) envelope '{"escalate":"no","risk":"::error::x"}' ;;
-      refusal)  echo '{"type":"result","is_error":true,"stop_reason":"refusal","result":"API Error"}'; exit 1 ;;
+      refusal)  echo '{"type":"result","is_error":true,"stop_reason":"refusal","result":"API Error","usage":{"input_tokens":2468,"output_tokens":6}}'; exit 1 ;;
       ratelimit) echo "Claude AI usage limit reached, resets 11:20pm (UTC)"; exit 1 ;;
       error)    echo "internal failure" >&2; exit 1 ;;
       badkey)   echo "Credit balance is too low"; exit 1 ;;
@@ -304,6 +304,8 @@ deep_record() { jq -c 'select(.kind == "triage_shadow_deep")' "$TOKEN_LOG_FILE";
   shadow_on refusal
   run bash "$REVIEW_SCRIPT" "$PR_URL"
   assert_shadow_failure refusal
+  [ "$(jq -c 'select(.kind == null and .tier == "triage-shadow") | [.model, .outcome, .input_tokens, .output_tokens]' "$TOKEN_LOG_FILE")" = \
+    "[\"$CANDIDATE\",\"refusal\",2468,6]" ]
 }
 
 @test "failure: an engine error is logged as error, with no retry" {

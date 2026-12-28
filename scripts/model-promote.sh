@@ -68,10 +68,11 @@ record_event() {
 # has_event <jq condition> — is there such an event?
 has_event() { jq -e "any(.[]; $1)" "$D/events.json" >/dev/null; }
 
-# record_stage <stage json> [extra json] — on the issue, unless its last result there is the same.
+# record_stage <stage json> [extra json] — on the issue, unless its last result there is
+# the same, the extra fields included.
 record_stage() {
-  jq -e --argjson s "$1" '[.[] | select(.step == "stage" and .stage == $s.stage)] | last
-    | . != null and .status == $s.status and .reason == $s.reason' "$D/events.json" >/dev/null && return 0
+  jq -e --argjson s "$1" --argjson x "${2:-{\}}" '[.[] | select(.step == "stage" and .stage == $s.stage)] | last
+    | . != null and . + ({status: $s.status, reason: $s.reason} + $x) == .' "$D/events.json" >/dev/null && return 0
   record_event "$(jq -c --argjson x "${2:-{\}}" '{step: "stage"} + . + $x' <<<"$1")" "$(mo_stage_text "$1")"
 }
 
@@ -156,7 +157,9 @@ select_chains() {
       || { STOP="the rate-limit group of the model could not be worked out from $url; add the model with its rate_limit_group to \`$CONFIG_PATH\`"; return 3; }
   fi
   ENTRY="$(mo_catalog_entry "$PROVIDER" "$GROUP" "$ISSUE")"
-  mo_with_model "$CONFIG" "$MODEL" "$ENTRY" > "$D/catalog.json" || return 1
+  # Only for the choice: a model this rollout replaces because it retires is no fallback.
+  mo_with_model "$CONFIG" "$MODEL" "$ENTRY" | jq --argjson r "$RETIREMENT" '
+    reduce $r.models[]? as $m (.; if .models[$m] then .models[$m].retirement_date //= ($r.deadline // "not scheduled") else . end)' > "$D/catalog.json" || return 1
   local -a tasks
   mapfile -t tasks < <(jq -r '.[]' <<<"$TASKS")
   mc_select_chains "$D/catalog.json" "$MODEL" "${tasks[@]}" > "$D/chains.json" || rc=$?
@@ -166,8 +169,11 @@ select_chains() {
 
 # open_promotion_pr — one commit on a new branch, through the API, like model-price-pr.sh.
 open_promotion_pr() {
-  local branch chains prs pr url base tree commit
+  local branch chains prs pr url base tree commit earlier
   branch="$BRANCH_PREFIX$ISSUE-$(tr -c 'A-Za-z0-9._\n-' '-' <<<"$MODEL")"
+  # A reopened record has an older pull request, which must not be taken for this one.
+  earlier="$(jq '[.[] | select(.step == "earlier" and .was == "promotion-pr")] | length' "$D/events.json")" || return 1
+  [[ "$earlier" -eq 0 ]] || branch="$branch-$((earlier + 1))"
   # A pull request that is there but not on record: the comment failed. Never a second one.
   prs="$(pat gh pr list -R "$REPO" --head "$branch" --state all --json number,url,isCrossRepository)" \
     || { error "could not look for an existing promotion pull request of $MODEL"; return 1; }
@@ -239,8 +245,8 @@ read_preflight() {
 # after 30 days, and every ring is compared with it.
 cost_stage() {
   local since streams
-  COST="$(jq -c '([to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
-    | [.[$p + 1:][] | select(.step == "stage" and .stage == "cost" and .status == "pass" and .baseline != null)] | last | select(. != null)
+  COST="$(jq -c --argjson t "$TASKS" '([to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
+    | [.[$p + 1:][] | select(.step == "stage" and .stage == "cost" and .status == "pass" and .baseline != null and ($t - (.tasks // [])) == [])] | last | select(. != null)
     | {stage, status, reason, trigger}' "$D/events.json")" || return 1
   [[ -z "$COST" ]] || return 0
   since="$(date -u -d "$NOW - $(jq -r .baseline_days "$WORK/ring-meta.json") days" +%Y-%m-%dT%H:%M:%SZ)" || return 1
@@ -248,13 +254,16 @@ cost_stage() {
   collect_rows "$since" || return 1
   mo_stats "$INCUMBENT" "$streams" "$since" "$NOW" < "$D/rows.tsv" > "$D/baseline.json" || return 1
   COST="$(mo_cost_stage "$P" "$D/baseline.json" "$(price_for "$INCUMBENT" "$TODAY")" "$(price_for "$MODEL" "$TODAY")" "$COMPLETE")" || return 1
-  record_stage "$COST" "$(jq -c '{baseline: map_values(del(.days))}' "$D/baseline.json")"
+  # Only a pass keeps its baseline: it changes daily, and would repeat the comment of a wait.
+  if [[ "$(jq -r .status <<<"$COST")" = pass ]]; then
+    record_stage "$COST" "$(jq -c --argjson t "$TASKS" '{tasks: $t, baseline: map_values(del(.days))}' "$D/baseline.json")"
+  else record_stage "$COST"; fi
 }
 
 # prepare — decide on the promotion of a record that has no pull request yet.
 prepare() {
   local routing rc=0 pricing decision
-  has_event '.step == "gates-passed"' || return 0
+  mo_gates_passed "$D/events.json" "$TASKS" || return 0
   case "$(mo_current "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL" "$INCUMBENT")" in
     incumbent) ;;
     model) record_wait "it is already the current model of its tasks, so there is nothing to promote; close this issue if that is right"; return ;;
@@ -279,7 +288,7 @@ prepare() {
 
   routing="$(jq --argjson t "$TASKS" '.quality_gate.routing_tiers - (.quality_gate.routing_tiers - $t) != []' "$P")" || return 1
   cost_stage || return 1
-  jq -nc --argjson g "$(mo_gate_stages "$D/events.json")" --argjson a "$pricing" --argjson b "$preflight" --argjson c "$COST" --argjson r "$routing" \
+  jq -nc --argjson g "$(mo_gate_stages "$D/events.json" "$TASKS")" --argjson a "$pricing" --argjson b "$preflight" --argjson c "$COST" --argjson r "$routing" \
     '[$a, $b, $g[], $c] | map(select($r or .stage != "shadow"))' > "$D/stages.json" || return 1
   decision="$(jq -c --argjson req "$(mo_required "$routing")" '{required: $req, stages: .}' "$D/stages.json" | mo_decide)" || return 1
   case "$(jq -r .decision <<<"$decision")" in
@@ -427,7 +436,7 @@ watch_rings() {
 
 # finish <sha> — the closing summary, then the close (AC 7).
 finish() {
-  has_event '.step == "promoted"' || record_event '{"step":"promoted"}' "$(
+  has_event '.step == "promoted"' || record_event "$(jq -nc --argjson t "$TASKS" '{step: "promoted", tasks: $t}')" "$(
     printf '**Finished.** `%s` is the current model of %s, on the last channel of %s, and passed its canary there.\n\n%s Change: %s.\n\nThe watch after promotion (#2129) goes on, and finds this record by its hidden line.' \
       "$MODEL" "$(jq -r 'map("`\(.)`") | join(", ")' <<<"$TASKS")" "$(jq -r 'map("`\(.agent)`") | join(", ")' "$D/agents.json")" "$(CAP="$(mg_cap "$P" "$TASKS")" spend_line)" "$1")" || return 1
   gh issue close "$ISSUE" -R "$REPO" --reason completed >/dev/null || { error "could not close #$ISSUE"; return 1; }
@@ -439,12 +448,13 @@ finish() {
 promote_record() {
   ISSUE="$(jq -r .number <<<"$1")"; MODEL="$(jq -r .model <<<"$1")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$1")"
   PROVIDER="$(jq -r .provider <<<"$1")"; TASKS="$(jq -c '.tasks // []' <<<"$1")"
+  RETIREMENT="$(jq -c '.retirement // {}' <<<"$1")"
   if [[ "$PROVIDER" != claude || "$TASKS" = "[]" ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
     error "the record in #$ISSUE has no usable Claude model, incumbent and tasks"
     return 1
   fi
   rm -rf "$D"; mkdir "$D"
-  gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events > "$D/events.json" \
+  gh api --paginate --slurp "repos/$REPO/issues/$ISSUE/comments?per_page=100" | jq 'add // []' | mg_events | mo_rollout_events "$INCUMBENT" "$TASKS" > "$D/events.json" \
     || { error "could not read the steps on #$ISSUE"; return 1; }
   if has_event '.step == "promotion-merged"'; then watch_rings
   elif has_event '.step == "promotion-pr"'; then follow_pr
@@ -522,11 +532,11 @@ run_promotion() {
   D="$WORK/record"; P="$WORK/policy.json"
   yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
   read_issues || return 1
-  mg_records paused < "$WORK/issues.json" > "$WORK/paused.json" && mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" \
+  mg_records held < "$WORK/issues.json" > "$WORK/held.json" && mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" \
     || die "could not read the onboarding issues"
   while IFS= read -r record; do
     hold_prs "$record" || rc=1
-  done < <(jq -r '.[].number' "$WORK/paused.json")
+  done < <(jq -r '.[].number' "$WORK/held.json")
   while IFS= read -r record; do
     promote_record "$record" || rc=1
   done < <(jq -c 'sort_by(.number)[]' "$WORK/ready.json")

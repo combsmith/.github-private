@@ -233,6 +233,9 @@ What to know when reading a result:
   pass it by one run or one day.
 - **To resume a paused rollout,** remove the label `model-onboarding:paused`. The step that failed runs again.
   Earlier passes and all spend still count.
+- **A result counts only against the incumbent it was measured with.** Each step records that model. When a
+  retirement reopens an issue against another incumbent, the A/B and shadow run again. Earlier spend still counts.
+- **A queued rollout is held like a paused one:** nothing new starts, and a shadow window it had open is ended.
 - **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.
 
 ## The pipeline promotes a model that passed

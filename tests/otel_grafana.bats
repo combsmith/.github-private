@@ -271,7 +271,59 @@ links = [pr for o in sessions["fieldConfig"]["overrides"] if o["matcher"]["optio
          for pr in o["properties"] if pr["id"] == "links"]
 assert links and "/d/otel-session?var-session=" in links[0]["value"][0]["url"]
 kpis = (root / "otel/grafana/sql/cache-kpis.sql").read_text()
-assert "0.9 * sum(rd) - 0.25 * sum(wr)" in kpis and "estimate" in kpis
+assert "sum(read_saving) - sum(write_premium)" in kpis and "estimate" in kpis
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "cache-kpis: the write premium uses the reported 5m/1h split, else the lifetime cost_usd implies (#3039)" {
+  run python3 - "$REPO" <<'PY'
+import pathlib, re, sys
+sql = (pathlib.Path(sys.argv[1]) / "otel/grafana/sql/cache-kpis.sql").read_text()
+code = " ".join(l for l in sql.splitlines() if not l.startswith("--"))
+code = re.sub(r"\s+", " ", code)
+# The split first. Claude Code reports 0 and 0 when the API gave no split, so 0 is not a split.
+split = "WHEN w5m + w1h > 0 THEN 0.25 * w5m + 1.0 * w1h"
+# Else 1.0x when what is left of the cost is nearer 2x input than 1.25x, for the write tokens.
+infer = ("WHEN (1e6 * cost_usd - price.p_in * inp - price.p_read * rd - price.p_out * outp) "
+         "/ nullif(price.p_in * nullif(wr, 0), 0) >= 1.625 THEN 1.0 * wr")
+assert split in code and infer in code, code
+assert code.index(split) < code.index(infer) < code.index("ELSE 0.25 * wr END AS write_premium")
+assert "coalesce(cache_creation_5m_tokens, 0) AS w5m" in code and "coalesce(cache_creation_1h_tokens, 0) AS w1h" in code
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "--render fills cache-kpis with the Claude rows of model-pricing.tsv, best match first (#3039)" {
+  run python3 "$APPLY" --render "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 - "$REPO" "$OUT/otel-prompt-cache.json" <<'PY'
+import json, re, subprocess, sys
+repo, path = sys.argv[1:]
+sqls = [t["rawSQL"] for p in json.load(open(path))["panels"] for t in p["targets"]]
+sql = next(s for s in sqls if "write_premium" in s)
+assert "claude_prices" not in sql
+rows = [(m[1], m[2], int(m[3]), *map(float, m.group(4, 5, 6))) for m in re.finditer(
+    r"ROW\('([^']+)', '([\d-]+)', (-?\d+), ([\d.e-]+), ([\d.e-]+), ([\d.e-]+)\)", sql)]
+tsv = [l.split("\t") for l in open(f"{repo}/scripts/lib/model-pricing.tsv") if l.startswith("claude-")]
+assert len(rows) == len(tsv) > 10, (len(rows), len(tsv))
+# The first row that matches is the rate price_for picks: model, date and prompt size.
+def first(model, day, prompt):
+    for pat, since, over, *rates in rows:
+        rx = "".join(".*" if c == "%" else "." if c == "_" else re.escape(c) for c in pat)
+        if re.fullmatch(rx, model) and since <= day and prompt > over:
+            return rates
+cases = [(g.strip("*") + s, day, n) for g in {r[0] for r in tsv} for s in ("", "-20991231")
+         for day in ("2025-06-01", "2026-10-07", "2026-10-08", "2026-12-27") for n in (1, 100000, 100001)]
+script = 'source "$1"; while read -r m d n; do printf "%s\n" "$(price_for "$m" "$d" "$n")"; done'
+out = subprocess.run(["bash", "-c", script, "_", f"{repo}/scripts/lib/model-pricing.sh"], text=True, check=True,
+                     capture_output=True, input="".join("%s %s %d\n" % c for c in cases)).stdout.splitlines()
+for case, line in zip(cases, out, strict=True):
+    want = [float(x) for x in line.split()]
+    got = first(*case)
+    assert (got or []) == ([want[0], want[1], want[3]] if want else []), (case, got, want)
 print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }

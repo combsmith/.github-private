@@ -225,6 +225,17 @@ verdict() { printf '%s' "$1" > "$TEST_DIR/v.json"; echo "$TEST_DIR/v.json"; }
   [ ! -e "$OUTPUT_FILE" ]
 }
 
+@test "#3000: a deep refusal with exit code 0 is a failure, and its envelope is no verdict" {
+  export OUTPUT_FILE="$TEST_DIR/out.json" CLAUDE_DEEP_MODEL_CHAIN="deep-model"
+  # The refused text holds an approval: it must not become the verdict either.
+  export CLI_OUTPUT='{"type":"result","is_error":true,"stop_reason":"refusal","duration_ms":429,"result":"{\"decision\":\"approve\",\"risk\":\"LOW\"}"}'
+  run run_agentic "$TEST_DIR/prompt.md" deep-model deep
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [ ! -e "$OUTPUT_FILE" ]
+  grep -q -- '-u pr-review-model' "$SUDO_LOG"
+}
+
 @test "the rendered prompt has the rules and values, and no secret" {
   export OUTPUT_FILE="$TEST_DIR/out.json" TRIAGE_RESULT='{"escalate":false}'
   run_agentic "$TEST_DIR/prompt.md" deep-model deep >/dev/null

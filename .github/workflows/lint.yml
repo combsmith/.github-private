@@ -198,6 +198,7 @@ jobs:
             tests/test_model_detection.bats \
             tests/test_model_chain.bats \
             tests/test_model_price_pr.bats \
+            tests/test_model_retirement.bats \
             tests/test_model_gates.bats \
             tests/test_model_promote.bats \
             tests/test_model_preflight.bats \

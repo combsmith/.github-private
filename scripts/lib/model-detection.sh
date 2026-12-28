@@ -8,7 +8,9 @@
 #
 # A provider's model list is first normalised to one shape, so the rest does not
 # know which API it came from:
-#   [{id, line, lifecycle, released}]   released = epoch seconds; null = unknown
+#   [{id, line, lifecycle, released, retiring, retires}]
+# released = epoch seconds, null = unknown. retiring = deprecated, retired, or given a
+# date for either; retires = the retirement date (YYYY-MM-DD), null = none given.
 # A second provider needs its own md_normalize_<provider> and a fetch function.
 #
 # "Current model" of a task: the first model of tasks.<task>.<provider> in
@@ -30,7 +32,8 @@ md_switch_on() {
 # md_normalize_anthropic   (stdin: the pages of GET /v1/models, concatenated)
 # Fails on a page with no data array, on an empty list, and on an id or line that
 # could not be written safely into an issue. The API sends an epoch created_at
-# when the release date is unknown; that becomes null.
+# when the release date is unknown; that becomes null. A retirement date that cannot
+# be read fails too: it must not pass for "no retirement".
 md_normalize_anthropic() {
   jq -s --arg id_re "$MD_ID_RE" '
     def released:
@@ -51,7 +54,11 @@ md_normalize_anthropic() {
        | if (.id | type) != "string" or (.id | test($id_re) and (contains("\n") | not) | not) then error("unusable model id") else . end
        | if .line != null and ((.line | type) != "string" or (.line | test("^[a-z][a-z0-9_-]*$") and (contains("\n") | not) | not))
          then error("unusable line for \(.id)") else . end
-       | {id, line, lifecycle: (.lifecycle // "active"), released: (.created_at | released)}]
+       | (.retires_at | released) as $retires
+       | if .retires_at != null and $retires == null then error("unusable retires_at for \(.id)") else . end
+       | {id, line, lifecycle: (.lifecycle // "active"), released: (.created_at | released),
+          retiring: ((.lifecycle // "active") != "active" or .deprecated_at != null or .retires_at != null),
+          retires: ($retires | if . then strftime("%Y-%m-%d") else null end)}]
     | if length == 0 then error("the model list is empty") else unique_by(.id) end
   '
 }
@@ -74,8 +81,8 @@ _MD_JQ='
 # md_detect <provider> <config.json> <models.json>
 # Prints {candidates, notes, errors}. A candidate is
 #   {provider, model, line, tasks, incumbent, forced}
-# at most one per line: active, not in the catalog, released after the line's
-# current model. A line with no task here is compared with its newest configured
+# at most one per line: active, not retiring (#2130), not in the catalog, released
+# after the line's current model. A line with no task here is compared with its newest configured
 # model, if any; its candidate has no tasks and a null incumbent.
 # A chain head the API does not describe is an error: its line cannot be compared,
 # and must not be reported as "nothing new" or taken for a line with no task.
@@ -86,7 +93,7 @@ md_detect() {
     def might_affect_line($line):
       . as $head | [$heads[] | select(.head == $head.head) | .task] as $tasks
       | if ($tasks[] | select((task_line // null) as $tl | $tl == $line or $tl == null) | length) > 0 then true else false end;
-    [$models[] | select(.lifecycle == "active") | select(.id as $id | $c.models | has($id) | not)] as $new
+    [$models[] | select(.lifecycle == "active" and (.retiring | not)) | select(.id as $id | $c.models | has($id) | not)] as $new
     | {
         candidates: [
           $new | map(select(.line != null and .released != null)) | group_by(.line)[]
@@ -151,18 +158,21 @@ md_forced() {
 }
 
 # md_record_marker <candidate json> — the hidden line that makes an issue the
-# record of one model. The model id in it is the key.
+# record of one model. The model id in it is the key. `retirement` is there when a
+# retiring model waits for this one (scripts/lib/model-retirement.sh). The kind is
+# model-onboarding unless a second argument names another.
 md_record_marker() {
-  printf '<!-- %s-record: %s -->\n' "$MD_LABEL" \
-    "$(jq -c '{provider, model, line, tasks, incumbent}' <<<"$1")"
+  printf '<!-- %s-record: %s -->\n' "${2:-$MD_LABEL}" \
+    "$(jq -c '{provider, model, line, tasks, incumbent} + (if .retirement then {retirement} else {} end)' <<<"$1")"
 }
 
-# md_records   (stdin: a JSON array of REST issues, any state)
-# Prints the onboarding records among them: [{number, state, provider, model, tasks, …}].
+# md_records [marker kind]   (stdin: a JSON array of REST issues, any state)
+# Prints the onboarding records among them: [{number, state, provider, model, tasks, …}],
+# or the records of another marker kind (see md_record_marker).
 # An issue without a marker is not a record. A marker that cannot be read fails
 # the call and names the issue: skipping it would open a second record.
 md_records() {
-  jq -c --arg label "$MD_LABEL" '
+  jq -c --arg label "${1:-$MD_LABEL}" '
     [.[] | select(.pull_request == null)
      | {number, state: (.state | ascii_downcase)} as $issue
      | (.body // "") | select(contains("<!-- \($label)-record:"))
@@ -223,6 +233,7 @@ md_issue_body() {
        "**Queued.** " + (.behind | map("#\(.)") | join(", ")) + " is already open for the same task, and only so many rollouts may be in flight per family and tier (`config/model-rollout-policy.yml`). This one has not started."
      elif .action == "needs-task" then
        "**Paused: choose a task.** No task here runs the \(.line // "unnamed") line. A maintainer decides whether one should, and which. Close this issue if none should."
+     elif .retirement.pause then "**Detected.** The rollout waits for a person."
      else "**Detected.** The rollout can start." end),
     "",
     "| | |", "|---|---|",
@@ -231,6 +242,7 @@ md_issue_body() {
     "| Line | \(.line // "none given by the provider") |",
     "| Target tasks | \(if (.tasks | length) > 0 then (.tasks | map(code) | join(", ")) else "none yet" end) |",
     "| Incumbent | \(if .incumbent then (.incumbent | code) else "none" end) |",
+    (if .retirement then "| Deadline | \(.retirement.deadline // "none given yet") |" else empty end),
     "| Detected at | \($at) |",
     "| Started by | \(if .forced then "a maintainer (forced onboarding)" else "daily detection" end) |",
     (if ($override | gsub(" "; "")) != "" then

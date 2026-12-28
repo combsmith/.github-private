@@ -62,14 +62,36 @@ mo_stage() {
     '{stage: $s, status: $st, reason: $r, trigger: (if $t == "" then null else $t end)}'
 }
 
-# mo_gate_stages <events.json> — the quality and shadow stages, from what model-gates.sh
-# recorded. As in mg_next, a result from before the last pause no longer counts against
-# the model, and only `gates-passed` says that everything asked for has passed.
+# mo_rollout_events <incumbent> <tasks json>   (stdin: the events of a record)
+# The events with everything that belongs to another rollout of the same record turned
+# into {step: "earlier", was, spend_usd}. A retirement (#2130) can reopen a finished record
+# for other tasks or against another incumbent: its old pull request, merge and channel
+# results say nothing about the new one. As in mg_next, a gate result counts for every
+# rollout against the same incumbent, and what was spent is never forgotten. Pauses stay:
+# they mark what no longer counts.
+mo_rollout_events() {
+  jq -c --arg i "$1" --argjson t "$2" '
+    ([to_entries[] | select(.value.step == "promoted" and (.value.incumbent != $i or ($t - (.value.tasks // [])) != [])) | .key] | last // -1) as $finished
+    | to_entries | map(.key as $k | .value
+        | if .step == "pause" then .
+          elif .incumbent != $i or ($k <= $finished and (.step | test("^(ab-|shadow-|gates-)") | not))
+          then {step: "earlier", was: .step, spend_usd} else . end)'
+}
+
+# mo_gates_passed <events.json> <tasks json> — did the gates pass for all of these tasks?
+mo_gates_passed() {
+  jq -e --argjson t "$2" 'any(.[]; .step == "gates-passed" and ($t - (.tasks // [])) == [])' "$1" >/dev/null
+}
+
+# mo_gate_stages <events.json> <tasks json> — the quality and shadow stages, from what
+# model-gates.sh recorded. As in mg_next, a result from before the last pause no longer
+# counts against the model, and only `gates-passed` for all of these tasks says that
+# everything asked for has passed.
 mo_gate_stages() {
-  jq -c '
+  jq -c --argjson t "$2" '
     ([to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
     | .[$p + 1:] as $new
-    | any(.[]; .step == "gates-passed") as $done
+    | any(.[]; .step == "gates-passed" and ($t - (.tasks // [])) == []) as $done
     | ([$new[] | select(.step == "ab-result")] | last) as $ab
     | ([.[] | select(.step == "shadow-result")] | last) as $sh
     | ([$new[] | select(.step == "shadow-result")] | last) as $newsh

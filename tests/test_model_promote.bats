@@ -85,21 +85,41 @@ _decide() {
 # _gates <events jq> — "<quality status>/<shadow status>" of those events.
 _gates() {
   jq -n "$1" > "$T/ev.json"
-  mo_gate_stages "$T/ev.json" | jq -r 'map(.status) | join("/")'
+  mo_gate_stages "$T/ev.json" '["duck"]' | jq -r 'map(.status) | join("/")'
 }
 
 @test "gates: a pass needs gates-passed, and a regression is a failure" {
   [ "$(_gates '[]')" = insufficient/insufficient ]
   [ "$(_gates '[{step: "ab-result", result: "pass"}]')" = insufficient/insufficient ]
-  [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "gates-passed"}]')" = pass/insufficient ]
-  [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "shadow-result", result: "pass"}, {step: "gates-passed"}]')" = pass/pass ]
+  [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "gates-passed", tasks: ["action", "duck"]}]')" = pass/insufficient ]
+  [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "shadow-result", result: "pass"}, {step: "gates-passed", tasks: ["action", "duck"]}]')" = pass/pass ]
   [ "$(_gates '[{step: "ab-result", result: "regression", reason: "r"}]')" = fail/insufficient ]
   [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "shadow-result", result: "refusal", reason: "r"}]')" = insufficient/fail ]
 }
 
 @test "gates: a result from before a lifted pause does not fail the model again" {
   [ "$(_gates '[{step: "ab-result", result: "regression", reason: "r"}, {step: "pause"}]')" = insufficient/insufficient ]
-  [ "$(_gates '[{step: "ab-result", result: "regression", reason: "r"}, {step: "pause"}, {step: "ab-result", result: "pass"}, {step: "gates-passed"}]')" = pass/insufficient ]
+  [ "$(_gates '[{step: "ab-result", result: "regression", reason: "r"}, {step: "pause"}, {step: "ab-result", result: "pass"}, {step: "gates-passed", tasks: ["action", "duck"]}]')" = pass/insufficient ]
+}
+
+@test "gates: a pass for other tasks does not count" {
+  [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "gates-passed", tasks: ["action"]}]')" = insufficient/insufficient ]
+}
+
+# _own <events jq> — the steps mo_rollout_events keeps for the rollout of `duck` against `old`.
+_own() { jq -n "$1" | mo_rollout_events old '["duck"]' | jq -r 'map(.step + (if .was then ":" + .was else "" end)) | join(" ")'; }
+
+@test "events: what another incumbent or a finished rollout left behind is not this rollout's" {
+  # against another incumbent nothing counts but the pause
+  [ "$(_own '[{step: "ab-result", incumbent: "x"}, {step: "promotion-pr", incumbent: "x"}, {step: "pause", incumbent: "x"}, {step: "ab-result", incumbent: "old"}]')" \
+    = "earlier:ab-result earlier:promotion-pr pause ab-result" ]
+  # finished for another task: the gate results still count, the old promotion does not
+  [ "$(_own '[{step: "ab-result", incumbent: "old"}, {step: "promotion-merged", incumbent: "old"}, {step: "promoted", incumbent: "old", tasks: ["action"]}, {step: "gates-passed", incumbent: "old"}]')" \
+    = "ab-result earlier:promotion-merged earlier:promoted gates-passed" ]
+  # finished for this task: it is this rollout, and only its close is missing
+  [ "$(_own '[{step: "promotion-merged", incumbent: "old"}, {step: "promoted", incumbent: "old", tasks: ["action", "duck"]}]')" = "promotion-merged promoted" ]
+  # what was spent is kept
+  [ "$(jq -n '[{step: "ab-result", incumbent: "x", spend_usd: 3}]' | mo_rollout_events old '["duck"]' | jq '.[0].spend_usd')" = 3 ]
 }
 
 # _pf <jq edit> — "<status> <trigger>" of a passing preflight report, edited.
@@ -376,6 +396,21 @@ AD='["action","duck"]'
   [ "$status" -ne 0 ]
 }
 
+@test "recheck: a record that replaces a retiring model keeps the tasks that model still runs, and its retirement" {
+  local r='{"number":41,"provider":"claude","model":"claude-sonnet-5-6","line":"sonnet","tasks":["triage"],"incumbent":"claude-haiku-4-5-20251001","retirement":{"models":["claude-haiku-4-5-20251001"],"tasks":["triage"],"deadline":"2027-03-01","pause":null}}' out
+  # already the current model of its own line, so nothing but the retirement asks for it
+  jq '.models["claude-sonnet-5-6"] = .models["claude-sonnet-5-5"] | .tasks.action.claude = ["claude-sonnet-5-6"] | .tasks.duck.claude = ["claude-sonnet-5-6"]' "$AI_ENGINES_CONFIG" > "$T/cfg.json"
+  _models "claude-sonnet-5-6 sonnet 90 active"
+  out="$(mqu_recheck "$T/cfg.json" "$T/models.json" "$r")"
+  echo "$out"
+  [ "$(jq -c '[.action, .record.tasks, .record.incumbent, .record.retirement.deadline]' <<<"$out")" = '["start",["triage"],"claude-haiku-4-5-20251001","2027-03-01"]' ]
+  # the marker keeps it too
+  md_record_marker "$r" | mqu_body "$(jq -c .record <<<"$out")" start | grep -qF '"deadline":"2027-03-01"'
+  # the retiring model runs nothing any more: the retirement asks for nothing
+  jq '.tasks.triage.claude = ["claude-sonnet-5-6"]' "$T/cfg.json" > "$T/c2.json"
+  [ "$(mqu_recheck "$T/c2.json" "$T/models.json" "$r" | jq -r .action)" = superseded ]
+}
+
 # ── The script ───────────────────────────────────────────────────────────────
 
 SHA=0123456789012345678901234567890123456789
@@ -387,7 +422,7 @@ _run_setup() {
   export GH_LOG="$T/gh.log" SHA; : > "$GH_LOG"
   [ -e "$T/issues.json" ] || _issue 41 claude-sonnet-5-6 sonnet claude-sonnet-5-5 "$AD"
   _event 41 '{"step":"ab-result","request":"a","effort":"","sets":[],"result":"pass","reason":"ok","spend_usd":3}'
-  _event 41 '{"step":"gates-passed"}'
+  _event 41 '{"step":"gates-passed","tasks":["action","duck"]}'
   echo '[]' > "$T/prs.json"; echo '[]' > "$T/sweeps.json"
   jq -n '{candidate: "claude-sonnet-5-6", overall: "pass", checks: {liveness: {status: "PASS"}, headroom: {status: "PASS"}, effort: [], triage: {status: "PASS"}, compatibility: {status: "MATCH", mismatches: []}}}' > "$T/art/model-preflight-900/model-preflight.json"
   jq -n '["next", "ring0", "ring1", "stable"] as $c | {agents: (["dev-lead", "pr-review"] | map({key: ., value: {host: "o/r",
@@ -489,10 +524,10 @@ _calls() {
        output_tokens: 0, duration_ms: $ms, context: "x", provenance: {trusted: true, run_id: 5}}' >> "$T/calls.jsonl"
 }
 
-# _event <issue> <json> — a step the pipeline recorded earlier.
+# _event <issue> <json> — a step the pipeline recorded earlier, against Sonnet 5.5 unless it says otherwise.
 _event() {
   [ -e "$T/comments-$1.json" ] || echo '[]' > "$T/comments-$1.json"
-  jq --arg b "$(mg_event_marker "$2")" '. + [{user: {login: "github-actions[bot]"}, body: $b}]' "$T/comments-$1.json" > "$T/c" && mv "$T/c" "$T/comments-$1.json"
+  jq --arg b "$(mg_event_marker "$(jq -c '{incumbent: "claude-sonnet-5-5"} + .' <<<"$2")")" '. + [{user: {login: "github-actions[bot]"}, body: $b}]' "$T/comments-$1.json" > "$T/c" && mv "$T/c" "$T/comments-$1.json"
 }
 _steps() { mg_events < "$T/comments-${1:-41}.json" | jq -r '[.[] | .step + (if .stage then ":" + .stage + "=" + .status elif .channel then ":" + .agent + "/" + .channel + (if .status then "=" + .status else "" end) elif .trigger then ":" + .trigger elif .decision then ":" + .decision else "" end)] | join(" ")'; }
 _paused() { jq -e --argjson n "${1:-41}" '.[] | select(.number == $n) | any(.labels[]; .name == "model-onboarding:paused")' "$T/issues.json" >/dev/null; }
@@ -542,7 +577,7 @@ _merged() {
   jq -n '{candidate: "bad", incumbent: "old", effort: "", sets: ["dev-lead"], routing: false}' > "$T/want.json"
   jq -n '{candidate_model: "bad", incumbent_model: "old", candidate_effort: null, incumbent_effort: null, verdict: "regression", sets: [{skill: "dev-lead"}]}' > "$T/evidence.json"
   jq -c '[{step: "ab-result"} + .]' <(mg_ab_result failure "$T/want.json" "$T/evidence.json") > "$T/ev.json"
-  [ "$(jq -n --slurpfile s <(mo_gate_stages "$T/ev.json") '{required: ["quality"], stages: $s[0]}' | mo_decide | jq -c '[.decision, .trigger]')" = '["PAUSE","holdout_regression"]' ]
+  [ "$(jq -n --slurpfile s <(mo_gate_stages "$T/ev.json" '["action"]') '{required: ["quality"], stages: $s[0]}' | mo_decide | jq -c '[.decision, .trigger]')" = '["PAUSE","holdout_regression"]' ]
 
   # the same through the scripts: the gate pauses the record, and the promotion leaves it
   _run_setup
@@ -636,7 +671,7 @@ _merged() {
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "$(jq length "$T/comments-41.json")" -eq 0 ]
-  _event 41 '{"step":"gates-passed"}'
+  _event 41 '{"step":"gates-passed","tasks":["action","duck"]}'
   jq '.[0].labels += [{name: "model-onboarding:needs-task"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
   run bash "$SCRIPT"
   _no_pr
@@ -663,6 +698,92 @@ _merged() {
   [ "$status" -eq 0 ]
   [ "$(grep -c 'pr create' "$GH_LOG")" -eq 1 ]
   [[ "$(_steps)" == *promotion-pr ]]
+}
+
+@test "script: a baseline that is worked out again after a lifted pause goes on record" {
+  _run_setup
+  run bash "$SCRIPT"
+  jq 'map(select(.body | contains("promotion-pr") | not))' "$T/comments-41.json" > "$T/c" && mv "$T/c" "$T/comments-41.json"
+  echo '[]' > "$T/prs.json"
+  _event 41 '{"step":"pause","trigger":"holdout_regression"}'
+  # the same result, from other calls
+  _calls claude-sonnet-5-5 40 2027-01-05
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  mg_events < "$T/comments-41.json" > "$T/ev.json"
+  [ "$(jq -c '[.[] | select(.stage == "cost") | .baseline["pr-review/duck"].n]' "$T/ev.json")" = '[60,100]' ]
+  [ "$(jq -r '.[-1].step' "$T/ev.json")" = promotion-pr ]
+}
+
+@test "script: a rate-limit sample among the token records does not stop a promotion" {
+  _run_setup
+  echo '{"kind":"rate_limit_sample","ts":"2027-01-05T12:00:00Z","engine":"claude","shape":"weekly","sample":"x","provenance":{"trusted":true,"run_id":5}}' >> "$T/calls.jsonl"
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *promotion-pr ]]
+}
+
+@test "script: gates that passed for fewer tasks than the record has now are not enough" {
+  _run_setup
+  jq 'map(.body |= sub("\"tasks\":\\[\"action\",\"duck\"\\]"; "\"tasks\":[\"action\"]"))' "$T/comments-41.json" > "$T/c" && mv "$T/c" "$T/comments-41.json"
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = "ab-result gates-passed" ]
+  _no_pr
+}
+
+# _retiring <model> — record 41 replaces that model, which retires.
+_retiring() {
+  jq --arg m "$1" 'map(if .number == 41 then .body |= sub("\"incumbent\":"; "\"retirement\":{\"models\":[\"\($m)\"],\"tasks\":[\"action\",\"duck\"],\"deadline\":\"2027-03-01\",\"pause\":null},\"incumbent\":") else . end)' \
+    "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+}
+
+@test "script: a record reopened for a retiring model is a new rollout with its own pull request" {
+  _issue 41 claude-sonnet-5-6 sonnet claude-sonnet-5-5 "$AD"
+  _retiring claude-sonnet-5-5
+  # the first rollout, against an older incumbent, was finished
+  _event 41 '{"incumbent":"claude-sonnet-5","step":"gates-passed","tasks":["action","duck"]}'
+  _event 41 '{"incumbent":"claude-sonnet-5","step":"promotion-pr","pr":60}'
+  _event 41 "{\"incumbent\":\"claude-sonnet-5\",\"step\":\"promotion-merged\",\"pr\":60,\"sha\":\"$SHA\",\"merged_at\":\"2026-12-01T00:00:00Z\"}"
+  _event 41 '{"incumbent":"claude-sonnet-5","step":"promoted","tasks":["action","duck"]}'
+  _run_setup
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_state)" = open ]
+  [[ "$(_steps)" == *promotion-pr ]]
+  grep -q 'pr create .*--head model-promotion/41-claude-sonnet-5-6-2 ' "$GH_LOG"
+}
+
+@test "script: the model that retires is not chosen as the fallback" {
+  _run_setup
+  # sed: the layout of the file must stay
+  sed '/^    "claude-sonnet-5-5": {/,/^    }/s/"rate_limit_group": "[^"]*"/"rate_limit_group": "own"/' "$AI_ENGINES_CONFIG" > "$T/cfg.json"
+  printf '| Claude Sonnet 5.6 | 1 | 2 | 3 |\n| Claude Sonnet 5.5 | 1 | 2 | 3 |\n' > "$T/limits.md"
+  export AI_ENGINES_CONFIG="$T/cfg.json"
+  # without a retirement the incumbent is the fallback
+  run bash "$SCRIPT"
+  [ "$(jq -r '.tree[0].content' "$T/sent/tree.json" | jq -c .tasks.action.claude)" = '["claude-sonnet-5-6","claude-sonnet-5-5"]' ]
+  jq 'map(select(.body | contains("promotion-pr") | not))' "$T/comments-41.json" > "$T/c" && mv "$T/c" "$T/comments-41.json"
+  echo '[]' > "$T/prs.json"
+  _retiring claude-sonnet-5-5
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.tree[0].content' "$T/sent/tree.json" | jq -c .tasks.action.claude)" = '["claude-sonnet-5-6","claude-sonnet-5"]' ]
+}
+
+@test "script: a record that is queued again holds its open pull request" {
+  _run_setup
+  run bash "$SCRIPT"
+  _issue 40 claude-opus-5-7 opus claude-sonnet-5-5 "$AD"
+  jq 'map(if .number == 41 then .labels += [{name: "model-onboarding:queued"}] else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  FULL_RUN=false run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[null,true]' ]
 }
 
 # ── The switches (AC 4) ──────────────────────────────────────────────────────
@@ -909,7 +1030,7 @@ _queue_setup() {
   yq -o=json . "$ROOT/.github/workflows/model-detection.yml" > "$T/wf.json" 2>/dev/null || yq . "$ROOT/.github/workflows/model-detection.yml" > "$T/wf.json"
   local cron='51 */4 * * *'
   jq -e --arg c "$cron" '(.on // .["true"]).schedule | map(.cron) | index($c) != null' "$T/wf.json"
-  jq -e --arg c "github.event.schedule != '$cron'" '[.jobs.detect, .jobs.price, .jobs.gate] | all(.if | contains($c))' "$T/wf.json"
+  jq -e --arg c "github.event.schedule != '$cron'" '[.jobs.detect, .jobs.price, .jobs.fallback, .jobs.gate] | all(.if | contains($c))' "$T/wf.json"
   jq -e '.jobs.promote | .needs == "gate" and .if == "${{ !cancelled() }}" and .permissions == {contents: "read", issues: "write", actions: "read"}' "$T/wf.json"
   jq -e --arg c "\${{ github.event.schedule != '$cron' }}" '.jobs.promote.steps[-1] | .run == "bash scripts/model-promote.sh"
     and .env.GH_TOKEN == "${{ github.token }}" and .env.FULL_RUN == $c

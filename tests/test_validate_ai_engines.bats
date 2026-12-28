@@ -107,7 +107,8 @@ _validate() {
 }
 
 @test "a task naming a retired model fails" {
-  _mutate '.models["claude-opus-4-8"].status = "retired"'
+  # The frozen file: a model promotion (#2128) changes the real one.
+  CONFIG="$ROOT/tests/dev-lead/fixtures/ai-engines.json" _mutate '.models["claude-opus-4-8"].status = "retired"'
   _validate
   [ "$status" -ne 0 ]
   [[ "$output" == *"tasks.audit.claude"* ]]
@@ -240,7 +241,7 @@ _validate() {
 }
 
 @test "a chain model with no rate-limit group fails" {
-  _mutate 'del(.models["claude-opus-4-8"].rate_limit_group)'
+  CONFIG="$ROOT/tests/dev-lead/fixtures/ai-engines.json" _mutate 'del(.models["claude-opus-4-8"].rate_limit_group)'
   _validate
   [ "$status" -ne 0 ]
   [[ "$output" == *"tasks.deep.claude: claude-opus-4-8 has no rate_limit_group"* ]]

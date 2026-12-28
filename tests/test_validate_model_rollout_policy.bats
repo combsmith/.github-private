@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[14]: TBD"
+  _fails_with "pause_triggers[17]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -261,10 +261,22 @@ del node[p[-1]]"
   _fails_with "cost.price_source.claude: must match"
 }
 
+@test "a retirement lead time that is missing, negative or not whole days fails" {
+  _mutate "del d['retirement']"
+  _validate
+  _fails_with "retirement: missing"
+  _mutate "d['retirement']['min_lead_days'] = -1"
+  _validate
+  _fails_with "retirement.min_lead_days: must be >= 0"
+  _mutate "d['retirement']['min_lead_days'] = 1.5"
+  _validate
+  _fails_with "retirement.min_lead_days: must be an integer"
+}
+
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[14]: must be one of"
+  _fails_with "pause_triggers[17]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {

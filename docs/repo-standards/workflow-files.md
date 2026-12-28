@@ -297,6 +297,10 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   `true`, and it never moves a channel tag (pure logic in `scripts/lib/model-promote.sh` and
   `scripts/lib/model-queue.sh`, I/O in `scripts/model-promote.sh`, tests in `tests/test_model_promote.bats`; see
   [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
+  The same daily run also watches for
+  retiring models (#2130): a retiring current model starts or links its successor's onboarding with the
+  deadline, and the `fallback` job opens a pull request that replaces a retiring fallback (see
+  [`docs/engine-configuration.md`](../engine-configuration.md#when-a-configured-model-is-retiring)).
   It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +

@@ -48,6 +48,7 @@ setup() {
   T="$BATS_TEST_TMPDIR"
 
   export AWS_LOG="${T}/aws.log"
+  export ATHENA_DDL="${ATHENA}/ddl"
   export AWS_Q="${T}/queries"
   mkdir -p "$AWS_Q" "${T}/bin"
   : > "$AWS_LOG"
@@ -87,6 +88,15 @@ case "$1 $2" in
     printf '{"QueryExecution":{"QueryExecutionId":"%s","Status":{"State":"%s","StateChangeReason":"%s"},"Statistics":{"DataScannedInBytes":1048576}}}\n' \
       "$id" "$state" "$reason" ;;
   "athena stop-query-execution") : ;;
+  # The live table has its DDL's columns, less those named in $GLUE_MISSING.
+  "glue get-table")
+    [[ -z "${GLUE_FAIL:-}" ]] || { echo "AccessDenied for arn:aws:iam::x" >&2; exit 254; }
+    name=""
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      [[ "${args[$i]}" == --name ]] && name="${args[$((i + 1))]}"
+    done
+    cat "$ATHENA_DDL"/*.sql | sed -n "/ otel_agent\.${name} (/,/^)/p" | sed -nE 's/^  `?([a-z0-9_]+)`? .*/\1/p' \
+      | grep -vxE "${GLUE_MISSING:-none}" | paste -sd'\t' - ;;
   "s3 rm") : ;;
   *) exit 2 ;;
 esac
@@ -95,7 +105,8 @@ EOF
   export PATH="${T}/bin:${PATH}"
   export ATHENA_POLL_SECONDS=0
   unset OTEL_S3_BUCKET PARQUET_DRY_RUN PARQUET_EVENT_DATE PARQUET_TODAY \
-    PARQUET_LOOKBACK_DAYS PARQUET_LATE_DAYS AWS_FAIL_MATCH AWS_HANG_MATCH ATHENA_MAX_POLLS
+    PARQUET_LOOKBACK_DAYS PARQUET_LATE_DAYS AWS_FAIL_MATCH AWS_HANG_MATCH ATHENA_MAX_POLLS \
+    GLUE_MISSING GLUE_FAIL
 }
 
 PARQUET_TABLES=(session_events metrics run_outcomes)
@@ -172,6 +183,23 @@ PY
   # outcome records go to run_outcomes only; session_events leaves them out
   grep -q "'dev_lead.run_outcome'" "${ATHENA}/convert/run_outcomes.sql"
   grep -q "IS DISTINCT FROM 'dev_lead.run_outcome'" "${ATHENA}/convert/session_events.sql"
+}
+
+@test "session_events: the api_request cache and latency fields are typed columns, NULL when absent (#3039)" {
+  local ddl c col
+  ddl="$(_ddl_for session_events)"
+  c="${ATHENA}/convert/session_events.sql"
+  for col in cache_creation_5m_tokens cache_creation_1h_tokens ttft_ms; do
+    grep -Eq "^  ${col} bigint,?$" "$ddl" || { echo "no $col bigint"; false; }
+    # element_at and try_cast give NULL for a missing key or a bad value, never an error
+    grep -Fq "try_cast(try_cast(element_at(att, '${col}') AS double) AS bigint) AS ${col}," "$c" || { echo "no $col"; false; }
+  done
+  for col in query_source effort speed request_status; do
+    grep -Eq "^  ${col} string,?$" "$ddl" || { echo "no $col string"; false; }
+    grep -Fq "    element_at(att, '${col}') AS ${col}," "$c" || { echo "no $col"; false; }
+  done
+  # New columns go last: ALTER TABLE ADD COLUMNS appends, so a new and an upgraded table match.
+  [ "$(sed -n '/^  raw_dt string,$/,/^)/p' "$ddl" | grep -c '^  ')" -eq 8 ]
 }
 
 @test "convert: session_events takes skill_name from skill.name or skill_name and prefixes the event name (#2790)" {
@@ -1092,6 +1120,33 @@ _broken_copy() {
   grep -q 'CREATE DATABASE IF NOT EXISTS otel_agent' "${AWS_Q}/1.sql"
   run ! grep -rEq '\$\{[A-Z_]+\}' "$AWS_Q"
   grep -rq "s3://example-bucket/parquet/" "$AWS_Q"
+}
+
+@test "script: ddl adds the columns an existing table lacks, with their types, and nothing else (#3039)" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false
+  GLUE_MISSING='ttft_ms|effort' run bash "$SCRIPT" ddl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run grep -rhF 'ALTER TABLE' "$AWS_Q"
+  [ "$output" = 'ALTER TABLE otel_agent.session_events ADD COLUMNS (ttft_ms bigint, effort string)' ]
+  # a failed look-up is a failure, not "nothing missing"
+  GLUE_FAIL=1 run bash "$SCRIPT" ddl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAILED"* && "$output" != *"arn:aws"* ]]
+}
+
+@test "script: convert touches no partition of a table that lacks a column, and says how to add it (#3039)" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  GLUE_MISSING='ttft_ms' run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"session_events: FAILED"*"ttft_ms"*"otel-parquet.sh ddl"* ]]
+  run ! grep -rq 'otel_agent.session_events' "$AWS_Q"
+  run ! grep -q 'parquet/session_events/' "$AWS_LOG"
+  # the other tables are still converted
+  grep -rq 'INSERT INTO otel_agent.metrics' "$AWS_Q"
+  : > "$AWS_LOG"
+  GLUE_FAIL=1 run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  run ! grep -q '^s3 rm' "$AWS_LOG"
 }
 
 # ===========================================================================

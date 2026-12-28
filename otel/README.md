@@ -32,6 +32,9 @@ the allowlist:
 - Identifier-style keys (`skill.name`, `agent.name`, `tool_name`, `mcp_*` ...) keep a
   value only when it is a plain identifier: structured values and path-shaped values
   (one slash, backslash) are dropped. `error` is replaced on resources and datapoints too.
+- `effort`, `speed` and `request_status` keep only the values Claude Code documents, and
+  `query_source` only a plain identifier (#3039). A new documented value is dropped until
+  it is added to its pattern.
 - A metric datapoint carrying exemplars is dropped (`filter/exemplars`), because
   exemplar attributes bypass the allowlist. Claude Code emits none.
 - There is no traces pipeline, so spans are refused.
@@ -287,6 +290,26 @@ events and `claude_code.cost.usage` to the held outcome records on `run_id`. See
 cost against the $50 ceiling.
 
 ## Known limits
+
+### CI rarely shows `claude_code.api_error`: the pipeline keeps it (#3039)
+
+Checked on 2026-12-27 with Claude Code 2.1.358 and otelcol-contrib 0.166.0. The cause is not
+the collector, the allowlist or the shipper:
+
+- **Every stage keeps the event.** The CLI was run as CI runs it (`--print`, the same export
+  settings) against a local stub API. A 429 usage limit, a 529 and a refused connection each
+  reached the collector's output as `api_error` with `attempt`, and with `status_code` when
+  there was an HTTP answer. The shipper's validator accepted the file.
+  `tests/otel_collector.bats` pushes an `api_error` through both.
+- **Claude Code logs `api_error` only when it gives up on a request.** A request that succeeds
+  on a retry logs none. By default it retries 10 times, so a session that the stage
+  timeout kills while it is still retrying logs none either.
+- **The sampled runs had no failed request.** The 30 CI artifacts then unexpired held 351
+  `api_request` events and no `api_error`.
+
+So no `api_error` for a CI run means no request finally failed before the session ended. It
+does not mean that nothing was retried. Do not read `dev_lead.fallback_reason` as a count of API errors: six of
+those runs recorded `claude:rate-limited` although their only session had no failed request.
 
 ### CI agents invoke no skills, so the saved query's skill column is empty (#2790)
 

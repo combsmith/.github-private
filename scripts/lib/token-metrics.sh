@@ -83,8 +83,8 @@ estimate_tokens_from_file() {
 # string like "1b" for a second primary credential); when omitted the field is
 # absent, so other records are byte-for-byte unchanged.
 # outcome (#2117) is optional: "ok" for an answered call, "refusal" for one the model
-# refused. Triage calls carry it so a refusal rate can be computed per model; when
-# omitted the field is absent, which means "not measured", never "not refused".
+# refused. Triage and deep (#3000) calls carry it so a refusal rate can be computed per
+# model; when omitted the field is absent, which means "not measured", never "not refused".
 emit_token_record() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
 

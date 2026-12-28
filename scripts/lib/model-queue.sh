@@ -29,6 +29,8 @@ mqu_records() {
 #   needs-task  the same, but no task runs the line any more
 #   superseded  not offered any more, or no longer newer
 #   error       the comparison could not be made: the record must stay queued
+# A record that replaces a retiring model (#2130) keeps the tasks that model still runs,
+# whatever line they are on, and starts for them even when it is not newer in its own line.
 mqu_recheck() {
   local m p model line detected
   p="$(jq -r .provider <<<"$3")"; m="$(jq -r .model <<<"$3")"
@@ -45,10 +47,16 @@ mqu_recheck() {
       <(jq --arg m "$m" --arg line "$line" --slurpfile c "$1" \
         '[.[] | select(.id == $m or .line != $line or (.id as $id | $c[0].models | has($id)))]' "$2"))" || return 1
   fi
-  jq -nc --argjson d "$detected" --argjson old "$3" --argjson model "$model" '
+  jq -nc --argjson d "$detected" --argjson old "$3" --argjson model "$model" --slurpfile cfg "$1" '
     ([$d.candidates[] | select(.model == $old.model)][0]) as $c
+    | [$old.retirement.tasks[]? | . as $t | $cfg[0].tasks[$t][$old.provider][0] | select(IN($old.retirement.models[])) | {task: $t, model: .}] as $waiting
     | {number: $old.number, released: $model.released}
-      + if $c != null then
+      + if ($d.gone | not) and $waiting != [] then
+          {action: "start", reason: null,
+           record: {provider: $old.provider, model: $old.model, line: $old.line,
+                    tasks: (($c.tasks // []) + (($waiting | map(.task)) - ($c.tasks // []))),
+                    incumbent: ($c.incumbent // $waiting[0].model), retirement: $old.retirement}}
+        elif $c != null then
           {action: (if $c.tasks == [] then "needs-task" else "start" end), reason: null,
            record: ($c | {provider, model, line, tasks, incumbent})}
         elif $d.gone then {action: "superseded", reason: "the provider no longer offers it as an active model", record: null}
@@ -111,7 +119,7 @@ mqu_body() {
           else . end)
     | join("\n")')" || return 1
   got="$(jq -n --arg b "$out" '[{number: 1, state: "open", body: $b}]' | md_records | jq -cS '.[0] | del(.number, .state)')" || return 1
-  want="$(jq -cS '{provider, model, line, tasks, incumbent}' <<<"$1")"
+  want="$(jq -cS '{provider, model, line, tasks, incumbent} + (if .retirement then {retirement} else {} end)' <<<"$1")"
   [[ "$got" = "$want" ]] || { echo "mqu_body: the issue has no marker to update" >&2; return 1; }
   printf '%s\n' "$out"
 }
