@@ -361,3 +361,83 @@ _marked() { _advisory "$(printf 'minor: x.\n\n%s' "$MARK")" "${1:-}"; }
   run acv_post_marker_clear "$t" 1 don-petry
   [ "$status" -eq 0 ]
 }
+
+@test "decline (#3035): a conditional, retracted or revisited decline stays open" {
+  local b
+  for b in "Not changing this here, if the tests pass." \
+           "Not changing this here. You're absolutely right." \
+           "Not changing this here. You are quite right." \
+           "Not changing this here. We will revisit this tomorrow." \
+           "Keeping this as is. I'll come back to it later." \
+           "Not fixing this here. Good catch."; do
+    _stays_open "$b" || return 1
+  done
+  # reasons that only sound similar still close
+  for b in "Not changing this here. The value will always be set by then." \
+           "Keeping this on purpose. Both the left and the right side are checked." \
+           "Not changing this here. A different caller sets it."; do
+    _closes "$b" || return 1
+  done
+}
+
+@test "resolver (#3035): a conditional decline closes nothing and gets the notice" {
+  _resolve deferred "$(_thread "$(_bot)" "$(_maint "Not changing this here. We will revisit this tomorrow.")")"
+  [ "$status" -eq 0 ]
+  [ ! -s "$RESOLVED" ]
+  [ -s "$REPLIES" ]
+}
+
+@test "resolver (#3035): an unedited finding that lost its write access after listing stays open" {
+  local listed now which
+  listed=$(_marked)
+  now=$(jq -c '.authorAssociation = "NONE"' <<<"$listed")
+  for which in deferred addressed; do
+    _resolve "$which" "$(_thread "$now" "$(_maint "Won't fix.")")" "$listed"
+    [ "$status" -eq 0 ]
+    [ ! -s "$RESOLVED" ]
+  done
+}
+
+@test "deferral (#3035): our notice does not replace an earlier deferral reply" {
+  source "$LIB_DIR/deferred-thread-verify.sh"
+  local t
+  t=$(_thread "$(_bot)" "$(_maint "Tracked. <!-- dev-lead:deferred -->")" "$(_maint "$(acv_unrecognized_reply_notice)" 2026-12-03T00:00:00Z)")
+  run dtv_latest_own_reply_index "$t" don-petry
+  [ "$status" -eq 0 ]
+  [ "$output" = 1 ]
+}
+
+# _sweep <origin body> <actor> — the outdated sweep over one outdated thread by that actor.
+_sweep() {
+  local fx="$BATS_TEST_TMPDIR/sweep"
+  mkdir -p "$fx/bin"; RESOLVED="$fx/resolved"; : > "$RESOLVED"
+  jq -n --arg b "$1" --arg l "$2" '{data:{repository:{pullRequest:{reviewThreads:{nodes:[
+    {id:"PRRT_1",isResolved:false,isOutdated:true,comments:{nodes:[{author:{login:$l},body:$b}]}}]}}}}}' > "$fx/threads.json"
+  cat > "$fx/bin/gh" <<GHEOF
+#!/usr/bin/env bash
+case "\$*" in
+  *resolveReviewThread*) echo x >> "$RESOLVED" ;;
+  *reviewThreads*) cat "$fx/threads.json" ;;
+esac
+GHEOF
+  chmod +x "$fx/bin/gh"
+  run bash -c '
+    set -euo pipefail
+    source "$1/lib/maintainer-review-thread-gate.sh"
+    source <(sed -n "/^resolve_actor_outdated_threads()/,/^}/p" "$1/dev-lead-fix-reviews.sh")
+    export PATH="$2:$PATH" REPO=o/r PR_NUMBER=54 BOT_USER=donpetry-bot ACTOR="$3"
+    resolve_actor_outdated_threads fix-reviews
+  ' _ "$SCRIPT_DIR/scripts" "$fx/bin" "$2"
+}
+
+@test "outdated sweep (#3035): an advisory finding stays open, our own note is cleared" {
+  local actor
+  for actor in don-petry donpetry-bot; do
+    _sweep "$(printf 'minor: x.\n\n%s' "$MARK")" "$actor"
+    [ "$status" -eq 0 ]
+    [ ! -s "$RESOLVED" ]
+    _sweep "A note. <!-- dev-lead:reply -->" "$actor"
+    [ "$status" -eq 0 ]
+    [ -s "$RESOLVED" ]
+  done
+}

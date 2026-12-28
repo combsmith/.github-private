@@ -939,6 +939,12 @@ resolve_actor_outdated_threads() {
   while IFS=$'\t' read -r id body_b64; do
     [[ -z "$id" ]] && continue
     body=$(printf '%s' "$body_b64" | base64 --decode 2>/dev/null || printf '%s' "$body_b64" | base64 -d 2>/dev/null || echo "")
+    # An advisory finding closes only on a verified fix, a deferral or a decline (#3035),
+    # never because its lines moved.
+    if [[ "$body" =~ (^|$'\n')${_ADVISORY_REVIEW_MARKER}[[:space:]]*$ ]]; then
+      echo "::notice::skipping outdated thread ${id} — an advisory finding needs a fix, a deferral or a decline (#3035)"
+      continue
+    fi
     # Resolve-guard (#1415): for a maintainer-capable ACTOR, only resolve a thread
     # whose originating comment carries one of our automation markers. A marker-less
     # thread authored as `don-petry` is a maintainer finding the agent must NOT clear
@@ -1496,13 +1502,13 @@ resolve_addressed_bot_threads() {
     # forever (the regression #1691 exposed). A marker from any other account still
     # does not authorize resolution (acv_latest_marker_index checks the author).
     comments_json=$(printf '%s' "$node_json" | jq -c '.data.node.comments.nodes // []' 2>/dev/null || echo "[]")
-    # A candidate was automated when it was listed. An edit since then can remove an
-    # advisory finding's marker, which makes it a person's thread that is never ours to
-    # resolve (#1415, #3035), so re-check an edited User finding on the fresh read.
+    # A candidate was automated when it was listed. Since then an edit can remove an
+    # advisory finding's marker, or its author can lose write access. Either makes it a
+    # person's thread that is never ours to resolve (#1415, #3035), so re-check every User
+    # finding on the fresh read.
     if printf '%s' "$comments_json" | jq -e --arg advisory "$_ADVISORY_REVIEW_MARKER" \
         "${_REVIEW_COMMENT_ORIGIN_JQ_DEFS}"'
-         (.[0] // {}) | (.author?.__typename? == "User") and (.lastEditedAt? != null)
-         and (automated_author | not)' >/dev/null 2>&1; then
+         (.[0] // {}) | (.author?.__typename? == "User") and (automated_author | not)' >/dev/null 2>&1; then
       echo "::notice::skipping thread ${id} — its finding carries no automation marker; leaving unresolved (#1415)"
       continue
     fi
