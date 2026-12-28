@@ -334,3 +334,30 @@ _marked() { _advisory "$(printf 'minor: x.\n\n%s' "$MARK")" "${1:-}"; }
 @test "decline (#3035): a bare \"you're right\" retraction keeps the thread open" {
   _stays_open "Not changing this here. You're right."
 }
+
+@test "decline (#3035): a decline followed by an objection or a postponement stays open" {
+  local b
+  for b in "Not changing this here. We must handle this before merge." \
+           "Not changing this here. This blocks merge." \
+           "Keeping this on purpose. However the null check is still missing." \
+           "Not fixing this in this PR. Valid finding, next PR." \
+           "Leaving this as is. The guard is still wrong."; do
+    _stays_open "$b" || return 1
+  done
+}
+
+@test "advisory marker (#3035): a marker from an account with no write access does not clear a claim" {
+  local t body
+  for body in "$(printf 'This is not fixed.\n%s' "$MARK")" "This is not fixed. <!-- dev-lead:reply -->"; do
+    t=$(_thread "$(_bot)" "$(_maint "Fixed. <!-- dev-lead:addressed -->")" \
+          "$(_c someone User NONE "$body" 2026-12-03T00:00:00Z)")
+    run acv_post_marker_clear "$t" 1 don-petry
+    [ "$status" -eq 1 ]
+    [ "$output" = "human" ]
+  done
+  # The same marker from an account with write access is still ours.
+  t=$(_thread "$(_bot)" "$(_maint "Fixed. <!-- dev-lead:addressed -->")" \
+        "$(_c donpetry-bot User MEMBER "Noted. <!-- dev-lead:reply -->" 2026-12-03T00:00:00Z)")
+  run acv_post_marker_clear "$t" 1 don-petry
+  [ "$status" -eq 0 ]
+}

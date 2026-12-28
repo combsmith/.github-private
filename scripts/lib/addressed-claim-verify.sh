@@ -98,7 +98,7 @@ readonly _ACV_DECLINE_RE_UPPER="${_ACV_DECLINE_OPEN}((WE ARE |WE.{1,3}RE |I AM |
 readonly _ACV_DECLINE_NOCODE_RE_UPPER="${_ACV_DECLINE_OPEN}NO (CODE )?CHANGES?[*_]*[[:space:]]*(\\.|,|:|;|—|–|-)(.*[^A-Z])${_ACV_DECLINE_INTENT}${_ACV_DECLINE_END}"
 # A postponed, conditional, redirected or retracted decline is not a decision to close
 # the thread.
-readonly _ACV_DECLINE_HEDGE_RE_UPPER='(^|[^A-Z])(YET|FOR NOW|UNTIL|UNLESS|PLEASE|SCRATCH THAT|NEVER ?MIND|ACTUALLY|(IS|ARE|[A-Z]+[^A-Z ]RE) RIGHT|WILL FIX|FIXING NOW|FIX THE|NEEDS? (A|THE) (FIX|CHANGE)|NEEDS? (FIXING|CHANGING)|(FIX|CHANGE|ADDRESS) (THIS|THAT|IT)|(SHOULD|MUST|NEEDS? TO) BE (FIXED|CHANGED|ADDRESSED))([^A-Z]|$)'
+readonly _ACV_DECLINE_HEDGE_RE_UPPER='(^|[^A-Z])(YET|FOR NOW|UNTIL|UNLESS|PLEASE|SCRATCH THAT|NEVER ?MIND|ACTUALLY|(IS|ARE|[A-Z]+[^A-Z ]RE) RIGHT|WILL FIX|FIXING NOW|FIX THE|NEEDS? (A|THE) (FIX|CHANGE)|NEEDS? (FIXING|CHANGING)|(FIX|CHANGE|ADDRESS) (THIS|THAT|IT)|(SHOULD|MUST|NEEDS? TO) BE (FIXED|CHANGED|ADDRESSED)|HOWEVER|(WE|YOU|IT|THIS|THAT) (MUST|SHOULD|NEEDS? TO)|BLOCK(S|ING)? (THE |THIS )?MERGE|BEFORE (THE |THIS )?MERG(E|ING)|VALID (FINDING|POINT|CONCERN)|(NEXT|LATER|ANOTHER|SEPARATE|FOLLOW.?UP) (PR|PULL REQUEST|COMMIT)|STILL (MISSING|WRONG|BROKEN|A (BUG|PROBLEM)))([^A-Z]|$)'
 
 # Post-marker BOT-comment classification (#1735 AC2/AC4). A review bot that replies
 # AFTER our addressed-marker either ACKNOWLEDGES (accepts our refutation / records a
@@ -252,7 +252,8 @@ acv_bot_comment_is_acknowledgement() {
 #     - a marked advisory-review finding (#3035)               -> classified as a bot
 #       comment, whichever account posted it;
 #     - our own account (login == bot_user / stripped)         -> ours, ignored;
-#     - an agent-marker-bearing comment (review_thread_is_agent_authored) -> ours;
+#     - an agent-marker-bearing comment (review_thread_is_agent_authored) -> ours,
+#       unless it is a User's without write access (a missing association counts as none);
 #     - a bot comment (author __typename Bot, or login endswith [bot]) -> classified
 #       by acv_bot_comment_is_acknowledgement: ack clears, finding blocks (rc1),
 #       undeterminable fails closed (rc2);
@@ -265,8 +266,8 @@ acv_post_marker_clear() {
   local comments_json="${1:-}" marker_index="${2:-0}" bot_user="${3:-}"
   local bot_user_stripped="${bot_user%\[bot\]}"
 
-  # Single jq pass extracts the three fields of every post-marker comment as one TSV
-  # row (login, typename, base64(body)); an advisory-review finding (#3035) gets the
+  # Single jq pass extracts four fields of every post-marker comment as one TSV row
+  # (login, typename, trusted association, base64(body)); an advisory-review finding (#3035) gets the
   # typename "Advisory". Body is base64-encoded so embedded tabs and
   # newlines survive the row split; the loop then decodes it and runs the SAME shared
   # discriminators (review_thread_is_agent_authored, acv_bot_comment_is_acknowledgement)
@@ -279,27 +280,25 @@ acv_post_marker_clear() {
         | select(.key > $mi)
         | [ (.value.author.login // ""),
             (if (.value | marked_advisory) then "Advisory" else (.value.author.__typename // "") end),
+            ((.value.authorAssociation // "") as $a
+             | if ["OWNER","MEMBER","COLLABORATOR"] | index($a) != null then "yes" else "no" end),
             ((.value.body // "") | @base64) ]
         | @tsv
       else empty end
     ' <<<"$comments_json" 2>/dev/null) || { echo "unparseable"; return 2; }
   [[ -z "$rows" ]] && { echo "clear"; return 0; }
 
-  local login typename body_b64 body ack_rc
-  while IFS=$'\t' read -r login typename body_b64; do
+  local login typename trusted body_b64 body ack_rc
+  while IFS=$'\t' read -r login typename trusted body_b64; do
     body=$(base64 --decode <<<"$body_b64" 2>/dev/null || printf '')
     # An advisory finding carries a marker of ours, so test it before the two "ours"
     # checks below: it is a review finding, never our own note.
     if [[ "$typename" != "Advisory" ]]; then
       # Our own account is never an unaddressed comment.
       [[ "$login" == "$bot_user" || "$login" == "$bot_user_stripped" ]] && continue
-      # An agent-marker-bearing comment is ours by the shared discriminator.
-      # A User comment that merely ends in the advisory marker failed marked_advisory
-      # (not OWNER/MEMBER/COLLABORATOR), so the marker is untrusted: it is a person's
-      # comment and must block, not be skipped as ours (#3035).
-      if [[ "$typename" == "User" && "$body" =~ (^|$'\n')${_ADVISORY_REVIEW_MARKER}[[:space:]]*$ ]]; then
-        :
-      else
+      # An agent-marker-bearing comment is ours by the shared discriminator, unless a
+      # User without write access posted it: anyone can type a marker on a public repo.
+      if [[ "$typename" != "User" || "$trusted" == "yes" ]]; then
         review_thread_is_agent_authored "$body" && continue
       fi
     fi
