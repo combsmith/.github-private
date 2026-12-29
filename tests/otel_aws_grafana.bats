@@ -49,7 +49,7 @@ PY
   [ "$output" = "ok" ]
 }
 
-@test "the Grafana role reads only parquet/, raw/source=factory/ and athena-results/, and writes only athena-results/" {
+@test "the Grafana role reads only parquet/, cost/, raw/source=factory/ and athena-results/, and writes only athena-results/" {
   run python3 - "$STACK" <<PY
 ${_load}
 reads, writes = [], []
@@ -63,7 +63,7 @@ for s in st:
         writes += resources(s)
     assert "s3:DeleteObject" not in a, s
 suffixes = sorted(r.split("}", 1)[-1] for r in reads)
-assert suffixes == ["/athena-results/*", "/parquet/*", "/raw/source=factory/*"], suffixes
+assert suffixes == ["/athena-results/*", "/cost/*", "/parquet/*", "/raw/source=factory/*"], suffixes
 assert [w.split("}", 1)[-1] for w in writes] == ["/athena-results/*"], writes
 assert not any("state/" in r for s in st for r in resources(s)), "state/ must stay unreadable"
 print("ok")

@@ -24,6 +24,10 @@ scripts/otel-anomaly-report.sh collects them in one directory:
                             Model mix section (model_mix.py)
   laptop-sessions.csv       otel/athena/queries/laptop-sessions.sql (#3043), for the
                             Laptop sessions section (laptop_sessions.py)
+  observability-cost.csv    otel/athena/queries/observability-cost.sql (#3106), and
+  observability-runs.tsv    from GitHub, the otel-* workflows' runs and minutes, and
+  observability-items.tsv   the telemetry issues and their PRs, for the Observability
+                            cost section (observability_cost.py)
 
 An analysis whose file is missing, or that left <name>.error beside it, is
 reported as "not run" with the error's first line.
@@ -70,6 +74,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import model_mix  # noqa: E402
 import laptop_sessions  # noqa: E402
+import observability_cost  # noqa: E402
 import prompt_cache  # noqa: E402
 
 PUBLIC_SQL = os.path.join(HERE, "..", "..", "otel", "athena", "queries", "cost-per-outcome.sql")
@@ -641,6 +646,13 @@ def laptop_section(d, start, end):
     return laptop_sessions.section([] if err else read_csv(path), err, start, end, THRESHOLDS)
 
 
+def cost_section(d, runs, start, end):
+    """The report's Observability cost section (#3106)."""
+    path = os.path.join(d, "observability-cost.csv")
+    err = error_of(d, "observability-cost") or (None if os.path.exists(path) else "no result")
+    return observability_cost.section(d, [] if err else read_csv(path), err, start, end, runs, work_item)
+
+
 # ---------------------------------------------------------------------------
 # render
 # ---------------------------------------------------------------------------
@@ -664,7 +676,8 @@ def render(d, start, end, week, public):
     head = [MARKER.format(week=week), ""]
     # the sections that do not depend on a flag
     extra = (cache_section(d, start, end) + mix_section(d, start, end)
-             + churn_section(runs, start, end, public, load_states(d)) + laptop_section(d, start, end))
+             + churn_section(runs, start, end, public, load_states(d)) + laptop_section(d, start, end)
+             + cost_section(d, runs, start, end))
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)
