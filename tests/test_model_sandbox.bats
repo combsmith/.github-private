@@ -83,6 +83,7 @@ STUB
   export CLAUDE_CODE_OAUTH_TOKEN="oauth_secretvalue_model"
   export GEMINI_API_KEY="gemini_secretvalue_key"
   export GOOGLE_API_KEY_2="gemini_secretvalue_rotation"
+  export ADVISORY_AZURE_KEY="azure_secretvalue_reader" ADVISORY_BEDROCK_KEY="bedrock_secretvalue_reader"
   export REVIEW_ENGINE=claude
   export ENGINE_DEEP_MODEL=deep-model ENGINE_KILL_AFTER=5 DEEP_TIMEOUT_SEC=60 DUCK_TIMEOUT_SEC=60
   unset TOKEN_LOG_FILE REVIEW_MCP_CONFIG
@@ -104,6 +105,29 @@ verdict() { printf '%s' "$1" > "$TEST_DIR/v.json"; echo "$TEST_DIR/v.json"; }
   grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$CLI_ENV"
   run grep -E 'GH_TOKEN|COPILOT_GITHUB_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY' "$CLI_ENV"
   [ "$status" -eq 1 ]
+}
+
+@test "#3089: no advisory reader's key reaches a sandboxed model, and both are known secrets" {
+  local cli name
+  export MODEL_SANDBOX_ALLOW_GEMINI=true
+  for cli in claude gemini; do
+    rm -f "$CLI_ENV"
+    _engine_child timeout --kill-after=5 60 "$cli" < "$TEST_DIR/prompt.md"
+    [ -s "$CLI_ENV" ]
+    run grep -E 'ADVISORY_|secretvalue_reader' "$CLI_ENV"
+    [ "$status" -eq 1 ]
+  done
+  for name in ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY; do
+    export PROBE_SUCCEEDS="printenv $name"
+    run model_sandbox_selftest
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$name reached"* ]]
+    unset PROBE_SUCCEEDS
+    run model_sandbox_validate_verdict "$(verdict "{\"decision\":\"approve\",\"risk\":\"LOW\",\"body\":\"see ${!name}\"}")" "$SHA"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"value of a credential"* ]]
+    [[ "$output" != *"secretvalue"* ]]
+  done
 }
 
 @test "no credential value appears on the sudo command line" {

@@ -85,6 +85,7 @@ estimate_tokens_from_file() {
 # outcome (#2117) is optional: "ok" for an answered call, "refusal" for one the model
 # refused. Triage and deep (#3000) calls carry it so a refusal rate can be computed per
 # model; when omitted the field is absent, which means "not measured", never "not refused".
+# An advisory read (tier "advisory", #3089) has "ok" or its Result's reason code.
 emit_token_record() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
 

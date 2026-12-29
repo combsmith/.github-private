@@ -81,6 +81,13 @@ on:
       # over DON_PETRY_BOT_GH_PAT when set; see docs/pr-review-agent/machine-user-setup.md.
       DON_PETRY_BOT_GH_PAT_CLASSIC:
         required: false
+      ADVISORY_AZURE_KEY:
+        # The advisory readers' keys (#3089, ADR-0026), one per vendor. Optional: a
+        # reader without its key is not asked. Only the "Review each PR" step gets
+        # them, and only scripts/advisory/advise.py uses them.
+        required: false
+      ADVISORY_BEDROCK_KEY:
+        required: false
 
 # ── Reusable-only (#497 self-host pinning) ───────────────────────────────
 # Event-driven triggering now lives in the thin caller `pr-review-trigger.yml`,
@@ -664,6 +671,13 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Advisory reads by two other model families (#3089, ADR-0026): off, shadow
+          # or on. Guide: docs/engine-configuration.md ("Advisory reads").
+          PR_REVIEW_ADVISORY_READS: ${{ vars.PR_REVIEW_ADVISORY_READS || 'off' }}
+          ADVISORY_AZURE_KEY: ${{ secrets.ADVISORY_AZURE_KEY }}
+          ADVISORY_BEDROCK_KEY: ${{ secrets.ADVISORY_BEDROCK_KEY }}
+          # In the runner's temp directory, which the review model's user cannot enter.
+          ADVISORY_READS_DIR: ${{ runner.temp }}/advisory-reads
         run: bash scripts/review-batch.sh
 
       - name: Upload debug log on failure
@@ -687,5 +701,18 @@ jobs:
         with:
           name: token-usage-${{ github.run_id }}
           path: /tmp/token-usage-${{ github.run_id }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload advisory reads
+        # Each reader's Result and cost.json, one directory per PR and head commit.
+        # always(): what a read cost counts whether or not the review step passed. A
+        # failed upload must not fail the review.
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: advisory-reads
+          path: ${{ runner.temp }}/advisory-reads
           if-no-files-found: ignore
           retention-days: 30

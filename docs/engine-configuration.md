@@ -526,6 +526,35 @@ calling repository, or at the organization level.
   write no token record, as on every tier.
 - **Code.** `scripts/lib/triage-shadow.sh`.
 
+## Advisory reads (other model families, opt-in)
+
+Between triage and the review model, PR review can ask two other model families to read
+the PR (#3083, [ADR-0026](architecture/adr/0026-advisory-reads-by-other-model-families.md)).
+The readers, their prices and their limits are in `config/advisory-readers.json`. They are
+not engines: `AI_ENGINES` and the model lists do not affect them.
+
+| `PR_REVIEW_ADVISORY_READS` | What happens |
+|---|---|
+| unset, `off`, or any other value | nothing is asked |
+| `shadow` | the reads run and are recorded; no prompt, verdict or posted text mentions them |
+| `on` | the same as `shadow` until #3093 gives the Results to the review model |
+
+As with shadow triage, a called workflow reads the **caller's** variables and secrets.
+
+- **Keys.** `ADVISORY_AZURE_KEY` and `ADVISORY_BEDROCK_KEY`. A reader without its key is not asked.
+- **Which readers, and how hard.** The path is the one triage chose. The effort is `critical` when
+  triage says risk `HIGH` or type `security`, otherwise `elsewhere`.
+- **Public repositories only.** Nothing is sent when the repository is not public or its visibility
+  cannot be read.
+- **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
+- **It delays the review.** The review model waits for the reads, for at most about 26 minutes a PR.
+  That time comes out of the `review` job's 60 minutes, which all PRs in the job share.
+- **What is recorded.** The Results and `cost.json` are in the artifact `advisory-reads` (30 days),
+  under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier
+  `advisory`, with engine `azure` or `bedrock`. Its counts are 0 where the vendor gave none;
+  `cost.json` then holds the worst case.
+- **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/`.
+
 ## Model isolation in PR review
 
 `pr-review.yml` runs every review model as the unprivileged `pr-review-model` user

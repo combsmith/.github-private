@@ -1,0 +1,327 @@
+#!/usr/bin/env bats
+# The advisory reads inside pr-review (#3089, part of epic #3083, ADR-0026):
+# scripts/lib/advisory-reads.sh, its call in scripts/review-one-pr.sh and its wiring
+# in .github/workflows/pr-review.yml.
+#
+# review-one-pr.sh runs end to end from a copy of scripts/ in which run_triage is
+# stubbed and scripts/advisory/advise.py is a stand-in that records how it was called.
+# No network and no key. Run: scripts/test-local.sh tests/test_advisory_reads.bats
+
+CLEARED='{"escalate":false,"risk":"LOW","type":"logic","signals":[],"summary":"ok"}'
+ESCALATED='{"escalate":true,"risk":"MEDIUM","type":"logic","signals":["x"],"summary":"ok"}'
+
+setup() {
+  REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
+  WF="$REPO_ROOT/.github/workflows/pr-review.yml"
+  export FIXED_SHA="d53a7fc6b0718dd3d672fed4eec8394e5d372900"
+  export PR_URL="https://github.com/combsmith/example/pull/17"
+  export TEST_DIR="$BATS_TEST_TMPDIR"
+  export GH_LOG="$TEST_DIR/gh.log" POSTED="$TEST_DIR/posted" ADVISE_LOG="$TEST_DIR/advise.log"
+  export SEEN="$TEST_DIR/seen" SNAPSHOT="$TEST_DIR/snapshot.json"
+  mkdir -p "$TEST_DIR/bin" "$TEST_DIR/sidecar" "$SEEN" "$TEST_DIR/repo"
+  : > "$GH_LOG"; : > "$POSTED"; : > "$ADVISE_LOG"
+  jq -n --arg sha "$FIXED_SHA" '{headRefOid:$sha, baseRefName:"release/1.x", reviewDecision:"",
+    statusCheckRollup:[{name:"build",status:"COMPLETED",conclusion:"SUCCESS"}], reviews:[], labels:[], comments:[]}' > "$SNAPSHOT"
+
+  cat > "$TEST_DIR/bin/gh" <<'STUB'
+#!/bin/bash
+printf '%s\n' "$*" >> "$GH_LOG"
+env | grep -q '^ADVISORY_.*_KEY=' && echo "gh saw a reader's key" >> "$SEEN/leaks"
+case "$1 $2" in
+  "api graphql")
+    case "$*" in
+      *reviewThreads*) printf '%s' '{"data":{"resource":{"reviewThreads":{"pageInfo":{"hasNextPage":false},"nodes":[]}},"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
+      *) printf '%s\n' '2020-01-01T00:00:00Z' ;;
+    esac
+    exit 0 ;;
+  "api "*)
+    method=GET; path=""; prev=""
+    for a in "$@"; do
+      [ "$prev" = "-X" ] && method="$a"
+      case "$a" in repos/*) path="$a" ;; esac
+      prev="$a"
+    done
+    case "$path" in
+      repos/combsmith/example) [ -n "${VISIBILITY:-}" ] || exit 1; printf '%s\n' "$VISIBILITY" ;;
+      */contents/AGENTS.md*)
+        if [ -n "${NO_RULES:-}" ]; then echo '{"message":"Not Found"}'; exit 1; fi
+        printf 'the base rules\n' ;;
+      */pulls/*/reviews)
+        if [ "$method" = POST ]; then
+          tee -a "$POSTED" > /dev/null
+          printf '{"id":1,"state":"APPROVED","commit_id":"%s"}' "$FIXED_SHA"
+        else
+          printf '[[{"id":1,"state":"APPROVED","user":{"login":"donpetry-bot"},"commit_id":"%s","submitted_at":"2026-11-12T00:00:00Z","body":""}]]' "$FIXED_SHA"
+        fi ;;
+      */pulls/[0-9]*/*|*/issues/*) printf '[]' ;;
+      */pulls/[0-9]*) printf '%s\n' "$FIXED_SHA" ;;
+    esac
+    exit 0 ;;
+  "pr diff")
+    printf 'diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -0,0 +1,4000 @@\n'
+    seq -f '+line %g' 1 4000
+    exit 0 ;;
+  "pr comment") printf '%s\n' "$*" >> "$POSTED"; exit 0 ;;
+  "pr view")
+    jqf=""; prev=""
+    for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done
+    if [ -n "$jqf" ]; then jq -r "$jqf" "$SNAPSHOT"; else cat "$SNAPSHOT"; fi
+    exit 0 ;;
+esac
+exit 0
+STUB
+
+  # The review model. It keeps each prompt under its own hash, and its environment.
+  cat > "$TEST_DIR/bin/claude" <<'STUB'
+#!/bin/bash
+f="$(mktemp "$TEST_DIR/prompt.XXXXXX")"
+{ printf '%s\n' "$*"; cat; } > "$f"
+mv "$f" "$SEEN/prompt.$(cksum < "$f" | cut -d' ' -f1)"
+env > "$SEEN/env.$$"
+echo review >> "$ADVISE_LOG"
+if [ -n "${MODEL_THROTTLED:-}" ]; then echo "Claude AI usage limit reached"; exit 1; fi
+jq -cn --arg b "Fine. <!-- pr-review-agent v1 sha=$FIXED_SHA decision=approved risk=LOW -->" \
+  '{decision:"approve",risk:"LOW",escalate_to_opus:false,summary:"fine",findings:[],body:$b}' > "$OUTPUT_FILE"
+jq -cn '{type:"result",subtype:"success",is_error:false,stop_reason:"end_turn",result:"done",usage:{input_tokens:1000,output_tokens:100}}'
+STUB
+  chmod +x "$TEST_DIR/bin/"*
+  export PATH="$TEST_DIR/bin:$PATH"
+
+  export REVIEW_ENGINE=claude GH_TOKEN=fake-token BOT_USER=donpetry-bot DRY_RUN=false
+  export LABEL_RETRY_DELAY=0 MQ_READ_ATTEMPTS=1 MQ_READ_RETRY_DELAY_SEC=0 RETRY_BASE_DELAY_SEC=0
+  export SINGLE_REVIEW_RETRY_DELAY_SEC=0
+  export TOKEN_LOG_FILE="$TEST_DIR/tokens.jsonl" TOKEN_WORKFLOW=pr-review
+  : > "$TOKEN_LOG_FILE"
+  export DEV_LEAD_SIDECAR_DIR="$TEST_DIR/sidecar" CLAUDE_API_KEY_EXHAUSTED_FILE="$TEST_DIR/api-key-exhausted"
+  unset AI_DELEGATION_ENABLED DELEGATION_ORGS CLAUDE_ORGS FORCE_REVIEW PR_REVIEW_ADJUDICATE PR_REVIEW_DIAGNOSE \
+        PR_REVIEW_MODEL_USER PREFETCH_CONTEXT_ENABLED TRIAGE_SHADOW_MODEL TRIAGE_SHADOW_END_DATE RUNNER_TEMP \
+        ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN ENGINE_CLAUDE_HOOKS_FILE GITHUB_STEP_SUMMARY \
+        PR_REVIEW_ADVISORY_READS MODEL_THROTTLED NO_RULES ADVISE_MODE
+  export ADVISORY_READS_DIR="$TEST_DIR/reads" VISIBILITY=public
+  export ADVISORY_AZURE_KEY=azure-secretvalue ADVISORY_BEDROCK_KEY=bedrock-secretvalue
+  OUT="$ADVISORY_READS_DIR/combsmith/example/17/$FIXED_SHA"
+
+  cp -R "$REPO_ROOT/scripts" "$REPO_ROOT/config" "$REPO_ROOT/prompts" "$TEST_DIR/repo/"
+  cat >> "$TEST_DIR/repo/scripts/engine.sh" <<'EOF'
+run_triage() { echo triage >> "$ADVISE_LOG"; printf '%s\n' "$STUB_TRIAGE"; }
+EOF
+  cat > "$TEST_DIR/repo/scripts/advisory/advise.py" <<'PY'
+import json, os, shutil, sys
+args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+out, seen, mode = args["--out"], os.environ["SEEN"], os.environ.get("ADVISE_MODE")
+with open(os.environ["ADVISE_LOG"], "a") as log:
+    log.write("advise %s %s\n" % (args["--path"], args["--effort"]))
+sys.stdin.read()
+shutil.copy(args["--diff"], seen + "/diff")
+if os.path.exists(args["--rules"]):
+    shutil.copy(args["--rules"], seen + "/rules")
+with open(seen + "/keys", "w") as f:
+    f.write("%s %s" % (os.environ.get("ADVISORY_AZURE_KEY"), os.environ.get("ADVISORY_BEDROCK_KEY")))
+if mode == "early":
+    sys.exit(3)
+def result(name, model, status, reason, asks, tokens):
+    json.dump({"reader": name, "status": status, "reason": reason, "model": model, "off_change": 0,
+               "findings": [{"title": "READER-WORDS"}] if status == "completed" else [],
+               "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1], "cost_usd": None,
+                         "seconds": 61.5 if asks else 0, "asks": asks}},
+              open("%s/advice.%s.json" % (out, name), "w"))
+result("astra", "gpt-6.2-astra", "incomplete", "timed_out", 1, (None, None))
+result("kimi", "global.moonshotai.kimi-k3.1", "completed", None, 1, (1200, 340))
+result("kimiazure", "Kimi-K3.1", "incomplete", "not_called", 0, (None, None))
+family = {"astra": "azure", "kimi": "bedrock", "kimiazure": "azure"}
+json.dump({"final": True, "readers": {n: {"family": f} for n, f in family.items()}}, open(out + "/cost.json", "w"))
+sys.exit(1 if mode == "late" else 0)
+PY
+}
+
+# review <triage json> [mode]: one review, with the mode variable unset when not given.
+review() {
+  export STUB_TRIAGE="$1"
+  if [ -n "${2:-}" ]; then export PR_REVIEW_ADVISORY_READS="$2"; fi
+  cd "$TEST_DIR/repo"
+  run bash scripts/review-one-pr.sh "$PR_URL"
+  echo "$output" >&2
+}
+
+approved() {
+  [ "$status" -eq 0 ]
+  [ "$(jq -r .event "$POSTED")" = APPROVE ]
+}
+
+asked() { grep '^advise' "$ADVISE_LOG" || true; }
+
+prompts() { (cd "$SEEN" && ls | grep '^prompt'); }
+
+# ── When it asks ─────────────────────────────────────────────────────────────
+
+@test "reads: off, unset and an unknown mode call nothing" {
+  for mode in "" off SHADOW yes; do
+    : > "$POSTED"
+    review "$CLEARED" "$mode"
+    approved
+    [ -z "$(asked)" ]
+    [ ! -e "$ADVISORY_READS_DIR" ]
+  done
+  run grep -E 'repos/combsmith/example( |$)|contents/AGENTS.md' "$GH_LOG"
+  [ "$status" -eq 1 ]
+}
+
+@test "reads: shadow asks once, after triage and before the review model" {
+  review "$CLEARED" shadow
+  approved
+  [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nadvise single elsewhere\nreview')" ]
+}
+
+@test "reads: the mode 'on' asks too" {
+  review "$CLEARED" on
+  approved
+  [ "$(asked)" = "advise single elsewhere" ]
+}
+
+@test "reads: an escalated PR is asked about on the deep path, before the deep model" {
+  review "$ESCALATED" shadow
+  approved
+  [ "$(asked)" = "advise deep elsewhere" ]
+  [ "$(sed -n 2p "$ADVISE_LOG")" = "advise deep elsewhere" ]
+}
+
+@test "reads: risk HIGH or type security is critical" {
+  review '{"escalate":true,"risk":"HIGH","type":"logic","signals":[],"summary":"s"}' shadow
+  [ "$(asked)" = "advise deep critical" ]
+  : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+  review '{"escalate":false,"risk":"LOW","type":"security","signals":[],"summary":"s"}' shadow
+  [ "$(asked)" = "advise single critical" ]
+}
+
+@test "reads: a repository that is not public, or cannot be read, is not sent" {
+  for VISIBILITY in private internal ""; do
+    export VISIBILITY
+    : > "$POSTED"
+    review "$CLEARED" shadow
+    approved
+    [ -z "$(asked)" ]
+    [ ! -e "$ADVISORY_READS_DIR" ]
+  done
+}
+
+@test "reads: a second run for the same commit, as an engine fallback makes, asks nothing more" {
+  export MODEL_THROTTLED=1
+  review "$CLEARED" shadow
+  [ "$status" -eq 2 ]
+  unset MODEL_THROTTLED
+  review "$CLEARED" shadow
+  approved
+  [ "$(asked)" = "advise single elsewhere" ]
+  [ "$(jq -s 'map(select(.tier == "advisory")) | length' "$TOKEN_LOG_FILE")" -eq 2 ]
+}
+
+# ── What the readers get ─────────────────────────────────────────────────────
+
+@test "reads: the full diff, the base branch's AGENTS.md and both keys" {
+  review "$CLEARED" shadow
+  grep -qx '+line 4000' "$SEEN/diff"
+  [ "$(head -n 1 "$SEEN/diff")" = "diff --git a/x b/x" ]
+  [ "$(cat "$SEEN/rules")" = "the base rules" ]
+  grep -qF 'repos/combsmith/example/contents/AGENTS.md?ref=release%2F1.x' "$GH_LOG"
+  [ "$(cat "$SEEN/keys")" = "azure-secretvalue bedrock-secretvalue" ]
+}
+
+@test "reads: a base branch without AGENTS.md has no rules, not GitHub's error" {
+  export NO_RULES=1
+  review "$CLEARED" shadow
+  approved
+  [ "$(asked)" = "advise single elsewhere" ]
+  [ ! -e "$SEEN/rules" ]
+}
+
+# ── What it leaves behind ────────────────────────────────────────────────────
+
+@test "reads: each read asked has a token record, with its own family as the engine" {
+  review "$CLEARED" shadow
+  run jq -c 'select(.tier == "advisory") | [.workflow, .engine, .model, .input_tokens, .output_tokens, .duration_ms, .outcome, .context]' "$TOKEN_LOG_FILE"
+  echo "$output" >&2
+  [ "${#lines[@]}" -eq 2 ]
+  [ "${lines[0]}" = "[\"pr-review\",\"azure\",\"gpt-6.2-astra\",0,0,61500,\"timed_out\",\"$PR_URL\"]" ]
+  [ "${lines[1]}" = "[\"pr-review\",\"bedrock\",\"global.moonshotai.kimi-k3.1\",1200,340,61500,\"ok\",\"$PR_URL\"]" ]
+}
+
+@test "reads: each review's files are apart, by PR and commit, and nothing else is left" {
+  review "$CLEARED" shadow
+  export PR_URL="https://github.com/combsmith/example/pull/18"
+  review "$CLEARED" shadow
+  [ "$(cd "$ADVISORY_READS_DIR" && find . -type f | sort)" = "$(for n in 17 18; do
+      printf './combsmith/example/%s/%s/%s\n' "$n" "$FIXED_SHA" advice.astra.json "$n" "$FIXED_SHA" advice.kimi.json \
+        "$n" "$FIXED_SHA" advice.kimiazure.json "$n" "$FIXED_SHA" cost.json; done)" ]
+}
+
+@test "reads: in shadow every prompt and the posted text are what they are with the reads off" {
+  for triage in "$CLEARED" "$ESCALATED"; do
+    rm -rf "${SEEN:?}"/* "$ADVISORY_READS_DIR"; : > "$POSTED"
+    review "$triage" off
+    approved
+    prompts > "$TEST_DIR/off.prompts"; cp "$POSTED" "$TEST_DIR/off.posted"
+    [ -s "$TEST_DIR/off.prompts" ]
+    rm -rf "${SEEN:?}"/*; : > "$POSTED"; : > "$ADVISE_LOG"
+    review "$triage" shadow
+    [ -n "$(asked)" ]
+    prompts | diff "$TEST_DIR/off.prompts" -
+    diff "$TEST_DIR/off.posted" "$POSTED"
+    run grep -rl READER-WORDS "$SEEN" "$POSTED"
+    [ "$status" -eq 1 ]
+  done
+}
+
+@test "reads: neither key reaches the review model or gh, with the sandbox off" {
+  review "$ESCALATED" shadow
+  approved
+  ls "$SEEN"/env.*
+  run grep -hE '^(ADVISORY_AZURE_KEY|ADVISORY_BEDROCK_KEY|ADVISORY_READS_DIR|PR_REVIEW_ADVISORY_READS)=|(azure|bedrock)-secretvalue' "$SEEN"/env.*
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [ ! -e "$SEEN/leaks" ]
+}
+
+# ── A failure changes nothing ────────────────────────────────────────────────
+
+@test "reads: an advise.py that exits non-zero leaves the review as it would have been" {
+  review "$CLEARED" off
+  cp "$POSTED" "$TEST_DIR/off.posted"
+  for ADVISE_MODE in early late; do
+    export ADVISE_MODE
+    rm -rf "$ADVISORY_READS_DIR"; : > "$POSTED"
+    review "$CLEARED" shadow
+    approved
+    diff "$TEST_DIR/off.posted" "$POSTED"
+  done
+  [ "$(asked | wc -l)" -eq 2 ]
+}
+
+@test "reads: a directory that cannot be made, or none set, asks nothing and the review goes on" {
+  : > "$TEST_DIR/file"
+  for ADVISORY_READS_DIR in "$TEST_DIR/file/reads" ""; do
+    export ADVISORY_READS_DIR
+    : > "$POSTED"
+    review "$CLEARED" shadow
+    approved
+    [ -z "$(asked)" ]
+  done
+}
+
+# ── The workflow ─────────────────────────────────────────────────────────────
+
+wf() { python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1])), default=str))' "$WF" | jq -r "$@"; }
+
+@test "workflow: both keys are optional secrets, and the review step alone gets them" {
+  [ "$(wf '.["true"].workflow_call.secrets | .ADVISORY_AZURE_KEY.required, .ADVISORY_BEDROCK_KEY.required')" = "$(printf 'false\nfalse')" ]
+  [ "$(wf '[.jobs[].steps[] | select(tojson | test("secrets.ADVISORY_")) | .name] | join(",")')" = "Review each PR (cascade)" ]
+  [ "$(wf '[.jobs[] | .env // {} | tojson | select(test("ADVISORY_(AZURE|BEDROCK)_KEY"))] | length')" -eq 0 ]
+  [ "$(wf '.jobs.review.steps[] | select(.name == "Review each PR (cascade)").env.PR_REVIEW_ADVISORY_READS')" = "\${{ vars.PR_REVIEW_ADVISORY_READS || 'off' }}" ]
+}
+
+@test "workflow: the reads are uploaded for 30 days, whatever the review step did" {
+  local step='.jobs.review.steps[] | select(.with.name? == "advisory-reads")'
+  [ "$(wf "$step | .if")" = "always()" ]
+  [ "$(wf "$step | .with[\"retention-days\"]")" = 30 ]
+  [ "$(wf "$step | .[\"continue-on-error\"]")" = true ]
+  [ "$(wf "$step | .with.path")" = "$(wf '.jobs.review.steps[] | select(.name == "Review each PR (cascade)").env.ADVISORY_READS_DIR')" ]
+}
