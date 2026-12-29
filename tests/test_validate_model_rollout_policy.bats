@@ -261,6 +261,15 @@ del node[p[-1]]"
   _fails_with "cost.price_source.claude: must match"
 }
 
+@test "a watch interval shorter than the schedule, or a watch of no days, fails (#2129)" {
+  _mutate "d['post_promotion_watch']['interval_hours'] = 3"
+  _validate
+  _fails_with "post_promotion_watch.interval_hours: must be >= 4"
+  _mutate "d['post_promotion_watch']['days_after_stable'] = 0"
+  _validate
+  _fails_with "post_promotion_watch.days_after_stable: must be >= 1"
+}
+
 @test "a retirement lead time that is missing, negative or not whole days fails" {
   _mutate "del d['retirement']"
   _validate

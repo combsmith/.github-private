@@ -956,6 +956,24 @@ _retiring() {
   _no_tag_write
 }
 
+@test "script: a cost that a person accepted after the merge does not pause the canary again, a latency does" {
+  _run_setup
+  _merged next
+  _event 41 '{"step":"pause","trigger":"cost_beyond_tolerance","merged":true,"at":"2027-01-06T12:00:00Z"}'
+  _calls claude-sonnet-5-6 60 2027-01-07 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *"canary:dev-lead/next=pass"* ]]
+  ! _paused || false
+  # what was not accepted still counts, on the next channel
+  touch "$T/on/dev-lead-v1-ring0"
+  _calls claude-sonnet-5-6 200 2027-01-07 13000 9000
+  run bash "$SCRIPT"
+  echo "$output"
+  [[ "$(_steps)" == *"canary:dev-lead/ring0=fail pause:latency_beyond_tolerance" ]]
+}
+
 @test "script: a slower model pauses, and calls from before the merge do not count" {
   _run_setup
   _merged next

@@ -309,6 +309,12 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   `true`, and it never moves a channel tag (pure logic in `scripts/lib/model-promote.sh` and
   `scripts/lib/model-queue.sh`, I/O in `scripts/model-promote.sh`, tests in `tests/test_model_promote.bats`; see
   [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
+  Its `watch` job (#2129) runs after `promote` on both schedules. It compares a promoted model's real calls with the
+  previous model's, and on a regression pauses, opens the pull request that restores the previous chains and
+  dispatches the channel rollback in `combsmith/.github`. It is off unless the repository variable
+  `MODEL_ONBOARDING_WATCH` is `true` (pure logic in `scripts/lib/model-watch.sh`, I/O in `scripts/model-watch.sh`,
+  tests in `tests/test_model_watch.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-watches-a-promoted-model)).
   The same daily run also watches for
   retiring models (#2130): a retiring current model starts or links its successor's onboarding with the
   deadline, and the `fallback` job opens a pull request that replaces a retiring fallback (see
