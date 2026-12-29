@@ -18,7 +18,7 @@
 #   - privacy: no private repository by name, PR or run link, and no account
 #     ID, ARN, s3:// URI or bucket name in the report;
 #   - a week with no flags is one line;
-#   - live mode against an aws stub: the seven queries in the report workgroup,
+#   - live mode against an aws stub: the eight queries in the report workgroup,
 #     the MAD window widened to 21 days, a failed query reported as not run;
 #   - publish: edits the week's existing issue, else creates one with the label;
 #   - the workflow's shape and the report role's scope.
@@ -353,18 +353,18 @@ PY
 # live, against the aws stub
 # ---------------------------------------------------------------------------
 
-@test "live: runs the seven queries in the report workgroup and builds the report" {
+@test "live: runs the eight queries in the report workgroup and builds the report" {
   export AWS_FIXTURES="$FIX"
   ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
   [ "$status" -eq 0 ] || { echo "$output"; cat "$AWS_LOG"; false; }
-  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 7 ]
+  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 8 ]
   run ! grep -q 'work-group otel ' "$AWS_LOG"
   # the MAD window is widened to cover the settled window, then filtered
   grep -l 'too_few_runs' "$AWS_Q"/*.sql | xargs grep -q 'SELECT 21 AS window_days'
   run ! grep -l 'SELECT 14 AS window_days' "$AWS_Q"/*.sql
   # results are fetched only from the report's own prefix
   grep '^s3 cp s3://' "$AWS_LOG" | grep -q 'athena-results/anomaly-report/'
-  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 7 ]
+  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 8 ]
   [ -s "${OUT}/report.md" ]
   grep -Eq '^\| Runs analysed .*\| 9 \|$' "${OUT}/report.md"
 }

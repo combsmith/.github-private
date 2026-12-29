@@ -52,7 +52,7 @@ set -euo pipefail
 # partition for the same day is kept).
 #
 # Modes of build:
-#   live      ANOMALY_DRY_RUN=false: the seven queries in the Athena workgroup
+#   live      ANOMALY_DRY_RUN=false: the eight queries in the Athena workgroup
 #             (AWS credentials in the environment: the workflow's role,
 #             otel-anomaly-report). Results are read from the query's own
 #             output location; the bucket is never named here.
