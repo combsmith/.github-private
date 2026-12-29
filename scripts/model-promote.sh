@@ -113,7 +113,7 @@ hold_prs() {
     fi
     say "- #$n: held as a draft, without auto-merge"
   done < <(jq -c --arg p "$BRANCH_PREFIX" --argjson i "$issues" --argjson x "$except" '
-    .[] | select((.isCrossRepository | not) and (.headRefName | startswith($p) and ((.[($p | length):] | split("-")[0] | IN($i[])) != $x)) and (.autoMergeRequest != null or (.isDraft | not)))' <<<"$prs")
+    .[] | select((.isCrossRepository | not) and (.headRefName | test("^" + $p + "[0-9]+-") and ((.[($p | length):] | split("-")[0] | IN($i[])) != $x)) and (.autoMergeRequest != null or (.isDraft | not)))' <<<"$prs")
   return "$rc"
 }
 
@@ -603,7 +603,9 @@ run_promotion() {
   # Hold every promotion pull request that belongs to no active record: nothing follows it, also
   # when the issue was closed or lost its label. Before the records are read, because a damaged
   # one stops the run.
-  mpp_ready_issues < "$WORK/issues.json" | jq '.[].number' > "$WORK/active" || die "could not read the onboarding issues"
+  # Only an issue that carries a record marker is active: mg_records skips one without it.
+  mpp_ready_issues < "$WORK/issues.json" | jq --arg label "$MD_LABEL" '
+    .[] | select(.pull_request == null and ((.body // "") | contains("<!-- \($label)-record:"))) | .number' > "$WORK/active" || die "could not read the onboarding issues"
   mapfile -t active < "$WORK/active"
   hold_prs --except "${active[@]}" || rc=1
   mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" || die "could not read the onboarding issues"

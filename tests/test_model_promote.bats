@@ -498,9 +498,9 @@ case "$*" in
   "pr ready"*"--undo"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = true | .draft = true else . end)' ;;
   "pr ready"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = false | .draft = false else . end)' ;;
   "api repos/o/r/pulls/"*) jq -c '.[0]' "$T/prs.json" ;;
-  *dequeuePullRequest*) edit "$T/prs.json" 'map(.queued = false)' ;;
+  *dequeuePullRequest*) edit "$T/prs.json" 'map(if .queued then .queued = false | .dequeued = true else . end)' ;;
   *timelineItems*) jq -c '.[0] | {data: {repository: {pullRequest: {number, state: "OPEN", headRefOid: .head.sha, baseRefName: "main",
-      timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: []}, comments: {totalCount: 0, nodes: []}, reviews: {nodes: []}}}}}' "$T/prs.json" ;;
+      timelineItems: {pageInfo: {hasPreviousPage: false}, nodes: (if .dequeued then [{__typename: "RemovedFromMergeQueueEvent", createdAt: "2026-12-27T10:00:00Z", reason: "MANUAL", beforeCommit: {oid: "9999999999999999999999999999999999999999"}, actor: {login: "someone"}}] else [] end)}, comments: {totalCount: 0, nodes: []}, reviews: {nodes: []}}}}}' "$T/prs.json" ;;
   *mergeQueueEntry*) jq -c '.[0] | {data: {repository: {pullRequest: {id: "PR_1", state: "OPEN", headRefOid: .head.sha,
       mergeQueueEntry: (if .queued then {id: "Q"} else null end), latestOpinionatedReviews: {nodes: []}}}}}' "$T/prs.json" ;;
   *git/matching-refs/tags/*) a="${all#*/tags/}"; a="${a%%/*}"; jq -nc --arg a "$a" '[["next", "ring0", "ring1", "stable"] | map({ref: "refs/tags/\($a)/v1-\(.)"})]' ;;
@@ -858,7 +858,8 @@ _retiring() {
   KILL_SWITCH_VALUE=true run bash "$SCRIPT"
   [ "$(grep -vc 'pr list' "$GH_LOG")" -eq 0 ]
   run bash "$SCRIPT"
-  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[{},false]' ]
+  # Dequeued at this head: mq_auto_merge_gate keeps auto-merge off, but the draft is lifted.
+  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[null,false]' ]
 }
 
 @test "script: a queued pull request without auto-merge is held too" {
@@ -898,6 +899,20 @@ _retiring() {
   FULL_RUN=false run bash "$SCRIPT"
   echo "$output"
   [ "$status" -eq 0 ]
+  # It was dequeued at this head, so the merge-queue gate does not arm it again.
+  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[null,false]' ]
+}
+
+@test "script: a pull request that was never queued is armed again when its record is reopened" {
+  _run_setup
+  run bash "$SCRIPT"
+  jq 'map(if .number == 41 then .state = "closed" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  FULL_RUN=false run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[null,true]' ]
+  jq 'map(if .number == 41 then .state = "open" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  FULL_RUN=false run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
   [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[{},false]' ]
 }
 
@@ -922,8 +937,21 @@ _retiring() {
 map(if .number != 44 then .state = "closed" else . end)|0
 map(if .number != 44 then .labels += [{name: "model-onboarding:needs-task"}] else . end)|0
 map(select(.number == 44))|0
+map(if .number != 44 then .body = "no marker" else . end)|0
 map(if .number != 44 then .state = "closed" else .body = "<!-- model-onboarding-record: {broken -->" end)|1
 EOF
+}
+
+@test "script: a branch that is not model-promotion/<issue>-... is not held" {
+  _run_setup
+  run bash "$SCRIPT"
+  jq '. + [.[0] | .number = 71 | .headRefName = "model-promotion/manual-fix"] + [.[0] | .number = 72 | .headRefName = "model-promotion/41"]' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
+  : > "$GH_LOG"
+  KILL_SWITCH_VALUE=true run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  FULL_RUN=false KILL_SWITCH_VALUE="" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  ! grep -qE 'pr (ready|merge) 7[12]' "$GH_LOG" || false
 }
 
 @test "script: with no record on hold, no other pull request is held" {
