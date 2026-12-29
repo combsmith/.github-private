@@ -319,6 +319,13 @@ for p in mine:
     assert p["gridPos"]["y"] > row["gridPos"]["y"], p["title"]
     assert "before credits" in p["description"], p["title"]
     assert "currencyUSD" in json.dumps(p["fieldConfig"]), p["title"]
+# a service can bill tagged and untagged on one day: sum them, so each series has one point a day
+ts = next(p for p in mine if p["type"] == "timeseries")
+ids = [x["id"] for x in ts["transformations"]]
+assert ids.index("groupBy") < ids.index("prepareTimeSeries"), ids
+g = next(x for x in ts["transformations"] if x["id"] == "groupBy")["options"]["fields"]
+assert {k for k, v in g.items() if v["operation"] == "groupby"} == {"day", "service"}, g
+assert g["cost_usd"]["aggregations"] == ["sum"], g
 assert len({p["id"] for p in panels}) == len(panels)
 cells = set()
 for p in panels:

@@ -262,7 +262,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "AWS cost per day by service",
-      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106); credit is the credits and refunds against it. Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. Runner time and the agent runs on telemetry issues are in the weekly report.",
+      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106). Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. Runner time and the agent runs on telemetry issues are in the weekly report.",
       "gridPos": {
         "x": 0,
         "y": 38,
@@ -292,11 +292,23 @@
       ],
       "transformations": [
         {
-          "id": "organize",
+          "id": "groupBy",
           "options": {
-            "excludeByName": {
-              "attribution": true,
-              "credit_usd": true
+            "fields": {
+              "day": {
+                "aggregations": [],
+                "operation": "groupby"
+              },
+              "service": {
+                "aggregations": [],
+                "operation": "groupby"
+              },
+              "cost_usd": {
+                "aggregations": [
+                  "sum"
+                ],
+                "operation": "aggregate"
+              }
             }
           }
         },
@@ -324,7 +336,7 @@
       "id": 8,
       "type": "table",
       "title": "AWS cost by service (saved query observability-cost)",
-      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106). Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. attribution: tag = by the tag; account = untagged, all of the account's use of that service.",
+      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106); credit is the credits and refunds against it. Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. attribution: tag = by the tag; account = untagged, all of the account's use of that service.",
       "gridPos": {
         "x": 14,
         "y": 38,
