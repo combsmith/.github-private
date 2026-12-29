@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Advisory reader configuration",
-  "description": "The models of other families that read a PR for pr-review, with their limits and prices (config/advisory-readers.json, #3086, epic #3083). They are not engines: config/ai-engines.json and its two-model rule do not apply to them. scripts/validate-advisory-readers.py checks this schema and the rules it cannot express: every host is one scripts/advisory/transport.py knows; a Bedrock reader takes chat; a fallback is on another host family than the reader it stands in for; the readers' worst cases fit ceiling_usd_per_review.",
+  "description": "The models of other families that read a PR for pr-review, with their limits and prices (config/advisory-readers.json, #3086, epic #3083). They are not engines: config/ai-engines.json and its two-model rule do not apply to them. scripts/validate-advisory-readers.py checks this schema and the rules it cannot express: every host is one scripts/advisory/transport.py knows; a Bedrock reader takes chat; a fallback is on another host family than the reader it stands in for, which is no fallback itself, and is asked on all its paths; the readers' worst cases fit ceiling_usd_per_review.",
   "type": "object",
   "required": ["version", "ceiling_usd_per_review", "ceiling_usd_per_day", "readers"],
   "additionalProperties": false,
@@ -63,7 +63,7 @@
         },
         "fallback_of": {
           "$ref": "#/$defs/readerName",
-          "description": "The reader this one stands in for when that one cannot be reached. Left out: asked in its own right."
+          "description": "The reader this one stands in for when that one was not reached, ran out of time or stayed rate limited, and cannot have been billed. Left out: asked in its own right."
         },
         "effort": {
           "description": "Reasoning effort, for a critical PR and for any other.",
@@ -76,9 +76,9 @@
           }
         },
         "output_tokens": { "$ref": "#/$defs/count", "description": "The most tokens an answer may hold, reasoning included." },
-        "prompt_characters": { "$ref": "#/$defs/count", "description": "The longest prompt sent. A longer one is not asked." },
+        "prompt_characters": { "$ref": "#/$defs/count", "description": "The longest prompt sent, in UTF-8 bytes. A longer one is not asked." },
         "seconds": { "$ref": "#/$defs/count", "maximum": 1200, "description": "The limit on one request; the transport refuses more than 1200 (LONGEST in scripts/advisory/transport.py)." },
-        "share": { "$ref": "#/$defs/count", "description": "The seconds of the advisory step this reader may use in all." },
+        "share": { "$ref": "#/$defs/count", "description": "The seconds of the advisory step kept for this reader: the readers before it in its host family, and the one it stands in for, end their turns that much earlier." },
         "usd_per_million": {
           "description": "USD per million tokens.",
           "type": "object",

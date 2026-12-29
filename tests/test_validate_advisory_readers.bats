@@ -4,8 +4,9 @@
 # the file against config/advisory-readers.schema.json, then refuses:
 #   - a host scripts/advisory/transport.py's family() does not know;
 #   - a Bedrock reader whose api is not `chat`;
-#   - a fallback in the same host family as the reader it stands in for, or for
-#     a reader that is not in the file;
+#   - a fallback in the same host family as the reader it stands in for, for a
+#     reader that is not in the file or is itself a fallback, or not asked on
+#     every path of the reader it stands in for;
 #   - readers whose worst cases add up to more than ceiling_usd_per_review.
 #
 # Each failing case starts from the committed file, changes one thing, and
@@ -87,6 +88,31 @@ _refused() {
   _refused "readers.kimiazure.fallback_of: carbon is not a reader"
 }
 
+@test "a fallback for a reader that is itself a fallback is refused" {
+  _check '.readers.spare = (.readers.kimi | .fallback_of = "kimiazure") | .ceiling_usd_per_review = 100'
+  _refused "readers.spare.fallback_of: kimiazure is itself a fallback, of kimi"
+}
+
+@test "two readers that stand in for each other are both refused" {
+  _check '.readers.kimi.fallback_of = "kimiazure"'
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [ "$(grep -c '^::error::' <<< "$output")" -eq 2 ]
+  [[ "$output" == *"readers.kimi.fallback_of: kimiazure is itself a fallback, of kimi"* ]]
+  [[ "$output" == *"readers.kimiazure.fallback_of: kimi is itself a fallback, of kimiazure"* ]]
+}
+
+@test "a fallback that misses a path of the reader it stands in for is refused" {
+  _check '.readers.kimiazure.paths = ["deep"]'
+  _refused "readers.kimiazure.paths: kimi is also asked on single, where kimiazure is not"
+}
+
+@test "a fallback asked on more paths than the reader it stands in for passes" {
+  _check '.readers.kimi.paths = ["deep"]'
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
 @test "worst cases over the per-review ceiling are refused" {
   _check '.ceiling_usd_per_review = 7.95'
   _refused "worst cases add up to \$7.96"
@@ -152,7 +178,8 @@ _refused() {
   source "$ROOT/scripts/lib/model-pricing.sh"
   local model input output_price row n=0
   while IFS=$'\t' read -r model input output_price; do
-    row="$(price_for "$model" 2026-12-28)"
+    # The newest row, whatever its date: a later price must not leave the config stale.
+    row="$(price_for "$model" 9999-12-31)"
     echo "$model: config $input/$output_price, table $row"
     awk -v i="$input" -v o="$output_price" '{ exit !(NF == 4 && $1 == i && $4 == o) }' <<< "$row"
     n=$((n + 1))

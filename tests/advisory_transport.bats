@@ -10,6 +10,9 @@
 #     create, read, cancel and delete;
 #   - no redirect is followed and no proxy is used;
 #   - TLS is verified by the file's own context;
+#   - a body that JSON would write otherwise than it reads is not sent;
+#   - each kind of failure has its own code;
+#   - an answer that is not strict JSON of JSON's type is text;
 #   - an answer too large, badly framed or past its deadline is refused;
 #   - neither the key nor the host appears in an error.
 #
@@ -52,6 +55,18 @@ rule() {
 
 @test "transport: an answer too large, badly framed or past its deadline is refused" {
   rule BoundedAnswer
+}
+
+@test "transport: a body JSON would write otherwise than it reads is not sent" {
+  rule BodyChecks
+}
+
+@test "transport: each kind of failure has its own code" {
+  rule FailureCodes
+}
+
+@test "transport: an answer that is not strict JSON of JSON's type is text" {
+  rule AnswerChecks
 }
 
 @test "transport: neither the key nor the host is in any error" {

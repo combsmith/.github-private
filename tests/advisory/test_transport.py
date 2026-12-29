@@ -375,6 +375,13 @@ class OwnTls(Offline):
                          [(transport.ssl.CERT_REQUIRED, True, None)])
         self.assertGreaterEqual(contexts[0].minimum_version, transport.ssl.TLSVersion.TLSv1_2)
 
+    def test_it_loads_the_systems_certificates_to_verify_a_server(self):
+        # With none loaded every host would be refused; with those of another purpose, none verified as a server.
+        with mock.patch.object(transport.ssl.SSLContext, "load_default_certs", autospec=True) as loaded:
+            handlers = transport.Live(HOST, KEY, 30).opener.handlers
+        held = [h._context for h in handlers if isinstance(h, transport.urllib.request.HTTPSHandler)]
+        loaded.assert_called_once_with(held[0], transport.ssl.Purpose.SERVER_AUTH)
+
     def test_the_connection_is_made_with_that_context(self):
         # The context held is the one the connection is opened with, not only one the handler keeps.
         given, real = [], Real(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n{}")
@@ -698,6 +705,144 @@ class BoundedAnswer(Offline):
                 mock.patch.object(transport.http.client.socket, "create_connection", unreached):
             with self.assertRaises(transport.socket.timeout):
                 transport._Connection(HOST, timeout=30)._create_connection((HOST, 443), 30)
+
+
+class BodyChecks(Offline):
+    def refused(self, body: dict, words: str):
+        opener = Capture()
+        with self.assertRaisesRegex(transport.Unanswered, words) as held:
+            live(opener).send(transport.create(body))
+        self.assertEqual((held.exception.why, opener.sent), ("unbuilt", []))
+
+    def test_a_member_named_by_other_than_text_is_not_sent(self):
+        class Text(str):
+            pass
+        for key in (1, 1.5, True, None, Text("a")):
+            for body in ({key: "a", "1": "b"}, {"a": {key: "b"}}, {"a": [({key: "b"},)]}):
+                self.refused(body, "by other than text")
+
+    def test_a_kind_of_dict_list_or_tuple_is_not_sent(self):
+        class Dict(dict):
+            pass
+
+        class List(list):
+            pass
+
+        class Tuple(tuple):
+            pass
+        for held in (Dict(a=1), List([1]), Tuple((1,)), Dict(), List(), Tuple()):
+            for body in ({"a": held}, {"a": [held]}, {"a": {"b": (held,)}}):
+                self.refused(body, "a kind of dict, list or tuple")
+
+    def test_a_body_of_more_values_than_the_limit_is_not_sent(self):
+        # The body and its list are two of the values.
+        self.assertEqual(transport.WALK, 100000)
+        opener = Capture()
+        live(opener).send(transport.create({"a": [0] * (transport.WALK - 2)}))
+        self.assertEqual(len(opener.sent), 1)
+        self.refused({"a": [0] * (transport.WALK - 1)}, "more than 100000 values")
+        # One that holds a container many times over is counted at each place, before JSON writes it out.
+        many = [0]
+        for _ in range(40):
+            many = [many, many]
+        self.refused({"a": many}, "more than 100000 values")
+
+
+class FailureCodes(Offline):
+    def why(self, opener=None, req=None) -> str:
+        with self.assertRaises(transport.Unanswered) as held:
+            live(opener).send(transport.read(ID) if req is None else req)
+        return held.exception.why
+
+    def raising(self, err) -> str:
+        opener = mock.Mock()
+        opener.open.side_effect = err
+        return self.why(opener)
+
+    def test_each_failure_has_its_code(self):
+        head = b"HTTP/1.1 200 OK\r\n"
+        said = {
+            "redirect": lambda: self.raising(transport.urllib.error.HTTPError("https://x", 302, "x", {}, io.BytesIO())),
+            "unbuilt": lambda: self.why(req={"act": "upload", "id": None, "body": ASKED}),
+            "framing": lambda: self.why(Real(head + b"\r\n{}")),
+            "too_large": lambda: self.why(Real(head + b"Content-Length: %d\r\n\r\n" % (transport.LARGEST + 1))),
+            "timeout": lambda: self.raising(TimeoutError("x")),
+            "cut": lambda: self.raising(ConnectionResetError("x")),
+            "broken": lambda: self.raising(OSError("x")),
+        }
+        for code, failed in said.items():
+            self.assertEqual(failed(), code)
+        with self.assertRaises(transport.Unanswered) as held:
+            transport.Live("example.com", KEY, 30)
+        self.assertEqual(held.exception.why, "config")
+        self.assertEqual(set(said) | {"config"}, set(transport.WHYS))
+
+    def test_a_setting_refused_is_config(self):
+        for host, key, seconds in (("example.com", KEY, 30), (HOST, "", 30), (HOST, KEY, 0)):
+            with self.assertRaises(transport.Unanswered) as held:
+                transport.Live(host, key, seconds)
+            self.assertEqual(held.exception.why, "config")
+
+    def test_a_timeout_is_never_reported_as_broken(self):
+        # Every timeout is an OSError too, on its own or as the reason of urllib's error.
+        for err in (TimeoutError("x"), transport.socket.timeout("x")):
+            self.assertIsInstance(err, OSError)
+            self.assertEqual(self.raising(err), "timeout")
+            self.assertEqual(self.raising(transport.urllib.error.URLError(err)), "timeout")
+        with mock.patch.object(transport, "monotonic", side_effect=[0, 31]), self.assertRaises(transport.Unanswered) as held:
+            transport._Timed(mock.Mock(), transport.monotonic() + 30).sendall(b"x")
+        self.assertEqual(held.exception.why, "timeout")
+
+    def test_a_connection_that_ended_is_cut_and_any_other_fault_is_broken(self):
+        for err in (ConnectionResetError(), BrokenPipeError(), transport.http.client.IncompleteRead(b""),
+                    transport.http.client.RemoteDisconnected(), transport.ssl.SSLEOFError(), transport.ssl.SSLZeroReturnError()):
+            self.assertEqual(self.raising(err), "cut", repr(err))
+            self.assertEqual(self.raising(transport.urllib.error.URLError(err)), "cut", repr(err))
+        for err in (OSError(), ValueError(), TypeError(), RecursionError(), transport.ssl.SSLError(),
+                    transport.urllib.error.URLError("timed out")):
+            self.assertEqual(self.raising(err), "broken", repr(err))
+
+    def test_a_code_not_listed_is_not_copied(self):
+        for why in (KEY, None, ["cut"], type("Text", (str,), {})("cut")):
+            self.assertEqual(self.raising(transport.Unanswered("x", why=why)), "unnamed")
+        self.assertEqual(transport.Unanswered("x").why, "unnamed")
+
+
+class AnswerChecks(Offline):
+    def answered(self, body: bytes, **headers) -> dict:
+        class Given(Answer):
+            pass
+        Given.headers = {"Content-Type": "application/json", **{k.replace("_", "-"): v for k, v in headers.items()}}
+        return live(Capture(body, Given)).send(transport.read(ID))
+
+    def test_a_number_json_does_not_have_leaves_the_answer_text(self):
+        for number in ("NaN", "Infinity", "-Infinity", "1e999", "-1e999", "9" * 64, "-" + "9" * 64):
+            for text in ('{"a": %s}' % number, '[[%s]]' % number):
+                self.assertEqual(self.answered(text.encode())["body"], text)
+        for number in ("1e308", "9" * 63, "-" + "9" * 63):
+            self.assertEqual(self.answered(b'{"a": %s}' % number.encode())["body"], {"a": json.loads(number)})
+
+    def test_json_under_another_type_is_text(self):
+        for kind in ("text/plain", "text/html; x=application/json", "application/jsonx", "application/json-seq",
+                     "xapplication/json", "application/x+jsonp", ""):
+            self.assertEqual(self.answered(b'{"a": 1}', Content_Type=kind)["body"], '{"a": 1}', kind)
+        for kind in ("application/json", "Application/JSON; charset=utf-8", "application/problem+json"):
+            self.assertEqual(self.answered(b'{"a": 1}', Content_Type=kind)["body"], {"a": 1}, kind)
+
+    def test_an_answer_that_is_not_utf_8_is_text(self):
+        self.assertEqual(self.answered(b'{"a": "\xff"}')["body"], '{"a": "\ufffd"}')
+        self.assertEqual(self.answered('{"a": "é"}'.encode())["body"], {"a": "é"})
+        self.assertEqual(self.answered('{"a": 1}'.encode("utf-16"))["body"][:2], "\ufffd\ufffd")
+
+    def test_a_header_over_long_or_not_printable_ascii_is_not_kept(self):
+        self.assertEqual(transport.HEADER, 100)
+        self.assertEqual(self.answered(b"{}", Retry_After="7" * 100)["headers"]["retry-after"], "7" * 100)
+        for value in ("7" * 101, "7\x00", "7\t", "\xb2"):
+            self.assertEqual(self.answered(b"{}", Retry_After=value)["headers"], {"content-type": "application/json"})
+        # A type not kept is no type of JSON's, so its body is text.
+        kind = "application/json; x=" + "a" * 81
+        self.assertEqual(self.answered(b"{}", Content_Type=kind), {"status": 200, "headers": {}, "body": "{}"})
+        self.assertEqual(self.answered(b"{}", Content_Type=kind[:-1])["body"], {})
 
 
 class NothingNamed(Offline):

@@ -14,6 +14,9 @@ the rules the schema cannot express. It fails when:
   - a Bedrock reader's api is not `chat`, the only one the transport sends there;
   - a fallback is on the same host family as the reader it stands in for, so one
     outage would take both, or names a reader that is not in the file;
+  - a fallback stands in for a reader that is itself a fallback, so two readers
+    could stand in for each other and neither be asked;
+  - a fallback is not asked on every path of the reader it stands in for;
   - the readers' worst cases add up to more than ceiling_usd_per_review. A worst
     case is prompt_characters x input price + output_tokens x output price: a
     prompt is counted as one token a character. Every reader counts, a fallback
@@ -106,6 +109,11 @@ def rule_errors(config) -> list:
             out.append(f"{where}.fallback_of: {target} is not a reader")
         elif families[name] and families[name] == families[target]:
             out.append(f"{where}.fallback_of: {name} and {target} are both on {families[name]}")
+        elif readers[target].get("fallback_of") not in (None, target):  # its own fallback: said above, of itself
+            out.append(f"{where}.fallback_of: {target} is itself a fallback, of {readers[target]['fallback_of']}")
+        missed = [path for path in readers.get(target, reader)["paths"] if path not in reader["paths"]]
+        if missed:
+            out.append(f"{where}.paths: {target} is also asked on {', '.join(missed)}, where {name} is not")
 
     total = sum(worst_case(reader) for reader in readers.values())
     ceiling = Decimal(str(config["ceiling_usd_per_review"]))
