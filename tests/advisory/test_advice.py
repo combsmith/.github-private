@@ -270,6 +270,20 @@ class BrokenJson(Case):
         self.none_of(self.kimi(chat(said(), message={"tool_calls": [{}]})), "failed", "unparsed")
         self.none_of(self.kimi(chat(said(), finish="tool_calls")), "failed", "unparsed")
 
+    def test_each_refusal_of_a_shape_has_a_case_that_fails_without_it(self):
+        message = {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": said()}]}
+        # a completed response that carries an error is no read
+        self.none_of(self.astra(response(said(), error={"code": "server_error"})), "failed", "transport")
+        # an output item of a status not known
+        self.none_of(self.astra(response(output=[dict(message, status="new")])), "failed", "unparsed")
+        # two choices
+        one = chat(said())["body"]["choices"][0]
+        self.none_of(self.kimi(chat(said(), choices=[one, one])), "failed", "unparsed")
+        # a chat message that is not the assistant's, or that calls a function
+        self.none_of(self.kimi(chat(said(), message={"role": "user"})), "failed", "unparsed")
+        self.none_of(self.kimi(chat(said(), message={"function_call": {"name": "f", "arguments": "{}"}})),
+                     "failed", "unparsed")
+
 
 class ExtraField(Case):
     def test_a_field_added_left_out_or_of_another_kind_is_no_read(self):
@@ -283,6 +297,16 @@ class ExtraField(Case):
                      said([dict(FINDING, message="")]), said([dict(FINDING, message=None)]), said([FINDING] * 101)):
             self.none_of(self.kimi(chat(text)), "failed", "unparsed")
         self.assertEqual(len(self.kimi(chat(said([FINDING] * 100)))["findings"]), 100)
+
+    def test_a_title_with_a_character_it_refuses_is_no_read(self):
+        for mark in ("\u202e", "\u200b", "\x1b", "\ud800"):
+            self.none_of(self.kimi(chat(said([dict(FINDING, title="a%sb" % mark)]))), "failed", "unparsed")
+
+    def test_a_message_is_not_filtered_the_way_a_title_is(self):
+        # The story that shows findings (#3093) has to make it safe there.
+        message = "a \u202e @name"
+        result = self.kimi(chat(said([dict(FINDING, message=message)])))
+        self.assertEqual(result["findings"][0]["message"], message)
 
 
 class HostFault(Case):
