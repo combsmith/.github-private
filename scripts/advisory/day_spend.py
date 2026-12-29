@@ -149,9 +149,10 @@ class GitHub:
         with zipfile.ZipFile(io.BytesIO(self.get("/%d/zip" % ident))) as held:
             files = [each for each in held.infolist() if not each.is_dir()]
             costs = [each for each in files if pathlib.PurePosixPath(each.filename).name == "cost.json"]
-            # Each review's directory has one.
-            if not costs or {pathlib.PurePosixPath(each.filename).parent for each in files} \
-                    != {pathlib.PurePosixPath(each.filename).parent for each in costs}:
+            # Each review's directory (one holding an advice.*.json) has one.
+            advice = {pathlib.PurePosixPath(each.filename).parent for each in files
+                      if pathlib.PurePosixPath(each.filename).name.startswith("advice.")}
+            if not costs or not advice <= {pathlib.PurePosixPath(each.filename).parent for each in costs}:
                 raise Unreadable("an artifact has a review without its cost.json")
             total = Decimal(0)
             for each in costs:
