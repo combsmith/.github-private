@@ -1973,8 +1973,9 @@ resolve_deferred_bot_threads() {
   local stamp_ok=1
   local nochange_epoch=""
   # Global read by clear_spent_hold_marker: set when this pass leaves deferral work
-  # pending without counting a failure (stamping failed, or a deferred thread was
-  # skipped), so the retry hold must stay. Do not run this function in a subshell.
+  # pending without counting a failure (stamping failed, or a thread with a deferral
+  # or a no-change verdict was skipped), so the retry hold must stay. Do not run this
+  # function in a subshell.
   _DEFERRED_PENDING=0
   # An unset or invalid DEV_LEAD_NOCHANGE_EPOCH disables the no-change path by
   # design (the default); it leaves no work pending, so only a failed stamp keeps
@@ -2085,6 +2086,7 @@ resolve_deferred_bot_threads() {
         2>/dev/null || echo '"changed"')
       if [[ "$fresh_comments" != "$comments_json" ]]; then
         echo "::notice::skipping thread ${id} — thread changed during no-change disposition check; leaving unresolved"
+        _DEFERRED_PENDING=1
         continue
       fi
       # Reject if a newer required disposition exists (a REQUIRED overrides NO-CHANGE).
@@ -2092,6 +2094,7 @@ resolve_deferred_bot_threads() {
       req_ts=$(acv_latest_maintainer_disposition "$fresh_comments" "__no-such-account__" "skip-nochange") && req_rc=0 || req_rc=$?
       if [ "${req_rc:-0}" -eq 2 ] || { [ "${req_rc:-0}" -eq 0 ] && [[ ! "$req_ts" < "$nochange_disposition" ]]; }; then
         echo "::notice::skipping thread ${id} — a required maintainer disposition blocks the no-change verdict; leaving unresolved (#2079)"
+        _DEFERRED_PENDING=1
         continue
       fi
       # Reject if any bot comment postdates the no-change verdict (a newer bot finding overrides it).
@@ -2099,6 +2102,7 @@ resolve_deferred_bot_threads() {
       newer_bot=$(nochange_bot_newer_count "$fresh_comments" "$nochange_disposition")
       if [[ "$newer_bot" != "0" ]]; then
         echo "::notice::skipping thread ${id} — a bot comment was created or edited after the no-change disposition; leaving unresolved (#2079)"
+        _DEFERRED_PENDING=1
         continue
       fi
       if gh api graphql -f query='mutation($id: ID!) { resolveReviewThread(input: {threadId: $id}) { thread { isResolved } } }' \
@@ -2112,6 +2116,7 @@ resolve_deferred_bot_threads() {
       continue
     elif [ "${nochange_rc:-0}" -eq 2 ]; then
       echo "::notice::skipping thread ${id} — a no-change disposition could not be parsed; leaving unresolved (fail closed) (#2079)"
+      _DEFERRED_PENDING=1
       continue
     fi
 
@@ -2294,6 +2299,12 @@ resolve_dispositioned_comments() {
   # marker reads as "this pass ended on the comment", so posting it over an
   # unconfirmed state would suppress the bot-comment retry.
   RDC_STATE_UNKNOWN=0
+  # Global read by clear_spent_hold_marker (#3123): set when a comment not authored by
+  # a Bot still blocks the maintainer-comment gate after this pass, or when that could
+  # not be determined. It is not a resolver failure, so it never changes the return
+  # status. Bot comments have their own retry (bot-comment-retry.sh). Do not run this
+  # function in a subshell.
+  _HUMAN_COMMENT_PENDING=0
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "[dry-run] would resolve dispositioned PR issue comments on PR #${PR_NUMBER}"
     return 0
@@ -2326,7 +2337,7 @@ resolve_dispositioned_comments() {
   while [[ "$has_next_page" = "true" ]]; do
     page_response=$(gh api graphql -f query="$comments_query" \
       -F owner="${REPO%%/*}" -F repo="${REPO##*/}" -F pr="$PR_NUMBER" \
-      "${cursor_args[@]}" 2>/dev/null)
+      "${cursor_args[@]}" 2>/dev/null) || _HUMAN_COMMENT_PENDING=1
     page_nodes=$(printf '%s' "$page_response" | jq -c \
       '.data?.repository?.pullRequest?.comments?.nodes // []' 2>/dev/null || echo "[]")
     printf '%s\n' "$page_nodes" >> "$pages_file"
@@ -2351,7 +2362,7 @@ resolve_dispositioned_comments() {
   # exactly what the gate blocks on.
   local candidate_ids
   # HEAD_SHA: a CI analysis of an earlier head is not a candidate (#2537).
-  candidate_ids=$(maintainer_gate_open_comment_ids "$all_comments" "$bot_user" "${HEAD_SHA:-}" || true)
+  candidate_ids=$(maintainer_gate_open_comment_ids "$all_comments" "$bot_user" "${HEAD_SHA:-}") || _HUMAN_COMMENT_PENDING=1
 
   # #2008: edits re-open a dispositioned comment. CodeRabbit edits ONE summary
   # comment in place. On PR #2000 a Security Architecture finding was appended
@@ -2408,6 +2419,8 @@ resolve_dispositioned_comments() {
   fi
 
   local resolved_count=0
+  # Candidates the gate no longer blocks on, one id per line (#3123).
+  local cleared_ids=""
   local cid is_human cur_minimized reply_body disp_json disposition sha ref verified
   local reverify edited_at chosen_created stale_rc
   # #2004: the `fixed` refs are read once per resolver run, on first use.
@@ -2430,13 +2443,17 @@ resolve_dispositioned_comments() {
       cur_minimized=$(gh api graphql -f query='query($id:ID!){node(id:$id){... on IssueComment{isMinimized minimizedReason}}}' \
         -f id="$cid" 2>/dev/null \
         | jq -r 'if .data.node.isMinimized == null then "unknown"
-                 elif .data.node.isMinimized then "true" else "false" end' 2>/dev/null || echo "unknown")
+                 elif .data.node.isMinimized | not then "false"
+                 elif ((.data.node.minimizedReason // "") | ascii_downcase) == "resolved" then "resolved"
+                 else "true" end' 2>/dev/null || echo "unknown")
       if [[ "$cur_minimized" = "unknown" ]]; then
         echo "::warning::skipping comment ${cid} — its current state could not be confirmed at re-check"
         RDC_STATE_UNKNOWN=1
         continue
       elif [[ "$cur_minimized" != "false" ]]; then
         echo "::notice::skipping comment ${cid} — already minimized at re-check"
+        # Minimized for any other reason, it still blocks the gate.
+        [[ "$cur_minimized" != "resolved" ]] || cleared_ids+="${cid}"$'\n'
         continue
       fi
     fi
@@ -2852,6 +2869,7 @@ resolve_dispositioned_comments() {
     if gh api graphql -f query='mutation($id:ID!){minimizeComment(input:{subjectId:$id,classifier:RESOLVED}){minimizedComment{isMinimized}}}' \
         -f id="$cid" >/dev/null 2>&1; then
       resolved_count=$((resolved_count + 1))
+      cleared_ids+="${cid}"$'\n'
       echo "::notice::minimized comment ${cid} RESOLVED (disposition=${disposition} is_human=${is_human})"
       # Converge duplicates to one (#1992): minimize every superseded disposition
       # reply OUTDATED so a later pass sees exactly one authorized disposition.
@@ -2871,6 +2889,18 @@ resolve_dispositioned_comments() {
       echo "::warning::failed to minimize comment ${cid} RESOLVED"
     fi
   done <<< "$candidate_ids"
+  # #3123: whatever path left it open, a human candidate that was not cleared is
+  # outstanding. An unreadable answer counts as outstanding.
+  local human_open
+  human_open=$(printf '%s' "$all_comments" | jq -r --arg cand "$candidate_ids" --arg cleared "$cleared_ids" '
+      (($cand | split("\n")) - ($cleared | split("\n"))) as $open
+      | [ .[] | objects
+          | select((.author?.__typename // "") != "Bot")
+          | select(.id as $id | $open | index($id)) ] | length' 2>/dev/null) || human_open="unknown"
+  if [[ "$human_open" != "0" ]]; then
+    echo "::notice::${human_open} human comment(s) on PR #${PR_NUMBER} still need a verified disposition or a maintainer (#3123)"
+    _HUMAN_COMMENT_PENDING=1
+  fi
   echo "::notice::resolve_dispositioned_comments: minimized ${resolved_count} dispositioned comment(s) on PR #${PR_NUMBER}"
   _rdc_unminimize_status "$unminimize_failed" || return 1
 }
@@ -3459,14 +3489,17 @@ expire_stale_rate_limited_marker() {
 # but that hold's reset= has passed and no terminal marker is posted here, so leaving it
 # makes dev-lead-retry.sh dispatch the same head again on every sweep (#3099).
 # Threads nobody answered still have their own bounded retry (bot-thread-retry.sh).
-# Keeps the hold when the thread list was unreadable, or when this pass left a
-# deferral or a comment disposition unresolved (it may be that failure's retry marker).
+# Keeps the hold when the thread list was unreadable, when this pass left a deferral,
+# a no-change verdict or a comment disposition unresolved (it may be that failure's
+# retry marker), or when a human comment is outstanding: no other retry covers those
+# (#3123).
 clear_spent_hold_marker() {
   local intent="$1" deferred_rc="${2:-0}"
   [ "${_BOT_THREADS_UNREADABLE:-0}" -eq 0 ] || return 0
   [ "$deferred_rc" -eq 0 ] || return 0
   [ "${_DISPOSITIONS_UNRESOLVED:-0}" -eq 0 ] || return 0
-  # Stamping failed or a deferred thread was skipped: the retained hold is its retry.
+  [ "${_HUMAN_COMMENT_PENDING:-0}" -eq 0 ] || return 0
+  # Stamping failed or a thread was skipped: the retained hold is its retry.
   [ "${_DEFERRED_PENDING:-0}" -eq 0 ] || return 0
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "[dry-run] would clear the spent hold for intent=${intent} sha=${HEAD_SHA:-}"
