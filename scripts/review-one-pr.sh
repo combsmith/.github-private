@@ -86,6 +86,12 @@ source "$SCRIPT_DIR/lib/pr-context-prefetch.sh"
 # date; it never changes the review.
 # shellcheck source=lib/triage-shadow.sh
 source "$SCRIPT_DIR/lib/triage-shadow.sh"
+# Advisory reads (#3089, ADR-0026): advisory_reads_run asks two other model families
+# about the PR and records the answer. Off unless PR_REVIEW_ADVISORY_READS says so; it
+# never changes the review.
+# shellcheck source=lib/advisory-reads.sh
+source "$SCRIPT_DIR/lib/advisory-reads.sh"
+advisory_reads_init
 
 # A sandboxed model has no `gh`, so the pre-fed context is its only view of the PR.
 model_sandbox_require || exit 1
@@ -382,11 +388,12 @@ emit_verdict() {
   fi
 }
 
-# review_one_pr_cleanup — EXIT-trap cleanup: remove fewshot directory if created,
-# then fail the run if a hold label failed (#2142).
+# review_one_pr_cleanup — EXIT-trap cleanup: remove the fewshot directory and the
+# advisory readers' copy of the diff if created, then fail the run if a hold label failed (#2142).
 review_one_pr_cleanup() {
   local rc=$?
   [[ -z "${_fewshot_dir:-}" ]] || rm -rf "$_fewshot_dir"
+  [[ -z "${_advisory_diff:-}" ]] || rm -f "$_advisory_diff"
   hold_label_exit_guard "$rc"
 }
 
@@ -1489,6 +1496,12 @@ if model_sandbox_enabled; then
   prefetch_review_extras "$PR_URL" "$PR_HEAD_SHA" "${PRIOR_REVIEW_SHA:-}" "/tmp/cascade"
 fi
 
+# The advisory readers get the full diff too; keep a private copy until they are asked.
+_advisory_diff=""
+if advisory_reads_enabled && _advisory_diff="$(mktemp 2>/dev/null)"; then
+  cp "$_prefetch_full_diff_file" "$_advisory_diff" 2>/dev/null || { rm -f "$_advisory_diff"; _advisory_diff=""; }
+fi
+
 rm -f "$_gh_meta_err" "$_gh_diff_err" "$_gh_diff_tmp" "${_fallback_tmp:-}"
 unset _gh_meta_err _gh_diff_err _gh_diff_tmp _gh_meta_err_content _gh_diff_err_content _fallback_tmp _prefetch_full_diff_file
 
@@ -1741,6 +1754,14 @@ _shadow_incumbent="$TRIAGE_RESULT"
 if [[ "$TRIAGE_REFUSED" = "true" ]]; then _shadow_incumbent=""; fi
 ( triage_shadow_run "$TRIAGE_PROMPT_FILE" "$_shadow_incumbent" ) || true
 unset _shadow_incumbent
+
+# Advisory reads (#3089): other model families read the PR here, before the review model.
+# Whatever happens in there, the review goes on as it would have. It can take minutes, so
+# it runs before the head check below, which then covers the wait.
+if advisory_reads_enabled; then
+  advisory_reads_run "$PR_URL" "$PR_HEAD_SHA" "$PR_BASE_REF" "$TRIAGE_RESULT" "$_advisory_diff" || true
+  [[ -z "$_advisory_diff" ]] || rm -f "$_advisory_diff"
+fi
 
 # HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Just before the
 # agentic tiers (single / deep / audit) consume the Story 2 pre-fed context,

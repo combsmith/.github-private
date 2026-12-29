@@ -21,6 +21,16 @@ PRS_FILE="${PRS_FILE:-prs.txt}"
 MAX_PRS="${MAX_PRS:-10}"
 CANDIDATE_LIMIT="${CANDIDATE_LIMIT:-100}"
 
+# ── Advisory-read keys never reach a model CLI (#3089 AC4) ──────────────────
+# The batch starts model CLIs of its own (validate_engines runs `gh copilot`).
+# Hold the two keys in plain shell variables and un-export them, so nothing the
+# batch starts inherits them; run_review_capture hands them to review-one-pr.sh
+# alone, through its environment (never a command line, which shows in `ps`).
+_ADV_AZURE_KEY="${ADVISORY_AZURE_KEY-}"
+_ADV_BEDROCK_KEY="${ADVISORY_BEDROCK_KEY-}"
+export -n ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY 2>/dev/null || true
+unset ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY
+
 # ── Engine-unavailable notice (issue #855) ──────────────────────────────────
 # When every review engine (Claude → Copilot → Gemini) is rate-limited or
 # unavailable for a PR, post AT MOST ONE notice comment — never a storm. The
@@ -75,7 +85,11 @@ Every configured review engine (Claude → Copilot → Gemini) reported a usage/
 run_review_capture() {
   local url="$1" rc=0
   set +e
-  bash scripts/review-one-pr.sh "$url" | tee "$REVIEW_OUT"
+  (
+    [[ -z "$_ADV_AZURE_KEY" ]] || export ADVISORY_AZURE_KEY="$_ADV_AZURE_KEY"
+    [[ -z "$_ADV_BEDROCK_KEY" ]] || export ADVISORY_BEDROCK_KEY="$_ADV_BEDROCK_KEY"
+    exec bash scripts/review-one-pr.sh "$url"
+  ) | tee "$REVIEW_OUT"
   rc=${PIPESTATUS[0]}
   set -e
   return "$rc"
