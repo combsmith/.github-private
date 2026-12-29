@@ -83,24 +83,27 @@ mo_gates_passed() {
   jq -e --argjson t "$2" 'any(.[]; .step == "gates-passed" and ($t - (.tasks // [])) == [])' "$1" >/dev/null
 }
 
-# mo_gate_stages <events.json> <tasks json> — the quality and shadow stages, from what
+# mo_gate_stages <events.json> <tasks json> [incumbent] — the quality and shadow stages, from what
 # model-gates.sh recorded. As in mg_next, a result from before the last pause no longer
 # counts against the model, and only `gates-passed` for all of these tasks says that
-# everything asked for has passed.
+# everything asked for has passed. <incumbent> is given for a provider without a shadow
+# (#2131): there a lifted "shadow" pause against it is a person's acceptance of the A/B alone.
 mo_gate_stages() {
-  jq -c --argjson t "$2" '
+  jq -c --argjson t "$2" --arg i "${3:-}" '
     ([to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
     | .[$p + 1:] as $new
     | any(.[]; .step == "gates-passed" and ($t - (.tasks // [])) == []) as $done
     | ([$new[] | select(.step == "ab-result")] | last) as $ab
     | ([.[] | select(.step == "shadow-result")] | last) as $sh
     | ([$new[] | select(.step == "shadow-result")] | last) as $newsh
+    | ($i != "" and any(.[]; .step == "pause" and .about == "shadow" and .incumbent == $i)) as $accepted
     | [ (if $ab.result == "regression" then {status: "fail", trigger: "holdout_regression", reason: $ab.reason}
          elif $done then {status: "pass", trigger: null, reason: "the held-out A/B passed"}
          else {status: "insufficient", trigger: null, reason: "the quality gates have not finished"} end + {stage: "quality"}),
         (if $newsh.result == "regression" then {status: "fail", trigger: "shadow_regression", reason: $newsh.reason}
          elif $newsh.result == "refusal" then {status: "fail", trigger: "refusal_or_error_rate_spike", reason: $newsh.reason}
          elif $done and $sh.result == "pass" then {status: "pass", trigger: null, reason: $sh.reason}
+         elif $done and $accepted then {status: "pass", trigger: null, reason: "a person accepted the held-out A/B without a shadow, which this provider does not have"}
          else {status: "insufficient", trigger: null, reason: "no passing shadow window"} end + {stage: "shadow"}) ]' "$1"
 }
 

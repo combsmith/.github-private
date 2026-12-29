@@ -118,7 +118,8 @@ gemini_result() {
 gemini_probes() {
   local rc=0 code unused='NOT_USED\tengine.sh sends Gemini none'
   echo "Reply with the single word: pong." > "$TMP/liveness.prompt"
-  _gemini_invoke "$TMP/liveness.prompt" "$PROBE_TIMEOUT" "$CANDIDATE" >"$TMP/liveness.out" 2>"$TMP/liveness.err" || rc=$?
+  # Through the chain, not _gemini_invoke: it calls no key whose cap for this model is 0.
+  _gemini_chain_invoke "$CANDIDATE" "$TMP/liveness.prompt" "$PROBE_TIMEOUT" >"$TMP/liveness.out" 2>"$TMP/liveness.err" || rc=$?
   liveness="$(gemini_result "$rc" liveness)"
   log_failure liveness "$liveness" "$TMP/liveness.out" "$TMP/liveness.err"
   effort_low="$(printf '%b' "$unused")"; effort_medium="$effort_low"; effort_high="$effort_low"

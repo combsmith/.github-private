@@ -540,6 +540,14 @@ _preflight() { bash "$ROOT/scripts/model-preflight.sh" gemini-4-flash "$T/report
   _is '.overall == "fail" and .checks.compatibility.status == "MISMATCH"' "$(cat "$T/report.json")"
 }
 
+@test "preflight: a model whose cap is 0 on every key is never called, also not by hand" {
+  _gemini_cli
+  printf '1\tgemini-4-flash\tpaid\t0\t0\t0\n' > "$T/caps"
+  _preflight
+  [ ! -s "$CALLS" ]
+  _is '.overall == "inconclusive" and .checks.liveness.status == "INCONCLUSIVE"' "$(cat "$T/report.json")"
+}
+
 # ── A/B ──────────────────────────────────────────────────────────────────────
 
 @test "A/B: a Gemini arm pins Gemini alone, and the judge stays the fixed Claude model" {

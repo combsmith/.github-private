@@ -410,6 +410,52 @@ ALL_BACK="channel-rollback:dev-lead/v1-stable=v1.1.0 channel-rollback:dev-lead/v
   ! grep -qE 'pr create|workflow run' "$GH_LOG" || false
 }
 
+# _gemini_setup — record 41 as a Gemini rollout instead: gemini-9-flash over 3.8 on triage.
+_gemini_setup() {
+  _run_setup
+  mo_edit_config "$OLD_CONFIG" gemini-9-flash gemini "$(mo_catalog_entry gemini gemini-9-flash 41)" \
+    '{"triage": ["gemini-9-flash", "gemini-3.8-flash"]}' > "$T/cfg.json"
+  cp "$T/cfg.json" "$T/cfg-new.json"
+  printf 'gemini-9-flash\t2026-01-01\t2.00\t0.20\t2.50\t10.00\n' >> "$T/prices.tsv"
+  rm "$T/issues.json" "$T/comments-41.json"
+  _issue 41 gemini-9-flash gemini-3.8-flash '["triage"]' closed
+  jq '.[0].body |= sub("\"provider\":\"claude\""; "\"provider\":\"gemini\"")' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  local e i='"incumbent":"gemini-3.8-flash"' s='{"n":60,"timed":60,"p50":1000,"p95":1000,"large":0,"outcomes":0,"refused":0,"rates":"2.00 0.20 2.50 10.00","tokens":{"in":600000,"cr":0,"cw":0,"out":0}}'
+  for e in "\"step\":\"stage\",\"stage\":\"cost\",\"status\":\"pass\",\"reason\":\"ok\",\"trigger\":null,\"baseline\":{\"pr-review/triage\":$s,\"dev-lead/writer\":$s}" \
+    '"step":"promotion-pr","pr":70' \
+    "\"step\":\"promotion-merged\",\"pr\":70,\"sha\":\"$SHA\",\"merged_at\":\"2027-01-06T00:00:00Z\"" \
+    '"step":"promoted","at":"2027-01-07T09:00:00Z","tasks":["triage"]'; do _event 41 "{$i,$e}"; done
+}
+# _gemini_calls <n> [input tokens] — as _calls, for the streams of triage.
+_gemini_calls() {
+  _calls "$@"
+  jq -c 'select(.tier != "duck") | .engine = "gemini" | .model = "gemini-9-flash" | if .tier == "action" then .tier = "triage" else . end' "$T/calls.jsonl" > "$T/g"
+  mv "$T/g" "$T/calls.jsonl"
+}
+
+@test "script: a healthy Gemini model is watched and changes nothing (#2131)" {
+  _gemini_setup
+  _gemini_calls 60
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = "watch=ok" ]
+  ! grep -qE 'pr create|workflow run' "$GH_LOG" || false
+}
+
+@test "script: a Gemini regression restores the Gemini chains alone and rolls the channels back (#2131)" {
+  _gemini_setup
+  _gemini_calls 60 13000
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = "pause:cost_beyond_tolerance rollback-pr $ALL_BACK" ]
+  _paused
+  jq -r '.tree[0].content' "$T/sent/tree.json" > "$T/restored.json"
+  [ "$(jq -cS .tasks "$T/restored.json")" = "$(jq -cS .tasks "$OLD_CONFIG")" ]
+  python3 "$ROOT/scripts/validate-ai-engines.py" --config "$T/restored.json"
+}
+
 @test "script: the interval comes from the policy file" {
   _run_setup
   _calls 60

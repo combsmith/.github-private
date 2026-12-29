@@ -306,7 +306,7 @@ cost_stage() {
 
 # prepare — decide on the promotion of a record that has no pull request yet.
 prepare() {
-  local routing rc=0 pricing decision
+  local routing rc=0 pricing decision no_shadow=""
   mo_gates_passed "$D/events.json" "$TASKS" || return 0
   case "$(mo_current "$CONFIG" "$PROVIDER" "$TASKS" "$MODEL" "$INCUMBENT" "$RETIREMENT")" in
     incumbent) ;;
@@ -332,7 +332,8 @@ prepare() {
 
   routing="$(jq --argjson t "$TASKS" '.quality_gate.routing_tiers - (.quality_gate.routing_tiers - $t) != []' "$P")" || return 1
   cost_stage || return 1
-  jq -nc --argjson g "$(mo_gate_stages "$D/events.json" "$TASKS")" --argjson a "$pricing" --argjson b "$preflight" --argjson c "$COST" --argjson r "$routing" \
+  mv_has_shadow "$PROVIDER" || no_shadow="$INCUMBENT"
+  jq -nc --argjson g "$(mo_gate_stages "$D/events.json" "$TASKS" "$no_shadow")" --argjson a "$pricing" --argjson b "$preflight" --argjson c "$COST" --argjson r "$routing" \
     '[$a, $b, $g[], $c] | map(select($r or .stage != "shadow"))' > "$D/stages.json" || return 1
   decision="$(jq -c --argjson req "$(mo_required "$routing")" '{required: $req, stages: .}' "$D/stages.json" | mo_decide)" || return 1
   case "$(jq -r .decision <<<"$decision")" in

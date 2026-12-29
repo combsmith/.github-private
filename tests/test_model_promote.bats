@@ -82,10 +82,10 @@ _decide() {
   [ "$(mo_required false)" = '["pricing","preflight","quality","cost"]' ]
 }
 
-# _gates <events jq> — "<quality status>/<shadow status>" of those events.
+# _gates <events jq> [incumbent without a shadow] — "<quality status>/<shadow status>" of those events.
 _gates() {
   jq -n "$1" > "$T/ev.json"
-  mo_gate_stages "$T/ev.json" '["duck"]' | jq -r 'map(.status) | join("/")'
+  mo_gate_stages "$T/ev.json" '["duck"]' "${2:-}" | jq -r 'map(.status) | join("/")'
 }
 
 @test "gates: a pass needs gates-passed, and a regression is a failure" {
@@ -104,6 +104,17 @@ _gates() {
 
 @test "gates: a pass for other tasks does not count" {
   [ "$(_gates '[{step: "ab-result", result: "pass"}, {step: "gates-passed", tasks: ["action"]}]')" = insufficient/insufficient ]
+}
+
+@test "gates: a lifted shadow pause counts as the shadow stage, only without a shadow and for that incumbent (#2131)" {
+  local ab='{step: "ab-result", result: "pass"}' done='{step: "gates-passed", tasks: ["duck"]}'
+  local lifted='{step: "pause", about: "shadow", incumbent: "old"}'
+  [ "$(_gates "[$ab, $lifted, $done]" old)" = pass/pass ]
+  # a provider that has a shadow, another incumbent, another pause, gates that have not finished
+  [ "$(_gates "[$ab, $lifted, $done]")" = pass/insufficient ]
+  [ "$(_gates "[$ab, $lifted, $done]" new)" = pass/insufficient ]
+  [ "$(_gates "[$ab, {step: \"pause\", incumbent: \"old\"}, $done]" old)" = pass/insufficient ]
+  [ "$(_gates "[$ab, $lifted]" old)" = insufficient/insufficient ]
 }
 
 # _own <events jq> — the steps mo_rollout_events keeps for the rollout of `duck` against `old`.
@@ -577,6 +588,28 @@ _merged() {
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "$(grep -c 'pr create' "$GH_LOG")" -eq 1 ]
+}
+
+@test "script: a Gemini routing rollout a person accepted without a shadow does not wait for one (#2131)" {
+  _issue 41 gemini-9-flash flash gemini-3.8-flash '["triage"]'
+  jq '.[0].body |= sub("\"provider\":\"claude\""; "\"provider\":\"gemini\"")' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _run_setup
+  rm "$T/comments-41.json"
+  _event 41 '{"step":"ab-result","incumbent":"gemini-3.8-flash","request":"a","effort":"","sets":["triage"],"result":"pass","reason":"ok","spend_usd":3}'
+  _event 41 '{"step":"gates-passed","incumbent":"gemini-3.8-flash","tasks":["triage"]}'
+  run bash "$SCRIPT"
+  echo "$output"
+  mg_events < "$T/comments-41.json" | jq -r '.[-1].reason' > "$T/why"; cat "$T/why"
+  grep -q 'shadow: ' "$T/why"
+  rm "$T/comments-41.json"
+  _event 41 '{"step":"ab-result","incumbent":"gemini-3.8-flash","request":"a","effort":"","sets":["triage"],"result":"pass","reason":"ok","spend_usd":3}'
+  _event 41 '{"step":"pause","incumbent":"gemini-3.8-flash","trigger":"provider_cannot_be_evaluated","about":"shadow"}'
+  _event 41 '{"step":"gates-passed","incumbent":"gemini-3.8-flash","tasks":["triage"]}'
+  run bash "$SCRIPT"
+  echo "$output"
+  mg_events < "$T/comments-41.json" | jq -r '.[-1].reason' > "$T/why"; cat "$T/why"
+  grep -q 'preflight: ' "$T/why"
+  ! grep -q 'shadow: ' "$T/why" || false
 }
 
 # ── Negative control (AC 5) ──────────────────────────────────────────────────
