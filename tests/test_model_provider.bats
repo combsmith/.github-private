@@ -482,6 +482,15 @@ $7.50 starting January 1, 2027.'; } > "$T/pricing.md"
   _is '.[0].input == "1.50" and .[0].cache_read == "0.15" and .[0].output == "7.50"' "$(mpp_tiers gemini-d "$T/after.json")"
 }
 
+@test "price: tiers whose bounds leave a gap or an overlap are unreadable" {
+  source "$ROOT/scripts/lib/model-price-pr.sh"
+  { printf '# Pricing\n'; _prices gemini-g '$2.00, prompts <= 100k tokens
+$4.00, prompts > 200k tokens' '$0.20, prompts <= 100k tokens
+$0.40, prompts > 200k tokens' '$12.00, prompts <= 100k tokens
+$18.00, prompts > 200k tokens'; } | mv_rates_gemini "$TODAY" > "$T/rates.json"
+  run ! mpp_tiers gemini-g "$T/rates.json"
+}
+
 @test "price: unknown text is unreadable, not a price; a page without a table fails" {
   source "$ROOT/scripts/lib/model-price-pr.sh"
   { printf '# Pricing\n'; _prices gemini-a '$1.00 on weekdays' '$0.10' '$2.00'; } | mv_rates_gemini "$TODAY" > "$T/rates.json"

@@ -120,6 +120,16 @@ ARM_PIN=(); JUDGE_PIN=""
 if [[ "$PROVIDER" != claude ]]; then
   ARM_PIN=("REVIEW_ENGINE=$PROVIDER" "AI_ENGINES=$PROVIDER")
   JUDGE_PIN="export REVIEW_ENGINE=claude AI_ENGINES=claude"
+  # AI_ENGINES narrows config/ai-engines.json; it cannot turn a disabled provider on. The
+  # engine then falls back to another provider, and both arms would run (say) Claude under
+  # the requested provider's model ids. Not eligible = infra error, never an accept verdict.
+  _eligible_chain="$(
+    export AI_ENGINES="$PROVIDER"; unset DEV_LEAD_ENGINES
+    # shellcheck source=../lib/engine-chain.sh
+    source "$SCRIPT_DIR/../lib/engine-chain.sh" >/dev/null 2>&1 && ai_engine_chain
+  )" || _eligible_chain=""
+  [[ "$_eligible_chain" = "$PROVIDER" ]] \
+    || die "provider '$PROVIDER' is not enabled in config/ai-engines.json (the engine would run '${_eligible_chain:-another provider}' instead); arms were not scored"
 fi
 for effort in "$CANDIDATE_EFFORT" "$INCUMBENT_EFFORT"; do
   [[ -z "$effort" ]] || effort_level_valid "$effort" \

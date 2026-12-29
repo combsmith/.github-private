@@ -186,11 +186,13 @@ mv_rates_gemini() {
         | gsub(" \\(text[^)]*\\)"; "") | squeeze
         | if startswith("$") | not then null else
             [ltrimstr("$") | split("$")[] | squeeze
-             | capture("^(?<v>[0-9]+(\\.[0-9]+)?)((?<upto>, prompts <= [0-9]+k( tokens)?)|, prompts > (?<over>[0-9]+)k( tokens)?| through (?<last>\($date))\\.?| starting (?<first>\($date))\\.?)?$") // null]
+             | capture("^(?<v>[0-9]+(\\.[0-9]+)?)((, prompts <= (?<upto>[0-9]+)k( tokens)?)|, prompts > (?<over>[0-9]+)k( tokens)?| through (?<last>\($date))\\.?| starting (?<first>\($date))\\.?)?$") // null]
             | if any(.[]; . == null) then null else
                 map(select((.last == null or (.last | day) >= $today) and (.first == null or (.first | day) <= $today)))
-                | map({key: (if .over then (.over | tonumber * 1000 | tostring) else "0" end), value: (.v | usd)})
-                | if (map(.key) | unique | length) != length or (any(.[]; .key == "0") | not) then null else from_entries end
+                | if ([.[] | select(.upto) | .upto | tonumber] | sort) != ([.[] | select(.over) | .over | tonumber] | sort)
+                  then null else . end   # a "<= N" without its "> N", or a gap or overlap between them
+                | if . == null then null else map({key: (if .over then (.over | tonumber * 1000 | tostring) else "0" end), value: (.v | usd)})
+                  | if (map(.key) | unique | length) != length or (any(.[]; .key == "0") | not) then null else from_entries end end
               end
           end;
     gsub("<table[^>]*>"; "<table>")
