@@ -147,7 +147,7 @@ SUMMARY_JQ='
             reads: [($results + ($c.readers // {})) | keys[] | . as $name | $results[$name] as $said | $c.readers[$name] as $paid
               | {reader: $name, reason: (if $said then $said.reason else "no_result" end),
                  asked: (if $said then $said.usage.asks > 0 else $paid.asks > 0 or $paid.cost_usd > 0 end),
-                 cost: (if $paid then $paid.cost_usd else $said.usage.cost_usd end),
+                 cost: $paid.cost_usd,
                  worst: ($paid != null and $paid.cost_usd > 0 and ($c.final != true or $said.usage.cost_usd == null)),
                  seconds: $said.usage.seconds, findings: ($said.findings // [])}]})) as $reviews
   | {
