@@ -145,9 +145,7 @@ review() {
 
 approved() {
   [ "$status" -eq 0 ]
-  local event
-  event="$(jq -r .event "$POSTED")"
-  [ "$event" = APPROVE ]
+  [ "$(jq -r .event "$POSTED")" = APPROVE ]
 }
 
 asked() { grep '^advise' "$ADVISE_LOG" || true; }
