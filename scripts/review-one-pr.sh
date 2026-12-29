@@ -1499,7 +1499,7 @@ fi
 # The advisory readers get the full diff too; keep a private copy until they are asked.
 _advisory_diff=""
 if advisory_reads_enabled && _advisory_diff="$(mktemp 2>/dev/null)"; then
-  cp "$_prefetch_full_diff_file" "$_advisory_diff" 2>/dev/null || true
+  cp "$_prefetch_full_diff_file" "$_advisory_diff" 2>/dev/null || { rm -f "$_advisory_diff"; _advisory_diff=""; }
 fi
 
 rm -f "$_gh_meta_err" "$_gh_diff_err" "$_gh_diff_tmp" "${_fallback_tmp:-}"

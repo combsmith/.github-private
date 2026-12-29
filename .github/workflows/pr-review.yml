@@ -714,5 +714,7 @@ jobs:
         with:
           name: advisory-reads
           path: ${{ runner.temp }}/advisory-reads
+          # Repository directories may be dot-prefixed (.github-private).
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30

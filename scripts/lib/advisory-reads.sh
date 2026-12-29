@@ -116,8 +116,8 @@ _advisory_reads_record() {
     # No field may be empty: read folds two tabs into one.
     row="$(jq -r --slurpfile cost "$dir/cost.json" '
       select(.usage.asks > 0)
-      | [$cost[0].readers[.reader].family // "unknown", .model, .usage.input_tokens // 0, .usage.output_tokens // 0,
-         ((.usage.seconds // 0) * 1000 | floor), if .status == "completed" then "ok" else .reason end]
+      | [$cost[0].readers[.reader].family // "unknown", .model // "unknown", .usage.input_tokens // 0, .usage.output_tokens // 0,
+         ((.usage.seconds // 0) * 1000 | floor), if .status == "completed" then "ok" else .reason // "unknown" end]
       | @tsv' "$result" 2>/dev/null)" || continue
     [[ -n "$row" ]] || continue
     IFS=$'\t' read -r engine model input output ms outcome <<< "$row"
