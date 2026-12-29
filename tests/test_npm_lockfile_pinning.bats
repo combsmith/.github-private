@@ -294,10 +294,12 @@ _run_install() {
 echo "$*" >> "$NPM_LOG"
 [ "$1" = ci ] || exit 0
 [ -z "${NPM_CI_FAILS:-}" ] || exit 1
-while [ "$1" != --prefix ]; do shift; done
-mkdir -p "$2/node_modules/.bin"
-printf '#!/bin/sh\necho pinned\n' > "$2/node_modules/.bin/gemini"
-chmod +x "$2/node_modules/.bin/gemini"
+while [ $# -gt 0 ] && [ "$1" != --prefix ]; do shift; done
+if [ "${1:-}" = --prefix ] && [ $# -gt 1 ]; then
+  mkdir -p "$2/node_modules/.bin"
+  printf '#!/bin/sh\necho pinned\n' > "$2/node_modules/.bin/gemini"
+  chmod +x "$2/node_modules/.bin/gemini"
+fi
 STUB
   printf '#!/bin/sh\necho 1.0\n' > "$T/bin/claude"
   printf '#!/bin/sh\nexit 0\n' > "$T/bin/gh"
