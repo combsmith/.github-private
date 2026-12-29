@@ -15,6 +15,8 @@ _MPP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$_MPP_DIR/model-pricing.sh"
 # shellcheck source=scripts/lib/model-detection.sh
 source "$_MPP_DIR/model-detection.sh"
+# shellcheck source=scripts/lib/model-provider.sh
+source "$_MPP_DIR/model-provider.sh"
 
 MPP_PAUSED_LABEL="$MD_LABEL:paused"
 
@@ -58,6 +60,49 @@ mpp_rates_anthropic() {
     | if length == 0 then error("the list-price table is empty") else . end'
 }
 
+# mpp_rates_gemini <today>   (stdin: Google's pricing page, Markdown with HTML tables)
+# The same output as mpp_rates_anthropic; stem is the whole model id. Each model has a
+# section with its ids, then the word "Standard" and that table; Batch, Flex and Priority
+# come after it and are not read. Only the paid tier counts. A price can hold until or from
+# a date: the one in force on <today> is taken. Audio prices are left out, since the agents
+# send text. The page gives no price for a cache write; it is set to the input price, as in
+# the other Gemini rows. Fails when no section has such a table.
+mpp_rates_gemini() {
+  jq -Rs --arg today "$1" '
+    def usd: if contains(".") | not then . + ".00" elif test("\\.[0-9]$") then . + "0" else . end;
+    def day: try (strptime("%B %d, %Y") | mktime | strftime("%Y-%m-%d")) catch null;
+    # one cell: [{over, upto, v}], or null when a price in it is not understood
+    def prices:
+      [split("\n")[] | gsub("^\\s+|[\\s\\\\]+$"; "") | select(startswith("$")) | select(contains("per hour (storage price)") | not)
+       | capture("^\\$(?<v>[0-9]+(\\.[0-9]+)?)( \\((?<kind>[a-z /,]+)\\))?(, prompts (?<op><=|>) (?<k>[0-9]+)k( tokens)?)?( (?<when>through|starting) (?<d>[A-Z][a-z]+ [0-9]{1,2}, [0-9]{4})\\.?)?$") // {bad: true}
+       | .day = (if .d then (.d | day) else null end)
+       | if .bad or (.d != null and .day == null) then {bad: true} else . end]
+      | if any(.[]; .bad) then null else
+          map(select(.kind == null or (.kind | contains("text")))
+              | select(.when == null or (.when == "through" and $today <= .day) or (.when == "starting" and $today >= .day))
+              | {over: (if .op == ">" then (.k | tonumber) * 1000 else 0 end),
+                 upto: (if .op == "<=" then (.k | tonumber) * 1000 else null end), v: (.v | usd)})
+          | sort_by(.over) | if . == [] then null else . end end;
+    [("\n" + .) | split("\n## ")[1:][]
+     | select(contains("\nStandard\n"))
+     | (split("\nStandard\n")) as $parts
+     | ([$parts[0] | (capture("\\*(?<ids>\\[`[^*]*)\\*").ids // "") | scan("`([^`]+)`")[0]]) as $ids
+     | ($parts[1] | split("</table>")[0]) as $table
+     | select($ids != [] and ($table | contains("Paid Tier, per 1M tokens in USD")))
+     | ([$table | scan("<tr>([\\s\\S]*?)</tr>")[0] | [scan("<t[hd]>([\\s\\S]*?)</t[hd]>")[0] | gsub("^\\s+|\\s+$"; "")]]) as $rows
+     | def cell($label): [$rows[] | select(.[0] | startswith($label)) | .[-1]] | if length == 1 then .[0] | prices else null end;
+       [cell("Input price"), cell("Output price"), cell("Context caching price")] as [$in, $out, $cache]
+     | [$in, $out, $cache | if . == null then null else map([.over, .upto]) end] as $sizes
+     | ($sizes[0] != null and ($sizes | unique | length) == 1
+        and ($sizes[0] | map(.[0]) | unique | length) == ($sizes[0] | length)) as $ok
+     | $ids[] as $id
+     | if $ok then range($in | length) as $i
+           | {stem: $id, over: $in[$i].over, upto: $in[$i].upto, readable: true, input: $in[$i].v,
+              cache_read: $cache[$i].v, cache_write: $in[$i].v, output: $out[$i].v}
+       else {stem: $id, over: 0, upto: null, readable: false} end]
+    | if . == [] then error("the page has no paid-tier price table") else . end'
+}
+
 # mpp_tiers <model id> <rates.json> — the tiers of one model; [] when the source does
 # not list it. Fails when its rows are unreadable or do not fit together.
 mpp_tiers() {
@@ -71,19 +116,21 @@ mpp_tiers() {
       else $rows | map({over, input, cache_read, cache_write, output}) end' "$2"
 }
 
-# mpp_rows <model id> <date> <tiers.json> — the rows for model-pricing.tsv.
+# mpp_rows <model id> <date> <tiers.json> [provider] — the rows for model-pricing.tsv.
 mpp_rows() {
-  jq -r --arg glob "$(mpp_stem "$1")*" --arg date "$2" '
+  local glob
+  glob="$(mv_price_glob "${4:-claude}" "$1" "$(mpp_stem "$1")")" || return 1
+  jq -r --arg glob "$glob" --arg date "$2" '
     .[] | [$glob, $date, .input, .cache_read, .cache_write, .output] + (if .over > 0 then [.over | tostring] else [] end)
     | join("\t")' "$3"
 }
 
-# mpp_table_block <model id> <date> <tiers.json> <issue> <source url> — text to append
+# mpp_table_block <model id> <date> <tiers.json> <issue> <source url> [provider] — text to append
 # to model-pricing.tsv.
 mpp_table_block() {
   printf '# %s (#%s): appended by the pricing step of model onboarding (#2126). Rates read\n# %s from %s.\n' \
     "$1" "$4" "$2" "$5"
-  mpp_rows "$1" "$2" "$3"
+  mpp_rows "$1" "$2" "$3" "${6:-claude}"
 }
 
 # mpp_test_block <model id> <date> <tiers.json> <issue> — text to append to

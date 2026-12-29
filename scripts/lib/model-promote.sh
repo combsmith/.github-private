@@ -253,10 +253,11 @@ mo_rate_group() {
         | if any($known[]; .id != $m and .group == $new) then error("the group \($new) is already used by a model with another limit") else $new end end'
 }
 
-# mo_catalog_entry <provider> <group> <issue> — the catalog entry of a promoted model.
+# mo_catalog_entry <provider> <group> <issue> [status] — the catalog entry of a promoted
+# model. status: active unless given.
 mo_catalog_entry() {
-  jq -nc --arg p "$1" --arg g "$2" --arg n "$3" \
-    '{provider: $p, status: "active", rate_limit_group: $g, notes: ["Added by model onboarding (#\($n))."]}'
+  jq -nc --arg p "$1" --arg g "$2" --arg n "$3" --arg s "${4:-active}" \
+    '{provider: $p, status: $s, rate_limit_group: $g, notes: ["Added by model onboarding (#\($n))."]}'
 }
 
 # mo_with_model <config.json> <model> <entry json> — the config with the model in the

@@ -1329,6 +1329,6 @@ _to_killed_start() {
   yq -o=json . "$ROOT/.github/workflows/model-ab.yml" > "$T/wf.json" 2>/dev/null || yq . "$ROOT/.github/workflows/model-ab.yml" > "$T/wf.json"
   jq -re '."run-name"' "$T/wf.json" | grep -qF "format(' [{0}]', inputs.request_id)"
   [ "$(jq -c '(.on // .["true"]).workflow_dispatch.inputs | keys' "$T/wf.json")" = \
-    '["candidate","candidate_effort","incumbent","incumbent_effort","request_id","runs","sets","toolless_persona_sets"]' ]
+    '["candidate","candidate_effort","incumbent","incumbent_effort","provider","request_id","runs","sets","toolless_persona_sets"]' ]
   grep -q 'ADR-0022' "$ROOT/.github/workflows/model-ab.yml"
 }

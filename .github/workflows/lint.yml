@@ -196,6 +196,7 @@ jobs:
             tests/test_validate_ai_engines.bats \
             tests/test_validate_model_rollout_policy.bats \
             tests/test_model_detection.bats \
+            tests/test_model_provider.bats \
             tests/test_model_chain.bats \
             tests/test_model_price_pr.bats \
             tests/test_model_retirement.bats \

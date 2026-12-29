@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[18]: TBD"
+  _fails_with "pause_triggers[20]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -282,10 +282,28 @@ del node[p[-1]]"
   _fails_with "retirement.min_lead_days: must be an integer"
 }
 
+@test "a detection source must be an https URL, and a disabled provider needs a reason (#2131)" {
+  _mutate "d['detection']['source']['gemini'] = 'http://example.com/models'"
+  _validate
+  _fails_with "detection.source.gemini: must match"
+  _mutate "d['detection']['disabled']['copilot'] = ''"
+  _validate
+  _fails_with "detection.disabled.copilot"
+}
+
+@test "Gemini needs a retirement and a price source (#2131)" {
+  _mutate "del d['retirement']['source']['gemini']"
+  _validate
+  _fails_with "retirement.source.gemini"
+  _mutate "del d['cost']['price_source']['gemini']"
+  _validate
+  _fails_with "cost.price_source.gemini"
+}
+
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[18]: must be one of"
+  _fails_with "pause_triggers[20]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {

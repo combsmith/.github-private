@@ -13,6 +13,7 @@
 #   INCONCLUSIVE  throttle, timeout, 5xx or credential problem: says nothing about
 #                 the candidate, so it never counts as a pass (ADR-0022)
 #   NOT_RUN       the probe had no credential to run with
+#   NOT_APPLICABLE  the engine sends this provider no such request (#2131)
 
 # mp_is_model_id <text> — an id that is safe in a URL path and a JSON string.
 mp_is_model_id() {
@@ -127,6 +128,37 @@ mp_triage_result() {
   esac
 }
 
+# ── Gemini (#2131) ────────────────────────────────────────────────────────────
+
+# mp_gemini_compatibility <record.json> — like mp_compatibility, for the record of
+# GET /v1beta/models/<id>. engine.sh sends Gemini a prompt and a model id and nothing else,
+# so the one thing to compare is that the model generates content.
+mp_gemini_compatibility() {
+  jq -c 'if . == null then {status: "NOT_RUN", mismatches: []}
+    elif type != "object" or (.name | type) != "string" then error("not a model record")
+    elif (.supportedGenerationMethods // []) | index("generateContent") then {status: "PASS", mismatches: []}
+    else {status: "MISMATCH", mismatches: [{name: "generate_content", tiers: [], detail: "generateContent is not reported as supported"}]} end' "$1"
+}
+
+# mp_gemini_result <rc> <stdout file> <stderr file> — judges one call through
+# _gemini_chain_invoke, which returns 2 when every key was throttled or capped.
+mp_gemini_result() {
+  local rc="$1"
+  if [[ "$rc" -eq 0 ]]; then
+    if grep -q '[^[:space:]]' "$2" 2>/dev/null; then printf 'PASS\tok\n'; else printf 'FAIL\tempty-result\n'; fi
+  elif [[ "$rc" -eq 124 || "$rc" -eq 137 ]]; then printf 'INCONCLUSIVE\ttimeout\n'
+  elif [[ "$rc" -eq 2 ]]; then printf 'INCONCLUSIVE\trate_limit\n'
+  elif grep -qiE 'api key not (valid|found)|API_KEY_INVALID|UNAUTHENTICATED|PERMISSION_DENIED|set an auth method|must specify the GEMINI_API_KEY' "$2" "$3" 2>/dev/null; then
+    printf 'INCONCLUSIVE\tcredential\n'
+  elif grep -qiE 'model_?not_?found|NOT_FOUND|is not found for API version' "$2" "$3" 2>/dev/null; then
+    printf 'FAIL\tmodel_not_found\n'
+  elif grep -qiE 'PROHIBITED_CONTENT|blockReason|finishReason"?: ?"?SAFETY' "$2" "$3" 2>/dev/null; then
+    printf 'REFUSAL\trefusal\n'
+  elif grep -qiE '\b50[0-4]\b|UNAVAILABLE|INTERNAL error|DEADLINE_EXCEEDED|overloaded' "$2" "$3" 2>/dev/null; then
+    printf 'INCONCLUSIVE\tserver_error\n'
+  else printf 'FAIL\terror\n'; fi
+}
+
 # mp_headroom_result <rc> <response header file> [key unusable]
 # Prints {status, reason, http_status, x_ratelimit_headers, anthropic_ratelimit_headers}.
 # check_provider_headroom reads the x-ratelimit-*-tokens pair. NO_HEADERS is a 2xx
@@ -168,7 +200,7 @@ mp_headroom_result() {
 # mp_report <candidate> <compatibility json> <liveness> <headroom json>
 #           <effort low> <effort medium> <effort high> <triage> <triage decision json|"">
 # The machine-readable result. overall: fail on any mismatch or FAIL; pass when
-# everything passed; else inconclusive. NO_HEADERS alone does not hold a pass back:
+# everything that applies passed; else inconclusive. NO_HEADERS alone does not hold a pass back:
 # the engine proceeds without the headers.
 mp_report() {
   jq -n --arg model "$1" --argjson compat "$2" --arg live "$3" --argjson headroom "$4" \
@@ -180,7 +212,7 @@ mp_report() {
     | [$checks | .compatibility, .liveness, .headroom, .effort[], .triage | .status] as $all
     | {schema_version: 1, candidate: $model,
        overall: (if any($all[]; . == "FAIL" or . == "MISMATCH") then "fail"
-                 elif all($all[]; . == "PASS" or . == "NO_HEADERS") then "pass"
+                 elif all($all[]; IN("PASS", "NO_HEADERS", "NOT_APPLICABLE")) then "pass"
                  else "inconclusive" end),
        checks: $checks}'
 }

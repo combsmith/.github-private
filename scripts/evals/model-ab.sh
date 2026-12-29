@@ -59,7 +59,12 @@ set -euo pipefail
 # run-eval.sh never writes cases; this guard is defense-in-depth confirming the
 # reward-hacking / held-out-immutability invariant byte-for-byte.
 #
+# Provider (#2131): AB_PROVIDER=gemini scores two Gemini models. Each arm then pins Gemini as
+# the only engine and GEMINI_FLASH_MODEL_CHAIN, the chain run_triage reads for it. The judge
+# stays the fixed Claude model. engine.sh sends Gemini no effort, so an effort is refused.
+#
 # Env overrides (mirroring gate.sh, so offline tests stay network-free):
+#   AB_PROVIDER      claude (default) or gemini: whose models the two arms are
 #   AB_JUDGE_MODEL   fixed judge model held across both arms (default: a fixed sonnet id)
 #   AB_CANDIDATE_EFFORT / AB_INCUMBENT_EFFORT
 #                    low|medium|high|xhigh|max for that arm (default: the CLI default)
@@ -85,6 +90,7 @@ EVAL_ENGINE_CMD="${EVAL_ENGINE_CMD:-run_triage}"
 EVAL_JUDGE_CMD="${EVAL_JUDGE_CMD:-run_triage}"
 CANDIDATE_EFFORT="${AB_CANDIDATE_EFFORT:-}"
 INCUMBENT_EFFORT="${AB_INCUMBENT_EFFORT:-}"
+AB_PROVIDER="${AB_PROVIDER:-claude}"
 
 # shellcheck source=../lib/effort-levels.sh
 source "$SCRIPT_DIR/../lib/effort-levels.sh"
@@ -110,6 +116,12 @@ for effort in "$CANDIDATE_EFFORT" "$INCUMBENT_EFFORT"; do
   [[ -z "$effort" ]] || effort_level_valid "$effort" \
     || die "invalid effort '$effort' (expected one of: $EFFORT_LEVELS)"
 done
+
+case "$AB_PROVIDER" in
+  claude) ;;
+  gemini) [[ -z "$CANDIDATE_EFFORT$INCUMBENT_EFFORT" ]] || die "Gemini takes no effort: leave both efforts empty" ;;
+  *) die "unknown provider '$AB_PROVIDER' (expected claude or gemini)" ;;
+esac
 
 # Default matrix: both held-out sets named in the story.
 if [[ "$#" -gt 0 ]]; then
@@ -140,6 +152,7 @@ JUDGE_SHIM="$(mktemp)"
 cat >"$JUDGE_SHIM" <<EOF
 #!/usr/bin/env bash
 set -euo pipefail
+$([[ "$AB_PROVIDER" = claude ]] || echo "export AI_ENGINES=claude REVIEW_ENGINE=claude")
 export CLAUDE_TRIAGE_MODEL_CHAIN="$AB_JUDGE_MODEL"
 unset CLAUDE_TRIAGE_EFFORT
 base="$EVAL_JUDGE_CMD"
@@ -163,9 +176,10 @@ _is_scored() { [ "$1" -eq 0 ] || [ "$1" -eq 1 ]; }
 # globals ARM_OUT (report JSON or ::error:: text) and ARM_RC (run-eval exit code).
 run_arm() {
   local skill="$1" model="$2" effort="$3" out rc=0
+  local -a pin=(CLAUDE_TRIAGE_MODEL_CHAIN="$model" CLAUDE_TRIAGE_EFFORT="$effort")
+  [[ "$AB_PROVIDER" != gemini ]] || pin=(AI_ENGINES=gemini REVIEW_ENGINE=gemini GEMINI_FLASH_MODEL_CHAIN="$model")
   if out="$(
-        CLAUDE_TRIAGE_MODEL_CHAIN="$model" \
-        CLAUDE_TRIAGE_EFFORT="$effort" \
+        env "${pin[@]}" \
         EVAL_ENGINE_CMD="$EVAL_ENGINE_CMD" \
         EVAL_JUDGE_CMD="$JUDGE_SHIM" \
         EVALS_DIR="$EVALS_DIR" \

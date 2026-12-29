@@ -421,3 +421,17 @@ _tiers() {
     [ "$output" = "2.00 0.10 2.50 10.00" ]
   done
 }
+
+@test "price_for: gemini-3.8-flash has its own row, and the announced price from 2027-01-01 — #2131" {
+  run price_for "gemini-3.8-flash" "2026-12-29"
+  [ "$output" = "0.75 0.075 0.75 3.75" ]
+  run price_for "gemini-3.8-flash" "2027-01-01"
+  [ "$output" = "1.50 0.15 1.50 7.50" ]
+}
+
+@test "price_for: gemini-3.1-pro-preview is priced by prompt size — #2131" {
+  run price_for "gemini-3.1-pro-preview" "2026-12-29" 200000
+  [ "$output" = "2.00 0.20 2.00 12.00" ]
+  run price_for "gemini-3.1-pro-preview" "2026-12-29" 200001
+  [ "$output" = "4.00 0.40 4.00 18.00" ]
+}

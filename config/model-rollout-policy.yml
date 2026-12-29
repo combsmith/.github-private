@@ -14,6 +14,19 @@
 # `rings.dwell_and_sample_from` points at them.
 version: 1
 
+# Where new models are found (#2125, #2131). A provider is in `source` or in `disabled`.
+detection:
+  source:
+    claude: https://api.anthropic.com/v1/models
+    # Lists the models, without a line or any date. The dates come from retirement.source.
+    gemini: https://generativelanguage.googleapis.com/v1beta/models
+  # The reason is printed on every run, with the models that are not watched.
+  disabled:
+    copilot: >-
+      there is no machine-readable source for the ids in its chains. They are GitHub Models
+      ids, GitHub retired that service and its catalog on 2026-07-30, and the Copilot model
+      tables in GitHub's docs give display names, not ids (checked 2026-12-29).
+
 # What "the default for a (family, tier)" is, and how a promotion edits the chain.
 default:
   # The default is the first model of tasks.<tier>.<provider> in this file.
@@ -25,7 +38,8 @@ default:
   # implements it.
   fallback_order: previous_current_then_existing_fallback_then_other_task
   # Where a provider publishes which models share a rate limit (#2128). A promotion takes
-  # the new model's rate_limit_group from here; the fallback rule needs it.
+  # the new model's rate_limit_group from here; the fallback rule needs it. Gemini needs none:
+  # Google counts each model on its own, so the group is the model id.
   rate_limit_source:
     claude: https://platform.claude.com/docs/en/api/rate-limits.md
 
@@ -63,6 +77,7 @@ cost:
   # model takes its rates from here, and they are read again before promotion.
   price_source:
     claude: https://platform.claude.com/docs/en/about-claude/pricing.md
+    gemini: https://ai.google.dev/gemini-api/docs/pricing.md.txt
 
 # Stage 7: latency per invocation against the incumbent.
 latency:
@@ -163,6 +178,11 @@ data_retention:
 # gives at least 60 days' notice.
 retirement:
   min_lead_days: 30
+  # Claude's dates are fields of its model list. Google's are on this page: a shutdown date
+  # there is the earliest possible one, and is used as the deadline. A configured model without
+  # a row on it is reported as not watched. Copilot is not watched: see detection.disabled.
+  source:
+    gemini: https://ai.google.dev/gemini-api/docs/deprecations.md.txt
 
 # One repository variable stops detection, promotion and the watch: set it to `true` (like
 # AGENTS_PAUSED). A paused pipeline cuts and merges nothing.
@@ -180,7 +200,10 @@ concurrency:
 # no_fallback_qualifies: the stop for a human that ADR-0023 decided. #2130 added the
 # three retirement_* reasons: a model about to go dark needs a person when the pipeline
 # cannot replace it in time. #3062 added shadow_inconclusive_after_windows, which bounds the
-# waiting below. INSUFFICIENT data waits and retries within its limit; it never passes.
+# waiting below. #2131 added two for Gemini: provider_quota_missing (gemini-quota-caps.tsv lets
+# no key call the model) and shadow_not_available (shadow triage runs Claude models only, so a
+# person decides whether a triage rollout goes on without it). INSUFFICIENT data waits and
+# retries within its limit; it never passes.
 pause_triggers:
   - holdout_regression
   - shadow_regression
@@ -200,4 +223,6 @@ pause_triggers:
   - retirement_without_successor
   - retirement_deadline_too_close
   - retirement_several_incumbents
+  - provider_quota_missing
+  - shadow_not_available
 insufficient_data: wait

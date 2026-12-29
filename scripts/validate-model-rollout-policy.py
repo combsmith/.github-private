@@ -51,6 +51,8 @@ PAUSE_TRIGGERS = (
     "retirement_without_successor",
     "retirement_deadline_too_close",
     "retirement_several_incumbents",
+    "provider_quota_missing",
+    "shadow_not_available",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
 
@@ -83,13 +85,18 @@ def mapof(item, optional=False):
 
 PCT = number(0, 100)
 NONEMPTY = string(pattern=r"\S")
+URL = string(pattern=r"^https://\S+\Z")
 
 SCHEMA = {
     "version": integer(),  # one_of checked below
+    "detection": {
+        "source": {"claude": URL, "gemini": URL},
+        "disabled": {"copilot": NONEMPTY},
+    },
     "default": {
         "chain_source": NONEMPTY,
         "fallback_order": string(one_of=("previous_current_then_existing_fallback_then_other_task",)),
-        "rate_limit_source": {"claude": string(pattern=r"^https://\S+\Z")},
+        "rate_limit_source": {"claude": URL},
     },
     "quality_gate": {
         "comparator": NONEMPTY,
@@ -107,7 +114,7 @@ SCHEMA = {
         "unit": string(one_of=("usd_per_invocation",)),
         "max_increase_pct": number(0),
         "evidence_method": string(one_of=("reprice_incumbent_records",)),
-        "price_source": {"claude": string(pattern=r"^https://\S+\Z")},
+        "price_source": {"claude": URL, "gemini": URL},
     },
     "latency": {
         "p50_max_increase_pct": number(0),
@@ -154,6 +161,7 @@ SCHEMA = {
     },
     "retirement": {
         "min_lead_days": integer(0),
+        "source": {"gemini": URL},
     },
     "kill_switch": {
         "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*\Z"),

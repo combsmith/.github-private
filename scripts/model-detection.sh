@@ -5,7 +5,8 @@ set -euo pipefail
 #
 #   model-detection.sh policy   print `kill_switch=<repository variable>` from the
 #                               policy file, for the workflow to look the value up
-#   model-detection.sh models   print the provider's model list, normalised (#2128)
+#   model-detection.sh models [provider]   print the provider's model list (default:
+#                               claude), normalised (#2128)
 #   model-detection.sh          run the detection
 #
 # The daily run also looks for configured models that are retiring (#2130). For a current
@@ -13,17 +14,24 @@ set -euo pipefail
 # deadline. For a fallback it only hands the list over (the output `retiring`):
 # scripts/model-fallback-pr.sh opens the pull request.
 #
+# Each provider is checked on its own, so one that cannot be read does not stop the others
+# (#2131). Gemini's dates come from the page retirement.source names. A provider under
+# detection.disabled in the policy file is only reported: not compared and not watched.
+#
 # This file does the I/O; every decision is in scripts/lib/model-detection.sh and
 # scripts/lib/model-retirement.sh.
-# It makes no model call: one provider list request per page, and GitHub issues.
+# It makes no model call: provider list requests, one documentation page, and GitHub issues.
 #
 # Environment:
-#   ANTHROPIC_API_KEY   lists the models; missing or refused fails the run
+#   MODEL_PROVIDERS     the providers to check, space-separated (default: claude)
+#   ANTHROPIC_API_KEY   lists the Claude models; missing or refused fails the run
+#   GEMINI_API_KEY      the same for Gemini (or GOOGLE_API_KEY)
 #   GH_TOKEN            issues: write on GITHUB_REPOSITORY
 #   KILL_SWITCH_VALUE   value of the kill-switch variable; `true` stops detection
 #   MODEL_ID, INCUMBENT forced onboarding (workflow_dispatch); both optional. A forced
-#                       run does not look for retiring models
-#   AI_MODELS_CLAUDE    the break-glass override; recorded on a new issue when set
+#                       run does not look for retiring models, and takes one provider
+#   AI_MODELS_CLAUDE, AI_MODELS_GEMINI   the break-glass overrides; recorded on a new
+#                       issue when set
 #   AI_ENGINES_CONFIG, MODEL_ROLLOUT_POLICY   file overrides, for tests
 #   MODEL_DETECTION_TODAY   YYYY-MM-DD, for tests
 #
@@ -36,12 +44,13 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/lib/model-detection.sh"
 # shellcheck source=scripts/lib/model-retirement.sh
 source "$ROOT/scripts/lib/model-retirement.sh"
+# shellcheck source=scripts/lib/model-provider.sh
+source "$ROOT/scripts/lib/model-provider.sh"
 
 CONFIG="${AI_ENGINES_CONFIG:-$ROOT/config/ai-engines.json}"
 POLICY="${MODEL_ROLLOUT_POLICY:-$ROOT/config/model-rollout-policy.yml}"
 TODAY="${MODEL_DETECTION_TODAY:-$(date -u +%Y-%m-%d)}"
 # Checked against the live API reference on 2026-12-25.
-ANTHROPIC_MODELS_URL="https://api.anthropic.com/v1/models"
 ANTHROPIC_VERSION="2026-10-21"
 MAX_PAGES=50
 
@@ -71,12 +80,13 @@ kill_switch_name() {
 # fetch_anthropic <dir> — writes every page of GET /v1/models to <dir>/pages.json.
 # Retired models are asked for too, so a chain that still names one is compared.
 fetch_anthropic() {
-  local dir="$1" after="" url code page next reason more
+  local dir="$1" after="" base url code page next reason more
   [[ -n "${ANTHROPIC_API_KEY:-}" ]] \
     || die "the ANTHROPIC_API_KEY secret is not set, so the Anthropic model list cannot be read. Nothing was compared."
+  base="$(policy_value .detection.source.claude '^https://[^[:space:]]+$')"
   : > "$dir/pages.json"
   for ((page = 1; page <= MAX_PAGES; page++)); do
-    url="$ANTHROPIC_MODELS_URL?limit=1000&lifecycle%5B%5D=active&lifecycle%5B%5D=deprecated&lifecycle%5B%5D=retired${after:+&after_id=$after}"
+    url="$base?limit=1000&lifecycle%5B%5D=active&lifecycle%5B%5D=deprecated&lifecycle%5B%5D=retired${after:+&after_id=$after}"
     # The key goes in through a file descriptor, never the command line.
     code="$(curl -sS --max-time 60 --retry 3 -o "$dir/page.json" -w '%{http_code}' \
       -H "anthropic-version: $ANTHROPIC_VERSION" \
@@ -102,6 +112,53 @@ fetch_anthropic() {
   die "the Anthropic model list did not end after $MAX_PAGES pages. Nothing was compared."
 }
 
+# fetch_gemini <dir> <today> — the model list and the retirement page, joined, in models.json.
+fetch_gemini() {
+  local dir="$1" token="" url page_url code page key="${GEMINI_API_KEY:-${GOOGLE_API_KEY:-}}" keep reason
+  [[ -n "$key" ]] \
+    || die "the GEMINI_API_KEY secret is not set, so the Gemini model list cannot be read. Nothing was compared."
+  url="$(policy_value .detection.source.gemini '^https://[^[:space:]]+$')"
+  page_url="$(policy_value .retirement.source.gemini '^https://[^[:space:]]+$')"
+  : > "$dir/pages.json"
+  for ((page = 1; page <= MAX_PAGES; page++)); do
+    # The key goes in through a file descriptor, never the command line or the URL.
+    code="$(curl -sS --max-time 60 --retry 3 -o "$dir/page.json" -w '%{http_code}' \
+      -H @<(printf 'x-goog-api-key: %s\n' "$key") "$url?pageSize=1000${token:+&pageToken=$token}")" \
+      || die "the Gemini model list request did not complete. Nothing was compared."
+    if [[ "$code" != 200 ]]; then
+      reason="$(jq -r '.error.status // empty' "$dir/page.json" 2>/dev/null | tr -cd 'A-Z_' || true)"
+      die "Google refused the Gemini model list request (HTTP $code${reason:+, $reason}). Check that the GEMINI_API_KEY secret is valid. Nothing was compared."
+    fi
+    cat "$dir/page.json" >> "$dir/pages.json"
+    token="$(jq -r '.nextPageToken // ""' "$dir/page.json")" \
+      || die "could not read the Gemini model list page. Nothing was compared."
+    [[ -n "$token" ]] || break
+    [[ "$token" =~ ^[A-Za-z0-9_=-]+$ ]] || die "the Gemini model list has more pages but no usable cursor. Nothing was compared."
+  done
+  [[ -z "$token" ]] || die "the Gemini model list did not end after $MAX_PAGES pages. Nothing was compared."
+
+  code="$(curl -sSL --proto '=https' --max-time 60 --retry 3 -o "$dir/lifecycle.md" -w '%{http_code}' "$page_url")" && [[ "$code" = 200 ]] \
+    || die "the Gemini retirement source $page_url could not be read. Nothing was compared."
+  md_lifecycle_gemini < "$dir/lifecycle.md" > "$dir/lifecycle.json" \
+    || die "the Gemini retirement source $page_url could not be understood. Nothing was compared."
+  keep="$(jq -c '[.tasks[].gemini[]?] + [.models | to_entries[] | select(.value.provider == "gemini") | .key] | unique' "$CONFIG")" \
+    || die "could not read $CONFIG"
+  md_normalize_gemini "$dir/lifecycle.json" "$2" "$keep" < "$dir/pages.json" > "$dir/models.json" \
+    || die "the Gemini model list could not be understood. Nothing was compared."
+}
+
+# fetch_models <dir> <provider> — the provider's normalised list, in <dir>/models.json.
+fetch_models() {
+  case "$2" in
+    claude)
+      fetch_anthropic "$1"
+      md_normalize_anthropic < "$1/pages.json" > "$1/models.json" \
+        || die "the Anthropic model list could not be understood. Nothing was compared." ;;
+    gemini) fetch_gemini "$1" "$TODAY" ;;
+    *) die "no model list can be read for the provider '$2'" ;;
+  esac
+}
+
 ensure_labels() {
   local name description
   while IFS='|' read -r name description; do
@@ -117,7 +174,7 @@ EOL
 
 # open_record <dir> <decided entry json> [marker kind] — prints the new issue's number.
 open_record() {
-  local dir="$1" c="$2" url label title
+  local dir="$1" c="$2" url label title override
   local kind="${3:-$MD_LABEL}"
   local -a labels=()
   while IFS= read -r label; do
@@ -133,7 +190,8 @@ open_record() {
     md_record_marker "$c" "$kind" >> "$dir/body.md" || return 1
   else
     title="$(md_issue_title "$c")" || return 1
-    md_issue_body "$c" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" AI_MODELS_CLAUDE "${AI_MODELS_CLAUDE:-}" >> "$dir/body.md" || return 1
+    override="$(mv_override_var "$(jq -r .provider <<<"$c")")" || return 1
+    md_issue_body "$c" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$override" "${!override:-}" >> "$dir/body.md" || return 1
   fi
   url="$(gh issue create -R "$REPO" --title "$title" "${labels[@]}" --body-file "$dir/body.md")" || return 1
   [[ "${url##*/}" =~ ^[0-9]+$ ]] || return 1
@@ -169,15 +227,17 @@ link_record() {
 }
 
 # find_retiring <dir> <provider> — adds the retirement needs to detected.json, and hands
-# the retiring models over to the fallback job.
+# the retiring models over to the fallback job: `retiring` for Claude, `retiring_<provider>`
+# for another.
 find_retiring() {
-  local dir="$1" line
+  local dir="$1" line name=retiring
+  [[ "$2" = claude ]] || name="retiring_$2"
   mr_retiring "$2" "$CONFIG" "$dir/models.json" > "$dir/retiring.json" \
     && mr_plan "$2" "$TODAY" "$MIN_LEAD" "$dir/retiring.json" "$dir/models.json" "$dir/detected.json" > "$dir/planned.json" \
     && jq --slurpfile r "$dir/retiring.json" '.errors += $r[0].errors' "$dir/planned.json" > "$dir/detected.json" \
     || die "could not check the configured models for a retirement date"
   [[ -z "${GITHUB_OUTPUT:-}" ]] \
-    || printf 'retiring=%s\n' "$(jq -c '[.retiring[] | {model, deadline}] + [.unlisted[] | {model: ., unlisted: true}]' "$dir/retiring.json")" >> "$GITHUB_OUTPUT"
+    || printf '%s=%s\n' "$name" "$(jq -c '[.retiring[] | {model, deadline}] + [.unlisted[] | {model: ., unlisted: true}]' "$dir/retiring.json")" >> "$GITHUB_OUTPUT"
   while IFS= read -r line; do
     say "- $line"
   done < <(jq -r '.retiring[] | "Retiring: `\(.model)`, " + (if .deadline then "on \(.deadline)" else "no date given yet" end)
@@ -188,8 +248,19 @@ find_retiring() {
   fi
 }
 
+# report_disabled <provider> — 0 when the policy switches its detection off. Its models are
+# named, so that nobody takes the silence for "nothing is retiring".
+report_disabled() {
+  local why
+  why="$(P="$1" yq -r '.detection.disabled[strenv(P)] // ""' "$POLICY")" || die "could not read $POLICY"
+  [[ -n "$why" ]] || return 1
+  say "Detection is off for $(mv_name "$1"): $why"
+  say "Not compared, and **not watched for retirement**: $(jq -r --arg p "$1" '[.tasks[][$p][]?] | unique | map("`\(.)`") | join(", ")' "$CONFIG")."
+}
+
 main() {
-  local switch max dir provider=claude c line num kind rc=0
+  local switch max provider status rc=0
+  local -a providers
   REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
   switch="$(kill_switch_name)"
   say "## Model detection"
@@ -203,12 +274,35 @@ main() {
   [[ -z "${MODEL_ID:-}" ]] || md_is_model_id "$MODEL_ID" || die "model_id is not a model id"
   [[ -z "${INCUMBENT:-}" ]] || md_is_model_id "$INCUMBENT" || die "incumbent is not a model id"
 
+  read -ra providers <<<"${MODEL_PROVIDERS:-claude}"
+  for provider in "${providers[@]}"; do
+    mv_name "$provider" >/dev/null || die "unknown provider '$provider'"
+  done
+  [[ -z "${MODEL_ID:-}" || "${#providers[@]}" -eq 1 ]] || die "model_id needs exactly one provider"
+  for provider in "${providers[@]}"; do
+    [[ "${#providers[@]}" -eq 1 ]] || say "### $(mv_name "$provider")"
+    # A subshell of its own: `die` ends this provider only, and errexit stays on.
+    status=0
+    set +e
+    (set -e; check_provider "$provider" "$max")
+    status=$?
+    set -e
+    [[ "$status" -eq 0 ]] || rc=1
+  done
+  return "$rc"
+}
+
+# check_provider <provider> <max in flight> — the whole run for one provider.
+check_provider() {
+  local provider="$1" max="$2" dir c line num kind rc=0
+  if report_disabled "$provider"; then
+    [[ -z "${MODEL_ID:-}" ]] || die "no $(mv_name "$provider") model can be onboarded"
+    return 0
+  fi
   dir="$(mktemp -d)"
   # shellcheck disable=SC2064  # expand now: $dir is local
   trap "rm -rf '$dir'" EXIT
-  fetch_anthropic "$dir"
-  md_normalize_anthropic < "$dir/pages.json" > "$dir/models.json" \
-    || die "the Anthropic model list could not be understood. Nothing was compared."
+  fetch_models "$dir" "$provider"
   if [[ -n "${MODEL_ID:-}" ]]; then
     md_forced "$provider" "$CONFIG" "$dir/models.json" "$MODEL_ID" "${INCUMBENT:-}" > "$dir/detected.json" \
       || die "could not compare the model list with $CONFIG"
@@ -267,19 +361,18 @@ main() {
   return "$rc"
 }
 
-# print_models — the list as md_normalize_anthropic gives it.
+# print_models <provider> — the list as md_normalize_<provider> gives it.
 print_models() {
-  local dir rc=0
+  local dir
   dir="$(mktemp -d)"
   # shellcheck disable=SC2064  # expand now: $dir is local
   trap "rm -rf '$dir'" EXIT
-  fetch_anthropic "$dir"
-  md_normalize_anthropic < "$dir/pages.json" || rc=$?
-  [[ "$rc" -eq 0 ]] || die "the Anthropic model list could not be understood."
+  fetch_models "$dir" "$1"
+  cat "$dir/models.json"
 }
 
 case "${1:-}" in
-  models) print_models ;;
+  models) print_models "${2:-claude}" ;;
   policy) name="$(kill_switch_name)"; printf 'kill_switch=%s\n' "$name" ;;
   "")     main ;;
   *)      die "unknown argument: $1" ;;

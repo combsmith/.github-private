@@ -322,6 +322,8 @@ mg_pause_text() {
     budget_exhausted) next="raise \`spend_cap_usd\` in \`config/model-rollout-policy.yml\`" ;;
     infra_failure_after_retries) next="fix what stopped the runs linked above" ;;
     shadow_inconclusive_after_windows) next="look at why the windows above had no verdict (with too few pull requests, more windows will not help: change \`shadow\` in \`config/model-rollout-policy.yml\`)" ;;
+    provider_quota_missing) next="give both models a row with calls in \`scripts/lib/gemini-quota-caps.tsv\`, or close this issue" ;;
+    shadow_not_available) next="read the A/B result above and decide whether it is enough. Removing the label accepts the rollout without a shadow window; close this issue if it is not enough. To go on" ;;
     *) next="look at the evidence above and decide whether the step should run again, or close this issue" ;;
   esac
   printf '**Paused: %s.** %s.\n\nModel `%s`, trigger `%s`. Nothing further is started for it.\n\nTo resume: %s, then remove the label `%s`. The failed step then runs again; what it already spent still counts.\n' \

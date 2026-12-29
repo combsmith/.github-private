@@ -11,7 +11,9 @@
 #   [{id, line, lifecycle, released, retiring, retires}]
 # released = epoch seconds, null = unknown. retiring = deprecated, retired, or given a
 # date for either; retires = the retirement date (YYYY-MM-DD), null = none given.
-# A second provider needs its own md_normalize_<provider> and a fetch function.
+# watched = false: the provider's retirement source has no entry for the model, so nothing
+# is known about its retirement (#2131). Left out when it is watched.
+# Each provider has its own md_normalize_<provider> and a fetch function.
 #
 # "Current model" of a task: the first model of tasks.<task>.<provider> in
 # config/ai-engines.json. Of a line: the newest current model among its tasks.
@@ -61,6 +63,75 @@ md_normalize_anthropic() {
           retires: ($retires | if . then strftime("%Y-%m-%d") else null end)}]
     | if length == 0 then error("the model list is empty") else unique_by(.id) end
   '
+}
+
+# md_lifecycle_gemini   (stdin: Google's deprecations page, Markdown with HTML tables)
+# Prints [{id, released, state, shutdown}]: released and shutdown in epoch seconds, state =
+#   none        "No shutdown date announced"
+#   date        a shutdown date. The page calls it the earliest possible one; it is the
+#               date to be ready for, so it is used as the deadline
+#   rerouted    "N/A": the id answers, but another model does the work
+#   unreadable  anything else
+# A model can be in two sections; the row with a shutdown date wins. Fails when no table
+# has the expected columns, so a changed page is never read as "nothing is retiring".
+md_lifecycle_gemini() {
+  jq -Rs '
+    def at($f): try (strptime($f) | mktime) catch null;
+    def date: if test("^[A-Z][a-z]+ [0-9]{1,2}, [0-9]{4}$") then at("%B %d, %Y")
+              elif test("^[A-Z][a-z]+ [0-9]{4}$") then "1 " + . | at("%d %B %Y") else null end;
+    [scan("<tr>([\\s\\S]*?)</tr>")[0]
+     | [scan("<t[hd]>([\\s\\S]*?)</t[hd]>")[0] | gsub("\\s+"; " ") | gsub("^ | $"; "")]]
+    | reduce .[] as $c ({on: false, tables: 0, rows: []};
+        if any($c[1:3][]; test(" date$")) then
+          .on = ($c[:3] == ["Model", "Release date", "Shutdown date"]) | .tables += (if .on then 1 else 0 end)
+        elif .on and ($c | length) >= 3 then
+          (($c[0] | capture("`(?<id>[^`]+)`").id) // null) as $id
+          | ($c[2] | date) as $shutdown
+          | if $id == null then . else
+              .rows += [{id: $id, released: ($c[1] | date), shutdown: $shutdown,
+                         state: (if $shutdown then "date" elif $c[2] == "No shutdown date announced" then "none"
+                                 elif $c[2] == "N/A" then "rerouted" else "unreadable" end)}] end
+        else . end)
+    | if .tables == 0 or .rows == [] then error("the page has no table of models and shutdown dates") else .rows end
+    | group_by(.id) | map(sort_by(.state as $s | ["date", "unreadable", "rerouted", "none"] | index($s)) | .[0])
+  '
+}
+
+# md_normalize_gemini <lifecycle.json> <today> <configured ids, json>
+#   (stdin: the pages of GET /v1beta/models, concatenated)
+# The list says which models are offered; md_lifecycle_gemini has the dates. The line is the
+# word after the version: gemini-3.8-flash is `flash`, gemini-4-carbon is `carbon`. Models
+# for speech, images and the like, and the moving `-latest` names, are left out. Any other
+# name without a clear line is kept, so that detection notes it. A configured model is
+# always kept, also when it was shut down and is no longer listed.
+md_normalize_gemini() {
+  jq -s --arg id_re "$MD_ID_RE" --slurpfile page "$1" --arg today "$2" --argjson keep "$3" '
+    ($today + "T00:00:00Z" | fromdateiso8601) as $now
+    | ($page[0] | INDEX(.id)) as $dates
+    | def line: if startswith("gemini-") | not then null else
+          ltrimstr("gemini-") | sub("^[0-9]+(\\.[0-9]+)*(-|$)"; "") | sub("(^|-)preview(-[0-9-]+)?$"; "")
+          | if test("^([a-z]+|flash-lite)$") then . else null end end;
+      def writes_text: startswith("gemini-") and (endswith("-latest") or endswith("-customtools") | not)
+        and (split("-") | any(.[]; IN("audio", "banana", "computer", "decision", "embedding", "image", "live", "omni",
+                                      "robotics", "transcribe", "translate", "tts")) | not);
+      def wanted: IN($keep[]) or writes_text;
+      def row: . as $id | $dates[$id] as $d
+        | if $d.state == "unreadable" then error("unusable shutdown date for \($id)") else . end
+        | {id: $id, line: line, released: $d.released, retiring: ($d != null and $d.state != "none"),
+           retires: ($d.shutdown | if . then strftime("%Y-%m-%d") else null end),
+           lifecycle: (if $d == null or $d.state == "none" then "active"
+                       elif $d.shutdown != null and $d.shutdown <= $now then "retired" else "deprecated" end)}
+          + (if $d == null then {watched: false} else {} end);
+    if length == 0 or any(.[]; type != "object" or (.models | type) != "array") then error("not a model list") else . end
+    | [.[].models[]
+       | if (.name | type) != "string" then error("unusable model id") else . end
+       | (.name | ltrimstr("models/")) as $id
+       | if ($id | test($id_re) and (contains("\n") | not) | not) then error("unusable model id") else . end
+       | {id: $id, writes: ((.supportedGenerationMethods // []) | index("generateContent") != null)}] as $offered
+    | if $offered == [] then error("the model list is empty") else . end
+    | ([$offered[] | select(.writes or (.id | IN($keep[]))) | .id | select(wanted)]
+       + [$page[0][] | select(.state == "date" and .shutdown <= $now) | .id | select(IN($keep[]))])
+    | unique | map(row)'
 }
 
 # Shared jq: the tasks of provider $p with their current model as the API lists it.

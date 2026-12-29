@@ -60,13 +60,16 @@ source_url() {
 # URL. The page is fetched once per provider.
 read_tiers() {
   local code rates="$DIR/rates-$1.json"
-  [[ "$1" = claude ]] || { error "there is no price source for the provider of $2"; return 1; }
+  mv_in_pipeline "$1" || { error "there is no price source for the provider of $2"; return 1; }
   URL="$(source_url "$1")" || { error "$POLICY names no usable price source for $1"; return 1; }
   if [[ ! -e "$rates" ]]; then
     code="$(curl -sSL --proto '=https' --max-time 60 --retry 3 -o "$DIR/page" -w '%{http_code}' "$URL")" \
       || { error "the price source $URL could not be read"; return 1; }
     [[ "$code" = 200 ]] || { error "the price source $URL answered HTTP $code"; return 1; }
-    mpp_rates_anthropic < "$DIR/page" > "$DIR/rates.new" \
+    case "$1" in
+      gemini) mpp_rates_gemini "$TODAY" < "$DIR/page" > "$DIR/rates.new" ;;
+      *)      mpp_rates_anthropic < "$DIR/page" > "$DIR/rates.new" ;;
+    esac \
       || { error "the price source $URL could not be understood"; return 1; }
     mv "$DIR/rates.new" "$rates"
   fi
@@ -87,9 +90,9 @@ pause() {
   say "- \`$3\` (#$1): paused, $2"
 }
 
-# open_pr <issue> <model> — one commit on a new branch, through the API.
+# open_pr <issue> <model> <provider> — one commit on a new branch, through the API.
 open_pr() {
-  local issue="$1" model="$2" branch prs pr tree commit url
+  local issue="$1" model="$2" provider="$3" branch prs pr tree commit url
   branch="model-pricing/$(mpp_stem "$model" | tr -c 'A-Za-z0-9._\n-' '-')"
   prs="$(gh pr list -R "$REPO" --head "$branch" --state all --json number,state,isCrossRepository)" \
     || { error "could not look for an existing pricing pull request for $model"; return 1; }
@@ -100,7 +103,7 @@ open_pr() {
     return 0
   fi
 
-  { cat "$PRICING_TABLE" && mpp_table_block "$model" "$TODAY" "$DIR/tiers.json" "$issue" "$URL"; } > "$DIR/table" \
+  { cat "$PRICING_TABLE" && mpp_table_block "$model" "$TODAY" "$DIR/tiers.json" "$issue" "$URL" "$provider"; } > "$DIR/table" \
     && { cat "$ROOT/$TEST_PATH" && mpp_test_block "$model" "$TODAY" "$DIR/tiers.json" "$issue"; } > "$DIR/tests" \
     || { error "could not write the price rows of $model"; return 1; }
   mpp_append_only "$PRICING_TABLE" "$DIR/table" \
@@ -122,7 +125,7 @@ open_pr() {
   {
     printf '## Summary\n\nAdds the prices of `%s` to `%s`, with a test that locks them. Refs #%s.\n\n' "$model" "$TABLE_PATH" "$issue"
     printf 'Rates read on %s from %s:\n\n```text\n' "$TODAY" "$URL"
-    mpp_rows "$model" "$TODAY" "$DIR/tiers.json"
+    mpp_rows "$model" "$TODAY" "$DIR/tiers.json" "$provider"
     printf '```\n\n## Problem\n\nThe model has no price row of its own, so its evaluation and shadow runs would have no correct cost. Merge this before any run of the model.\n\n'
     printf '## Risk\n\nLow: it only appends rows and their test. No existing row changes, and no agent uses the model yet.\n\n'
     printf '## Test plan\n\nThe pipeline checked that the table is a clean append and matches the source. `%s` runs in CI.\n\n' "$TEST_PATH"
@@ -157,7 +160,7 @@ check_record() {
     same) say "- \`$model\` (#$issue): priced, and the source agrees" ;;
     missing)
       [[ "$2" = open ]] || { error "$model has no merged price row, so there is nothing to verify"; return 1; }
-      open_pr "$issue" "$model" ;;
+      open_pr "$issue" "$model" "$provider" ;;
     changed)
       pause "$issue" price_change_invalidates_cost_evidence "$model" "${result#*$'\n'}" || return 1
       return 3 ;;

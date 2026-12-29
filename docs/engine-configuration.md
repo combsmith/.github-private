@@ -232,9 +232,16 @@ opens a pull request to replace it.
 
 ### When a configured model is retiring
 
-`model-detection.yml` checks every model in the Claude chains each day (#2130). A
-model counts as retiring when the provider's model list no longer calls it `active`,
-or gives it a `deprecated_at` or `retires_at` date.
+`model-detection.yml` checks every model in the Claude and Gemini chains each day
+(#2130, #2131). The sources are in `config/model-rollout-policy.yml`.
+
+| Provider | A model counts as retiring when |
+|---|---|
+| Claude | the model list no longer calls it `active`, or gives it a `deprecated_at` or `retires_at` date |
+| Gemini | [Google's deprecations page](https://ai.google.dev/gemini-api/docs/deprecations) gives it a shutdown date, or "N/A" (its calls already go to another model) |
+| Copilot | never: it is **not watched** (see below) |
+
+Google's dates are the earliest possible ones. The pipeline uses them as the deadline.
 
 | Retiring model | What happens |
 |---|---|
@@ -244,7 +251,10 @@ or gives it a `deprecated_at` or `retires_at` date.
 | Current model of one task, while the successor is also measured against another task's model | The issue is also labelled `model-onboarding:paused`, because the quality gates compare with one model only. Remove the label if that comparison is enough for every task. |
 | Fallback | A pull request replaces it with the model `mc_select_chains` chooses. If none qualifies, the run fails until a person chooses one. While that pull request is open, the run warns when a fallback in it is retiring too. |
 
-Gemini and Copilot chains are not watched yet (#2131).
+**Not watched is not safe.** A Gemini chain model without a row on Google's page, or one
+that the model list no longer has, fails the run, which names it. Copilot is off in the policy file
+(`detection.disabled`), because no machine-readable source has the ids in its chains.
+Every run prints that reason and lists the Copilot models as not watched. Check them by hand.
 
 **Retired models.** Mark a model `retired` when no chain, pin, eval judge, A/B
 default or baseline uses it. Keep its price rows, so old token records can still be

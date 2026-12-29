@@ -26,13 +26,16 @@
 #     scripts/lib/model-retirement.sh. The `fallback` job opens the pull request that
 #     replaces a retiring fallback: scripts/model-fallback-pr.sh (tests of both:
 #     tests/test_model_retirement.bats).
+#   • Claude and Gemini go through every job (#2131). What differs between them is in
+#     scripts/lib/model-provider.sh. Copilot detection is off; config/model-rollout-policy.yml
+#     says why, and every run prints it.
 #   • No model call: it lists models, opens issues and pull requests, and reads a price page. Keep it that way; it is
 #     exempt from the fleet pause for that reason.
 #   • The kill switch's name comes from config/model-rollout-policy.yml. Do not
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — one onboarding issue per line for a newer model (#2125), prices (#2126), A/B and shadow gates (#2127), promotion (#2128), the watch and rollback after it (#2129), and retiring models (#2130)
+# readme-report: Daily model detection — one onboarding issue per line for a newer Claude or Gemini model (#2125, #2131), prices (#2126), A/B and shadow gates (#2127), promotion (#2128), the watch and rollback after it (#2129), and retiring models (#2130)
 
 on:
   schedule:
@@ -51,6 +54,12 @@ on:
         description: "With model_id: the model to compare it with (default: the current model of its line)"
         required: false
         type: string
+      provider:
+        description: "With model_id: whose model it is"
+        required: false
+        default: claude
+        type: choice
+        options: [claude, gemini]
 
 # Read-only at the top level (OpenSSF Scorecard Token-Permissions, #216).
 permissions:
@@ -71,6 +80,7 @@ jobs:
       issues: write
     outputs:
       retiring: ${{ steps.detect.outputs.retiring }}
+      retiring_gemini: ${{ steps.detect.outputs.retiring_gemini }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -87,7 +97,11 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          # Lists the models. No model call.
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
+          MODEL_PROVIDERS: ${{ inputs.model_id != '' && inputs.provider || 'claude gemini copilot' }}
           AI_MODELS_CLAUDE: ${{ vars.AI_MODELS_CLAUDE }}
+          AI_MODELS_GEMINI: ${{ vars.AI_MODELS_GEMINI }}
           MODEL_ID: ${{ inputs.model_id }}
           INCUMBENT: ${{ inputs.incumbent }}
         run: bash scripts/model-detection.sh
@@ -145,6 +159,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
           RETIRING: ${{ needs.detect.outputs.retiring }}
+          RETIRING_GEMINI: ${{ needs.detect.outputs.retiring_gemini }}
         run: bash scripts/model-fallback-pr.sh open
 
   gate:
@@ -216,6 +231,7 @@ jobs:
           MODEL_PROMOTE_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           # Lists the models when a queued record is rechecked. No model call.
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY || secrets.GOOGLE_API_KEY }}
           PROMOTION_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_PROMOTION }}
           KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
           FULL_RUN: ${{ github.event.schedule != '51 */4 * * *' }}

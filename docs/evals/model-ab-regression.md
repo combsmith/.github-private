@@ -140,6 +140,9 @@ never changes the A/B verdict. The results are in the step summary and in the
 `INCONCLUSIVE` (throttle, timeout, 5xx, credential) and `NOT_RUN` say nothing about the
 candidate: run it again. They are never a pass.
 
+For a Gemini candidate, `headroom` and `effort` are `NOT_APPLICABLE`: the engine sends Gemini
+neither request. That does not hold a `pass` back.
+
 ## Evidence for the go/no-go
 
 Capture the per-set scores for **both** models and the `>=` verdict, alongside the
@@ -248,6 +251,24 @@ What to know when reading a result:
   While an onboarding issue has an open window, a shadow of its model counts as that window.
 - **A queued rollout is held like a paused one:** nothing new starts, and a shadow window it had open is ended.
 - **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.
+
+### What is different for Gemini
+
+A Gemini record goes through the same gates and the same promotion (#2131), except for this:
+
+- **One A/B, without an effort.** The engine sends Gemini no effort level, so all tasks share one A/B.
+  The judge is still the Claude model.
+- **Both models need quota.** If `scripts/lib/gemini-quota-caps.tsv` has no row for a model, or a cap
+  of 0 on every key, the rollout pauses with `provider_quota_missing` before any paid run. Add the row,
+  then remove the label. A new model never has a row, so expect this pause.
+- **There is no shadow.** Shadow triage runs only Claude. After the A/B, a triage rollout pauses once
+  with `shadow_not_available`. Removing the label accepts the A/B as the only quality evidence.
+- **Live evidence can be slow.** Gemini mostly runs as a fallback. The cost and ring checks may stay
+  INSUFFICIENT for a long time, and then the promotion waits.
+- **A preview model is never chosen as a fallback.** A promoted `-preview` id gets the status `preview`.
+
+To run the A/B by hand, dispatch `model-ab.yml` with `provider: gemini`, or set `AB_PROVIDER=gemini` for
+`scripts/evals/model-ab.sh`.
 
 ## The pipeline promotes a model that passed
 

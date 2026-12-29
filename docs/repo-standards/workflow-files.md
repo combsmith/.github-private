@@ -193,7 +193,8 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   `scripts/model-preflight.sh`, tests in `tests/test_model_preflight.bats`). It is in the same
   org-private-automation class as `skill-eval-report.yml` (runs eval scripts against a frozen held-out
   corpus with a fixed judge), not a thin caller stub. It is dispatched only from `main` (a ref guard fails
-  any other ref) so the A/B always scores the merged tree, and its inputs are validated offline before any
+  any other ref) so the A/B always scores the merged tree. `provider` (`claude` or `gemini`, #2131) says whose
+  models the two are. Its inputs are validated offline before any
   paid model call. It must not be removed by template syncs. If the org template gains a model A/B
   equivalent, remove this exception and defer to the template instead.
 - **Exception:** `hooks-probe.yml` (#2813, epic #2812) is a documented repo-specific workflow with no
@@ -288,12 +289,14 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   exception and defer to the template instead.
 - **Exception:** `model-detection.yml` (#2125, epic #2113) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is a daily (`11 8 * * *`) + `workflow_dispatch`
-  job that compares Anthropic's `GET /v1/models` with the chains in `config/ai-engines.json` and opens
+  job that compares Anthropic's and Google's model lists with the chains in `config/ai-engines.json` (#2131;
+  Copilot is off, with the reason in the policy file) and opens
   one `model-onboarding` issue per line, for the newest model newer than the current one of that line. It makes no model
   call. A refused or incomplete comparison fails the run; it never reports "no new models". The kill
   switch and the one-in-flight limit come from `config/model-rollout-policy.yml` (ADR-0022). Pure logic is
   in `scripts/lib/model-detection.sh`, I/O in `scripts/model-detection.sh`, tests in
-  `tests/test_model_detection.bats`. Its `price` job (#2126) then opens an append-only pricing pull request
+  `tests/test_model_detection.bats`. What differs between providers is in `scripts/lib/model-provider.sh`
+  (tests in `tests/test_model_provider.bats`). Its `price` job (#2126) then opens an append-only pricing pull request
   for each started rollout without a price, reports agreement when the merged price matches the price
   source, and pauses the rollout when it differs or the source has no price
   (`scripts/model-price-pr.sh`, tests in `tests/test_model_price_pr.bats`; see

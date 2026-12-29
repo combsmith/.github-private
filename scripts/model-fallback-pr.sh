@@ -20,6 +20,8 @@ set -euo pipefail
 # Environment:
 #   RETIRING            JSON [{model, deadline}]: the `retiring` output of
 #                       scripts/model-detection.sh. Empty: it made no list
+#   RETIRING_GEMINI     the same for the Gemini chains (`retiring_gemini`, #2131). Unset:
+#                       they are not looked at
 #   GH_TOKEN            contents and pull requests: write. A PAT: checks do not run on a
 #                       pull request opened with the Actions token
 #   GITHUB_REPOSITORY   owner/repo
@@ -32,11 +34,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=scripts/lib/model-retirement.sh
 source "$ROOT/scripts/lib/model-retirement.sh"
+# shellcheck source=scripts/lib/model-provider.sh
+source "$ROOT/scripts/lib/model-provider.sh"
 
 CONFIG="${AI_ENGINES_CONFIG:-$ROOT/config/ai-engines.json}"
 POLICY="${MODEL_ROLLOUT_POLICY:-$ROOT/config/model-rollout-policy.yml}"
 CONFIG_PATH="config/ai-engines.json"
-PROVIDER=claude
 
 error() { printf '::error::model-fallback-pr: %s\n' "$*" >&2; }
 die() { error "$*"; exit 1; }
@@ -133,7 +136,7 @@ if md_switch_on "${KILL_SWITCH_VALUE:-}"; then
   say "Stopped: the rollout kill switch is set. Nothing was checked."
   exit 0
 fi
-if [[ -z "${RETIRING:-}" ]]; then
+if [[ -z "${RETIRING:-}${RETIRING_GEMINI:-}" ]]; then
   say "The detection run made no list of retiring models, so nothing was checked."
   exit 0
 fi
@@ -141,20 +144,36 @@ REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
 : "${GH_TOKEN:?GH_TOKEN is not set}"
 DIR="$(mktemp -d)"
 trap 'rm -rf "$DIR"' EXIT
-printf '%s' "$RETIRING" > "$DIR/retiring.json"
-mr_fallbacks "$PROVIDER" "$CONFIG" "$DIR/retiring.json" > "$DIR/plan.json" \
-  || die "could not choose replacements for the retiring fallbacks"
+
+# replace_fallbacks <retiring json> — every retiring fallback of $PROVIDER.
+replace_fallbacks() {
+  local entry line rc=0
+  printf '%s' "$1" > "$DIR/retiring.json"
+  mr_fallbacks "$PROVIDER" "$CONFIG" "$DIR/retiring.json" > "$DIR/plan.json" \
+    || { error "could not choose replacements for the retiring fallbacks"; return 1; }
+  while IFS= read -r entry; do
+    if [[ "$(jq '.chains | length' <<<"$entry")" -gt 0 ]]; then
+      open_pr "$entry" || rc=1
+    fi
+    while IFS= read -r line; do
+      error "$line"
+      say "- **Error:** $line"
+      rc=1
+    done < <(jq -r '.model as $m | .stops[] | "no model can replace \($m) as the fallback of \(.task) (\(.stop)); a person has to choose"' <<<"$entry")
+  done < <(jq -c '.[]' "$DIR/plan.json")
+  [[ "$(jq length "$DIR/plan.json")" -gt 0 ]] || say "No fallback is retiring."
+  return "$rc"
+}
 
 rc=0
-while IFS= read -r entry; do
-  if [[ "$(jq '.chains | length' <<<"$entry")" -gt 0 ]]; then
-    open_pr "$entry" || rc=1
+for PROVIDER in claude gemini; do
+  if [[ "$PROVIDER" = claude ]]; then list="${RETIRING:-}"; else list="${RETIRING_GEMINI-unset}"; fi
+  [[ "$list" != unset ]] || continue
+  [[ -z "${RETIRING_GEMINI+set}" ]] || say "### $(mv_name "$PROVIDER")"
+  if [[ -z "$list" ]]; then
+    say "The detection run made no list of retiring $(mv_name "$PROVIDER") models, so none was checked."
+    continue
   fi
-  while IFS= read -r line; do
-    error "$line"
-    say "- **Error:** $line"
-    rc=1
-  done < <(jq -r '.model as $m | .stops[] | "no model can replace \($m) as the fallback of \(.task) (\(.stop)); a person has to choose"' <<<"$entry")
-done < <(jq -c '.[]' "$DIR/plan.json")
-[[ "$(jq length "$DIR/plan.json")" -gt 0 ]] || say "No fallback is retiring."
+  replace_fallbacks "$list" || rc=1
+done
 exit "$rc"

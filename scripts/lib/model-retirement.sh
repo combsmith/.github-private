@@ -7,7 +7,8 @@
 # scripts/model-fallback-pr.sh do the I/O. Tests: tests/test_model_retirement.bats.
 #
 # A model is RETIRING when the provider no longer lists it as active, or gives it a
-# deprecation or retirement date (md_normalize_anthropic sets `retiring` and `retires`).
+# deprecation or retirement date (md_normalize_<provider> sets `retiring` and `retires`).
+# A model without an entry in the retirement source is NOT WATCHED: an error, never "safe".
 #   - A retiring CURRENT model (first of a chain) needs its successor onboarded: the
 #     newest active model of the same line. Without one, a person has to choose.
 #   - A retiring FALLBACK (second of a chain) is replaced by a pull request; which model
@@ -34,7 +35,8 @@ MR_KIND="model-retirement"
 # A fallback the provider does not list is an error: it was not checked. (A current
 # model that is not listed is already an error of md_detect.)
 # unlisted: every model of the chains the provider does not list. None may be chosen as a
-# replacement, because nothing shows that it is still active.
+# replacement, because nothing shows that it is still active. The same goes for a model that
+# is not watched, which is an error for a current model too (#2131).
 mr_retiring() {
   jq -n --arg p "$1" --slurpfile cfg "$2" --slurpfile api "$3" '
     ($api[0] | INDEX(.id)) as $by_id
@@ -46,10 +48,13 @@ mr_retiring() {
           | {model: .id, line, released, retired: (.lifecycle == "retired"), deadline: .retires,
              current: [$u[] | select(.current) | .task], fallback: [$u[] | select(.current | not) | .task]}
         ],
-        unlisted: [$uses[].model | select($by_id[.] == null)] | unique,
+        unlisted: [$uses[].model | select($by_id[.] == null or $by_id[.].watched == false)] | unique,
         errors: [
           $uses | map(select(.current | not)) | group_by(.model)[] | select($by_id[.[0].model] == null)
           | "\(.[0].model), the fallback of \(map(.task) | join(", ")), is not in the provider model list, so its retirement cannot be checked"
+        ] + [
+          $uses | group_by(.model)[] | select($by_id[.[0].model].watched == false)
+          | "\(.[0].model), used by \(map(.task) | join(", ")), has no entry in the provider retirement source, so it is not watched"
         ]
       }'
 }

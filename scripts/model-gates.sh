@@ -44,11 +44,14 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$ROOT/scripts/triage_shadow_report.sh"
 # shellcheck source=scripts/lib/model-gates.sh
 source "$ROOT/scripts/lib/model-gates.sh"
+# shellcheck source=scripts/lib/model-provider.sh
+source "$ROOT/scripts/lib/model-provider.sh"
 
 POLICY="${MODEL_ROLLOUT_POLICY:-$ROOT/config/model-rollout-policy.yml}"
 NOW="${MODEL_GATES_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 TODAY="${NOW:0:10}"
 AB_WORKFLOW="model-ab.yml"
+QUOTA_CAPS="${GEMINI_QUOTA_CAPS:-$ROOT/scripts/lib/gemini-quota-caps.tsv}"
 # A dispatched run is listed within seconds; after this it is taken not to exist.
 AB_APPEAR_SECONDS=7200
 # Artifacts are deleted after 30 days, so evidence cannot be older.
@@ -119,10 +122,12 @@ ab_dispatch() {
     "$MODEL" "$INCUMBENT" "$sets" "${effort:-CLI default}" "$request" > "$D/text.md"
   post_event "$event" "$D/text.md" || return 1
   DISPATCHED=true
+  local -a for_provider=()
+  [[ "$PROVIDER" = claude ]] || for_provider=(-f provider="$PROVIDER")
   # One attempt per dispatch: this pipeline does the retries, within the cap.
   gh workflow run "$AB_WORKFLOW" -R "$REPO" --ref "$BRANCH" -f candidate="$MODEL" -f incumbent="$INCUMBENT" \
     -f candidate_effort="$effort" -f incumbent_effort="$effort" -f sets="$sets" -f runs=1 \
-    -f toolless_persona_sets=true -f request_id="$request" >/dev/null \
+    -f toolless_persona_sets=true -f request_id="$request" ${for_provider[@]+"${for_provider[@]}"} >/dev/null \
     || { error "could not dispatch the A/B of $MODEL (#$ISSUE)"; return 1; }
   say "- \`$MODEL\` (#$ISSUE): started the A/B on $sets"
 }
@@ -443,14 +448,27 @@ pause() {
   say "- \`$MODEL\` (#$ISSUE): paused, $1"
 }
 
+# without_shadow — the shadow step of a provider that has none (#2131). It pauses once; a
+# person who lifts that pause accepts the rollout without a shadow, and that goes on record
+# as the result of the step. Returns 0 on record, 1 failed, 3 paused.
+without_shadow() {
+  if ! jq -e --arg i "$INCUMBENT" 'any(.[]; .step == "pause" and .trigger == "shadow_not_available" and .incumbent == $i)' "$D/events.json" >/dev/null; then
+    pause shadow_not_available "shadow triage cannot run a $(mv_name "$PROVIDER") model, so the held-out A/B is the only evidence for triage" || return 1
+    return 3
+  fi
+  printf '**No shadow window.** A person lifted the pause, so the rollout goes on without one. %s\n' "$(spend_line)" > "$D/text.md" || return 1
+  post_event "$(shadow_event pass "no shadow was run; a person accepted the rollout without one")" "$D/text.md" || return 1
+  say "- \`$MODEL\` (#$ISSUE): goes on without a shadow, as a person accepted"
+}
+
 # advance <record json> <paused: true|false> — take one record as far as it can go.
 advance() {
-  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint="" open_inc
-  PAUSED="$paused"
+  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint="" open_inc blocked
+  PAUSED="$paused"; PROVIDER="$(jq -r .provider <<<"$record")"
   ISSUE="$(jq -r .number <<<"$record")"; MODEL="$(jq -r .model <<<"$record")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$record")"
   tasks="$(jq -c '.tasks // []' <<<"$record")"
-  if [[ "$(jq -r .provider <<<"$record")" != claude ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
-    error "the record in #$ISSUE has no usable Claude model and incumbent"
+  if ! mv_in_pipeline "$PROVIDER" || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
+    error "the record in #$ISSUE has no usable Claude or Gemini model and incumbent"
     return 1
   fi
   mpp_has_row "$PRICING_TABLE" "$MODEL" "$TODAY" || has=$?
@@ -476,6 +494,7 @@ advance() {
     [[ "$CAP" = null ]] || { error "the policy names no held-out set for a target task of #$ISSUE"; return 1; }
     plan='[{"effort":"","tasks":[],"sets":[]}]'
   fi
+  plan="$(mv_plan "$PROVIDER" <<<"$plan")" || return 1
 
   LIVE=0
   if [[ -n "$open" ]]; then
@@ -501,9 +520,24 @@ advance() {
     case "$kind" in
       none) return 0 ;;
       shadow-wait) say "- \`$MODEL\` (#$ISSUE): in shadow. $(spend_line "$LIVE")"; return 0 ;;
-      ab-dispatch) ab_dispatch "$(jq -r .effort <<<"$action")" "$(jq -c .sets <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
+      ab-dispatch)
+        if [[ "$PROVIDER" = gemini ]]; then
+          blocked="$(mv_without_quota "$QUOTA_CAPS" "$MODEL" "$INCUMBENT")" || { error "could not read the Gemini quota caps"; return 1; }
+          if [[ -n "$blocked" ]]; then
+            pause provider_quota_missing "\`scripts/lib/gemini-quota-caps.tsv\` lets no key call \`$blocked\`, so the A/B cannot run" || return 1
+            return 0
+          fi
+        fi
+        ab_dispatch "$(jq -r .effort <<<"$action")" "$(jq -c .sets <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
       ab-check) ab_check "$action" || rc=$? ;;
-      shadow-start) shadow_start "$(jq -r .effort <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
+      shadow-start)
+        if ! mv_has_shadow "$PROVIDER"; then
+          without_shadow || rc=$?
+          [[ "$rc" -ne 3 ]] || return 0
+          [[ "$rc" -eq 0 ]] || return 1
+          continue
+        fi
+        shadow_start "$(jq -r .effort <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
       shadow-evaluate) shadow_evaluate "$action" || rc=$? ;;
       shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "${OFF:-the rollout is paused or queued}" || jq -r .reason <<<"$action")")" null || rc=$? ;;
       pause) pause "$(jq -r .trigger <<<"$action")" "$(jq -r .reason <<<"$action")" || return 1; return 0 ;;

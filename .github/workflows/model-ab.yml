@@ -69,6 +69,12 @@ on:
         required: false
         default: false
         type: boolean
+      provider:
+        description: "Whose models both arms are. Gemini takes no effort, and its calls count against gemini-quota-caps.tsv"
+        required: false
+        default: claude
+        type: choice
+        options: [claude, gemini]
       request_id:
         description: "Set by the onboarding pipeline to find its run. Leave empty"
         required: false
@@ -130,6 +136,8 @@ jobs:
       CANDIDATE_EFFORT: ${{ inputs.candidate_effort }}
       INCUMBENT_EFFORT: ${{ inputs.incumbent_effort }}
       SETS: ${{ inputs.sets }}
+      # Read by model-ab.sh (#2131). The judge is a Claude model for both.
+      AB_PROVIDER: ${{ inputs.provider || 'claude' }}
       RUNS: ${{ inputs.runs }}
       PERSONA_FLAG: ${{ inputs.toolless_persona_sets && '--toolless-persona-sets' || '' }}
       # Per-call budget for the A/B matrix (every arm runs through run_triage). Pinned
@@ -237,6 +245,10 @@ jobs:
             npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" # NOSONAR(githubactions:S6505) install scripts required for the native binary setup; version pinned via CLAUDE_CODE_VERSION
           fi
 
+      - name: Install Gemini CLI
+        if: inputs.provider == 'gemini'
+        run: npm install -g @google/gemini-cli # NOSONAR(githubactions:S6505) same install as pr-review.yml and dev-lead-reusable.yml
+
       - name: Liveness & effort probe
         id: probe
         # Candidate preflight (AC #4, #2119): is the candidate's model record
@@ -255,7 +267,13 @@ jobs:
           # timeout and starve the A/B step (#1952). Counted in timeout-minutes above.
           PROBE_TIMEOUT_SECS: "150"
           PROBE_KILL_AFTER: "30s"
-        run: bash scripts/model-preflight.sh "$CANDIDATE" model-preflight.json
+          GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY || '' }}
+          GOOGLE_API_KEY_2: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_2 || '' }}
+          GOOGLE_API_KEY_3: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_3 || '' }}
+          GOOGLE_API_KEY_4: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_4 || '' }}
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
+        run: bash scripts/model-preflight.sh "$CANDIDATE" model-preflight.json "$AB_PROVIDER"
 
       - name: Upload preflight JSON
         # The step summary cannot be read through the API; this artifact can (#2119).
@@ -275,6 +293,13 @@ jobs:
         # attempts (exit 2), up to `runs`, never re-running a scored verdict. The
         # workflow's exit status IS model-ab.sh's verdict (0 accept / 1 regression /
         # 2 infra) — we render the summary first, then propagate it.
+        env:
+          GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GEMINI_API_KEY || '' }}
+          GOOGLE_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY || '' }}
+          GOOGLE_API_KEY_2: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_2 || '' }}
+          GOOGLE_API_KEY_3: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_3 || '' }}
+          GOOGLE_API_KEY_4: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_4 || '' }}
+          GEMINI_CLI_TRUST_WORKSPACE: "true"
         run: |
           set -uo pipefail
           rc=0

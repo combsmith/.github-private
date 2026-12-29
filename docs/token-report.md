@@ -104,6 +104,15 @@ merged rows ("price change invalidates cost evidence"). The reason is a comment 
 issue, which also gets the label `model-onboarding:paused`; remove the label to resume. A page that
 cannot be read or understood fails the run instead.
 
+For a Gemini model (#2131):
+
+- The rates are the paid "Standard" ones for text. Audio prices are left out.
+- A cache write costs the input price, because Google has no separate price for it.
+- The row has the exact model id. Google's ids have no date suffix, and a glob would also match
+  siblings such as `-lite` or `-tts`.
+- Google announces some price changes with a date. The pull request has the rates in force that day.
+  When the date passes, `verify` pauses the rollout, because the price is no longer the merged one.
+
 ### Real token usage (incl. cache)
 
 Cost is computed from **actual API usage**, not estimates. When `TOKEN_LOG_FILE` is set,

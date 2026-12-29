@@ -93,3 +93,12 @@ gemini-3.5-flash*	2026-06-11	0.30	0.03	0.30	1.20
 gemini-3.5-flash*	2026-07-14	1.50	0.15	1.50	9.00
 *gemini*flash*	2025-01-01	0.50	0.05	0.50	2.00
 *gemini*pro*	2025-01-01	2.00	0.20	2.00	8.00
+# The two Gemini models in service (#2131): without rows of their own they took the stale
+# `*gemini*flash*` and `*gemini*pro*` rates (#1141), and an onboarding compares its candidate
+# with them. Exact ids, so that no speech or image model matches. Read 2026-12-29 from
+# https://ai.google.dev/gemini-api/docs/pricing.md.txt, paid tier. The page announces the
+# 2027-01-01 rates. cache_write mirrors input (the page has no such price).
+gemini-3.8-flash	2026-12-29	0.75	0.075	0.75	3.75
+gemini-3.8-flash	2027-01-01	1.50	0.15	1.50	7.50
+gemini-3.1-pro-preview	2026-12-29	2.00	0.20	2.00	12.00
+gemini-3.1-pro-preview	2026-12-29	4.00	0.40	4.00	18.00	200000

@@ -440,7 +440,7 @@ _wrote() { grep -Eq 'git/(trees|commits|refs)|^pr create|^issue (comment|edit)' 
 }
 
 @test "script: a provider with no price source in the policy fails without a request" {
-  _stubs; _record gemini-9 gemini
+  _stubs; _record openai-9 copilot
   run bash "$SCRIPT" open
   [ "$status" -eq 1 ]
   [[ "$output" == *"price source"* ]]
