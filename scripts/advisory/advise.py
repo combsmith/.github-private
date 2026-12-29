@@ -234,7 +234,9 @@ class Asker:
         try:
             while state in RUNNING and self.clock() + POLL < turn:
                 self.sleep(POLL)
-                state = None        # not known again until this read is answered whole
+                if turn - self.clock() < 1:     # the sleep ran long: what is left is kept for the cancel and delete
+                    break
+                state = None       # not known again until this read is answered whole
                 answer = self.send(read, transport.read(ident), limit())
                 body = answer.get("body")
                 if answer.get("status") != 200 or not isinstance(body, dict):

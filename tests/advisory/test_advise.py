@@ -257,6 +257,14 @@ class Background(Case):
         self.assertEqual((cancel["seconds"], delete["seconds"]), (advise.CANCEL_WAIT, advise.DELETE_WAIT))
         self.assertLessEqual(delete["at"], advise.WHOLE)
 
+    def test_a_sleep_that_runs_long_is_followed_by_a_cancel_and_a_delete_and_no_poll(self):
+        # astra alone: its turn ends at WHOLE less the time kept for the cancel; the sleep ends half a second short of it
+        turn = advise.WHOLE - advise.CANCEL_WAIT
+        self.clock.sleep = lambda seconds: Clock.sleep(self.clock, turn - 0.5 - self.clock.now)
+        result = self.alone(astra=[response("queued")], read=[response("in_progress")])
+        self.assertEqual(result["reason"], "timed_out")
+        self.assertEqual(self.vendors.acts(), ["create", "cancel", "delete"])
+
     def test_a_poll_that_hangs_past_the_end_sends_no_cancel_and_no_delete(self):
         never, left = threading.Event(), threading.Event()
 
