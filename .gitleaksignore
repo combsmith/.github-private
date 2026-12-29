@@ -68,3 +68,8 @@ f0978d814b7149848e4f39e2739ed4ad3b0233fd:tests/dev-lead/unit/test_gemini_tier_vi
 # fake "Authorization: Bearer" fixture value that trips curl-auth-header; reworded in
 # a later commit, but gitleaks scans every PR commit. Fake value, not a credential.
 1d3cba95fde8a4a20434d04667525db11e6d59c6:tests/fixtures/otel-collector/logs.json:curl-auth-header:306
+# commit c81811b (#3088 advise.py tests): tests/advisory/test_advise.py held dummy
+# reader keys ("azure-key-0123456789") that trip generic-api-key; replaced by
+# low-entropy placeholders in a later commit, but gitleaks scans every PR commit.
+# Test data, not a credential.
+c81811b9252629d87758fec577b19b68c51fb3c4:tests/advisory/test_advise.py:generic-api-key:27

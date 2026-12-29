@@ -249,6 +249,34 @@ class Background(Case):
         self.assertEqual(self.vendors.acts()[-2:], ["cancel", "delete"])
         self.assertIn("undeleted=0", self.log)
 
+    def test_a_cancel_has_a_limit_of_its_own_whatever_the_polls_took(self):
+        slow = lambda: self.clock.sleep(5) or response("in_progress")       # noqa: E731
+        self.alone(astra=[response("queued")], read=[slow])
+        cancel = next(s for s in self.vendors.sent if s["act"] == "cancel")
+        delete = next(s for s in self.vendors.sent if s["act"] == "delete")
+        self.assertEqual((cancel["seconds"], delete["seconds"]), (advise.CANCEL_WAIT, advise.DELETE_WAIT))
+        self.assertLessEqual(delete["at"], advise.WHOLE)
+
+    def test_a_poll_that_hangs_past_the_end_sends_no_cancel_and_no_delete(self):
+        never, left = threading.Event(), threading.Event()
+
+        def hang():
+            never.wait(30)
+            left.set()
+            return response("in_progress")
+        self.clock = mock.Mock(side_effect=advise.time.monotonic, now=0)
+        self.config["readers"] = {"astra": self.config["readers"]["astra"]}
+        with mock.patch.object(advise, "GRACE", 1 - advise.WHOLE):
+            results = self.run_it("deep", astra=[response("queued")], read=[hang])
+        self.assertEqual(results["astra"]["reason"], "timed_out")
+        never.set()
+        self.assertTrue(left.wait(10))
+        for thread in [t for t in threading.enumerate() if t.name.startswith("lane-")]:
+            thread.join(10)
+        self.assertEqual(self.vendors.acts(), ["create", "read"])
+        self.assertIn("undeleted=1", self.log)
+        self.assertEqual(self.cost()["cost_usd"], WORST["astra"])
+
 
 class RateLimit(Case):
     def test_one_that_billed_nothing_is_asked_once_more_after_its_wait(self):
@@ -269,6 +297,17 @@ class RateLimit(Case):
     def test_it_is_never_asked_a_third_time(self):
         self.run_it(kimi=[limited("5")], kimiazure=[limited("5")])
         self.assertEqual(self.vendors.asked(), ["kimi", "kimi", "kimiazure", "kimiazure"])
+
+    def test_a_wait_that_leaves_no_time_for_the_ask_is_not_waited_for(self):
+        # Kimi's turn is WHOLE less its fallback's share: 80 s are left, and 90 + POLL would not fit.
+        results = self.run_it(kimi=[lambda: self.clock.sleep(820) or limited("90"), chat()])
+        self.assertEqual((self.vendors.asked(), self.clock.slept), (["kimi"], [820]))
+        self.assertEqual(results["kimi"]["reason"], "rate_limited")
+
+    def test_a_sleep_that_runs_long_is_not_followed_by_a_second_ask(self):
+        self.clock.sleep = lambda seconds: Clock.sleep(self.clock, seconds + 1000)
+        self.run_it(kimi=[limited("5"), chat()])
+        self.assertEqual(self.vendors.asked(), ["kimi"])
 
 
 class Fallback(Case):
@@ -385,6 +424,16 @@ class Time(Case):
     def test_the_whole_command_fits_25_minutes(self):
         self.assertLess(advise.WHOLE + advise.GRACE, 25 * 60)
         self.assertGreater(advise.GRACE, 2 * advise.DELETE_WAIT)
+        self.assertGreater(advise.GRACE, advise.CANCEL_WAIT + advise.DELETE_WAIT)
+
+    def test_a_background_reader_with_another_after_it_ends_early_enough_to_delete(self):
+        # Its cancel and its delete each take their whole limit: both end before the later reader's share begins.
+        slow = lambda: self.clock.sleep(5) or response("in_progress")       # noqa: E731
+        self.run_it("deep", kimi=[chat()], astra=[response("queued")], read=[slow],
+                    cancel=[lambda: self.clock.sleep(advise.CANCEL_WAIT) or response("cancelled")],
+                    delete=[lambda: self.clock.sleep(advise.DELETE_WAIT) or DELETED])
+        self.assertEqual(self.vendors.acts("astra")[-2:], ["cancel", "delete"])
+        self.assertLessEqual(self.clock.now, advise.WHOLE - CONFIG["readers"]["kimiazure"]["share"])
 
     def test_the_committed_shares_fit_the_time(self):
         # Azure's lane holds Astra and Kimi's fallback; Bedrock's leaves the fallback its share.
@@ -410,6 +459,7 @@ class Time(Case):
                 results = self.run_it("deep")
         self.assertEqual(set(self.reasons(results).values()), {"timed_out"})
         self.assertEqual(self.cost()["cost_usd"], 0)
+        self.assertEqual({r["usage"]["seconds"] for r in results.values()}, {0})        # none of them began
 
     def test_one_left_while_asking_counts_its_worst_case_and_writes_nothing_more(self):
         never, left = threading.Event(), threading.Event()
@@ -423,6 +473,7 @@ class Time(Case):
             results = self.run_it("single", kimi=[hang])
         self.assertEqual(results["kimi"]["reason"], "timed_out")
         self.assertEqual(results["kimi"]["usage"]["asks"], 1)
+        self.assertGreater(results["kimi"]["usage"]["seconds"], 0)      # the time it was asking, not 0
         self.assertEqual(self.cost()["cost_usd"], WORST["kimi"])
         held = {p.name: p.read_bytes() for p in self.out.iterdir()}
         never.set()

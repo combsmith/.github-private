@@ -26,7 +26,11 @@ Fallback. A reader with `fallback_of` is asked only where that reader was not re
 limited at its second ask, and none of its asks can have been billed (record 2304).
 
 Time. Each host family's readers are a lane, and the lanes run at once. A reader's turn ends where only the `share` of
-each reader after it, its fallback too, is left of WHOLE. GRACE seconds later the command stops waiting for any lane.
+each reader after it, its fallback too, is left of WHOLE, less CANCEL_WAIT for a background response's cancel and, where
+a reader follows, DELETE_WAIT for its delete: each has a limit of its own, so slow polls cannot squeeze it. GRACE seconds
+later the command stops waiting for any lane. A lane still running then is in a request that hung past its own limit,
+such as a look-up of its host's name, and a cancel or delete to that host would most likely hang the same way: none is
+sent. Its response is counted in `undeleted`, and priced at its worst case.
 
 Keys. ADVISORY_AZURE_KEY and ADVISORY_BEDROCK_KEY, each given only to the transport of its own family's host. The log,
 on stderr, has one line a reader, of codes and counts: never a key, a prompt or a vendor's words.
@@ -50,10 +54,12 @@ import transport  # noqa: E402
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "advisory-readers.json"
 KEYS = {"azure": "ADVISORY_AZURE_KEY", "bedrock": "ADVISORY_BEDROCK_KEY"}
 WHOLE = 1440            # the seconds the lanes share, from the command's start
-GRACE = 45              # the seconds past WHOLE a lane still asking is waited for: with WHOLE, under 25 minutes
+GRACE = 45              # the seconds past WHOLE a lane still asking is waited for: with WHOLE, under 25 minutes;
+                        # more than the last reader's delete, which runs after its turn
 POLL = 10               # seconds between two reads of a response still running
 LONGEST_WAIT = 90       # the longest wait a rate limit may name and be waited for
 DELETE_WAIT = 10        # the limit on a stored response's delete, kept from the turn before a later reader's
+CANCEL_WAIT = 10        # the limit on a running response's cancel, kept from every background reader's turn
 ASKS = ("create", "chat")                                       # the acts that may be billed
 RUNNING = ("queued", "in_progress")
 ENDED = ("completed", "incomplete", "failed", "cancelled")      # a response in any other state may still run
@@ -76,6 +82,7 @@ class Read:
         self.worst = Decimal(0)                     # the most its ask may cost, in USD
         self.asks = self.unbilled = self.unreached = 0
         self.created = self.unstored = 0            # responses asked for, and those known not to be stored
+        self.began = None                           # when its read began, on the command's clock
         self.last = self.http = self.raised = None  # for the log: the last ask or poll, its status, what raised
         self.result = None
         self.done = threading.Event()
@@ -235,7 +242,7 @@ class Asker:
                 state = body.get("status")
         finally:
             if state not in ENDED:      # not left to run on and be billed
-                self.tidy(read, transport.cancel, ident, limit())
+                self.tidy(read, transport.cancel, ident, CANCEL_WAIT)
             gone = self.tidy(read, transport.delete, ident, DELETE_WAIT)
             said = gone.get("body")
             if gone.get("status") == 200 and isinstance(said, dict) and said.get("deleted") is True \
@@ -252,7 +259,7 @@ class Asker:
 
     def read(self, read: Read, first: Read | None, turn: float) -> dict:
         """One reader's Result. `first` is the reader it stands in for, waited for until its turn ends."""
-        began = self.clock()
+        began = read.began = self.clock()
 
         def unasked(reason: str) -> dict:
             return advice.unasked(read.name, read.reader, reason, read.asks, round(self.clock() - began, 1))
@@ -282,8 +289,8 @@ def _lane(asker: Asker, members: list, reads: dict, until: float, out: pathlib.P
             firsts = {each.name for each in members[n:]}
             later = [each for each in reads.values() if each.skip is None and (each in members[n + 1:] or each.first in firsts)]
             turn = until - sum(each.reader["share"] for each in later)
-            if later and read.reader["api"] == "responses":
-                turn -= DELETE_WAIT
+            if read.reader["api"] == "responses":
+                turn -= CANCEL_WAIT + (DELETE_WAIT if later else 0)
             result = asker.read(read, reads.get(read.first), turn)
         except Exception as err:
             read.raised, result = err, None
@@ -293,10 +300,10 @@ def _lane(asker: Asker, members: list, reads: dict, until: float, out: pathlib.P
             finish(read, result, out)
 
 
-def finish(read: Read, result: dict | None, out: pathlib.Path, reason: str = "transport") -> None:
+def finish(read: Read, result: dict | None, out: pathlib.Path, reason: str = "transport", seconds: float = 0) -> None:
     """Writes a reader's Result and its line in the log, and lets its fallback go on."""
     try:
-        read.result = result or advice.unasked(read.name, dict({"model": None}, **read.reader), reason, read.asks)
+        read.result = result or advice.unasked(read.name, dict({"model": None}, **read.reader), reason, read.asks, seconds)
         write(out / ("advice.%s.json" % read.name), read.result)
     except Exception as err:        # one not written is that reader's loss alone
         read.raised = read.raised or err
@@ -386,7 +393,8 @@ def job(args, env: dict, live, clock, sleep) -> None:
         asker.closed = True     # from here a lane left behind sends, writes and logs nothing
         for read in reads.values():
             if read.result is None:
-                finish(read, None, out, read.skip or "timed_out")
+                finish(read, None, out, read.skip or "timed_out",
+                       0 if read.began is None else round(clock() - read.began, 1))
         write(out / "cost.json", cost_of(args, reads, True))
 
 
