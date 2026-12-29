@@ -125,21 +125,32 @@ The T4 result below predicts that the queue drops the fixed Dependabot body (#15
     since #3074 it keeps only the group checks that completed by the removal.
   - The queue removed the PR at 22:15:45Z with `reason: "failed_checks"`. The approval
     stood, and `autoMergeRequest` was null.
-  - The dev-lead-retry sweep (run 52630592381, scripts at `2cbba7d9`) logged
-    `[queue-ejection] PR 3146 …: removed at 2026-12-29T22:15:45Z (reason
-    'failed_checks', failed; ejection 1 of 2) → fix-ci`. At 22:56:49Z it posted
-    `<!-- dev-lead-mq-ejection removal=2026-12-29T22:15:45Z sha=395e46f0… class=failed
-    action=fix-ci -->` and dispatched fix-ci (`dev-lead-ci-failure`, run 52632040237).
-    Its payload named head `395e46f0` and one failed check, `duplicate-decl-gate`. The
-    run page shows `main` as its head, as for every `repository_dispatch` run. fix-ci
-    found nothing to change (`status=no-changes`), as expected: the failure is synthetic.
+  - The dev-lead-retry sweep (run 52630592381, scripts at `2cbba7d9`) logged this line:
+
+    ```text
+    [queue-ejection] PR 3146 in combsmith/.github-private: removed at 2026-12-29T22:15:45Z (reason 'failed_checks', failed; ejection 1 of 2) → fix-ci
+    ```
+
+    At 22:56:49Z it posted this marker on the PR:
+
+    ```text
+    <!-- dev-lead-mq-ejection removal=2026-12-29T22:15:45Z sha=395e46f08305ec281ade3cd8772ae02fc44ab217 class=failed action=fix-ci -->
+    ```
+
+    Then it dispatched fix-ci (`dev-lead-ci-failure`, run 52632040237). The payload
+    named head `395e46f0` and one failed check, `duplicate-decl-gate`. The run page
+    shows `main` as its head, as it does for every `repository_dispatch` run. fix-ci
+    found nothing to change (`status=no-changes`). That is expected, because the
+    failure is synthetic.
   - Nothing re-enqueued the PR at the same head: no auto-merge was re-armed and no
     further `AddedToMergeQueueEvent` appeared. #3146 was closed unmerged.
 - **The hook is removed** (#3052), now that the result is recorded.
 - **Cron latency.** The sweep's 2-hour cron fired late or not at all during the trials
   (no run between 02:40Z and 04:43Z on 2026-12-28; the 22:15Z slot on 2026-12-29 had not
-  fired by 22:46Z). Every sweep used here was dispatched by hand, so the response time
-  in production is bounded by the cron, not by dev-lead.
+  fired by 22:46Z). Every sweep used here was dispatched by hand, so the trials did not
+  test the cron path. In production the cron is the normal trigger, not a deadline. A
+  slot can fire late or not at all, and no sweep runs, scheduled or by hand, while
+  `AGENTS_PAUSED` is `true`.
 
 ### Other observations
 
