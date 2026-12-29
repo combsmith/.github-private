@@ -372,6 +372,7 @@ jobs:
             tests/test_qa_lead_holdout_calibration.bats \
             tests/test_advisory_offline_mode.bats \
             tests/advisory_transport.bats \
+            tests/advisory_advice.bats \
             tests/agent_ingress_reference.bats \
             tests/agent_ingress_if_filter.bats \
             tests/test_validate_ingress_if.bats \
