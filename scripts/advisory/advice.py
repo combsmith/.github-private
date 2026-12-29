@@ -52,7 +52,8 @@ MOST = 100                  # the findings one answer may hold, as the instructi
 LAST_LINE = 999999999
 # One line of at most 200 characters: no control, no mark that hides or turns text, no half of a surrogate pair.
 TITLE = re.compile("[^\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb"
-                   "\ud800-\udfff\U000e0000-\U000e007f]{1,200}")
+                   "\U000e0000-\U000e007f]{1,200}")
+LONE_HALF = re.compile("[\ud800-\udfff]")   # checked apart: one class holding it reads as an overlap with U+FFFD
 # An answer in one fence, which a model asked for JSON alone still writes: the object inside is the answer.
 FENCED = re.compile(r"```(?:json)?[ \t]*\r?\n(.*)\r?\n[ \t]*```", re.S)
 COUNTED = 1000000000        # the most tokens a count is believed at
@@ -201,7 +202,7 @@ def _is_finding(said) -> bool:
     return said["severity"] in SEVERITIES and said["category"] in CATEGORIES \
         and (file is None or (isinstance(file, str) and file != "")) \
         and (line is None or (type(line) is int and 1 <= line <= LAST_LINE)) \
-        and isinstance(title, str) and TITLE.fullmatch(title) is not None \
+        and isinstance(title, str) and TITLE.fullmatch(title) is not None and LONE_HALF.search(title) is None \
         and isinstance(message, str) and message != ""
 
 
