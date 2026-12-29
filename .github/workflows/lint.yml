@@ -373,6 +373,7 @@ jobs:
             tests/test_advisory_offline_mode.bats \
             tests/advisory_transport.bats \
             tests/advisory_advice.bats \
+            tests/advisory_advise.bats \
             tests/agent_ingress_reference.bats \
             tests/agent_ingress_if_filter.bats \
             tests/test_validate_ingress_if.bats \
@@ -721,8 +722,9 @@ jobs:
     # config/advisory-readers.json against config/advisory-readers.schema.json and
     # refuses a host the transport (scripts/advisory/transport.py) does not know, a
     # Bedrock reader whose api is not chat, a fallback in the host family of the
-    # reader it stands in for, and readers whose worst cases add up to more than
-    # the per-review ceiling.
+    # reader it stands in for, for a reader that is itself a fallback or not on all
+    # of its reader's paths, and readers whose worst cases add up to more than the
+    # per-review ceiling.
     # Fully HERMETIC (in-repo files only, no network).
     runs-on: ubuntu-latest
     timeout-minutes: 5
