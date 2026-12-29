@@ -93,3 +93,17 @@ gemini-3.5-flash*	2026-06-11	0.30	0.03	0.30	1.20
 gemini-3.5-flash*	2026-07-14	1.50	0.15	1.50	9.00
 *gemini*flash*	2025-01-01	0.50	0.05	0.50	2.00
 *gemini*pro*	2025-01-01	2.00	0.20	2.00	8.00
+
+# ── Advisory readers (#3086) ──────────────────────────────────────────────────
+# One row per `model` in config/advisory-readers.json: input and output are that file's
+# prices, and a test holds the two together. Vendor pages read 2026-12-28.
+# Astra on Azure: Azure bills its input as cache writes, so input is priced at the
+# cache-write rate, 10.00 (the plain input meter is 8.00). Cached input 0.40, "GPT-6.2 Astra
+# (short context) Global": https://azure.microsoft.com/en-us/pricing/details/azure-openai/
+gpt-6.2-astra	2026-12-28	10.00	0.40	10.00	40.00
+# Kimi on Bedrock: cache read 0.20 and cache write 5.00, "Kimi K3.1 Pro - Highspeed", Global
+# CRIS: https://aws.amazon.com/bedrock/pricing/
+global.moonshotai.kimi-k3.1	2026-12-28	4.00	0.20	5.00	20.00
+# Kimi on Azure: Azure's price list has no Kimi K3.1 meter at 2.30 / 11.50, so no cached
+# price can be matched to it. Both cache columns are the input price.
+Kimi-K3.1	2026-12-28	2.30	2.30	2.30	11.50

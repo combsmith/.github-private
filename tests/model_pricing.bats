@@ -228,6 +228,22 @@ setup() {
   [ "$output" = "2.00 0.10 2.50 10.00" ]
 }
 
+# The advisory readers' models (#3086), by the name each answer gives. Azure bills
+# Astra's input as cache writes, so its cache-write price is its input price.
+@test "price_for: the advisory readers' models from 2026-12-28, and no price before — #3086" {
+  run price_for "gpt-6.2-astra" "2026-12-28"
+  [ "$output" = "10.00 0.40 10.00 40.00" ]
+  run price_for "global.moonshotai.kimi-k3.1" "2026-12-28"
+  [ "$output" = "4.00 0.20 5.00 20.00" ]
+  run price_for "Kimi-K3.1" "2026-12-28"
+  [ "$output" = "2.30 2.30 2.30 11.50" ]
+  local id
+  for id in "gpt-6.2-astra" "global.moonshotai.kimi-k3.1" "Kimi-K3.1"; do
+    run price_for "$id" "2026-12-27"
+    [ -z "$output" ]
+  done
+}
+
 @test "price_for: unknown model → empty" {
   run price_for "mystery-model-v9" "2026-06-07"
   [ -z "$output" ]

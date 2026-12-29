@@ -194,6 +194,7 @@ jobs:
             tests/test_validate_engines.bats \
             tests/test_ai_engines_parity.bats \
             tests/test_validate_ai_engines.bats \
+            tests/test_validate_advisory_readers.bats \
             tests/test_validate_model_rollout_policy.bats \
             tests/test_model_detection.bats \
             tests/test_model_chain.bats \
@@ -712,6 +713,27 @@ jobs:
 
       - name: Validate config/ai-engines.json
         run: python3 scripts/validate-ai-engines.py
+
+  validate-advisory-readers:
+    # The advisory readers' gate (#3086, epic #3083). Validates
+    # config/advisory-readers.json against config/advisory-readers.schema.json and
+    # refuses a host the transport (scripts/advisory/transport.py) does not know, a
+    # Bedrock reader whose api is not chat, a fallback in the host family of the
+    # reader it stands in for, and readers whose worst cases add up to more than
+    # the per-review ceiling.
+    # Fully HERMETIC (in-repo files only, no network).
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python deps
+        run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt
+
+      - name: Validate config/advisory-readers.json
+        run: python3 scripts/validate-advisory-readers.py
 
   validate-interaction-contracts:
     # Interaction-contract well-formedness gate (Story 2 / #1404, AC #5). Parses

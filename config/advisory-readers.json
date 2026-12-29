@@ -1,0 +1,48 @@
+{
+  "$schema": "./advisory-readers.schema.json",
+  "version": 1,
+  "ceiling_usd_per_review": 10,
+  "ceiling_usd_per_day": 50,
+  "readers": {
+    "astra": {
+      "host": "combsmith-pr-review.services.ai.azure.com",
+      "deployment": "gpt-6.2-astra",
+      "model": "gpt-6.2-astra",
+      "api": "responses",
+      "paths": ["deep"],
+      "effort": { "critical": "max", "elsewhere": "xhigh" },
+      "output_tokens": 72000,
+      "prompt_characters": 190000,
+      "seconds": 120,
+      "share": 900,
+      "usd_per_million": { "input": 10, "output": 40 }
+    },
+    "kimi": {
+      "host": "bedrock-runtime.us-west-2.amazonaws.com",
+      "deployment": "global.moonshotai.kimi-k3.1",
+      "model": "global.moonshotai.kimi-k3.1",
+      "api": "chat",
+      "paths": ["single", "deep"],
+      "effort": { "critical": "max", "elsewhere": "xhigh" },
+      "output_tokens": 64000,
+      "prompt_characters": 190000,
+      "seconds": 900,
+      "share": 540,
+      "usd_per_million": { "input": 4, "output": 20 }
+    },
+    "kimiazure": {
+      "host": "combsmith-pr-review.services.ai.azure.com",
+      "deployment": "kimi-k3.1-pro",
+      "model": "Kimi-K3.1",
+      "api": "chat",
+      "paths": ["single", "deep"],
+      "fallback_of": "kimi",
+      "effort": { "critical": "max", "elsewhere": "xhigh" },
+      "output_tokens": 61130,
+      "prompt_characters": 190000,
+      "seconds": 900,
+      "share": 540,
+      "usd_per_million": { "input": 2.3, "output": 11.5 }
+    }
+  }
+}

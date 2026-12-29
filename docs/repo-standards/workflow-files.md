@@ -177,6 +177,11 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   the engine libs read the file (`ai_models_default`, tests: `tests/dev-lead/unit/test_ai_engines_config.bats`). For the same reason the
   `pull_request`/`push` `paths:` filters include `config/**`. Template syncs must not remove the job or the
   path. If the org template gains an equivalent, remove this exception and defer to the template instead.
+- **Exception:** The `validate-advisory-readers` job in `lint.yml` (#3086, epic #3083) is a repo-specific
+  gate with no org template equivalent. It validates `config/advisory-readers.json` with
+  `scripts/validate-advisory-readers.py` (tests: `tests/test_validate_advisory_readers.bats`). Template syncs
+  must not remove it. If the org template gains an equivalent, remove this exception and defer to the
+  template instead.
 - **Exception:** `holdout-guard.yml` (#692, epic #581) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is the hard CI enforcement behind the advisory
   `.github/CODEOWNERS` rule over `evals/`: it fails any PR authored by the automated skill-proposer identity
