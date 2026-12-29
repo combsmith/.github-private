@@ -490,6 +490,17 @@ tier_for_intent() {
   esac
 }
 
+# prompt_cache_ttl_for_intent <intent_type> — the prompt-cache TTL of the main
+# conversation for a dev-lead run (docs/prompt-cache-ttl.md, #3140), or nothing for
+# an intent with no policy. Issue runs wait longer than 5 minutes on test suites, and
+# under 5m each such turn writes its whole context again; PR passes almost never do.
+prompt_cache_ttl_for_intent() {
+  case "${1:-}" in
+    fix-issue|fix-issue-resume) echo 1h ;;
+    fix-reviews|review-changes|fix-bot-comment|fix-ci|rebase|on-mention|human-pr) echo 5m ;;
+  esac
+}
+
 # _usage_threshold — DEV_LEAD_USAGE_THRESHOLD (default: 75%), the usage percent at
 # or above which an engine (or a Gemini key) counts as out of headroom.
 _usage_threshold() {
@@ -2684,6 +2695,13 @@ _note_engine_invocation() {
 run_writer_with_fallback() {
   local prompt_file="$1"
   local intent="${2:-}"
+
+  # Exported for this call only. An intent with no policy keeps what it inherited.
+  local _cache_ttl
+  _cache_ttl="$(prompt_cache_ttl_for_intent "$intent")"
+  if [[ -n "$_cache_ttl" ]]; then
+    local -x CLAUDE_CODE_PROMPT_CACHE_TTL="$_cache_ttl"
+  fi
 
   # Clear any stale failure-reason sidecar from a prior invocation in the same
   # process. Before each terminal failure return below we write a one-line
