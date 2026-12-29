@@ -94,7 +94,7 @@ EOF
 # detect [dir] [config]: candidates over the fixtures.
 detect() {
   run python3 "$PY" detect --dir "${1:-$IN}" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
-    --config "${2:-$CONFIG}"
+    ${DETECT_TODAY:+--today "$DETECT_TODAY"} --config "${2:-$CONFIG}"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   KEYS="$(jq -r '.candidates[].key' <<< "$output")"
 }
@@ -1511,6 +1511,17 @@ churn_of() {
   detect
   churn_of 'churn:combsmith/broodly:pr-77'
   [[ "$EV" == *"1 run in the last 7 days"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a build later in the week counts the 7 dates ending on the build date, not the Monday (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  # 2026-12-16 is within 7 days of the 2026-12-21 Monday, but not of a 2026-12-27 build
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-16 0
+  item_state combsmith/broodly pr 77 merged
+  DETECT_TODAY=2026-12-27 detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"no runs in the last 7 days"* ]] || { echo "$EV"; false; }
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
 }
 
 @test "churn: a state that could not be read is unknown and counts in full (#3103)" {

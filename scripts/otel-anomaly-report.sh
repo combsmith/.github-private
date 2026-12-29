@@ -493,7 +493,7 @@ cmd_build() {
   # The investigation candidates (#2910). A failure here is loud but keeps the
   # report: publish files nothing without candidates.json.
   if python3 "$REPORT_PY" detect --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
-      --week "$WEEK_DATE" > "${dir}/candidates.json.tmp" 2> "${dir}/detect.stderr"; then
+      --week "$WEEK_DATE" --today "$TODAY" > "${dir}/candidates.json.tmp" 2> "${dir}/detect.stderr"; then
     mv "${dir}/candidates.json.tmp" "${dir}/candidates.json"
     printf -- '- investigation candidates: %s\n' \
       "$(jq -r '[.candidates[].key] | if length == 0 then "none" else map("`" + . + "`") | join(", ") end' "${dir}/candidates.json")"

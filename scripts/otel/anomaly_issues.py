@@ -294,8 +294,11 @@ def densest(items, within_days, ok):
 class Ctx:
     """The windowed runs and what every detection shares."""
 
-    def __init__(self, d, start, end, week, public):
+    def __init__(self, d, start, end, week, public, today=None):
         self.d, self.start, self.end, self.week, self.public = d, start, end, week, public
+        # The build date. week is the Monday of its ISO week, the report's identifier;
+        # a manual build later in the week anchors "the last 7 days" here (#3103).
+        self.today = today or week
         path = os.path.join(d, "run-features-window.csv")
         if not os.path.exists(path):
             die(f"{path}: no windowed run features (run the window command first)")
@@ -931,8 +934,8 @@ def det_churn(settled, cfg):
         for k in span:
             personas[ctx.persona(k)] = personas.get(ctx.persona(k), 0) + 1
         ranked = sorted(personas.items(), key=lambda x: (-x[1], x[0]))
-        # The last 7 days are the 7 dates ending on the report date (ctx.week), inclusive.
-        recent_from = (to_date(ctx.week) - datetime.timedelta(days=6)).isoformat()
+        # The last 7 days are the 7 dates ending on the build date (ctx.today), inclusive.
+        recent_from = (to_date(ctx.today) - datetime.timedelta(days=6)).isoformat()
         recent = sum(day_of(ctx.runs[k]) >= recent_from for k in item_keys)
         recent_text = f"{recent or 'no'} run{'s' if recent != 1 else ''} in the last 7 days"
         state = states.get(item, ar.UNKNOWN)
@@ -1078,8 +1081,8 @@ def det_laptop(ctx, cfg):
     return out
 
 
-def detect(d, start, end, week, cfg, public):
-    ctx = Ctx(d, start, end, week, public)
+def detect(d, start, end, week, cfg, public, today=None):
+    ctx = Ctx(d, start, end, week, public, today)
     cands, ran = [], {}
     ran[CHANGEPOINT] = ctx.cp_err is None
     if ran[CHANGEPOINT]:
@@ -1555,6 +1558,8 @@ def main(argv):
         d.add_argument("--start", type=ar.valid_date, required=True)
         d.add_argument("--end", type=ar.valid_date, required=True)
         d.add_argument("--week", type=ar.valid_date, required=True)
+        d.add_argument("--today", type=ar.valid_date, default=None,
+                       help="the build date; defaults to --week (#3103)")
         d.add_argument("--config", default=CONFIG)
     pl = sub.add_parser("plan")
     pl.add_argument("--candidates", required=True)
@@ -1583,7 +1588,7 @@ def main(argv):
         sys.stdout.write("".join(f"{x}\n" for x in lookups(a.dir, a.start, a.end, a.week, cfg, ar.load_public())))
         return 0
     if a.cmd == "detect":
-        doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public())
+        doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public(), a.today)
         sys.stdout.write(ar.scrub(json.dumps(doc, indent=1, sort_keys=True)) + "\n")
         return 0
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):

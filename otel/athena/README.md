@@ -1167,7 +1167,7 @@ the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
 query's 30 days; no success, the items' spend per week of the 30 days; churn, the
 cost of the item's runs, per week of `within_days`, or 0 for a merged or closed item
-with no run in the last 7 days, which so ranks last (#3103; an unknown state counts in full); a TTL, what the configured one
+with no run in the 7 dates ending on the build date, which so ranks last (#3103; an unknown state counts in full); a TTL, what the configured one
 costs over the recommended one; a laptop session or agent type, the week's cost over
 the median.
 
