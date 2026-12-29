@@ -11,10 +11,15 @@
 #   [{id, line, lifecycle, released, retiring, retires}]
 # released = epoch seconds, null = unknown. retiring = deprecated, retired, or given a
 # date for either; retires = the retirement date (YYYY-MM-DD), null = none given.
-# A second provider needs its own md_normalize_<provider> and a fetch function.
+# watched = false: nothing says whether the model is retiring (Gemini only, #2131).
+# Gemini's normaliser is mv_normalize_gemini in scripts/lib/model-provider.sh, with the
+# rest of what differs between providers.
 #
 # "Current model" of a task: the first model of tasks.<task>.<provider> in
 # config/ai-engines.json. Of a line: the newest current model among its tasks.
+
+# shellcheck source=scripts/lib/model-provider.sh
+source "$(dirname "${BASH_SOURCE[0]}")/model-provider.sh"
 
 MD_LABEL="model-onboarding"
 MD_ID_RE='^[A-Za-z0-9][A-Za-z0-9._:/@-]*$'

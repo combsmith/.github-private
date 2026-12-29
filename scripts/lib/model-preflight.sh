@@ -13,6 +13,7 @@
 #   INCONCLUSIVE  throttle, timeout, 5xx or credential problem: says nothing about
 #                 the candidate, so it never counts as a pass (ADR-0022)
 #   NOT_RUN       the probe had no credential to run with
+#   NOT_USED      engine.sh does not use this with the provider (#2131), so it is no gap
 
 # mp_is_model_id <text> — an id that is safe in a URL path and a JSON string.
 mp_is_model_id() {
@@ -127,6 +128,36 @@ mp_triage_result() {
   esac
 }
 
+# mp_compatibility_gemini <record.json> — mp_compatibility for Google's model record
+# (GET /v1beta/models/<id>, or `null`). engine.sh sends Gemini a prompt and a model, no
+# effort, thinking or sampling, so the only question is whether the model takes a prompt.
+mp_compatibility_gemini() {
+  jq -cs '
+    (if length == 1 and (.[0] == null or (.[0] | type == "object" and (.name | type) == "string"))
+     then .[0] else error("not a model record") end) as $r
+    | (if $r == null or (($r.supportedGenerationMethods // []) | index("generateContent")) != null then []
+       else [{name: "generateContent", tiers: [], detail: "the model does not answer generateContent"}] end)
+    | {status: (if length > 0 then "MISMATCH" elif $r == null then "NOT_RUN" else "PASS" end), mismatches: .}' "$1"
+}
+
+# mp_gemini_result <rc> <rate limited: 0|1> <stdout file> <stderr file>
+# Judges one Gemini CLI call; the caller asks engine.sh whether it was a rate limit.
+mp_gemini_result() {
+  if [[ "$1" -eq 0 ]]; then
+    if grep -q '[^[:space:]]' "$3" 2>/dev/null; then printf 'PASS\tok\n'; else printf 'FAIL\tempty-result\n'; fi
+  elif [[ "$1" -eq 124 || "$1" -eq 137 ]]; then
+    printf 'INCONCLUSIVE\ttimeout\n'
+  elif [[ "$2" -eq 1 ]]; then
+    printf 'INCONCLUSIVE\trate_limit\n'
+  elif grep -qiE 'API[ _]key not valid|API_KEY_INVALID|PERMISSION_DENIED|UNAUTHENTICATED|set an auth method|must specify the GEMINI_API_KEY' "$3" "$4" 2>/dev/null; then
+    printf 'INCONCLUSIVE\tcredential\n'
+  elif grep -qE 'INTERNAL|UNAVAILABLE|DEADLINE_EXCEEDED|(^|[^0-9])50[0234]([^0-9]|$)' "$3" "$4" 2>/dev/null; then
+    printf 'INCONCLUSIVE\tserver_error\n'
+  else
+    printf 'FAIL\trejected\n'
+  fi
+}
+
 # mp_headroom_result <rc> <response header file> [key unusable]
 # Prints {status, reason, http_status, x_ratelimit_headers, anthropic_ratelimit_headers}.
 # check_provider_headroom reads the x-ratelimit-*-tokens pair. NO_HEADERS is a 2xx
@@ -180,7 +211,7 @@ mp_report() {
     | [$checks | .compatibility, .liveness, .headroom, .effort[], .triage | .status] as $all
     | {schema_version: 1, candidate: $model,
        overall: (if any($all[]; . == "FAIL" or . == "MISMATCH") then "fail"
-                 elif all($all[]; . == "PASS" or . == "NO_HEADERS") then "pass"
+                 elif all($all[]; . == "PASS" or . == "NO_HEADERS" or . == "NOT_USED") then "pass"
                  else "inconclusive" end),
        checks: $checks}'
 }

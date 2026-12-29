@@ -7,7 +7,8 @@
 # scripts/model-fallback-pr.sh do the I/O. Tests: tests/test_model_retirement.bats.
 #
 # A model is RETIRING when the provider no longer lists it as active, or gives it a
-# deprecation or retirement date (md_normalize_anthropic sets `retiring` and `retires`).
+# deprecation or retirement date (md_normalize_anthropic and mv_normalize_gemini set
+# `retiring` and `retires`).
 #   - A retiring CURRENT model (first of a chain) needs its successor onboarded: the
 #     newest active model of the same line. Without one, a person has to choose.
 #   - A retiring FALLBACK (second of a chain) is replaced by a pull request; which model
@@ -29,12 +30,14 @@ source "$_MR_DIR/model-chain.sh"
 MR_KIND="model-retirement"
 
 # mr_retiring <provider> <config.json> <models.json>
-# Prints {retiring, unlisted, errors}: each retiring model of the provider's chains as
+# Prints {retiring, unlisted, unwatched, errors}: each retiring model of the provider's chains as
 #   {model, line, released, retired, deadline, current: [tasks], fallback: [tasks]}
 # A fallback the provider does not list is an error: it was not checked. (A current
 # model that is not listed is already an error of md_detect.)
-# unlisted: every model of the chains the provider does not list. None may be chosen as a
-# replacement, because nothing shows that it is still active.
+# unwatched: every model of the chains that is listed, but whose retirement source has no
+# readable row for it (#2131). It is reported as not watched, never as safe.
+# unlisted: every model of the chains the provider does not list, and the unwatched ones.
+# None may be chosen as a replacement, because nothing shows that it stays active.
 mr_retiring() {
   jq -n --arg p "$1" --slurpfile cfg "$2" --slurpfile api "$3" '
     ($api[0] | INDEX(.id)) as $by_id
@@ -46,7 +49,8 @@ mr_retiring() {
           | {model: .id, line, released, retired: (.lifecycle == "retired"), deadline: .retires,
              current: [$u[] | select(.current) | .task], fallback: [$u[] | select(.current | not) | .task]}
         ],
-        unlisted: [$uses[].model | select($by_id[.] == null)] | unique,
+        unlisted: [$uses[].model | select($by_id[.] == null or $by_id[.].watched == false)] | unique,
+        unwatched: [$uses[].model | select($by_id[.].watched == false)] | unique,
         errors: [
           $uses | map(select(.current | not)) | group_by(.model)[] | select($by_id[.[0].model] == null)
           | "\(.[0].model), the fallback of \(map(.task) | join(", ")), is not in the provider model list, so its retirement cannot be checked"

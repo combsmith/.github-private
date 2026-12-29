@@ -221,6 +221,21 @@ issue cannot be read, the run fails and the shadow stays on until a later run su
 | Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow calls. The model's other live calls do not count. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
 | Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read (listing, download and run-lookup failures are retried via `COLLECT_ATTEMPTS`; extraction failures, malformed record files and unparseable provenance are counted as failed reads with no retry) or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
 
+### Gemini models
+
+Gemini records take the same steps (#2131), with these differences:
+
+- **The A/B** is dispatched with `provider: gemini`. By hand: `AB_PROVIDER=gemini scripts/evals/model-ab.sh
+  <candidate> <incumbent> triage`. Both arms are pinned through `GEMINI_FLASH_MODEL_CHAIN` and take no effort. The
+  judge stays the fixed Claude model.
+- **The fleet's own caps come first.** When `scripts/lib/gemini-quota-caps.tsv` leaves the candidate or the
+  incumbent no calls, the rollout pauses with `provider_cannot_be_evaluated`. Give the model a cap before you
+  remove the label, or it pauses again.
+- **There is no shadow.** Shadow triage runs Claude candidates only. When a target task is a routing tier, the
+  rollout pauses with the same trigger after the A/B passes. Removing the label accepts the A/B alone.
+
+### Reading a result
+
 What to know when reading a result:
 
 - **`dev-lead` and `security-lead` run without tools.** They are persona sets, which a manual dispatch refuses

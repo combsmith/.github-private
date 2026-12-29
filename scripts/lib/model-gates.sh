@@ -19,7 +19,9 @@
 #        began, from its owner record (see mg_owner)
 #   Either result can also hold pause: "<trigger>": its spend is not known in full, so
 #   the rollout pauses with that trigger whatever the result is.
-#   {step: "pause", trigger}
+#   {step: "pause", trigger, about}
+#        about: "shadow" when the provider has no shadow (#2131). Lifting that pause accepts
+#        the held-out A/B without one
 #   {step: "gates-passed", tasks}
 # Every event also holds incumbent: the model the rollout was measured against then. A
 # retirement can reopen a record against another one, and what was measured before that
@@ -34,15 +36,16 @@ MG_MARK="<!-- model-onboarding-step: "
 # Only comments by this account are events: anyone can comment on a public issue.
 MG_AUTHOR="github-actions[bot]"
 
-# mg_plan <policy.json> <tasks json>
+# mg_plan <policy.json> <tasks json> [provider]
 # Prints the A/Bs a rollout needs: [{effort, tasks, sets}], one per reasoning effort its
 # tasks run at, each with the union of their held-out sets. engine.sh pins deep, audit
-# and single to high; the rest run at the CLI default. Fails on a task without a set.
+# and single to high; the rest run at the CLI default. Gemini gets no effort at all, so all
+# its tasks share one A/B. Fails on a task without a set.
 mg_plan() {
-  jq -c --argjson tasks "$2" '
+  jq -c --argjson tasks "$2" --arg p "${3:-claude}" '
     .quality_gate.sets_by_task as $sets
     | if ($tasks | length) == 0 or any($tasks[]; $sets[.] == null) then error("a target task has no held-out set") else . end
-    | [$tasks[] | {task: ., effort: (if IN("deep", "audit", "single") then "high" else "" end)}]
+    | [$tasks[] | {task: ., effort: (if $p == "claude" and IN("deep", "audit", "single") then "high" else "" end)}]
     | group_by(.effort)
     | map({effort: .[0].effort, tasks: map(.task),
            sets: (reduce .[].task as $t ([]; . + ($sets[$t] - .)))})' "$1"
@@ -170,6 +173,7 @@ mg_next() {
     | ([$new[] | select(mine and (.result == "regression" or .result == "refusal"))] | last) as $bad
     | ([$new[] | select(.pause)] | last) as $unsure
     | [$new[] | select(mine and .step == "shadow-result" and .result == "insufficient")] as $short
+    | (.has_shadow == false and any(.events[]; mine and .step == "pause" and .about == "shadow")) as $accepted
     | def budget: {action: "pause", trigger: "budget_exhausted",
         reason: (if $s.cap == null then "none of the target tasks has a spend cap in the policy" else "the spend cap is reached" end)};
       if .paused then {action: (if $open then "shadow-stop" else "none" end)}
@@ -184,8 +188,14 @@ mg_next() {
         if ([$new[] | select(mine and .step == "ab-result" and .result == "infra" and .effort == $todo.effort)] | length) > .max_infra_retries then
           {action: "pause", trigger: "infra_failure_after_retries", reason: "the A/B still has no verdict after \(.max_infra_retries) retries"}
         elif $broke then budget
+        elif (.quota_block // "") != "" then
+          {action: "pause", trigger: "provider_cannot_be_evaluated", about: "quota",
+           reason: "the held-out A/B cannot run: \(.quota_block)"}
         else {action: "ab-dispatch", effort: $todo.effort, sets: $todo.sets} end
-      elif .routing and (any(.events[]; mine and .step == "shadow-result" and .result == "pass") | not) then
+      elif .routing and .has_shadow == false and ($accepted | not) then
+        {action: "pause", trigger: "provider_cannot_be_evaluated", about: "shadow",
+         reason: "the held-out A/B passed, but shadow triage cannot run a model of this provider, and a target task decides how much review a pull request gets"}
+      elif .routing and ($accepted | not) and (any(.events[]; mine and .step == "shadow-result" and .result == "pass") | not) then
         if $open and .today > $open.end then
           $open + {action: "shadow-evaluate",
                    since: ([$new[] | select(mine and .step == "shadow-start" and .effort == $open.effort) | .at] | first // $open.at)}
@@ -315,15 +325,20 @@ mg_shadow_text() {
     "", $spend'
 }
 
-# mg_pause_text <trigger> <reason> <model>
+# mg_pause_text <trigger> <reason> <model> [about]
 mg_pause_text() {
-  local next
-  case "$1" in
+  local next then="The failed step then runs again; what it already spent still counts."
+  case "$1${4:+:$4}" in
+    provider_cannot_be_evaluated:quota)
+      next="give the model a cap in \`scripts/lib/gemini-quota-caps.tsv\` (a maintainer decision, never a guess)" ;;
+    provider_cannot_be_evaluated:shadow)
+      next="decide whether the A/B is enough evidence on its own; if it is not, close this issue. If it is"
+      then="Removing it accepts the rollout without a shadow, and the gates pass." ;;
     budget_exhausted) next="raise \`spend_cap_usd\` in \`config/model-rollout-policy.yml\`" ;;
     infra_failure_after_retries) next="fix what stopped the runs linked above" ;;
     shadow_inconclusive_after_windows) next="look at why the windows above had no verdict (with too few pull requests, more windows will not help: change \`shadow\` in \`config/model-rollout-policy.yml\`)" ;;
     *) next="look at the evidence above and decide whether the step should run again, or close this issue" ;;
   esac
-  printf '**Paused: %s.** %s.\n\nModel `%s`, trigger `%s`. Nothing further is started for it.\n\nTo resume: %s, then remove the label `%s`. The failed step then runs again; what it already spent still counts.\n' \
-    "${1//_/ }" "${2^}" "$3" "$1" "$next" "$MPP_PAUSED_LABEL"
+  printf '**Paused: %s.** %s.\n\nModel `%s`, trigger `%s`. Nothing further is started for it.\n\nTo resume: %s, then remove the label `%s`. %s\n' \
+    "${1//_/ }" "${2^}" "$3" "$1" "$next" "$MPP_PAUSED_LABEL" "$then"
 }

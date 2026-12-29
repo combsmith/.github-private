@@ -83,24 +83,27 @@ mo_gates_passed() {
   jq -e --argjson t "$2" 'any(.[]; .step == "gates-passed" and ($t - (.tasks // [])) == [])' "$1" >/dev/null
 }
 
-# mo_gate_stages <events.json> <tasks json> — the quality and shadow stages, from what
+# mo_gate_stages <events.json> <tasks json> [incumbent] — the quality and shadow stages, from what
 # model-gates.sh recorded. As in mg_next, a result from before the last pause no longer
 # counts against the model, and only `gates-passed` for all of these tasks says that
-# everything asked for has passed.
+# everything asked for has passed. <incumbent> is given for a provider without a shadow
+# (#2131): there a lifted "shadow" pause against it is a person's acceptance of the A/B alone.
 mo_gate_stages() {
-  jq -c --argjson t "$2" '
+  jq -c --argjson t "$2" --arg i "${3:-}" '
     ([to_entries[] | select(.value.step == "pause") | .key] | last // -1) as $p
     | .[$p + 1:] as $new
     | any(.[]; .step == "gates-passed" and ($t - (.tasks // [])) == []) as $done
     | ([$new[] | select(.step == "ab-result")] | last) as $ab
     | ([.[] | select(.step == "shadow-result")] | last) as $sh
     | ([$new[] | select(.step == "shadow-result")] | last) as $newsh
+    | ($i != "" and any(.[]; .step == "pause" and .about == "shadow" and .incumbent == $i)) as $accepted
     | [ (if $ab.result == "regression" then {status: "fail", trigger: "holdout_regression", reason: $ab.reason}
          elif $done then {status: "pass", trigger: null, reason: "the held-out A/B passed"}
          else {status: "insufficient", trigger: null, reason: "the quality gates have not finished"} end + {stage: "quality"}),
         (if $newsh.result == "regression" then {status: "fail", trigger: "shadow_regression", reason: $newsh.reason}
          elif $newsh.result == "refusal" then {status: "fail", trigger: "refusal_or_error_rate_spike", reason: $newsh.reason}
          elif $done and $sh.result == "pass" then {status: "pass", trigger: null, reason: $sh.reason}
+         elif $done and $accepted then {status: "pass", trigger: null, reason: "a person accepted the held-out A/B without a shadow, which this provider does not have"}
          else {status: "insufficient", trigger: null, reason: "no passing shadow window"} end + {stage: "shadow"}) ]' "$1"
 }
 
@@ -227,12 +230,22 @@ mo_canary_stages() {
 
 # ── Part 2: the chain change ─────────────────────────────────────────────────
 
-# mo_rate_group <config.json> <model>   (stdin: the provider's rate-limits page, Markdown)
+# mo_rate_group <config.json> <model> [provider]   (stdin: the provider's rate-limits page, Markdown)
 # Prints the model's rate_limit_group. Models in one table row share a limit, so it is
 # the group of a catalogued model in the same row, or a new one named after this model.
 # Fails when the model is in no row, in rows that disagree, or when the row's catalogued
-# models do not have one group between them.
+# models do not have one group between them. Google limits every Gemini model on its own
+# (#2131), so there the group is the model itself, as long as the page still says that.
 mo_rate_group() {
+  if [[ "${3:-claude}" = gemini ]]; then
+    jq -Rrs --slurpfile cfg "$1" --arg m "$2" '
+      if gsub("\\s+"; " ") | contains("Limits vary depending on the specific model being used") | not then
+        error("the rate-limits page no longer says that each model has its own limit")
+      elif any($cfg[0].models | to_entries[]; .key != $m and .value.rate_limit_group == $m) then
+        error("the group \($m) is already used by another model")
+      else $m end'
+    return
+  fi
   jq -Rrs --slurpfile cfg "$1" --arg m "$2" '
     def stem: sub("^claude-"; "") | sub("-[0-9]{8}$"; "");
     # does the row entry (sonnet-5-6, or opus-4-x for a whole major) name this stem?
@@ -253,10 +266,11 @@ mo_rate_group() {
         | if any($known[]; .id != $m and .group == $new) then error("the group \($new) is already used by a model with another limit") else $new end end'
 }
 
-# mo_catalog_entry <provider> <group> <issue> — the catalog entry of a promoted model.
+# mo_catalog_entry <provider> <group> <issue> [status] — the catalog entry of a promoted
+# model, active unless a status is given (mv_catalog_status).
 mo_catalog_entry() {
-  jq -nc --arg p "$1" --arg g "$2" --arg n "$3" \
-    '{provider: $p, status: "active", rate_limit_group: $g, notes: ["Added by model onboarding (#\($n))."]}'
+  jq -nc --arg p "$1" --arg g "$2" --arg n "$3" --arg s "${4:-active}" \
+    '{provider: $p, status: $s, rate_limit_group: $g, notes: ["Added by model onboarding (#\($n))."]}'
 }
 
 # mo_with_model <config.json> <model> <entry json> — the config with the model in the

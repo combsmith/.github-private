@@ -51,6 +51,7 @@ PAUSE_TRIGGERS = (
     "retirement_without_successor",
     "retirement_deadline_too_close",
     "retirement_several_incumbents",
+    "provider_cannot_be_evaluated",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
 
@@ -83,13 +84,16 @@ def mapof(item, optional=False):
 
 PCT = number(0, 100)
 NONEMPTY = string(pattern=r"\S")
+HTTPS = string(pattern=r"^https://\S+\Z")
 
 SCHEMA = {
     "version": integer(),  # one_of checked below
+    # Copilot is the one provider that is off (#2131). Each place needs its reason.
+    "detection": {"disabled": {"copilot": NONEMPTY}},
     "default": {
         "chain_source": NONEMPTY,
         "fallback_order": string(one_of=("previous_current_then_existing_fallback_then_other_task",)),
-        "rate_limit_source": {"claude": string(pattern=r"^https://\S+\Z")},
+        "rate_limit_source": {"claude": HTTPS, "gemini": HTTPS},
     },
     "quality_gate": {
         "comparator": NONEMPTY,
@@ -107,7 +111,7 @@ SCHEMA = {
         "unit": string(one_of=("usd_per_invocation",)),
         "max_increase_pct": number(0),
         "evidence_method": string(one_of=("reprice_incumbent_records",)),
-        "price_source": {"claude": string(pattern=r"^https://\S+\Z")},
+        "price_source": {"claude": HTTPS, "gemini": HTTPS},
     },
     "latency": {
         "p50_max_increase_pct": number(0),
@@ -154,6 +158,8 @@ SCHEMA = {
     },
     "retirement": {
         "min_lead_days": integer(0),
+        "source": {"gemini": HTTPS},
+        "not_watched": {"copilot": NONEMPTY},
     },
     "kill_switch": {
         "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*\Z"),

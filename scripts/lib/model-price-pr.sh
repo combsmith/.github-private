@@ -18,7 +18,8 @@ source "$_MPP_DIR/model-detection.sh"
 
 MPP_PAUSED_LABEL="$MD_LABEL:paused"
 
-# mpp_stem <model id> — the id without a release date: what a price row is named after.
+# mpp_stem <model id> — the id without a release date. The glob of its price rows is
+# mv_price_glob (scripts/lib/model-provider.sh): <stem>* for Claude, the exact id for Gemini.
 mpp_stem() {
   sed -E 's/-[0-9]{8}$//' <<<"$1"
 }
@@ -73,7 +74,7 @@ mpp_tiers() {
 
 # mpp_rows <model id> <date> <tiers.json> — the rows for model-pricing.tsv.
 mpp_rows() {
-  jq -r --arg glob "$(mpp_stem "$1")*" --arg date "$2" '
+  jq -r --arg glob "$(mv_price_glob "$1")" --arg date "$2" '
     .[] | [$glob, $date, .input, .cache_read, .cache_write, .output] + (if .over > 0 then [.over | tostring] else [] end)
     | join("\t")' "$3"
 }

@@ -219,12 +219,13 @@ stay in the chain.
 | `fable-5.2` | Fable 5.2 |
 | `fable-5-5.1` | Fable 5, Fable 5.1 |
 
-Each Gemini model in the file has its own group. The groups are the best published
+Each Gemini model in the file has its own group, named after the model: Google limits each model on its own. The groups are the best published
 guide, not a guarantee: the agents may sign in with a subscription token, whose
 limits may be shared more widely.
 
 **Retirement dates.** Set `retirement_date` when the provider announces one. A
-"not sooner than" date on Anthropic's deprecations page is not an announcement.
+"not sooner than" date on Anthropic's deprecations page is not an announcement. A shutdown date
+on Google's page is: Google calls it the earliest possible one, so plan for it.
 The pull request that replaces a retiring fallback sets it for you when the provider has given a date.
 For a retiring current model, set it by hand. Without it, `mc_select_chains` can keep
 that model as the fallback when its successor is promoted, and the next daily run then
@@ -232,9 +233,11 @@ opens a pull request to replace it.
 
 ### When a configured model is retiring
 
-`model-detection.yml` checks every model in the Claude chains each day (#2130). A
-model counts as retiring when the provider's model list no longer calls it `active`,
-or gives it a `deprecated_at` or `retires_at` date.
+`model-detection.yml` checks every model in the Claude and Gemini chains each day
+(#2130, #2131). A Claude model counts as retiring when Anthropic's model list no longer calls it
+`active`, or gives it a `deprecated_at` or `retires_at` date. A Gemini model counts as retiring when
+[Google's deprecations page](https://aistudio.google.com/docs/deprecations) gives it a shutdown date or
+lists it as deprecated. That page is `retirement.source` in `config/model-rollout-policy.yml`.
 
 | Retiring model | What happens |
 |---|---|
@@ -244,7 +247,13 @@ or gives it a `deprecated_at` or `retires_at` date.
 | Current model of one task, while the successor is also measured against another task's model | The issue is also labelled `model-onboarding:paused`, because the quality gates compare with one model only. Remove the label if that comparison is enough for every task. |
 | Fallback | A pull request replaces it with the model `mc_select_chains` chooses. If none qualifies, the run fails until a person chooses one. While that pull request is open, the run warns when a fallback in it is retiring too. |
 
-Gemini and Copilot chains are not watched yet (#2131).
+A Gemini chain model with no readable row on that page is reported as "not watched" in the run summary. It is
+never reported as safe.
+
+**Copilot models are neither detected nor watched.** No source lists the ids that the Copilot chains use, or
+their retirement dates, in a form a program can read. The reasons are in `detection.disabled` and
+`retirement.not_watched` in the policy file, and every daily run that is not paused prints them. Check GitHub's page of
+[supported models](https://docs.github.com/en/copilot/reference/ai-models/supported-models) by hand.
 
 **Retired models.** Mark a model `retired` when no chain, pin, eval judge, A/B
 default or baseline uses it. Keep its price rows, so old token records can still be

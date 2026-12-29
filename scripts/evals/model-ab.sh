@@ -38,6 +38,10 @@ set -euo pipefail
 # caller's environment holds, and the judge always does, so the evidence JSON's
 # candidate_effort / incumbent_effort (null = CLI default) state what really ran.
 #
+# Provider (#2131): AB_PROVIDER=gemini compares two Gemini models. The arm is then pinned
+# with GEMINI_FLASH_MODEL_CHAIN, and Gemini is the only engine it may use. The judge stays
+# the fixed Claude model, so scores of both providers are given by the same judge.
+#
 # Triage confusion counts (#2118): for the triage set, each arm reports
 #   false_approves   expected escalate, predicted approve (a missed escalation)
 #   false_escalates  expected approve, predicted escalate
@@ -61,6 +65,7 @@ set -euo pipefail
 #
 # Env overrides (mirroring gate.sh, so offline tests stay network-free):
 #   AB_JUDGE_MODEL   fixed judge model held across both arms (default: a fixed sonnet id)
+#   AB_PROVIDER      claude (default) or gemini: whose models are compared
 #   AB_CANDIDATE_EFFORT / AB_INCUMBENT_EFFORT
 #                    low|medium|high|xhigh|max for that arm (default: the CLI default)
 #   EVAL_ENGINE_CMD  base generator command (default: run_triage)
@@ -88,6 +93,9 @@ INCUMBENT_EFFORT="${AB_INCUMBENT_EFFORT:-}"
 
 # shellcheck source=../lib/effort-levels.sh
 source "$SCRIPT_DIR/../lib/effort-levels.sh"
+# shellcheck source=../lib/model-provider.sh
+source "$SCRIPT_DIR/../lib/model-provider.sh"
+PROVIDER="${AB_PROVIDER:-claude}"
 
 die() {
   # stdout (not stderr) so the reason is visible in workflow logs and capturable
@@ -106,10 +114,29 @@ if [[ -z "$CANDIDATE" ]] || [[ -z "$INCUMBENT" ]]; then
   die "usage: model-ab.sh <candidate_model> <incumbent_model> [skill ...]"
 fi
 shift 2 || true
+mv_known "$PROVIDER" || die "unknown provider '$PROVIDER' (expected claude or gemini)"
+# ARM_PIN: what holds an arm on its provider; JUDGE_PIN: what brings the judge back to Claude.
+ARM_PIN=(); JUDGE_PIN=""
+if [[ "$PROVIDER" != claude ]]; then
+  ARM_PIN=("REVIEW_ENGINE=$PROVIDER" "AI_ENGINES=$PROVIDER")
+  JUDGE_PIN="export REVIEW_ENGINE=claude AI_ENGINES=claude"
+  # AI_ENGINES narrows config/ai-engines.json; it cannot turn a disabled provider on. The
+  # engine then falls back to another provider, and both arms would run (say) Claude under
+  # the requested provider's model ids. Not eligible = infra error, never an accept verdict.
+  _eligible_chain="$(
+    export AI_ENGINES="$PROVIDER"; unset DEV_LEAD_ENGINES
+    # shellcheck source=../lib/engine-chain.sh
+    source "$SCRIPT_DIR/../lib/engine-chain.sh" >/dev/null 2>&1 && ai_engine_chain
+  )" || _eligible_chain=""
+  [[ "$_eligible_chain" = "$PROVIDER" ]] \
+    || die "provider '$PROVIDER' is not enabled in config/ai-engines.json (the engine would run '${_eligible_chain:-another provider}' instead); arms were not scored"
+fi
 for effort in "$CANDIDATE_EFFORT" "$INCUMBENT_EFFORT"; do
   [[ -z "$effort" ]] || effort_level_valid "$effort" \
     || die "invalid effort '$effort' (expected one of: $EFFORT_LEVELS)"
 done
+# engine.sh sends only Claude an effort; the evidence must not name one that never ran.
+[[ "$PROVIDER" = claude ]] || { CANDIDATE_EFFORT=""; INCUMBENT_EFFORT=""; }
 
 # Default matrix: both held-out sets named in the story.
 if [[ "$#" -gt 0 ]]; then
@@ -142,6 +169,7 @@ cat >"$JUDGE_SHIM" <<EOF
 set -euo pipefail
 export CLAUDE_TRIAGE_MODEL_CHAIN="$AB_JUDGE_MODEL"
 unset CLAUDE_TRIAGE_EFFORT
+$JUDGE_PIN
 base="$EVAL_JUDGE_CMD"
 if command -v "\$base" >/dev/null 2>&1; then
   exec "\$base" "\$@"
@@ -164,7 +192,7 @@ _is_scored() { [ "$1" -eq 0 ] || [ "$1" -eq 1 ]; }
 run_arm() {
   local skill="$1" model="$2" effort="$3" out rc=0
   if out="$(
-        CLAUDE_TRIAGE_MODEL_CHAIN="$model" \
+        env "$(mv_triage_chain_var "$PROVIDER")=$model" "${ARM_PIN[@]}" \
         CLAUDE_TRIAGE_EFFORT="$effort" \
         EVAL_ENGINE_CMD="$EVAL_ENGINE_CMD" \
         EVAL_JUDGE_CMD="$JUDGE_SHIM" \

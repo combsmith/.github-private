@@ -14,6 +14,17 @@
 # `rings.dwell_and_sample_from` points at them.
 version: 1
 
+# Stage 1: which providers new models are detected for (#2131). Claude and Gemini are, from
+# their model list APIs. A provider that is off needs its reason here; every detection run
+# prints it.
+detection:
+  disabled:
+    copilot: >-
+      there is no machine-readable list of the ids its chains use. They are GitHub Models
+      ids, and that catalog (https://models.github.ai/catalog/models) no longer answers with
+      a list. GitHub's own page of supported models names them by display name, not by id
+      (both read 2026-12-29).
+
 # What "the default for a (family, tier)" is, and how a promotion edits the chain.
 default:
   # The default is the first model of tasks.<tier>.<provider> in this file.
@@ -28,6 +39,8 @@ default:
   # the new model's rate_limit_group from here; the fallback rule needs it.
   rate_limit_source:
     claude: https://platform.claude.com/docs/en/api/rate-limits.md
+    # Google limits each model on its own; the page is read to check that it still says so.
+    gemini: https://aistudio.google.com/docs/rate-limits.md
 
 # Stage 5: held-out quality. Pass is non-regression, not proof of improvement.
 quality_gate:
@@ -63,6 +76,7 @@ cost:
   # model takes its rates from here, and they are read again before promotion.
   price_source:
     claude: https://platform.claude.com/docs/en/about-claude/pricing.md
+    gemini: https://aistudio.google.com/docs/pricing.md
 
 # Stage 7: latency per invocation against the incumbent.
 latency:
@@ -163,6 +177,16 @@ data_retention:
 # gives at least 60 days' notice.
 retirement:
   min_lead_days: 30
+  # Where a provider publishes the dates (#2131). Claude has no entry: its model list API
+  # carries them. Google calls the dates on its page the earliest possible ones, so they
+  # are the deadline to plan for. A model without a readable row there is not watched.
+  source:
+    gemini: https://aistudio.google.com/docs/deprecations.md
+  # Providers whose models are not watched, and why. Every detection run says so.
+  not_watched:
+    copilot: >-
+      No source gives a retirement date for the ids its chains use. GitHub's page of
+      supported models has a retirement table, but by display name, so check it by hand.
 
 # One repository variable stops detection, promotion and the watch: set it to `true` (like
 # AGENTS_PAUSED). A paused pipeline cuts and merges nothing.
@@ -180,7 +204,8 @@ concurrency:
 # no_fallback_qualifies: the stop for a human that ADR-0023 decided. #2130 added the
 # three retirement_* reasons: a model about to go dark needs a person when the pipeline
 # cannot replace it in time. #3062 added shadow_inconclusive_after_windows, which bounds the
-# waiting below. INSUFFICIENT data waits and retries within its limit; it never passes.
+# waiting below. #2131 added provider_cannot_be_evaluated: the fleet's own Gemini caps leave
+# a model no calls, or a routing tier has no shadow for its provider. INSUFFICIENT data waits and retries within its limit; it never passes.
 pause_triggers:
   - holdout_regression
   - shadow_regression
@@ -200,4 +225,5 @@ pause_triggers:
   - retirement_without_successor
   - retirement_deadline_too_close
   - retirement_several_incumbents
+  - provider_cannot_be_evaluated
 insufficient_data: wait

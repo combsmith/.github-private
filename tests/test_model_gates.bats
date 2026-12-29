@@ -532,6 +532,41 @@ _steps() { jq -c '[.[].body | capture("model-onboarding-step: (?<j>\\{.*?\\}) --
   [ "$(_dispatches)" -eq 1 ]
 }
 
+# _gemini <cap> — a priced Gemini record; both models have that daily cap.
+_gemini() {
+  MODEL=gemini-9-flash INC=gemini-8-flash
+  _setup_run "$MODEL" "$INC" '["triage"]'
+  jq '.[0].body |= sub("\"provider\":\"claude\""; "\"provider\":\"gemini\"")' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  cp "$ROOT/scripts/lib/model-pricing.tsv" "$T/prices.tsv"
+  printf '%s\t2026-01-01\t1\t0.1\t1\t5\n' "$MODEL" "$INC" >> "$T/prices.tsv"
+  printf '1\t%s\tpaid\t%s\t%s\t%s\n' "$MODEL" "$1" "$1" "$1" "$INC" "$1" "$1" "$1" > "$T/caps.tsv"
+  export PRICING_TABLE="$T/prices.tsv" GEMINI_QUOTA_CAPS="$T/caps.tsv"
+}
+
+@test "script: a Gemini record dispatches a Gemini A/B, and a Claude one names no provider (#2131)" {
+  _gemini 20
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  grep '^workflow run' "$GH_LOG" | grep -q -- "candidate=$MODEL .*incumbent=$INC .*provider=gemini"
+  _sonnet
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_dispatches)" -eq 1 ]
+  ! grep '^workflow run' "$GH_LOG" | grep -q 'provider=' || false
+}
+
+@test "script: a Gemini record whose cap is 0 pauses without a run (#2131)" {
+  _gemini 0
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(_dispatches)" -eq 0 ]
+  jq -e '.[0].labels | any(.name == "model-onboarding:paused")' "$T/issues.json"
+  jq -r '.[-1].body' "$T/comments.json" | grep -q 'provider_cannot_be_evaluated'
+  jq -r '.[-1].body' "$T/comments.json" | grep -q 'gemini-quota-caps.tsv'
+}
+
 @test "script: a pass outside a routing tier records the run, the spend and the weak set, and is done" {
   _sonnet
   run bash "$SCRIPT"
@@ -1329,6 +1364,6 @@ _to_killed_start() {
   yq -o=json . "$ROOT/.github/workflows/model-ab.yml" > "$T/wf.json" 2>/dev/null || yq . "$ROOT/.github/workflows/model-ab.yml" > "$T/wf.json"
   jq -re '."run-name"' "$T/wf.json" | grep -qF "format(' [{0}]', inputs.request_id)"
   [ "$(jq -c '(.on // .["true"]).workflow_dispatch.inputs | keys' "$T/wf.json")" = \
-    '["candidate","candidate_effort","incumbent","incumbent_effort","request_id","runs","sets","toolless_persona_sets"]' ]
+    '["candidate","candidate_effort","incumbent","incumbent_effort","provider","request_id","runs","sets","toolless_persona_sets"]' ]
   grep -q 'ADR-0022' "$ROOT/.github/workflows/model-ab.yml"
 }

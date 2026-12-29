@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[18]: TBD"
+  _fails_with "pause_triggers[19]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -261,6 +261,29 @@ del node[p[-1]]"
   _fails_with "cost.price_source.claude: must match"
 }
 
+@test "a provider that is off, or not watched, needs its reason (#2131)" {
+  for key in detection.disabled retirement.not_watched; do
+    _mutate "d['${key%.*}']['${key#*.}']['copilot'] = ''"
+    _validate
+    _fails_with "$key.copilot: must match"
+    _mutate "del d['${key%.*}']['${key#*.}']"
+    _validate
+    _fails_with "$key: missing"
+  done
+}
+
+@test "a Gemini source that is missing or not an https URL fails (#2131)" {
+  _mutate 'd["retirement"]["source"]["gemini"] = "ftp://example.com"'
+  _validate
+  _fails_with "retirement.source.gemini: must match"
+  _mutate 'del d["cost"]["price_source"]["gemini"]'
+  _validate
+  _fails_with "cost.price_source.gemini: missing"
+  _mutate 'del d["default"]["rate_limit_source"]["gemini"]'
+  _validate
+  _fails_with "default.rate_limit_source.gemini: missing"
+}
+
 @test "a watch interval shorter than the schedule, or a watch of no days, fails (#2129)" {
   _mutate "d['post_promotion_watch']['interval_hours'] = 3"
   _validate
@@ -285,7 +308,7 @@ del node[p[-1]]"
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[18]: must be one of"
+  _fails_with "pause_triggers[19]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {

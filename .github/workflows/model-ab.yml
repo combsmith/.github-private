@@ -44,6 +44,12 @@ on:
         required: false
         default: "claude-opus-5-5"  # model-pin-ok: A/B test requires specific model versions for non-regression check (#1950, #1978, #1979)
         type: string
+      provider:
+        description: "Whose models are compared (#2131). The judge is the fixed Claude model either way"
+        required: false
+        default: "claude"
+        type: choice
+        options: [claude, gemini]
       candidate_effort:
         description: "Candidate reasoning effort: low, medium, high, xhigh or max. Empty = CLI default"
         required: false
@@ -125,6 +131,15 @@ jobs:
       # caches an install indefinitely — flush via the Actions cache UI or bump the
       # variable. Mirrors skill-eval-report.yml / pr-review.yml.
       CLAUDE_CODE_VERSION: ${{ vars.CLAUDE_CODE_VERSION || 'latest' }}
+      # A Gemini run only (#2131): a Claude run never holds these keys. More than one, because
+      # engine.sh rotates them under the caps of gemini-quota-caps.tsv.
+      GOOGLE_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY || '' }}
+      GEMINI_API_KEY: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY || '' }}
+      GOOGLE_API_KEY_2: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_2 || '' }}
+      GOOGLE_API_KEY_3: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_3 || '' }}
+      GOOGLE_API_KEY_4: ${{ inputs.provider == 'gemini' && secrets.GOOGLE_API_KEY_4 || '' }}
+      GEMINI_CLI_TRUST_WORKSPACE: "true"
+      PROVIDER: ${{ inputs.provider }}
       CANDIDATE: ${{ inputs.candidate }}
       INCUMBENT: ${{ inputs.incumbent }}
       CANDIDATE_EFFORT: ${{ inputs.candidate_effort }}
@@ -178,6 +193,7 @@ jobs:
         run: |
           set -euo pipefail
           bash scripts/evals/model-ab-dispatch.sh --validate-only \
+            --provider "$PROVIDER" \
             --candidate "$CANDIDATE" \
             --incumbent "$INCUMBENT" \
             --candidate-effort "$CANDIDATE_EFFORT" \
@@ -237,6 +253,13 @@ jobs:
             npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" # NOSONAR(githubactions:S6505) install scripts required for the native binary setup; version pinned via CLAUDE_CODE_VERSION
           fi
 
+      - name: Install Gemini CLI
+        if: inputs.provider == 'gemini'
+        run: |
+          export PATH="$HOME/.npm-global/bin:$PATH"
+          npm install -g "@google/gemini-cli" # NOSONAR(githubactions:S6505) same install as pr-review.yml
+          echo "gemini CLI: $(gemini --version 2>/dev/null || echo unavailable)"
+
       - name: Liveness & effort probe
         id: probe
         # Candidate preflight (AC #4, #2119): is the candidate's model record
@@ -255,7 +278,7 @@ jobs:
           # timeout and starve the A/B step (#1952). Counted in timeout-minutes above.
           PROBE_TIMEOUT_SECS: "150"
           PROBE_KILL_AFTER: "30s"
-        run: bash scripts/model-preflight.sh "$CANDIDATE" model-preflight.json
+        run: bash scripts/model-preflight.sh "$CANDIDATE" model-preflight.json "$PROVIDER"
 
       - name: Upload preflight JSON
         # The step summary cannot be read through the API; this artifact can (#2119).
@@ -279,6 +302,7 @@ jobs:
           set -uo pipefail
           rc=0
           bash scripts/evals/model-ab-dispatch.sh \
+            --provider "$PROVIDER" \
             --candidate "$CANDIDATE" \
             --incumbent "$INCUMBENT" \
             --candidate-effort "$CANDIDATE_EFFORT" \
