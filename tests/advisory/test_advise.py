@@ -24,7 +24,7 @@ import transport  # noqa: E402
 
 CONFIG = json.loads((ROOT / "config" / "advisory-readers.json").read_text(encoding="utf-8"))
 AZURE, BEDROCK = CONFIG["readers"]["astra"]["host"], CONFIG["readers"]["kimi"]["host"]
-KEYS = {"ADVISORY_AZURE_KEY": "azure-key-0123456789", "ADVISORY_BEDROCK_KEY": "bedrock-key-0123456789"}
+KEYS = {"ADVISORY_AZURE_KEY": "azure-azure-azure", "ADVISORY_BEDROCK_KEY": "bedrock-bedrock-bedrock"}
 WORST = {"astra": 4.78, "kimi": 2.04, "kimiazure": 1.139995}
 DIFF = """diff --git a/scripts/one.sh b/scripts/one.sh
 index 1111111..2222222 100755
