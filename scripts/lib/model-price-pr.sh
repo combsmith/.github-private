@@ -174,11 +174,14 @@ mpp_compare() {
 # mpp_ready   (stdin: a JSON array of REST issues)
 # The onboarding records to price, as md_records prints them: open, and not queued,
 # waiting for a task, or paused.
-mpp_ready() {
+mpp_ready() { mpp_ready_issues | md_records; }
+
+# mpp_ready_issues   (stdin: a JSON array of REST issues) — the same choice without reading the
+# record markers, so a damaged one cannot fail it. Prints the issues.
+mpp_ready_issues() {
   jq --arg label "$MD_LABEL" '
     [.[] | select(.state == "open")
-     | select([.labels[]?.name] | any(. == "\($label):queued" or . == "\($label):needs-task" or . == "\($label):paused") | not)]' \
-    | md_records
+     | select([.labels[]?.name] | any(. == "\($label):queued" or . == "\($label):needs-task" or . == "\($label):paused") | not)]'
 }
 
 # mpp_pause_comment <trigger> <model id> <source url> [detail] — the comment that pauses

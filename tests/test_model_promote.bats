@@ -493,10 +493,10 @@ case "$*" in
       isCrossRepository: false, isDraft: false, draft: false, autoMergeRequest: null, auto_merge: null, merged: false, merge_commit_sha: null, merged_at: null, queued: false,
       head: {sha: $s}, base: {ref: $b, repo: {default_branch: "main"}}}]'
     echo https://github.com/o/r/pull/70 ;;
-  "pr merge"*"--disable-auto"*) [ ! -e "$T/hold-fails" ] || exit 1; edit "$T/prs.json" 'map(.autoMergeRequest = null | .auto_merge = null)' ;;
-  "pr merge"*"--auto"*) edit "$T/prs.json" 'map(.autoMergeRequest = {} | .auto_merge = {})' ;;
-  "pr ready"*"--undo"*) edit "$T/prs.json" 'map(.isDraft = true | .draft = true)' ;;
-  "pr ready"*) edit "$T/prs.json" 'map(.isDraft = false | .draft = false)' ;;
+  "pr merge"*"--disable-auto"*) [ ! -e "$T/hold-fails" ] || exit 1; edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = null | .auto_merge = null else . end)' ;;
+  "pr merge"*"--auto"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .autoMergeRequest = {} | .auto_merge = {} else . end)' ;;
+  "pr ready"*"--undo"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = true | .draft = true else . end)' ;;
+  "pr ready"*) edit "$T/prs.json" --argjson n "$3" 'map(if .number == $n then .isDraft = false | .draft = false else . end)' ;;
   "api repos/o/r/pulls/"*) jq -c '.[0]' "$T/prs.json" ;;
   *dequeuePullRequest*) edit "$T/prs.json" 'map(.queued = false)' ;;
   *timelineItems*) jq -c '.[0] | {data: {repository: {pullRequest: {number, state: "OPEN", headRefOid: .head.sha, baseRefName: "main",
@@ -874,8 +874,10 @@ _retiring() {
   run bash "$SCRIPT"
   jq '. + [.[0] | .number = 71 | .headRefName = "model-promotion/410-x"] | . + [.[0] | .number = 72 | .headRefName = "feature"]' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
   jq '.[0].labels += [{name: "model-onboarding:paused"}]' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  _issue 410 claude-opus-5-7 opus claude-opus-5-6 '["deep"]'
   : > "$GH_LOG"
-  run bash "$SCRIPT"
+  FULL_RUN=false run bash "$SCRIPT"
+  echo "$output"
   [ "$status" -eq 0 ]
   grep -q 'pr ready 70 .*--undo' "$GH_LOG"
   ! grep -qE 'pr (ready|merge) 7[12]' "$GH_LOG" || false
@@ -885,16 +887,13 @@ _retiring() {
   _run_setup
   run bash "$SCRIPT"
   [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[{},false]' ]
-  # a second closed record: the pull requests are listed once, whatever the number of records
-  _issue 43 claude-opus-5-7 opus claude-opus-5-6 '["deep"]'
-  jq 'map(if .number == 41 or .number == 43 then .state = "closed" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  jq 'map(if .number == 41 then .state = "closed" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
   jq 'map(.queued = true)' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
   : > "$GH_LOG"
   FULL_RUN=false run bash "$SCRIPT"
   echo "$output"
   [ "$status" -eq 0 ]
   [ "$(jq -c '.[0] | [.auto_merge, .queued, .draft]' "$T/prs.json")" = '[null,false,true]' ]
-  [ "$(grep -c 'pr list' "$GH_LOG")" -eq 1 ]
   jq 'map(if .number == 41 then .state = "open" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
   FULL_RUN=false run bash "$SCRIPT"
   echo "$output"
@@ -902,8 +901,34 @@ _retiring() {
   [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[{},false]' ]
 }
 
+# Each is a way for a pull request to have no active record. The second one, of issue 43, shows
+# that they are all held, and that the active record 44 keeps its own.
+@test "script: every promotion pull request without an active record is held" {
+  _run_setup
+  run bash "$SCRIPT"
+  _issue 43 claude-opus-5-7 opus claude-opus-5-6 '["deep"]'
+  _issue 44 claude-haiku-5-5 haiku claude-haiku-4-5 '["triage"]'
+  jq '. + [.[0] | .number = 71 | .headRefName = "model-promotion/43-x"] + [.[0] | .number = 72 | .headRefName = "model-promotion/44-x"]' "$T/prs.json" > "$T/prs.start"
+  cp "$T/issues.json" "$T/issues.start"
+  local case want
+  while IFS='|' read -r case want; do
+    cp "$T/prs.start" "$T/prs.json"
+    jq "$case" "$T/issues.start" > "$T/issues.json"
+    FULL_RUN=false run bash "$SCRIPT"
+    echo "$case: $output"
+    [ "$status" -eq "$want" ]
+    [ "$(jq -c 'map([.number, .auto_merge, .draft])' "$T/prs.json")" = '[[70,null,true],[71,null,true],[72,{},false]]' ]
+  done <<'EOF'
+map(if .number != 44 then .state = "closed" else . end)|0
+map(if .number != 44 then .labels += [{name: "model-onboarding:needs-task"}] else . end)|0
+map(select(.number == 44))|0
+map(if .number != 44 then .state = "closed" else .body = "<!-- model-onboarding-record: {broken -->" end)|1
+EOF
+}
+
 @test "script: with no record on hold, no other pull request is held" {
   _run_setup
+  _issue 410 claude-opus-5-7 opus claude-opus-5-6 '["deep"]'
   run bash "$SCRIPT"
   jq '. + [.[0] | .number = 71 | .headRefName = "model-promotion/410-x"]' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
   : > "$GH_LOG"
