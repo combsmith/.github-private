@@ -309,12 +309,14 @@ jobs:
           # config/ holds ai-engines.json, the engine defaults the scripts read (#1973).
           # otel/ holds the collector config (#2708), so it runs at the same
           # channel commit as the scripts.
+          # requirements/ci/npm/gemini-cli holds the Gemini CLI lockfile (#3143).
           sparse-checkout: |
             scripts
             config
             prompts/dev-lead
             personas/dev-lead
             otel
+            requirements/ci/npm/gemini-cli
 
       - name: Protect dev-lead scripts from accidental git staging
         run: echo ".dev-lead/" >> .gitignore
@@ -573,19 +575,40 @@ jobs:
           # Log the CLI version in use, cached or fresh (#1957).
           echo "claude-code version: $(claude --version 2>/dev/null || echo unavailable)"
 
+          # The Gemini CLI comes from a committed lockfile, without install scripts
+          # (#3143), and only from this checkout, never the target repository's. It is a
+          # fallback, so a missing lockfile (an older agent ref) or a failed install only
+          # warns. To move the version: docs/repo-standards/gemini.md.
+          install_gemini() {
+            # The shared CLI cache can hold a gemini installed without a version, by a run
+            # from before #3143. Remove it, so it cannot stand in for the pinned one.
+            rm -rf "$HOME/.npm-global/bin/gemini" "$HOME/.npm-global/lib/node_modules/@google/gemini-cli"
+            if [ ! -f .dev-lead/requirements/ci/npm/gemini-cli/package-lock.json ]; then
+              echo "::warning::Gemini CLI not installed: no .dev-lead/requirements/ci/npm/gemini-cli lockfile"
+              return 0
+            fi
+            npm ci --ignore-scripts --no-audit --no-fund --prefix .dev-lead/requirements/ci/npm/gemini-cli || {
+              echo "::warning::Gemini CLI not installed: the install from the lockfile failed"
+              return 0
+            }
+            echo "$GITHUB_WORKSPACE/.dev-lead/requirements/ci/npm/gemini-cli/node_modules/.bin" >> "$GITHUB_PATH"
+            export PATH="$GITHUB_WORKSPACE/.dev-lead/requirements/ci/npm/gemini-cli/node_modules/.bin:$PATH"
+            echo "gemini CLI installed: $(gemini --version 2>/dev/null || echo unavailable)"
+          }
+
           case "$DEV_LEAD_ENGINE" in
             claude)
-              npm install -g @google/gemini-cli || true
+              install_gemini
               if ! gh copilot --version >/dev/null 2>&1; then
                 gh extension install github/gh-copilot || true
               fi ;;
             gemini)
-              npm install -g @google/gemini-cli || true
+              install_gemini
               if ! gh copilot --version >/dev/null 2>&1; then
                 gh extension install github/gh-copilot || true
               fi ;;
             copilot)
-              npm install -g @google/gemini-cli || true
+              install_gemini
               if ! gh copilot --version >/dev/null 2>&1; then
                 gh extension install github/gh-copilot || true
               fi ;;

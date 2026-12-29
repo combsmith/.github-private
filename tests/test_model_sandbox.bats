@@ -159,6 +159,38 @@ verdict() { printf '%s' "$1" > "$TEST_DIR/v.json"; echo "$TEST_DIR/v.json"; }
   [[ "$output" == *"Gemini is not enabled"* ]]
 }
 
+@test "#3143: setup gives the model user the Gemini CLI installed from the lockfile" {
+  # The runner's home, and so the checkout, is closed to the model user: a CLI left only
+  # there fails the self-test and stops every review.
+  local repo="$TEST_DIR/repo"
+  local pkg="$repo/requirements/ci/npm/gemini-cli/node_modules"
+  mkdir -p "$repo/docs" "$repo/prompts" "$pkg/.bin" "$pkg/@google/gemini-cli" "$TEST_DIR/home/.npm-global/bin" "$TEST_DIR/sbin"
+  cp -R "$REPO_ROOT/scripts" "$repo/scripts"
+  cp -R "$REPO_ROOT/docs/repo-standards" "$repo/docs/repo-standards"
+  touch "$repo/CLAUDE.md" "$repo/AGENTS.md"
+  printf '#!/bin/sh\necho pinned\n' > "$pkg/@google/gemini-cli/gemini.js"
+  chmod +x "$pkg/@google/gemini-cli/gemini.js"
+  ln -s ../@google/gemini-cli/gemini.js "$pkg/.bin/gemini"
+  # Run the file commands for real, without root; everything else goes to the usual stub.
+  cat > "$TEST_DIR/sbin/sudo" <<'STUB'
+#!/usr/bin/env bash
+case "$2" in
+  chown) exit 0 ;;
+  rm | mkdir | cp | chmod | ln | tee) shift; exec "$@" ;;
+esac
+exec "$(dirname "$0")/../bin/sudo" "$@"
+STUB
+  chmod +x "$TEST_DIR/sbin/sudo"
+  unset GITHUB_ENV GITHUB_WORKSPACE
+  export MODEL_SANDBOX_HOME="$TEST_DIR/home"
+  PATH="$TEST_DIR/sbin:$PATH" HOME="$TEST_DIR/home" run bash "$repo/scripts/model-sandbox-setup.sh"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  # The copy must stand alone, not point back into the checkout.
+  rm -rf "$pkg"
+  [ "$("$MODEL_SANDBOX_ROOT/cli/bin/gemini")" = pinned ]
+}
+
 @test "Gemini is told to trust the sandbox working directory, or it refuses to start" {
   export MODEL_SANDBOX_ALLOW_GEMINI=true
   _engine_child timeout --kill-after=5 60 gemini --prompt "" < "$TEST_DIR/prompt.md"

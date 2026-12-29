@@ -554,6 +554,13 @@ jobs:
       - name: Install review engine CLIs
         env:
           CLAUDE_CODE_VERSION: ${{ steps.claude_code_version.outputs.install || vars.CLAUDE_CODE_VERSION || 'latest' }}
+          # No Google key while the CLI is installed (#3143). This hides the job-level
+          # values from this step only; the steps that call Gemini still get them.
+          GOOGLE_API_KEY: ''
+          GEMINI_API_KEY: ''
+          GOOGLE_API_KEY_2: ''
+          GOOGLE_API_KEY_3: ''
+          GOOGLE_API_KEY_4: ''
         run: |
           set -euo pipefail
 
@@ -566,13 +573,14 @@ jobs:
           export PATH="$HOME/.npm-global/bin:$PATH"
 
           npm_install_retry() {
-            # npm_install_retry <package> [attempts=3] [delay_seconds=15]
+            # npm_install_retry <package> <command...> — 3 attempts, 15 seconds apart
             local package="$1"
-            local attempts="${2:-3}"
-            local delay="${3:-15}"
+            shift
+            local attempts=3
+            local delay=15
             local attempt=1
             while [ "$attempt" -le "$attempts" ]; do
-              if npm install -g "$package"; then
+              if "$@"; then
                 return 0
               fi
               if [ "$attempt" -lt "$attempts" ]; then
@@ -589,25 +597,44 @@ jobs:
               echo "claude-code cache hit: $(claude --version)"
               return 0
             fi
-            npm_install_retry "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" || return 1
+            npm_install_retry claude-code \
+              npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" || return 1
             # Log the version actually in use on a fresh install too (#1957).
             echo "claude-code installed: $(claude --version 2>/dev/null || echo unavailable)"
+          }
+
+          # The Gemini CLI comes from a committed lockfile, without install scripts
+          # (#3143). To move the version: docs/repo-standards/gemini.md.
+          install_gemini() {
+            # The shared CLI cache can hold a gemini installed without a version, by a run
+            # from before #3143. Remove it, so it cannot stand in for the pinned one.
+            rm -rf "$HOME/.npm-global/bin/gemini" "$HOME/.npm-global/lib/node_modules/@google/gemini-cli"
+            # An older agent ref can lack the lockfile. That must not fail the job.
+            if [ ! -f requirements/ci/npm/gemini-cli/package-lock.json ]; then
+              echo "::warning::Gemini CLI not installed: no requirements/ci/npm/gemini-cli lockfile at this agent ref"
+              return 0
+            fi
+            npm_install_retry gemini-cli \
+              npm ci --ignore-scripts --no-audit --no-fund --prefix requirements/ci/npm/gemini-cli || return 1
+            echo "$GITHUB_WORKSPACE/requirements/ci/npm/gemini-cli/node_modules/.bin" >> "$GITHUB_PATH"
+            export PATH="$GITHUB_WORKSPACE/requirements/ci/npm/gemini-cli/node_modules/.bin:$PATH"
+            echo "gemini CLI installed: $(gemini --version 2>/dev/null || echo unavailable)"
           }
 
           case "$REVIEW_ENGINE" in
             claude)
               install_claude
               # Best-effort install of fallbacks for duck/fallback support
-              npm_install_retry "@google/gemini-cli" || true
+              install_gemini || true
               if ! command -v gemini >/dev/null 2>&1; then
-                echo "::warning::gemini CLI unavailable — Gemini rate-limit fallback will be unavailable"
+                echo "::warning::Gemini CLI unavailable — Gemini rate-limit fallback will be unavailable"
               fi
               if ! env GH_TOKEN="$COPILOT_GITHUB_TOKEN" gh copilot --version > /dev/null 2>&1; then
                 echo "::warning::gh copilot built-in unavailable with user token — rate-limit fallback will be unavailable."
               fi
               ;;
             gemini)
-              npm_install_retry "@google/gemini-cli"
+              install_gemini
               install_claude || true
               ;;
             copilot)
@@ -616,9 +643,9 @@ jobs:
                 gh extension install github/gh-copilot || true
               fi
               install_claude || true
-              npm_install_retry "@google/gemini-cli" || true
+              install_gemini || true
               if ! command -v gemini >/dev/null 2>&1; then
-                echo "::warning::gemini CLI unavailable — Gemini duck review will be skipped"
+                echo "::warning::Gemini CLI unavailable — Gemini duck review will be skipped"
               fi
               ;;
             *)

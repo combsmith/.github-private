@@ -52,3 +52,18 @@ updates:
       npm-ci-tools:
         patterns:
           - "*"
+
+  # The Gemini CLI (#3143). Security-only too: a person moves the version for a new model,
+  # see docs/repo-standards/gemini.md.
+  - package-ecosystem: "npm"
+    directory: "/requirements/ci/npm/gemini-cli"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 0 # suppress version updates; security PRs bypass this
+    labels:
+      - "security"
+      - "dependencies"
+    groups:
+      npm-ci-tools:
+        patterns:
+          - "*"
