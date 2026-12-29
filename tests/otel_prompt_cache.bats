@@ -275,7 +275,8 @@ PY
 
 @test "configured TTLs match the workflows and the policy page" {
   [ "$(jq -c '.detections.cachettl.configured_ttl' "$CONFIG")" = '{"default":"1h","dev-lead":"5m","qa-lead":"5m"}' ]
-  [ "$(yq -r '.jobs.dispatch.env.CLAUDE_CODE_PROMPT_CACHE_TTL' "${REPO_ROOT}/.github/workflows/dev-lead-reusable.yml")" = 5m ]
+  # dev-lead's one value here is its PR passes'; issue runs use 1h (#3140).
+  [ "$(bash -c 'source "$1/scripts/engine.sh" >/dev/null 2>&1; prompt_cache_ttl_for_intent fix-reviews' _ "$REPO_ROOT")" = 5m ]
   grep -q "inputs.persona == 'qa-lead' && '5m'" "${REPO_ROOT}/.github/workflows/persona-runner-reusable.yml"
   grep -q 'configured_ttl' "${REPO_ROOT}/docs/prompt-cache-ttl.md"
 }

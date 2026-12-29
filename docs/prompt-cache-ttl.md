@@ -2,17 +2,31 @@
 
 Claude Code can keep a cached prompt prefix for 5 minutes or for 1 hour. The
 hour costs more to write. This page says which agent uses which, and why
-(#3036, epic #2703).
+(#3036, #3140, epic #2703).
 
 ## Policy
 
 | Agent | TTL | Where it is set | Why |
 |---|---|---|---|
-| dev-lead (CI) | `5m` | `dispatch` job env in `dev-lead-reusable.yml` | Almost no request follows a gap of more than 5 minutes |
+| dev-lead issue runs (CI) | `1h` | `prompt_cache_ttl_for_intent` in `scripts/engine.sh` | Test suites run for more than 5 minutes inside the agent loop |
+| dev-lead PR passes (CI) | `5m` | Same function | Short and chatty: almost no request follows a gap of more than 5 minutes |
 | qa-lead (CI) | `5m` | Advisory step env in `persona-runner-reusable.yml` | One short headless call per run |
 | Other personas (CI) | Claude Code default | Not set | Not measured yet |
 | pr-review (CI) | Undecided, Claude Code default | Not set | Decide from its own data once #2713 lands |
 | Laptop and desk sessions | `1h` (the subscription default) | Not set | People leave a session idle and come back to it |
+
+dev-lead's policy is per intent. `run_writer_with_fallback` sets the TTL for the
+engine call it makes, because that is where the intent is known:
+
+| TTL | Intents |
+|---|---|
+| `1h` | `fix-issue`, `fix-issue-resume` |
+| `5m` | `fix-reviews`, `review-changes`, `fix-bot-comment`, `fix-ci`, `rebase`, `on-mention`, `human-pr` |
+| Not set (Claude Code default) | Any other intent, until it is added to the function |
+
+**A run with tool calls longer than 5 minutes must not use `5m`.** Each such call
+outlives the cache, so the next turn writes the whole context again. Give a new
+intent that runs a test suite in the agent loop `1h`.
 
 ## Break-even rule
 
@@ -61,10 +75,14 @@ When it recommends the same TTL, not the configured one, two weeks in a row and
 switching would save at least `detections.cachettl.min_impact_usd` ($5) a week, it
 opens an issue. It reads the configured TTL from
 `detections.cachettl.configured_ttl` in `otel/anomaly-thresholds.json`: change that
-together with the policy table above. Its `default`, `1h`, is the
-main-conversation default on a subscription, which applies because CI runs Claude
-Code with an OAuth token. Once the 5m/1h write split is collected (#3039), check
-the default against it.
+together with the policy table above. It holds one value per persona and the report
+does not split by intent, so `dev-lead` is its PR passes' `5m`: a `1h`
+recommendation for dev-lead can come from its issue runs alone, which already use
+it. Check the gaps by work-item kind before changing anything.
+
+The `default` in that setting, `1h`, is the main-conversation default on a
+subscription, which applies because CI runs Claude Code with an OAuth token. Once
+the 5m/1h write split is collected (#3039), check the default against it.
 
 Evidence for CI, 2026-12-13 to 2026-12-26 (list-price estimates, from #3036):
 
@@ -75,6 +93,38 @@ Evidence for CI, 2026-12-13 to 2026-12-26 (list-price estimates, from #3036):
 - The 1h premium costs about $70 to $107 a week. Rebuilding the shared prefix
   after 5 to 60 minute gaps would cost about $15 to $40. The net saving is about
   $50 to $90 a week. Under OAuth this is plan quota, not dollars.
+
+### Why issue runs differ (#3140)
+
+The break-even is on the gaps inside a run, not on an agent's average. The evidence
+above pooled all dev-lead runs, so the many short PR passes hid the issue runs. With
+`5m` on every run, ring0's cost per run more than doubled (dev-lead main thread, CI;
+before is 2026-12-21 to 2026-12-28 14:14Z, after is from then on):
+
+| | ring0 before (1h) | ring0 after (5m) | stable after (1h) |
+|---|---|---|---|
+| Cost per run | $0.40 | $0.96 | $0.25 |
+| Cache write tokens per request | 5,701 | 18,223 | 6,965 |
+| Hit ratio | 92.8% | 82.7% | 87.4% |
+
+The requests that came 5 to 60 minutes after the session's previous one carry the
+difference:
+
+| ring0, gap of 5 to 60 minutes | Before (1h) | After (5m) |
+|---|---|---|
+| Requests | 119 | 47 |
+| Average cache read (tokens) | 168,470 | 19,269 |
+| Average cache write (tokens) | 2,348 | 149,029 |
+| Cost | $7.67 | $35.74 |
+
+Nearly all of them are in issue runs (ring0, after):
+
+| | Runs | Requests after a gap of 5 minutes or more | Their cost | Cost of all the runs |
+|---|---|---|---|---|
+| Issue runs | 22 | 46 (average gap 555 s) | $35.60 | $69.93 |
+| PR runs | 61 | 1 | $0.14 | $9.50 |
+
+44 Bash tool results took 5 minutes or longer.
 
 ## The Claude Code controls
 
@@ -97,10 +147,10 @@ Source: [Claude Code prompt caching](https://code.claude.com/docs/en/prompt-cach
 
 ## Rollout and rollback
 
-- **dev-lead** follows the release rings. The value is in the reusable workflow,
-  so each ring gets it when its channel tag moves, ring0 before stable. See
-  [release channels](repo-standards/release-channels.md). To undo it on a ring,
-  roll that ring back.
+- **dev-lead** follows the release rings. The value is in `scripts/engine.sh`, which
+  a run checks out at its channel tag, so each ring gets it when that tag moves,
+  ring0 before stable. See [release channels](repo-standards/release-channels.md).
+  To undo it on a ring, roll that ring back.
 - **qa-lead** has no rings
   ([ADR-0006](architecture/adr/0006-shared-runtime-personas-are-not-ring-registered.md)).
   It changes when the pull request merges. To undo it, revert the line.
@@ -108,13 +158,15 @@ Source: [Claude Code prompt caching](https://code.claude.com/docs/en/prompt-cach
 ## Measuring a change
 
 Compare at least 3 days before and 3 days after, on ring0, for one persona at a
-time. Record the result and the decision on the issue.
+time, and split dev-lead into issue runs and PR passes. Record the result and the
+decision on the issue.
 
 1. Cache-write cost per run.
 2. The read/write split on turn 1. This shows whether the shared prefix is still
    warm across sessions (`otel/grafana/sql/cache-by-turn.sql`).
 3. Cache hit ratio (`otel/grafana/sql/cache-hit-ratio-day.sql`).
-4. Once #3039 lands, `cache_creation_1h_tokens`. It should be 0 for the ring.
+4. Once #3039 lands, `cache_creation_1h_tokens`. For dev-lead it should be
+   0 on PR passes and carry the writes on issue runs.
 
 Until #3039 lands the events do not say which TTL a write used. To check one
 session by hand, run `claude -p "hello" --output-format json` with the variable
