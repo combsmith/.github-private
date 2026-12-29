@@ -9,7 +9,8 @@
 #     otel-anomaly-report; a later run in the same week updates it. Logic:
 #     scripts/otel-anomaly-report.sh and scripts/otel/anomaly_report.py.
 #     Tests: tests/otel_anomaly_report.bats. Read otel/athena/README.md
-#     ("Weekly anomaly report").
+#     ("Weekly anomaly report"). It also reports laptop sessions and their
+#     subagent cost (#3043), whose detection is off by default.
 #   • Investigation issues (#2910): a detection over its threshold in
 #     otel/anomaly-thresholds.json opens one `OTel anomaly:` issue per key
 #     (label otel-anomaly, a sub-issue of #2882), or updates the open one's

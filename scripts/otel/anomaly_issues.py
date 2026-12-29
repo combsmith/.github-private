@@ -36,10 +36,12 @@ import json
 import os
 import re
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import anomaly_report as ar  # noqa: E402
+import laptop_sessions as ls  # noqa: E402
 import prompt_cache as pc  # noqa: E402
 
 CONFIG = os.path.join(HERE, "..", "..", "otel", "anomaly-thresholds.json")
@@ -54,6 +56,7 @@ TITLE_PREFIX = "OTel anomaly: "
 CHANGEPOINT, MAD, LOOP, CPO, NOSUCCESS = "changepoint", "mad", "loop", "cpo", "nosuccess"
 CHURN = "churn"
 CACHETTL = "cachettl"
+LAPTOP = "laptop"
 DETECTIONS = [
     (CHANGEPOINT, "Change point", "#2885"),
     (MAD, "Median/MAD outlier", "#2884"),
@@ -62,6 +65,7 @@ DETECTIONS = [
     (NOSUCCESS, "Work items with no success", "#2887"),
     (CHURN, "Work-item churn", "#3037"),
     (CACHETTL, "Prompt-cache TTL", "#3040"),
+    (LAPTOP, "Laptop sessions", "#3043"),
 ]
 DET_NAME = {k: n for k, n, _ in DETECTIONS}
 DET_ISSUE = {k: i for k, _, i in DETECTIONS}
@@ -204,6 +208,18 @@ def load_config(path=CONFIG):
         "min_impact_usd": _num(ct.get("min_impact_usd"), "cachettl.min_impact_usd"),
         "configured_ttl": ttls,
     }
+    lt = sect(LAPTOP)
+    if not isinstance(lt.get("enabled"), bool):
+        die("config: detections.laptop.enabled must be true or false")
+    out[LAPTOP] = {
+        "enabled": lt["enabled"],
+        "min_cost_usd": _num(lt.get("min_cost_usd"), "laptop.min_cost_usd"),
+        "min_ratio_to_median": _num(lt.get("min_ratio_to_median"), "laptop.min_ratio_to_median"),
+        "min_baseline_weeks": _num(lt.get("min_baseline_weeks"), "laptop.min_baseline_weeks", 1, True),
+        "min_baseline_sessions": _num(lt.get("min_baseline_sessions"), "laptop.min_baseline_sessions", 1, True),
+    }
+    if out[LAPTOP]["min_baseline_weeks"] > len(ls.BASELINE_WEEKS):
+        die(f"config: detections.laptop.min_baseline_weeks must be at most {len(ls.BASELINE_WEEKS)}")
     iff = sect("iforest")
     if iff.get("files_issues") is not False:
         die("config: detections.iforest.files_issues must be false (Isolation Forest never files on its own)")
@@ -884,6 +900,54 @@ def det_cachettl(ctx, cfg):
     return out
 
 
+def det_laptop(ctx, cfg):
+    """A laptop session or agent type whose newest settled week cost at least the
+    floor and N times its 4-week median (#3043). It names no run, so it builds its
+    own evidence instead of candidate()'s, which is about CI runs."""
+    c = cfg[LAPTOP]
+    rows = ls.load(ar.read_csv(os.path.join(ctx.d, "laptop-sessions.csv")))
+    flags, short = ls.judge(rows, c)
+    ctx.insufficient_prefixes.update(f"{LAPTOP}:{kind}:" for kind in short)
+    first = (to_date(ctx.end) - datetime.timedelta(days=6)).isoformat()
+    out = []
+    for f in flags:
+        agent = f["kind"] == ls.AGENT
+        what = f"{'agent type' if agent else 'session'} {f['name']}"
+        base = ("the type's median weekly cost over the 4 weeks before" if agent else
+                "the median cost of one laptop session in one week, over the 4 weeks before")
+        main, sub, ratio = ls.fan_out(f["rows"])
+        numbers = [f"| {'Agent type' if agent else 'Session'} | Cost | 4-week median | Ratio | Requests |", "|---|---|---|---|---|",
+                   f"| `{f['name']}` | {usd(f['cost'])} | {usd(f['median'])} | {ls.times(f)} | {main + sub:,} |", ""]
+        if agent:
+            sessions = {r["session"] for r in f["rows"]}
+            numbers += ["The sessions that used it, with everything they ran that week:", ""] + ls.session_table(
+                [r for r in rows if r["week"] == 0 and r["session"] in sessions])
+        else:
+            numbers += [f"{main:,} main and {sub:,} subagent requests (fan-out {ls.ratio_text(ratio)}). By agent type:", "",
+                        "| Agent type | Requests | Cost |", "|---|---|---|"]
+            by_agent = sorted(ls.groups(f["rows"], "agent").items(), key=lambda x: (-ls.total(x[1]), x[0]))
+            numbers += [f"| {a} | {ls.total(g, 'requests'):,} | {usd(ls.total(g))} |" for a, g in by_agent[:ls.MAX_AGENTS]]
+        impact = f["cost"] - f["median"]
+        ev = [f"**Detection:** {DET_NAME[LAPTOP]} ({DET_ISSUE[LAPTOP]}). **Threshold crossed:** at least "
+              f"{usd(c['min_cost_usd'])} in a week and at least {c['min_ratio_to_median']:g}x {base}", "",
+              f"Window: laptop sessions' API requests in {first} .. {ctx.end} (UTC), the newest settled week. "
+              f"Estimated weekly cost impact: {usd(impact)} over the median (list-price estimate, not a billed amount).", "",
+              "### Numbers", ""] + numbers + [
+              "", "A session is a short hash of its ID: `substr(lower(to_hex(sha256(to_utf8(session_id)))), 1, 10)` in "
+              "`otel_agent.session_events` finds it. No machine, person or repository is named here, and none may be added.",
+              "", "### Hypothesis", "",
+              "Subagents were started in far larger numbers, or ran far longer, than usual: look at how the skill or "
+              "agent definition that starts them bounds its fan-out, its turns and its model. A session with a low "
+              "fan-out is instead one long main conversation. If the definition is not in this repository, or the work "
+              "was a planned one-off, write that down and close the issue."]
+        # Percent-encoded, not key_part(): that maps `pkg:worker` and `pkg_worker` to one key.
+        name_key = urllib.parse.quote(ar.scrub(f["name"]), safe="")
+        out.append({"key": f"{LAPTOP}:{f['kind']}:{name_key}", "detection": LAPTOP,
+                    "title": ar.scrub(f"{TITLE_PREFIX}laptop {what} cost {usd(f['cost'])} in a week ({ls.times(f)})"),
+                    "impact_usd": round(impact, 2), "streak_required": 1, "evidence": ar.scrub("\n".join(ev))})
+    return out
+
+
 def detect(d, start, end, week, cfg, public):
     ctx = Ctx(d, start, end, week, public)
     cands, ran = [], {}
@@ -906,6 +970,11 @@ def detect(d, start, end, week, cfg, public):
     ran[CACHETTL] = ctx.ok("prompt-cache.csv")
     if ran[CACHETTL]:
         cands += det_cachettl(ctx, cfg)
+    # Off, it judges nothing: like an analysis that did not run, its open issues do not go quiet.
+    off = [] if cfg[LAPTOP]["enabled"] else [LAPTOP]
+    ran[LAPTOP] = not off and ctx.ok("laptop-sessions.csv")
+    if ran[LAPTOP]:
+        cands += det_laptop(ctx, cfg)
     # Flag-rate guard (#2910 AC12): a detection that flags more than
     # max_flag_share of the window's settled runs is noise, so it files nothing. Flags
     # under the impact floor would not file anyway, so they do not count (#3041).
@@ -917,7 +986,7 @@ def detect(d, start, end, week, cfg, public):
     over = {t["detection"] for t in tuning}
     cands = [c for c in cands if c.get("detection") not in over]
     cands.sort(key=lambda c: (-c["impact_usd"], c["key"]))
-    return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands, "needs_tuning": tuning,
+    return {"week": week, "start": start, "end": end, "ran": ran, "off": off, "candidates": cands, "needs_tuning": tuning,
             "unevaluated_keys": sorted(ctx.insufficient),
             "unevaluated_prefixes": sorted(ctx.insufficient_prefixes), "evaluated_keys": sorted(ctx.evaluated)}
 
@@ -1274,9 +1343,12 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
     out = ["", "## Investigation issues (#2910)", "", marker, qmarker, "",
            "A detection over its threshold in `otel/anomaly-thresholds.json` opens one `OTel anomaly:` issue "
            "per key, routed to dev-lead. Estimated weekly impacts are list-price estimates."]
-    not_run = [DET_NAME[d] for d, _, _ in DETECTIONS if not doc.get("ran", {}).get(d, False)]
+    off = doc.get("off") or []
+    not_run = [DET_NAME[d] for d, _, _ in DETECTIONS if d not in off and not doc.get("ran", {}).get(d, False)]
     if not_run:
         out += ["", f"Not evaluated this week (analysis not run): {', '.join(not_run)}."]
+    if off:
+        out += ["", f"Off in the config, so it files nothing: {', '.join(DET_NAME[d] for d in off)}."]
     out.append("")
     if rows:
         out += ["| Key | Action | Estimated weekly impact |", "|---|---|---|"]

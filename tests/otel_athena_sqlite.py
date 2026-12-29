@@ -1,11 +1,12 @@
 """Run an otel/athena/queries file in SQLite, with the Trino features it uses stubbed.
 
-Used by tests/otel_prompt_cache.bats and tests/otel_model_mix.bats. Every model costs $2 per MTok input, $0.20
+Used by tests/otel_prompt_cache.bats, tests/otel_model_mix.bats and tests/otel_laptop_sessions.bats. Every model costs $2 per MTok input, $0.20
 cache read (0.1x input) and $10 output, except 'unpriced', which has no price, and
 a model whose name starts 'half', whose cache read is $0.10 (0.05x input, as on
 Opus 5.5). TODAY is the queries' current_date.
 """
 import datetime
+import hashlib
 import json
 import pathlib
 import re
@@ -81,6 +82,9 @@ def connect():
     db.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
     # a map column is stored as JSON text
     db.create_function("element_at", 2, lambda m, k: None if m is None else json.loads(m).get(k))
+    db.create_function("to_utf8", 1, lambda s: None if s is None else s.encode())
+    db.create_function("sha256", 1, lambda b: None if b is None else hashlib.sha256(b).digest())
+    db.create_function("to_hex", 1, lambda b: None if b is None else b.hex().upper())
     db.execute(f"CREATE TABLE session_events ({', '.join(COLUMNS)})")
     db.execute(f"CREATE TABLE run_outcomes ({', '.join(OUTCOMES)})")
     return db

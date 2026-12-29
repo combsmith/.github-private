@@ -52,6 +52,13 @@
       "min_impact_usd": 5,
       "configured_ttl": {"default": "1h", "dev-lead": "5m", "qa-lead": "5m"}
     },
+    "laptop": {
+      "enabled": false,
+      "min_cost_usd": 200,
+      "min_ratio_to_median": 3,
+      "min_baseline_weeks": 3,
+      "min_baseline_sessions": 20
+    },
     "iforest": {
       "files_issues": false
     }

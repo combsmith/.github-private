@@ -36,6 +36,7 @@ from the Environment secret of the same name.
 | [`queries/prompt-cache.sql`](./queries/prompt-cache.sql) | Prompt-cache efficiency per persona and model, and per persona the request gaps a TTL recommendation needs, over the weekly report's window (#3040). See [Prompt cache](#prompt-cache) |
 | [`queries/model-mix.sql`](./queries/model-mix.sql) | Cost per run, turns per run and output tokens per turn by persona, task tier, model and work-item kind, over the weekly report's window (#3044). See [Model mix](#model-mix) |
 | [`queries/daily-surge.sql`](./queries/daily-surge.sql) | Runs and cost per day, persona, repository and work item over the last 15 whole days, unsettled ones included (#3042). Input to the [daily surge check](#daily-surge-check) |
+| [`queries/laptop-sessions.sql`](./queries/laptop-sessions.sql) | Laptop sessions' requests and cost per settled week, session (as a hash) and agent type, over the weekly report's window and a 4-week baseline (#3043). See [Laptop sessions](#laptop-sessions) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -251,6 +252,15 @@ confirmation on #2710:
      --name daily-surge \
      --description "Runs and cost per day, persona, repository and work item (#3042)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/daily-surge.sql)"
+   ```
+
+   And the laptop-sessions query (#3043):
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name laptop-sessions \
+     --description "Laptop session cost and subagent fan-out per week (#3043)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/laptop-sessions.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -852,6 +862,51 @@ tokens: input goes from $0.10 to $0.50 per million and output from $0.50 to $2.5
 Haiku requests exceed 107K input tokens (CI, 2026-12-20 to 26), so an estimate of the
 swap from Haiku 4.5 (#2113) at the base price alone is too low.
 
+## Laptop sessions
+
+`queries/laptop-sessions.sql` and
+[`scripts/otel/laptop_sessions.py`](../../scripts/otel/laptop_sessions.py) (#3043,
+part of #2882) answer: *what do laptop sessions and the subagents they start
+cost, and is this week unusual?* Every other analysis here reads CI only. The
+[weekly report](#weekly-anomaly-report) prints the answer. Tests:
+`tests/otel_laptop_sessions.bats`.
+
+The query reads laptop API requests over the 35 newest settled event dates
+(today − 42 .. today − 8), one row per week, session and agent type:
+
+| Column | Definition |
+|---|---|
+| `weeks_ago` | The 7-day week: 0 is the newest settled one (today − 14 .. today − 8). 0 and 1 are the report's window; 1 to 4 are the baseline |
+| `session_hash` | The first 10 hex digits of the SHA-256 of the session ID. To find a session in the store: `substr(lower(to_hex(sha256(to_utf8(session_id)))), 1, 10)` |
+| `agent_type` | The subagent type (`agent_name`), or `main` for the main thread |
+| `first_day` | The first event date in the row |
+| `requests` | API requests |
+| `cost_usd` | Their cost, a list-price estimate |
+
+The section holds a row per agent type (sessions, requests and cost in the
+window; the newest week's cost and the 4-week median), and the 10 costliest
+sessions with their **fan-out ratio**: subagent requests over main requests, `n/a`
+when the session made no main request in the window.
+
+**The detection** judges the newest settled week. An agent type is compared with
+its own median weekly cost over the 4 weeks before, where a week without the type
+counts as $0, so a type that is new or rare is judged by the dollar floor alone. A
+session has no history of its own, so it is compared with the median cost of one
+laptop session in one week over the same 4 weeks. A session that runs into a
+second week is judged on each week's cost.
+
+**Turning it on.** It ships off (`laptop`.`enabled`). While it is off, the section
+lists what it would have filed. After a week of that has been reviewed, adjust the
+thresholds if needed and set `enabled` to `true` in
+[`otel/anomaly-thresholds.json`](../anomaly-thresholds.json).
+
+**Privacy.** The report is a public issue. The query reads no persona (a desk
+persona is `desk:<repository>`), repository or user field, and returns a session
+only as a hash; do not add one. Subagent type names **are** printed, like any
+agent name: do not name a subagent after a private repository, a customer or a
+person. A name with anything but letters, digits and `_.:-` is folded into
+`(other)`.
+
 ## Weekly anomaly report
 
 [`.github/workflows/otel-anomaly-report.yml`](../../.github/workflows/otel-anomaly-report.yml)
@@ -887,13 +942,17 @@ Claude Code version or ring change beside them, then **Prompt cache** (#3040, se
 TTL per persona, then **Model mix** (#3044, see [Model mix](#model-mix)): the models that
 cost over 3x their persona's median run, then **Churn** (#3037): the 10
 work items with the most runs in the window (at least 2), with their cost, no-edit
-share and share of runs with 2 turns or fewer; private ones only as a count.
+share and share of runs with 2 turns or fewer; private ones only as a count. Then
+**Laptop sessions** (#3043, see [Laptop sessions](#laptop-sessions)).
 Then single flags (folded) and the checklist. A **cluster** joins runs that share persona, flagged metric and
 tool (the metric of an Isolation Forest flag is its most deviant feature; only
 tool loops carry a tool). One is listed when it has two or more runs, or one run
 flagged by two or more methods. Its one-line hypothesis is a rule of thumb from
 the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Prompt cache and Model mix sections, and the Churn section when
 any work item had 2 or more runs.
+
+the methods and metrics, not a diagnosis. A week with no flag is one line, plus the Prompt cache section, the Churn section when
+any work item had 2 or more runs, and the Laptop sessions section when there was one.
 
 **Privacy.** The issue is public. A repository is named only when it is on the
 `public_repositories` list of `queries/cost-per-outcome.sql` and is not a
@@ -951,7 +1010,7 @@ report says the change points were not run. Check that
 `run-outliers-mad.csv` has `log_mad` and `run_kind` columns and `tool-loops.csv` a
 `longest_same_tool_run_p99` column before trusting an offline build.
 
-Cost: seven queries a week, each billed at the 10 MB minimum at the measured
+Cost: eight queries a week, each billed at the 10 MB minimum at the measured
 volume, about $0.00 a week; each live run prints its scan cost in its summary.
 
 ## Investigation issues
@@ -1079,6 +1138,12 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `cachettl`.`min_impact_usd` | 5 | The weekly saving of the recommended TTL over the configured one, list price, below which nothing is flagged: a persona near break-even saves too little to investigate. |
 | `cachettl`.`min_sessions` | 20 | Sessions a persona needs in the window for a recommendation. |
 | `cachettl`.`configured_ttl` | `default`: `1h`, `dev-lead`: `5m`, `qa-lead`: `5m` | The TTL each persona runs with: `none`, `5m` or `1h`. `default` is every other persona: `1h`, the main-conversation default on a subscription, which CI uses because it runs Claude Code with an OAuth token. The 5m/1h write split, once collected (#3039), will confirm it. Change it together with the policy in [`docs/prompt-cache-ttl.md`](../../docs/prompt-cache-ttl.md). |
+| `laptop` | | [Laptop sessions](#laptop-sessions) (#3043). Key `laptop:agent:<type>` or `laptop:session:<hash>`: an agent type or a session whose newest settled week ... |
+| `laptop`.`enabled` | false | Off until a week of report-only data has been reviewed. While off, nothing is filed and the report lists what would have been; an open issue is not counted as quiet. |
+| `laptop`.`min_cost_usd` | 200 | ... cost at least this (list-price estimate) ... |
+| `laptop`.`min_ratio_to_median` | 3 | ... and at least this multiple of its 4-week median. |
+| `laptop`.`min_baseline_weeks` | 3 | Of the 4 baseline weeks, how many need a laptop session before an agent type is judged. |
+| `laptop`.`min_baseline_sessions` | 20 | Baseline sessions, each counted once per week it ran in, needed before a session is judged. |
 | `iforest` | | Isolation Forest (#2888). |
 | `iforest`.`files_issues` | false | Must be false: Isolation Forest never files on its own. A run it flags that belongs to another detection's issue is listed there as corroborating evidence. |
 
@@ -1093,7 +1158,8 @@ the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
 query's 30 days; no success, the items' spend per week of the 30 days; churn, the
 cost of the item's runs, per week of `within_days`; a TTL, what the configured one
-costs over the recommended one.
+costs over the recommended one; a laptop session or agent type, the week's cost over
+the median.
 
 To try it by hand over a build directory:
 
