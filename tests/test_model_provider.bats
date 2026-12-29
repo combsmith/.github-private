@@ -611,6 +611,20 @@ SH
   _is '.candidate_effort == null and .incumbent_effort == null'
 }
 
+@test "A/B: a provider that the engine config turns off is refused before any arm runs" {
+  mkdir -p "$T/evals/triage/holdout"
+  echo '{"id": "a", "input": "x", "expected": {"escalate": false, "risk": "LOW"}}' > "$T/evals/triage/holdout/cases.jsonl"
+  export SEEN="$T/seen"
+  printf '#!/usr/bin/env bash\necho ran >> "$SEEN"\necho %s\n' "'{\"escalate\": false, \"risk\": \"LOW\"}'" > "$T/gen"
+  chmod +x "$T/gen"
+  jq '.providers.gemini.enabled = false' "$ROOT/config/ai-engines.json" > "$T/engines.json"
+  AI_ENGINES_CONFIG="$T/engines.json" AB_PROVIDER=gemini EVALS_DIR="$T/evals" EVAL_ENGINE_CMD="$T/gen" \
+    run bash "$ROOT/scripts/evals/model-ab.sh" gemini-new gemini-old triage
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"provider 'gemini' is not enabled"* ]]
+  [ ! -e "$SEEN" ]
+}
+
 @test "A/B: a model of another provider, an effort for Gemini and an unknown provider are refused" {
   local d="$ROOT/scripts/evals/model-ab-dispatch.sh"
   run bash "$d" --validate-only --provider gemini --candidate claude-a --incumbent gemini-b --sets triage
