@@ -5185,6 +5185,9 @@ STUB
 # _spent_hold_case <intent> <threads: open|unreadable> — a no-commit pass with green
 # CI on a head that still carries an expired status=blocked hold (comment 9103).
 # Records deletions in $BATS_TEST_TMPDIR/deletions.
+# SPENT_COMMENTS: the PR's issue-comment nodes, as resolve_dispositioned_comments
+# fetches them (default none). SPENT_COMMENTS_FAIL=1 makes that fetch fail.
+# SPENT_NODE_STATE: the {isMinimized,minimizedReason} its re-check reads.
 _spent_hold_case() {
   local intent="$1" workdir="$BATS_TEST_TMPDIR/workdir"
   export SPENT_THREADS="$2" SPENT_INTENT="$1" SPENT_DELETIONS="$BATS_TEST_TMPDIR/deletions"
@@ -5203,6 +5206,13 @@ case "$ARGS" in
     echo '{"check_runs":[{"name":"Lint","status":"completed","conclusion":"success","details_url":"https://example.com"}]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
+  *"minimizeComment"*) echo '{"data":{}}' ;;
+  *"on IssueComment"*)
+    default_state='{"isMinimized":false,"minimizedReason":null}'
+    echo '{"data":{"node":'"${SPENT_NODE_STATE:-$default_state}"'}}' ;;
+  *"graphql"*"authorAssociation body isMinimized"*)
+    [ -z "${SPENT_COMMENTS_FAIL:-}" ] || { echo "secondary rate limit" >&2; exit 1; }
+    echo '{"data":{"repository":{"pullRequest":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":'"${SPENT_COMMENTS:-[]}"'}}}}}' ;;
   *"graphql"*)
     # has_tier1_blockers is the one query selecting only isResolved and the first author.
     if [ "$SPENT_THREADS" = "unreadable" ] && [[ "$ARGS" == *"nodes{isResolved comments(first:1){nodes{author{login __typename}}}}"* ]]; then
@@ -5270,6 +5280,82 @@ GHEOF
   [ "$status" -eq 0 ]
   [[ "$output" == *"bot-thread query failed"* ]]
   [ ! -s "$SPENT_DELETIONS" ]
+}
+
+# ── Spent hold: an outstanding human comment (#3123) ───────────────────────────
+
+# _spent_human_comment [typename] — an undispositioned issue comment, IC_ORIG.
+_spent_human_comment() {
+  jq -nc --arg t "${1:-User}" '{id:"IC_ORIG", author:{login:"some-reviewer", __typename:$t},
+    authorAssociation:"MEMBER", body:"Please double-check the null path.",
+    isMinimized:false, minimizedReason:null, createdAt:"2026-09-26T20:00:00Z", lastEditedAt:null}'
+}
+
+# _spent_hold_kept — the pass ended normally on the bot-threads branch, hold kept.
+_spent_hold_kept() {
+  [ "$status" -eq 0 ] || return 1
+  [[ "$output" == *"Unresolved bot review threads remain"* ]] || return 1
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
+@test "fix-reviews (#3123): a human comment with no disposition keeps the hold, and the pass still succeeds" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"skipping comment IC_ORIG — no authorized dev-lead disposition reply"* ]]
+  _spent_hold_kept
+}
+
+@test "review-changes (#3123): a human comment with no disposition keeps the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  _spent_hold_case review-changes open
+  [[ "$output" == *"skipping comment IC_ORIG — no authorized dev-lead disposition reply"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): a human comment whose disposition is not authorized keeps the hold" {
+  export BOT_USER="donpetry-bot"
+  export SPENT_COMMENTS="[$(_spent_human_comment),$(_disp_reply R1 2026-09-26T21:00:00Z invalid IC_ORIG)]"
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"disposition 'invalid' not authorized to resolve (is_human=true"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): a human comment whose state cannot be confirmed keeps the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]" SPENT_NODE_STATE='{}'
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"its current state could not be confirmed"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): a human comment minimized for another reason still blocks approval, so it keeps the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  export SPENT_NODE_STATE='{"isMinimized":true,"minimizedReason":"outdated"}'
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"already minimized at re-check"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): an unreadable comment list keeps the hold" {
+  export SPENT_COMMENTS_FAIL=1
+  _spent_hold_case fix-reviews open
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): control — a human comment resolved since enumeration does not keep the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  export SPENT_NODE_STATE='{"isMinimized":true,"minimizedReason":"resolved"}'
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already minimized at re-check"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+}
+
+@test "fix-reviews (#3123): control — an undispositioned bot comment has its own retry and does not keep the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment Bot)]"
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skipping comment IC_ORIG — no authorized dev-lead disposition reply"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
 }
 
 @test "fix-reviews (#3099): the resolve-failed marker this pass posted is not cleared as spent" {
@@ -8797,6 +8883,9 @@ _nochange_resolver_case() {
   # $2 = epoch: set | unset
   # $3 = commit: yes (the pass pushes a fix) | no (a no-commit pass, #2161)
   # NC_RESOLVE_FAIL=1 makes resolveReviewThread fail (#2161).
+  # No-commit pass only (#3123): NC_SPENT_HOLD=1 puts an expired blocked hold (comment
+  # 7009) on this head, NC_BODY is the maintainer's reply, NC_VERDICT_AT its createdAt,
+  # and NC_THREAD_CHANGES=1 makes every read of the thread differ from the one before.
   local mode="$1" epoch="${2:-set}" commit="${3:-yes}"
   # NC_BOT_EDIT sets the bot finding's lastEditedAt: null (default) | absent | <timestamp>.
   local NC_LE
@@ -8813,7 +8902,7 @@ _nochange_resolver_case() {
   : > "$MUTATIONS_FILE"
   : > "$PATCH_FILE"
   if [ "$mode" = "maintainer" ]; then
-    printf 'No change needed, false positive.' > "$BODY_FILE"
+    printf '%s' "${NC_BODY:-No change needed, false positive.}" > "$BODY_FILE"
   else
     : > "$BODY_FILE"
   fi
@@ -8850,9 +8939,10 @@ case "\$ARGS" in
     ;;
   *"fullDatabaseId"*)
     if [ "$commit" = "no" ]; then
+      if [ "${NC_THREAD_CHANGES:-0}" = "1" ]; then printf ' ' >> "$BODY_FILE"; fi
       jq -cn --rawfile b "$BODY_FILE" '{data:{node:{isResolved:false,comments:{pageInfo:{hasNextPage:false},nodes:[
         {${NC_LE}author:{login:"gemini-code-assist",__typename:"Bot"},authorAssociation:"NONE",body:"Missing a guard.",createdAt:"2098-01-01T00:00:00Z",fullDatabaseId:"2401234567"},
-        {author:{login:"don-petry",__typename:"User"},authorAssociation:"MEMBER",body:\$b,createdAt:"2099-01-01T00:00:00Z",lastEditedAt:null,fullDatabaseId:"2401239999"}]}}}}'
+        {author:{login:"don-petry",__typename:"User"},authorAssociation:"MEMBER",body:\$b,createdAt:"${NC_VERDICT_AT-2099-01-01T00:00:00Z}",lastEditedAt:null,fullDatabaseId:"2401239999"}]}}}}'
     else
       echo '{"data":{"node":{"isResolved":false,"comments":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
     fi
@@ -8861,6 +8951,22 @@ case "\$ARGS" in
     jq -cn --rawfile b "$BODY_FILE" '{data:{node:{isResolved:false,path:"fix.txt",comments:{pageInfo:{hasNextPage:false},nodes:[
       {${NC_LE}author:{login:"gemini-code-assist",__typename:"Bot"},authorAssociation:"NONE",body:"Missing a guard.",createdAt:"2098-01-01T00:00:00Z"},
       {author:{login:"don-petry",__typename:"User"},authorAssociation:"MEMBER",body:\$b,createdAt:"2099-01-01T00:00:00Z"}]}}}}'
+    ;;
+  *"nodes{isResolved comments(first:1){nodes{author{login __typename}}}}"*)
+    # has_tier1_blockers' count: it sees the open bot thread only when a hold is staged.
+    if [ -n "${NC_SPENT_HOLD:-}" ]; then
+      echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"isResolved":false,"comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"}}]}}]}}}}}'
+    else
+      echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}'
+    fi
+    ;;
+  *"-X DELETE"*) : ;;
+  *"issues/54/comments"*)
+    if [ -n "${NC_SPENT_HOLD:-}" ]; then
+      echo '[{"id":7009,"body":"<!-- dev-lead-fix-reviews pr=54 sha=${NC_BASE_SHA} intent=fix-reviews status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]'
+    else
+      echo '{}'
+    fi
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_nochange_bot","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -8965,6 +9071,46 @@ GITEOF
 @test "resolve_deferred_bot_threads (#2161): lastEditedAt absent from the snapshot does NOT resolve the thread" {
   NC_BOT_EDIT=absent _nochange_resolver_case maintainer set no
   ! grep -q "PRRT_nochange_bot" "$MUTATIONS_FILE"
+}
+
+# ── #3123: a no-change skip that leaves the thread open keeps the spent hold ─────
+# The bot-thread retry skips a thread that already has our reply, so the hold is the
+# only thing that brings dev-lead back to it.
+
+# _nochange_hold_kept <skip-notice> — the skip ran, resolved nothing, and the pass
+# reached the clear-the-hold branch without deleting hold 7009.
+_nochange_hold_kept() {
+  [[ "$output" == *"$1"* ]] || return 1
+  [[ "$output" == *"Unresolved bot review threads remain"* ]] || return 1
+  [ ! -s "$MUTATIONS_FILE" ] || return 1
+  ! grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
+}
+
+@test "resolve_deferred_bot_threads (#3123): a bot finding newer than the no-change verdict keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_BOT_EDIT=2099-06-01T00:00:00Z _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "a bot comment was created or edited after the no-change disposition"
+}
+
+@test "resolve_deferred_bot_threads (#3123): a required disposition blocking the no-change verdict keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_BODY='No change needed here, but the other guard MUST BE FIXED.' \
+    _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "a required maintainer disposition blocks the no-change verdict"
+}
+
+@test "resolve_deferred_bot_threads (#3123): a thread that changed during the no-change check keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_THREAD_CHANGES=1 _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "thread changed during no-change disposition check"
+}
+
+@test "resolve_deferred_bot_threads (#3123): an unparseable no-change verdict keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_VERDICT_AT='' _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "a no-change disposition could not be parsed"
+}
+
+@test "resolve_deferred_bot_threads (#3123): control — a no-change verdict that resolves its thread clears the spent hold" {
+  NC_SPENT_HOLD=1 _nochange_resolver_case maintainer set no
+  grep -q "PRRT_nochange_bot" "$MUTATIONS_FILE"
+  grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
 }
 
 # ── #2166: the harness states stale dispositions in the prompt ─────────────────

@@ -487,8 +487,10 @@ accurate token for any new hold rather than reusing a convenient one (issue #156
   `review-changes` pass ends without a commit and only bot review threads are left, it posts no
   terminal marker and deletes this head's `rate-limited`, `blocked` and `history-unavailable`
   holds for its intent. Otherwise the expired hold would re-dispatch the same head on every sweep.
-  The hold stays when the thread list could not be read, or when the pass left a deferral or a
-  comment disposition unresolved. Unanswered threads are retried by
+  The hold stays when the thread list could not be read, or when the pass left a deferral, a
+  maintainer's no-change verdict or a comment disposition unresolved. It also stays while a human
+  issue comment still blocks the maintainer-comment gate, because the bot-comment retry covers only
+  bot comments (#3123). Unanswered threads are retried by
   `scripts/lib/bot-thread-retry.sh`, which has its own attempt cap.
 - Prior to #1568 the blocked path reused `status=rate-limited reason=blocked` (a deliberate
   #461 deferral); the honest `reason=` field was already present, only the token was wrong.
