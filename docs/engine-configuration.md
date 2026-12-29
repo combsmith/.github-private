@@ -562,6 +562,11 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier
   `advisory`, with engine `azure` or `bedrock`. Its counts are 0 where the vendor gave none;
   `cost.json` then holds the worst case.
+- **The report.** `GH_TOKEN=<token> bash scripts/advisory-report.sh --days 7` (at most 30) prints, from
+  this repository's artifacts, what each reader cost, how long it took and what it found, the spend per
+  day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
+  match: pr-review's posted review of the same commit names the same file within 5 lines. It posts
+  nothing. For a caller repository, set `GITHUB_REPOSITORY`.
 - **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/`.
 
 ## Model isolation in PR review
