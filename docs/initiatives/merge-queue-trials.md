@@ -27,7 +27,7 @@ showed. The background decision is in
 | T2 | A behind PR can enqueue while strict is true | PASS | #3049 and #3051 (below) |
 | T3 | How the Dependabot App behaves under the queue | Not run: no candidate | No Dependabot PR was open (below) |
 | T4 | dev-lead's squash subject and body survive the queue | PASS for dev-lead's own path; FAIL for an explicit subject and body | #3049, #3011, #3051 (below) |
-| T5 | A failed group ejects the PR and dev-lead responds | FAIL: the ejection with the approval standing passes; dev-lead does not respond | #3056, #3072 (below) |
+| T5 | A failed group ejects the PR and dev-lead responds | PASS on the second rerun (2026-12-29). The first run failed (dev-lead did not respond, #3072); the first rerun was invalidated | #3146; earlier #3056, #3072, #3139 (below) |
 
 ### T2: a behind PR enqueues while strict is true
 
@@ -88,7 +88,7 @@ The T4 result below predicts that the queue drops the fixed Dependabot body (#15
 ### T5: a failed group ejects the PR and dev-lead responds
 
 - **The hook.** The temporary sentinel step from #3051 (in `duplicate-decl-gate`,
-  merge groups only, removal tracked in #3052) fails a group whose own commit adds
+  merge groups only, since removed under #3052) failed a group whose own commit added
   `docs/initiatives/merge-queue-trial/t5-eject-me`. #3056 added only that file. Its
   `pull_request` checks passed, and pr-review approved it at 03:13:19Z (2026-12-28).
 - **The ejection passes.** dev-lead's auto-merge added #3056 to the queue at
@@ -109,9 +109,37 @@ The T4 result below predicts that the queue drops the fixed Dependabot body (#15
   `beforeCommit` as at every head (fail closed). But a real removal does carry one:
   the group commit, which never equals the head. So for real ejections the stop never
   fires and fails open. Filed as #3072.
-- **The rerun.** Rerun T5 on a fresh PR once #3072 is fixed. The hook stays until then.
-- **Cron latency.** The sweep's 2-hour cron fired late or not at all during the trial
-  (no run between 02:40Z and 04:43Z). Both sweeps used here were dispatched by hand.
+- **The fix.** #3074 (`c9c5be65`) resolves the removal to the PR head through the
+  activity log instead of comparing `beforeCommit` with the head.
+- **First rerun, invalidated (#3139, 2026-12-29).** The ejection passed again
+  (16:29:26Z, `failed_checks`, approval standing). Before the sweep ran, a deliberate
+  Canary rollback moved `dev-lead/v139-ring0` back to `97ee7567`, which lacks the fix,
+  so the sweep ran the old code and logged nothing. That was no verdict. #3139 was
+  closed unmerged.
+- **Second rerun: PASS (#3146, 2026-12-29).** `dev-lead/v139-ring0` was `2cbba7d9`,
+  which contains `c9c5be65`, by normal promotion.
+  - pr-review approved #3146 (head `395e46f0`, only the sentinel file) at 22:12:55Z.
+    dev-lead's auto-merge added it to the queue at 22:12:56Z.
+  - In group commit `3e5f8228`, `duplicate-decl-gate` (run 52625119382) failed at the
+    sentinel step. CodeQL failed after the removal, as on #3056. dev-lead left it out:
+    since #3074 it keeps only the group checks that completed by the removal.
+  - The queue removed the PR at 22:15:45Z with `reason: "failed_checks"`. The approval
+    stood, and `autoMergeRequest` was null.
+  - The dev-lead-retry sweep (run 52630592381, scripts at `2cbba7d9`) logged
+    `[queue-ejection] PR 3146 …: removed at 2026-12-29T22:15:45Z (reason
+    'failed_checks', failed; ejection 1 of 2) → fix-ci`. At 22:56:49Z it posted
+    `<!-- dev-lead-mq-ejection removal=2026-12-29T22:15:45Z sha=395e46f0… class=failed
+    action=fix-ci -->` and dispatched fix-ci (`dev-lead-ci-failure`, run 52632040237).
+    Its payload named head `395e46f0` and one failed check, `duplicate-decl-gate`. The
+    run page shows `main` as its head, as for every `repository_dispatch` run. fix-ci
+    found nothing to change (`status=no-changes`), as expected: the failure is synthetic.
+  - Nothing re-enqueued the PR at the same head: no auto-merge was re-armed and no
+    further `AddedToMergeQueueEvent` appeared. #3146 was closed unmerged.
+- **The hook is removed** (#3052), now that the result is recorded.
+- **Cron latency.** The sweep's 2-hour cron fired late or not at all during the trials
+  (no run between 02:40Z and 04:43Z on 2026-12-28; the 22:15Z slot on 2026-12-29 had not
+  fired by 22:46Z). Every sweep used here was dispatched by hand, so the response time
+  in production is bounded by the cron, not by dev-lead.
 
 ### Other observations
 
