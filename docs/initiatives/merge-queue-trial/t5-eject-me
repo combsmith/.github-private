@@ -1,0 +1,3 @@
+Merge-queue trial T5 sentinel. A merge group that adds this file fails on purpose
+(scripts/check-merge-queue-trial-sentinel.sh), so the queue ejects the PR.
+The trial PR is closed unmerged; this file never lands on main.
