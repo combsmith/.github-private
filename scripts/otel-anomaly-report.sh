@@ -28,6 +28,11 @@ set -euo pipefail
 #   laptop-sessions.sql (#3043)       the Laptop sessions section and its
 #                                     detection (scripts/otel/laptop_sessions.py)
 #
+# Churn (#3103) also reads the runs since the window, unsettled as they are
+# (run-features-churn.csv), and asks GitHub whether each churning work item is
+# open and what triggered the runs of one that mostly change nothing. Only
+# public repositories are asked about, and only by a live build.
+#
 # The window: a run is settled once its newest partition is older than the
 # 7-day rewrite window (run-features `unsettled`), so the 14 newest settled
 # first-event days are TODAY-21 .. TODAY-8. The title date is the Monday of
@@ -61,7 +66,9 @@ set -euo pipefail
 #             tool-loops.csv, cost-per-outcome.csv, prompt-cache.csv, model-mix.csv,
 #             laptop-sessions.csv; downloaded from the console,
 #             or test fixtures). It may also hold a precomputed iforest.tsv or
-#             changepoints.tsv. No AWS call.
+#             changepoints.tsv, and the GitHub answers work-item-states.tsv and
+#             run-triggers.tsv (without them a state is "unknown"). No AWS or
+#             GitHub call.
 #   dry-run   otherwise (the default): print the window and the queries; no AWS
 #             call and no report.
 #
@@ -73,7 +80,9 @@ set -euo pipefail
 #   ATHENA_POLL_SECONDS    seconds between status polls (default 5)
 #   ATHENA_MAX_POLLS       polls before a query is stopped (default 180)
 #   GITHUB_REPOSITORY      publish: the repository the issue is opened in
-#   GH_TOKEN               publish: a token with issues: write and actions: read
+#   GH_TOKEN               build (live): any token, for the churn lookups, which
+#                          read public repositories only;
+#                          publish: a token with issues: write and actions: read
 #   DEV_LEAD_TOKEN         publish: dev-lead's PAT (GH_PAT_DON_PETRY), used ONLY
 #                          to add the dev-lead label: a label added with
 #                          GITHUB_TOKEN starts no workflow. Without it the
@@ -324,7 +333,7 @@ collect_offline() {
       printf -- '- %s: not in the input directory\n' "$name"
     fi
   done
-  for f in iforest.tsv changepoints.tsv; do
+  for f in iforest.tsv changepoints.tsv work-item-states.tsv run-triggers.tsv; do
     if [[ -f "${src}/${f}" ]]; then
       cp "${src}/${f}" "${dir}/${f}"
     fi
@@ -354,6 +363,53 @@ analyse() {
       err="$(tail -n 1 "${dir}/iforest.stderr")"
       printf 'run_anomalies.py failed: %s\n' "$(scrub_aws "${err:-no message}")" > "${dir}/iforest.error"
     fi
+  fi
+}
+
+# run_trigger <repo> <run id> <attempt>: "<event><TAB><reason>" of a run
+# attempt. The reason is the one dev-lead logs as a notice when it classifies the
+# event ("intent=... reason=..."), so it is empty for the other personas. Fails
+# when the event cannot be read.
+run_trigger() {
+  local run="repos/${1}/actions/runs/${2}/attempts/${3}" event job jobs reason=""
+  event="$(gh api "$run" --jq '.event // empty' 2>/dev/null)" && [[ "$event" =~ ^[a-z_]+$ ]] || return 1
+  # dev-lead classifies in its dispatch job: that one first, and at most 5
+  jobs="$(gh api "${run}/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "skipped")]
+    | sort_by(.name | test("dispatch") | not) | .[:5][].id' 2>/dev/null)" || jobs=""
+  for job in $jobs; do
+    reason="$(gh api "repos/${1}/check-runs/${job}/annotations?per_page=100" \
+      --jq '[.[].message // "" | capture("^intent=[^ ]* reason=(?<r>[^\n\t]+)") | .r][0] // empty' 2>/dev/null)" || reason=""
+    [[ -z "$reason" ]] || break
+  done
+  printf '%s\t%s\n' "$event" "$reason"
+}
+
+# collect_github <dir>: what GitHub knows of the churning work items (#3103):
+# work-item-states.tsv and run-triggers.tsv. A lookup that fails leaves its row
+# out, and the report says "unknown". Never fails the build.
+collect_github() {
+  local dir="$1" kind repo a b answer done_=0 failed=0
+  if ! command -v gh >/dev/null 2>&1 || ! python3 "$REPORT_PY" lookups --dir "$dir" --start "$START_DATE" \
+      --end "$END_DATE" --week "$WEEK_DATE" > "${dir}/lookups.tsv" 2> "${dir}/lookups.stderr"; then
+    echo "::warning title=OTel anomaly report::the churn lookups did not run; work item states are unknown" >&2
+    return 0
+  fi
+  while IFS=$'\t' read -r kind repo a b <&3; do
+    if [[ "$kind" == item ]] \
+        && answer="$(gh api "repos/${repo}/issues/${b}" \
+          --jq 'if .pull_request.merged_at then "merged" else .state // empty end' 2>/dev/null)" \
+        && [[ "$answer" =~ ^(open|closed|merged)$ ]]; then
+      printf '%s\t%s\t%s\t%s\n' "$repo" "$a" "$b" "$answer" >> "${dir}/work-item-states.tsv"
+    elif [[ "$kind" == run ]] && answer="$(run_trigger "$repo" "$a" "$b")"; then
+      printf '%s\t%s\t%s\t%s\n' "$repo" "$a" "$b" "$answer" >> "${dir}/run-triggers.tsv"
+    else
+      failed=$(( failed + 1 ))
+    fi
+    done_=$(( done_ + 1 ))
+  done 3< "${dir}/lookups.tsv"
+  printf -- '- GitHub lookups for churn: %s, %s failed\n' "$done_" "$failed"
+  if (( failed > 0 )); then
+    echo "::warning title=OTel anomaly report::${failed} of ${done_} GitHub lookups for churn failed" >&2
   fi
 }
 
@@ -389,6 +445,7 @@ cmd_build() {
       printf -- '- would run `otel/athena/queries/%s.sql`\n' "$name"
     done
     printf -- '- would run `scripts/otel/changepoints.py` and `scripts/otel/run_anomalies.py --top %s`\n' "$IFOREST_TOP"
+    printf -- '- would ask GitHub for the state and the triggers of the churning public work items\n'
     return 0
   fi
 
@@ -411,6 +468,12 @@ cmd_build() {
   fi
   python3 "$REPORT_PY" window --start "$START_DATE" --end "$END_DATE" \
     "${dir}/run-features.csv" "${dir}/run-features-window.csv"
+  # churn alone also counts the runs since the window, not settled yet (#3103)
+  python3 "$REPORT_PY" window --include-unsettled --start "$START_DATE" --end "$TODAY" \
+    "${dir}/run-features.csv" "${dir}/run-features-churn.csv"
+  if [[ "$mode" == live ]]; then
+    collect_github "$dir"
+  fi
   analyse "$dir"
   if ! python3 "$REPORT_PY" results --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
       > "${dir}/anomaly-results.csv.tmp"; then
@@ -430,7 +493,7 @@ cmd_build() {
   # The investigation candidates (#2910). A failure here is loud but keeps the
   # report: publish files nothing without candidates.json.
   if python3 "$REPORT_PY" detect --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
-      --week "$WEEK_DATE" > "${dir}/candidates.json.tmp" 2> "${dir}/detect.stderr"; then
+      --week "$WEEK_DATE" --today "$TODAY" > "${dir}/candidates.json.tmp" 2> "${dir}/detect.stderr"; then
     mv "${dir}/candidates.json.tmp" "${dir}/candidates.json"
     printf -- '- investigation candidates: %s\n' \
       "$(jq -r '[.candidates[].key] | if length == 0 then "none" else map("`" + . + "`") | join(", ") end' "${dir}/candidates.json")"

@@ -763,7 +763,8 @@ minimum of #2882 does not apply; the counts are beside them.
 The [weekly report](#weekly-anomaly-report) and the `churn`
 [investigation issue](#investigation-issues) take the same measures from the
 run features they already hold, not from this query, so the job runs no extra
-query. Their window is the report's 14 settled days.
+query. The report's table covers its 14 settled days; the investigation issue
+also counts the runs since, up to the day of the report (#3103).
 
 ## Prompt cache
 
@@ -925,7 +926,8 @@ report). Tests: `tests/otel_anomaly_report.bats`.
 
 **The window.** The 14 newest settled days: runs whose first event is in
 today − 21 .. today − 8 and whose `unsettled` is false. Each analysis keeps
-only flags on those runs.
+only flags on those runs. The `churn` [investigation issues](#investigation-issues)
+are the exception: they also count the runs since, up to today (#3103).
 
 | Analysis | How the report runs it | A run is flagged when |
 |---|---|---|
@@ -942,7 +944,8 @@ Claude Code version or ring change beside them, then **Prompt cache** (#3040, se
 TTL per persona, then **Model mix** (#3044, see [Model mix](#model-mix)): the models that
 cost over 3x their persona's median run, then **Churn** (#3037): the 10
 work items with the most runs in the window (at least 2), with their cost, no-edit
-share and share of runs with 2 turns or fewer; private ones only as a count. Then
+share, share of runs with 2 turns or fewer and state on GitHub (`open`, `merged` or
+`closed`, or `unknown` when it could not be read; #3103); private ones only as a count. Then
 **Laptop sessions** (#3043, see [Laptop sessions](#laptop-sessions)).
 Then single flags (folded) and the checklist. A **cluster** joins runs that share persona, flagged metric and
 tool (the metric of an Isolation Forest flag is its most deviant feature; only
@@ -994,6 +997,11 @@ their query, for example `run-features.csv`):
 ```sh
 ANOMALY_INPUT_DIR=<dir with the seven CSVs> scripts/otel-anomaly-report.sh build /tmp/report
 ```
+
+An offline build asks GitHub nothing, so the churning items' states are `unknown`
+unless the directory also holds `work-item-states.tsv` (repository, `pr` or `issue`,
+number, state) and `run-triggers.tsv` (repository, run ID, attempt, event, reason),
+tab-separated.
 
 **Refresh saved queries after a detector change.** Neither the Grafana apply
 nor the weekly report updates an Athena named query: a saved copy keeps the SQL
@@ -1129,10 +1137,11 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `cpo`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs. Each report carries a hidden `otel-anomaly-streaks` marker; the next week's run reads it. |
 | `nosuccess` | | Work items with no success (#2887). One issue per work item, key `nosuccess:<repository>:<kind>-<number>`, kind `pr` or `issue`. The key names no week, because the items span 30 days: a later week updates the item's open issue, and a closed issue's cooldown holds back only that item (#3041). An issue filed under the older weekly roll-up keys (`nosuccess:<YYYY-Www>`) stands for each work item it links to. Only settled public work items; the query folds private ones into one aggregate, which is not evaluated. |
 | `nosuccess`.`min_cost_usd` | 5 | Total spend of a work item with no successful attempt at least this. |
-| `churn` | | Work-item churn (#3037). Key `churn:<repository>:<pr or issue>-<number>`, so a later week updates the same issue. Settled runs of every persona, whatever they concluded. Public work items only: a private one is counted in the report's Churn section and never files. The flag-rate guard does not apply, because churning items hold a large share of all runs by nature (about half in the #3037 data). |
+| `churn` | | Work-item churn (#3037). Key `churn:<repository>:<pr or issue>-<number>`, so a later week updates the same issue. Runs of every persona, whatever they concluded, in the report's window and since it, up to the day of the report: a run counts from its first event, so the current, unsettled week is included and the issue says so (#3103). The issue also says whether the item is open, merged or closed. A closed issue's key files again only with `min_runs` runs after the day it closed. Public work items only: a private one is counted in the report's Churn section and never files. The flag-rate guard does not apply, because churning items hold a large share of all runs by nature (about half in the #3037 data). |
 | `churn`.`min_runs` | 10 | Runs on one PR or issue ... |
 | `churn`.`within_days` | 7 | ... whose first events are within this many calendar days ... |
 | `churn`.`min_cost_usd` | 5 | ... together costing at least this (list-price estimate). In the #3037 week, the 37 PRs with 10 or more runs averaged 16.5 runs and $4.03, so this keeps the ones above the average cost. |
+| `churn`.`trigger_min_no_edit_share` | 0.8 | With at least this share of runs without an Edit or Write result, the issue lists what triggered the runs: the workflow run's event, and the reason dev-lead logged for it (#3103). Read from GitHub for the 25 newest runs of an item and at most 125 runs a week. |
 | `cachettl` | | Prompt-cache TTL (#3040). Key `cachettl:<persona>:<recommended TTL>`: the [recommended TTL](#prompt-cache) is not the configured one ... |
 | `cachettl`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs, counted as for `cpo`. The TTL is in the key, so the weeks must recommend the same TTL: `none` then `1h` is not a streak. |
 | `cachettl`.`min_impact_usd` | 5 | The weekly saving of the recommended TTL over the configured one, list price, below which nothing is flagged: a persona near break-even saves too little to investigate. |
@@ -1157,7 +1166,8 @@ finite); a MAD key, the excess over the median for `cost_usd`, else
 the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
 query's 30 days; no success, the items' spend per week of the 30 days; churn, the
-cost of the item's runs, per week of `within_days`; a TTL, what the configured one
+cost of the item's runs, per week of `within_days`, or 0 for a merged or closed item
+with no run in the 7 dates ending on the build date, which so ranks last (#3103; an unknown state counts in full); a TTL, what the configured one
 costs over the recommended one; a laptop session or agent type, the week's cost over
 the median.
 

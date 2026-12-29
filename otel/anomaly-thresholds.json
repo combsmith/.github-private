@@ -44,7 +44,8 @@
     "churn": {
       "min_runs": 10,
       "within_days": 7,
-      "min_cost_usd": 5
+      "min_cost_usd": 5,
+      "trigger_min_no_edit_share": 0.8
     },
     "cachettl": {
       "consecutive_runs": 2,

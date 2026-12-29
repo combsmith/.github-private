@@ -42,6 +42,9 @@
 #     otel_agent.anomaly_results (parquet/anomaly_results/, the role's only
 #     write beyond its query results), replacing any earlier run that day. The
 #     bucket comes from the workgroup's result location; it is never printed.
+#   • Churn (#3103): `analyse` also asks the GitHub API, with github.token,
+#     whether each churning work item is open and what triggered its runs. Public
+#     repositories only, reads only: the job needs no further permission.
 #   • No model call, so AGENTS_PAUSED does not gate it (a fleet pause is for
 #     agents). The budget response (otel/aws/README.md) is to disable it with
 #     the shipper and the Parquet conversion.
@@ -124,6 +127,9 @@ jobs:
       - name: Build the report
         id: build
         env:
+          # Reads public repositories only (the state and the triggers of churning
+          # work items, #3103), so the job needs no further permission.
+          GH_TOKEN: ${{ github.token }}
           ANOMALY_DRY_RUN: ${{ steps.aws.outcome == 'success' && 'false' || 'true' }}
           REPORT_DIR: ${{ runner.temp }}/otel-anomaly-report
         run: |

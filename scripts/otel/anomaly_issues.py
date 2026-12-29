@@ -15,6 +15,14 @@ issues").
           candidate; a run it flagged that belongs to a candidate is listed in
           that candidate's evidence.
 
+  lookups (the analyse job, before detect and render; #3103)
+          Prints what the shell asks GitHub about the churning work items, one
+          tab-separated line each, public repositories only:
+            item  repository  pr|issue  number    its state is needed
+            run   repository  run_id  attempt     its trigger is needed
+          The answers come back as work-item-states.tsv and run-triggers.tsv
+          (repository, run_id, attempt, event, reason) in the same directory.
+
   plan    (the publish job, with the GitHub state and no raw data)
           Reads the candidates, the `otel-anomaly` issues, the weekly report
           issues and the open PRs (gh JSON), and prints what to do: issues to
@@ -23,6 +31,7 @@ issues").
 
 Usage:
   anomaly_issues.py detect --dir D --start S --end E --week W [--config C]
+  anomaly_issues.py lookups --dir D --start S --end E --week W [--config C]
   anomaly_issues.py precision --issues F --week W [--config C]
   anomaly_issues.py plan --candidates F --issues F --reports F --prs F
                          --week W --today T --repo OWNER/REPO [--config C]
@@ -31,6 +40,7 @@ Exit status: 0 on success; 2 on bad input or a bad config.
 """
 
 import argparse
+import copy
 import datetime
 import json
 import os
@@ -94,6 +104,11 @@ def nosuccess_key(repo, kind, num):
 CPO_WINDOW_DAYS = 30
 # Rows listed per evidence table before "and N more".
 MAX_ROWS = 10
+# Runs whose trigger is looked up (#3103): the newest of one work item's, and of
+# all items together. A run takes 3 to 7 API calls, and the job token has 1,000
+# an hour.
+MAX_TRIGGER_RUNS_PER_ITEM = 25
+MAX_TRIGGER_RUNS = 125
 # run-outliers-mad.sql's #2882 rule: a group under 20 runs gets no z-score.
 MAD_MIN_GROUP_RUNS = 20
 MAD_METRICS = ["cost_usd", "model_turns", "tool_calls", "tool_failures", "duration_min", "max_context"]
@@ -197,6 +212,7 @@ def load_config(path=CONFIG):
         "min_runs": _num(ch.get("min_runs"), "churn.min_runs", 1, True),
         "within_days": _num(ch.get("within_days"), "churn.within_days", 1, True),
         "min_cost_usd": _num(ch.get("min_cost_usd"), "churn.min_cost_usd"),
+        "trigger_min_no_edit_share": _num(ch.get("trigger_min_no_edit_share"), "churn.trigger_min_no_edit_share"),
     }
     ct = sect(CACHETTL)
     ttls = ct.get("configured_ttl")
@@ -278,8 +294,11 @@ def densest(items, within_days, ok):
 class Ctx:
     """The windowed runs and what every detection shares."""
 
-    def __init__(self, d, start, end, week, public):
+    def __init__(self, d, start, end, week, public, today=None):
         self.d, self.start, self.end, self.week, self.public = d, start, end, week, public
+        # The build date. week is the Monday of its ISO week, the report's identifier;
+        # a manual build later in the week anchors "the last 7 days" here (#3103).
+        self.today = today or week
         path = os.path.join(d, "run-features-window.csv")
         if not os.path.exists(path):
             die(f"{path}: no windowed run features (run the window command first)")
@@ -295,6 +314,17 @@ class Ctx:
         self.insufficient_prefixes = set()
         self.evaluated = set()
         self.cp_err, self.changes = self._changes()
+
+    def with_current_week(self):
+        """This context over run-features-churn.csv: the window's runs and every
+        run since, unsettled ones included (#3103). For churn only, which counts
+        runs: every other measure waits until it has settled. Without the file,
+        the window's runs alone."""
+        out = copy.copy(self)
+        path = os.path.join(self.d, "run-features-churn.csv")
+        if os.path.exists(path):
+            out.runs = {ar.run_key(r): r for r in ar.read_csv(path) if day_of(r) >= self.start}
+        return out
 
     def persona(self, key):
         return persona_of(self.runs[key])
@@ -415,9 +445,11 @@ class Ctx:
         return out
 
 
-def candidate(ctx, det, key, title, impact, threshold, numbers, keys, persona, hypothesis, streak=1):
+def candidate(ctx, det, key, title, impact, threshold, numbers, keys, persona, hypothesis, streak=1,
+              window=None):
+    window = window or f"settled CI runs whose first event is in {ctx.start} .. {ctx.end} (UTC)"
     ev = [f"**Detection:** {DET_NAME[det]} ({DET_ISSUE[det]}). **Threshold crossed:** {threshold}", "",
-          f"Window: settled CI runs whose first event is in {ctx.start} .. {ctx.end} (UTC). "
+          f"Window: {window}. "
           f"Estimated weekly cost impact: {usd(impact)} (list-price estimate, not a billed amount).", "",
           "### Numbers", ""] + numbers + [
           "", "### Runs, PRs and sessions", ""] + ctx.run_rows(keys) + [
@@ -806,51 +838,152 @@ def det_nosuccess(ctx, cfg, rows):
     return out
 
 
-def det_churn(ctx, cfg):
-    """Work items that took many runs, however each run concluded (#3037). It
-    reads the windowed run features alone. ctx.flagged is not set: the runs of
-    churning items are a large share of all runs by nature, so max_flag_share,
-    which is for detections that call a single run unusual, would always
-    suppress it; min_runs, min_cost_usd and the weekly cap bound it instead."""
+def churn_spans(ctx, cfg):
+    """[(item, all its run keys, the run keys of its churning days)] of the public
+    work items over the churn thresholds."""
     c = cfg[CHURN]
     out = []
     for item, keys in sorted(ar.runs_by_item(ctx.runs).items()):
-        repo, kind, num = item
-        if not ar.is_public(repo, ctx.public):
+        if not ar.is_public(item[0], ctx.public):
             continue  # a key per work item would name it; the report counts them
 
         def ok(ks):
             return len(ks) >= c["min_runs"] and ar.churn_stats(ks, ctx.runs)[0] + 1e-9 >= c["min_cost_usd"]
         span = densest([(day_of(ctx.runs[k]), k) for k in keys], c["within_days"], ok)
-        if not span:
-            continue
+        if span:
+            out.append((item, keys, span))
+    return out
+
+
+def wants_triggers(ctx, cfg, span):
+    share = ar.no_edit_share(span, ctx.runs)
+    return share is not None and share + 1e-9 >= cfg[CHURN]["trigger_min_no_edit_share"]
+
+
+def lookups(d, start, end, week, cfg, public):
+    """The lines of the `lookups` command."""
+    settled = Ctx(d, start, end, week, public)
+    ctx = settled.with_current_week()
+    spans = churn_spans(ctx, cfg)
+    table = [x[0] for x in ar.churn_ranked(settled.runs) if ar.is_public(x[0][0], public)][:ar.CHURN_TOP]
+    items = [x[0] for x in spans]
+    items += [i for i in table if i not in items]
+    out = [("item",) + i for i in items if i[2].isdigit()]
+    runs = []
+    # the items with the most runs first, so that the overall cap drops the least
+    for _, _, span in sorted(spans, key=lambda x: -len(x[2])):
+        if wants_triggers(ctx, cfg, span):
+            newest = sorted(span, key=lambda k: (ctx.runs[k].get("first_event_ts") or "", k), reverse=True)
+            runs += [k for k in newest if k[1].isdigit() and k[2].isdigit()][:MAX_TRIGGER_RUNS_PER_ITEM]
+    return ["\t".join(x) for x in out + [("run",) + k for k in runs[:MAX_TRIGGER_RUNS]]]
+
+
+def load_triggers(d):
+    """{run key: (event, reason)} from run-triggers.tsv. A reason can carry a
+    label's name, so only plain characters of it reach the issue."""
+    path = os.path.join(d, "run-triggers.tsv")
+    out = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) == 5 and re.fullmatch(r"[a-z_]+", cols[3]):
+                    reason = " ".join(re.sub(r"[^A-Za-z0-9 _.:-]", " ", cols[4]).split())[:80]
+                    out[tuple(cols[:3])] = (cols[3], reason)
+    return out
+
+
+def trigger_block(ctx, span):
+    """The Triggers part of a churn issue whose runs mostly change nothing."""
+    triggers = load_triggers(ctx.d)
+    groups = {}
+    for k in span:
+        if k in triggers:
+            groups.setdefault(triggers[k], []).append(k)
+    out = ["", "### Triggers", ""]
+    if not groups:
+        return out + ["Most of these runs changed nothing, but what triggered them could not be read from GitHub. "
+                      "Open the runs below to see it."]
+    out += [f"Most of these runs changed nothing, so start from what fired. Read from GitHub for "
+            f"{sum(len(ks) for ks in groups.values())} of the {len(span)} runs. Event: the workflow run's event. "
+            "Reason: the one dev-lead logged when it classified the event; other personas log none.", "",
+            "| Event | Reason | Runs | Of them, no edit |", "|---|---|---|---|"]
+    for (event, reason), ks in sorted(groups.items(), key=lambda x: (-len(x[1]), x[0])):
+        no_edit = sum(ar.number(ctx.runs[k], "edit_calls") == 0 for k in ks)
+        out.append(f"| `{event}` | {reason or 'not recorded'} | {len(ks)} | {no_edit} |")
+    return out
+
+
+def det_churn(settled, cfg):
+    """Work items that took many runs, however each run concluded (#3037). It
+    reads run features alone: the window's and, because a run counts from its
+    first event on, the current unsettled week's (#3103). ctx.flagged is not
+    set: the runs of churning items are a large share of all runs by nature, so
+    max_flag_share, which is for detections that call a single run unusual,
+    would always suppress it; min_runs, min_cost_usd and the weekly cap bound it
+    instead."""
+    c = cfg[CHURN]
+    ctx = settled.with_current_week()
+    states = ar.load_states(ctx.d)
+    out = []
+    for item, item_keys, span in churn_spans(ctx, cfg):
+        repo, kind, num = item
         cost, no_edit, short = ar.churn_stats(span, ctx.runs)
         days = sorted(day_of(ctx.runs[k]) for k in span)
         personas = {}
         for k in span:
             personas[ctx.persona(k)] = personas.get(ctx.persona(k), 0) + 1
         ranked = sorted(personas.items(), key=lambda x: (-x[1], x[0]))
+        # The last 7 days are the 7 dates ending on the build date (ctx.today), inclusive.
+        recent_from = (to_date(ctx.today) - datetime.timedelta(days=6)).isoformat()
+        recent = sum(day_of(ctx.runs[k]) >= recent_from for k in item_keys)
+        recent_text = f"{recent or 'no'} run{'s' if recent != 1 else ''} in the last 7 days"
+        state = states.get(item, ar.UNKNOWN)
+        impact = cost * 7 / c["within_days"]
+        if state == ar.UNKNOWN:
+            status = f"The work item's state could not be read, so its impact is counted in full; it had {recent_text}."
+        elif state == "open":
+            status = f"The work item is **open**, with {recent_text}."
+        elif recent:
+            status = f"The work item is **{state}**, but it had {recent_text}, so its impact is counted in full."
+        else:
+            status = (f"The work item is **{state}** and had {recent_text}: the spend has stopped, so its impact is "
+                      f"counted as {usd(0)}. The cause can still hit the next one.")
+            impact = 0.0
         numbers = [
-            f"| Work item | First run | Last run | Runs | Cost | No edit | {ar.SHORT_RUN_TURNS} turns or fewer |",
-            "|---|---|---|---|---|---|---|",
-            f"| {ar.item_link(item)} | {days[0]} | {days[-1]} | {len(span)} | {usd(cost)} | {no_edit} | {short} |",
+            f"| Work item | First run | Last run | Runs | Cost | No edit | {ar.SHORT_RUN_TURNS} turns or fewer | State |",
+            "|---|---|---|---|---|---|---|---|",
+            f"| {ar.item_link(item)} | {days[0]} | {days[-1]} | {len(span)} | {usd(cost)} | {no_edit} | {short} | {state} |",
             "",
+            status,
+            "",
+        ]
+        unsettled = sum(ar.is_unsettled(ctx.runs[k]) for k in span)
+        if unsettled:
+            numbers += [f"**The current week is not settled**: {unsettled} of these runs "
+                        f"{'is' if unsettled == 1 else 'are'} inside the 7-day rewrite window. The run count does not "
+                        "go down later; the cost and the shares can still change.", ""]
+        numbers.append(
             "Runs by persona: " + ", ".join(f"{p} ({n})" for p, n in ranked) + ". Cost is a list-price estimate. "
             "No edit: runs with no Edit or Write tool result; a run can still edit through Bash, which the "
-            "telemetry cannot see.",
-        ]
+            "telemetry cannot see.")
+        if wants_triggers(ctx, cfg, span):
+            numbers += trigger_block(ctx, span)
         hyp = (f"{ar.item_label(item)} was picked up {len(span)} times in {c['within_days']} days, so each run left "
                "something that started the next. Read the runs in order and name what triggered each one: a check "
                "that keeps failing, a review thread that is answered but not resolved, two agents reacting to each "
                "other, or a trigger that fires with nothing to do. A high no-edit or short-run share points to the "
                "last two: the trigger should not have started an agent.")
-        out.append(candidate(
+        cand = candidate(
             ctx, CHURN, f"{CHURN}:{key_part(repo)}:{kind}-{key_part(num)}",
-            f"{len(span)} runs on {ar.item_label(item)} in {c['within_days']} days",
-            cost * 7 / c["within_days"],
+            f"{len(span)} runs on {ar.item_label(item)} in {c['within_days']} days", impact,
             f"{len(span)} runs on one work item within {c['within_days']} days (at least {c['min_runs']}), "
             f"together {usd(cost)} (at least {usd(c['min_cost_usd'])})",
-            numbers, span, ranked[0][0], hyp))
+            numbers, span, ranked[0][0], hyp,
+            window=f"CI runs whose first event is on or after {ctx.start} (UTC), the current unsettled week included")
+        # plan() counts the runs since the key's last issue closed
+        cand["run_days"] = sorted(day_of(ctx.runs[k]) for k in item_keys)
+        out.append(cand)
     return out
 
 
@@ -948,8 +1081,8 @@ def det_laptop(ctx, cfg):
     return out
 
 
-def detect(d, start, end, week, cfg, public):
-    ctx = Ctx(d, start, end, week, public)
+def detect(d, start, end, week, cfg, public, today=None):
+    ctx = Ctx(d, start, end, week, public, today)
     cands, ran = [], {}
     ran[CHANGEPOINT] = ctx.cp_err is None
     if ran[CHANGEPOINT]:
@@ -965,7 +1098,7 @@ def detect(d, start, end, week, cfg, public):
         rows = _cpo_rows(ctx)
         cands += det_cpo(ctx, cfg, rows)
         cands += det_nosuccess(ctx, cfg, rows)
-    ran[CHURN] = True  # needs only the windowed run features, which Ctx requires
+    ran[CHURN] = True  # needs only the run features, which Ctx requires
     cands += det_churn(ctx, cfg)
     ran[CACHETTL] = ctx.ok("prompt-cache.csv")
     if ran[CACHETTL]:
@@ -1194,6 +1327,14 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             rows.append((k, f"none: #{last['number']} closed on {last['closedAt'][:10]}, under "
                             f"{cfg['closed_cooldown_days']} days ago", c["impact_usd"]))
             continue
+        # Churn sees a run from the day it starts until it leaves the window three weeks later
+        # (#3103), longer than the cooldown: the runs an issue was closed on must not file the next.
+        if last and "run_days" in c:
+            since = sum(d > last["closedAt"][:10] for d in c["run_days"])
+            if since < cfg[CHURN]["min_runs"]:
+                rows.append((k, f"none: {since} run{'s' if since != 1 else ''} since #{last['number']} closed on "
+                                f"{last['closedAt'][:10]}, under {cfg[CHURN]['min_runs']}", c["impact_usd"]))
+                continue
         creates.append({"key": k, "title": c["title"], "impact_usd": c["impact_usd"],
                         "previous": last["number"] if last else None,
                         "body": new_body(c, week, last, repo)})
@@ -1411,12 +1552,15 @@ def read_json(path, what):
 def main(argv):
     p = argparse.ArgumentParser(description="OTel anomaly investigation issues (#2910).")
     sub = p.add_subparsers(dest="cmd", required=True)
-    d = sub.add_parser("detect")
-    d.add_argument("--dir", required=True)
-    d.add_argument("--start", type=ar.valid_date, required=True)
-    d.add_argument("--end", type=ar.valid_date, required=True)
-    d.add_argument("--week", type=ar.valid_date, required=True)
-    d.add_argument("--config", default=CONFIG)
+    for name in ("detect", "lookups"):
+        d = sub.add_parser(name)
+        d.add_argument("--dir", required=True)
+        d.add_argument("--start", type=ar.valid_date, required=True)
+        d.add_argument("--end", type=ar.valid_date, required=True)
+        d.add_argument("--week", type=ar.valid_date, required=True)
+        d.add_argument("--today", type=ar.valid_date, default=None,
+                       help="the build date; defaults to --week (#3103)")
+        d.add_argument("--config", default=CONFIG)
     pl = sub.add_parser("plan")
     pl.add_argument("--candidates", required=True)
     pl.add_argument("--issues", required=True)
@@ -1440,8 +1584,11 @@ def main(argv):
             die("gh JSON must be a list")
         sys.stdout.write(ar.scrub("\n".join(precision_block(issues, a.week, cfg))) + "\n")
         return 0
+    if a.cmd == "lookups":
+        sys.stdout.write("".join(f"{x}\n" for x in lookups(a.dir, a.start, a.end, a.week, cfg, ar.load_public())))
+        return 0
     if a.cmd == "detect":
-        doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public())
+        doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public(), a.today)
         sys.stdout.write(ar.scrub(json.dumps(doc, indent=1, sort_keys=True)) + "\n")
         return 0
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):
