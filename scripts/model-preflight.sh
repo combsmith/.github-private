@@ -125,9 +125,10 @@ gemini_probes() {
   headroom='{"status":"NOT_USED","reason":"metered from gemini-quota-caps.tsv","http_status":null,"x_ratelimit_headers":false,"anthropic_ratelimit_headers":false}'
 
   echo null >"$TMP/record.json"
-  if [[ -n "${GOOGLE_API_KEY:-}" ]]; then
+  local g_key="${GOOGLE_API_KEY:-${GEMINI_API_KEY:-}}"
+  if [[ -n "$g_key" ]]; then
     code="$(bounded curl -sS -o "$TMP/record.body" -w '%{http_code}' \
-      -H @<(printf 'x-goog-api-key: %s\n' "$GOOGLE_API_KEY") \
+      -H @<(printf 'x-goog-api-key: %s\n' "$g_key") \
       "https://generativelanguage.googleapis.com/v1beta/models/$CANDIDATE")" || code="${code:-000}"
     if [[ "$code" = 200 ]] && jq -e '(.name | type) == "string"' "$TMP/record.body" >/dev/null 2>&1; then
       cp "$TMP/record.body" "$TMP/record.json"
@@ -135,7 +136,7 @@ gemini_probes() {
       echo "::warning::model preflight: no model record for '$CANDIDATE' (HTTP $code)"
     fi
   else
-    echo "::warning::model preflight: GOOGLE_API_KEY is not set, so the model record is not read"
+    echo "::warning::model preflight: neither GOOGLE_API_KEY nor GEMINI_API_KEY is set, so the model record is not read"
   fi
   compatibility="$(mp_compatibility_gemini "$TMP/record.json")"
 }

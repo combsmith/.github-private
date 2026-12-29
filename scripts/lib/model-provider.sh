@@ -96,10 +96,10 @@ mv_quota_block() {
 mv_dates_gemini() {
   jq -Rs '
     def squeeze: gsub("\\s+"; " ") | gsub("^ | $"; "");
-    def cells: [scan("<t[dh]>(.*?)</t[dh]>") | .[0] | squeeze];
+    def cells: [scan("<t[dh]\\b[^>]*>(.*?)</t[dh]>") | .[0] | squeeze];
     def day: try (strptime("%B %d, %Y") | mktime) catch null;
     ["Model", "Release date", "Shutdown date", "Recommended replacement"] as $head
-    | gsub("\r"; "") | split("<table>") as $parts
+    | gsub("\r"; "") | gsub("<table[^>]*>"; "<table>") | split("<table>") as $parts
     | [range(1; $parts | length) as $i
        | ([$parts[:$i][] | split("\n")[] | select(test("^#+ "))] | last // "") as $title
        | ($parts[$i] | split("</table>")[0] | gsub("\n"; " ") | split("<tr>") | map(cells | select(. != []))) as $rows
@@ -165,7 +165,7 @@ mv_normalize_gemini() {
 mv_rates_gemini() {
   jq -Rs --arg today "$1" '
     def squeeze: gsub("\\s+"; " ") | gsub("^ | $"; "");
-    def cells: [scan("<t[dh]>(.*?)</t[dh]>") | .[0] | squeeze];
+    def cells: [scan("<t[dh]\\b[^>]*>(.*?)</t[dh]>") | .[0] | squeeze];
     def day: strptime("%B %d, %Y") | mktime | strftime("%Y-%m-%d");
     def usd: if contains(".") | not then . + ".00" elif test("\\.[0-9]$") then . + "0" else . end;
     "[A-Z][a-z]+ [0-9]{1,2}, [0-9]{4}" as $date
@@ -184,7 +184,8 @@ mv_rates_gemini() {
                 | if (map(.key) | unique | length) != length or (any(.[]; .key == "0") | not) then null else from_entries end
               end
           end;
-    split("\n## ")[1:]
+    gsub("<table[^>]*>"; "<table>")
+    | split("\n## ")[1:]
     | map(select(contains("<table>")) | split("<table>") as $t
         | select($t[0] | squeeze | endswith(" Standard"))
         | [$t[0] | scan("\\[`(gemini-[A-Za-z0-9._-]+)`\\]") | .[0]] as $ids | select($ids != [])
