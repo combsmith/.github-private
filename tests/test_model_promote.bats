@@ -881,6 +881,37 @@ _retiring() {
   ! grep -qE 'pr (ready|merge) 7[12]' "$GH_LOG" || false
 }
 
+@test "script: a record that was closed holds its open pull request, and reopening it undoes that" {
+  _run_setup
+  run bash "$SCRIPT"
+  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[{},false]' ]
+  # a second closed record: the pull requests are listed once, whatever the number of records
+  _issue 43 claude-opus-5-7 opus claude-opus-5-6 '["deep"]'
+  jq 'map(if .number == 41 or .number == 43 then .state = "closed" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  jq 'map(.queued = true)' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
+  : > "$GH_LOG"
+  FULL_RUN=false run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[0] | [.auto_merge, .queued, .draft]' "$T/prs.json")" = '[null,false,true]' ]
+  [ "$(grep -c 'pr list' "$GH_LOG")" -eq 1 ]
+  jq 'map(if .number == 41 then .state = "open" else . end)' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  FULL_RUN=false run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '.[0] | [.auto_merge, .draft]' "$T/prs.json")" = '[{},false]' ]
+}
+
+@test "script: with no record on hold, no other pull request is held" {
+  _run_setup
+  run bash "$SCRIPT"
+  jq '. + [.[0] | .number = 71 | .headRefName = "model-promotion/410-x"]' "$T/prs.json" > "$T/p" && mv "$T/p" "$T/prs.json"
+  : > "$GH_LOG"
+  FULL_RUN=false run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  ! grep -qE -- '--undo|--disable-auto' "$GH_LOG" || false
+}
+
 @test "script: a hold that failed is an error" {
   _run_setup
   run bash "$SCRIPT"

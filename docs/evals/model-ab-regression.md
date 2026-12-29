@@ -268,9 +268,9 @@ merged. **It is off until the repository variable `MODEL_ONBOARDING_PROMOTION` i
 What to know when it runs:
 
 - **`dev-lead` waits on `ring1`** until a maintainer confirms its move to `stable` in the Release Manager. The issue says so.
-- **Pausing** (the label `model-onboarding:paused`), the kill switch, and switching the job off all hold an open
+- **Pausing** (the label `model-onboarding:paused`), closing the issue, the kill switch, and switching the job off all hold an open
   promotion pull request: the next run, at most 4 hours later, takes auto-merge off, removes it from the merge queue
-  and makes it a draft. To stop it at once, make it a draft yourself **and** set one of these three: the job marks
+  and makes it a draft. To stop it at once, make it a draft yourself **and** do one of these four: the job marks
   the draft of a record that is not on hold ready again.
 - **After a hold ends,** the job marks the pull request ready and arms auto-merge. If it had been in the merge
   queue, a maintainer adds it back: auto-merge is not armed again on a commit that was removed from the queue.

@@ -14,8 +14,8 @@ set -euo pipefail
 # and CI like any other.
 #
 # Off unless the repository variable MODEL_ONBOARDING_PROMOTION is `true`. When it is
-# off, when the kill switch is set, or when a record is paused, any promotion pull request
-# that is still open is held as a draft (see hold_prs), and nothing else happens.
+# off, when the kill switch is set, or when a record is paused, queued or closed, any promotion
+# pull request that is still open is held as a draft (see hold_prs), and nothing else happens.
 #
 # Environment:
 #   GH_TOKEN              issues: write. The Actions token: only its comments are read
@@ -85,12 +85,13 @@ record_wait() {
 
 # ── Pull requests ────────────────────────────────────────────────────────────
 
-# hold_prs [issue] — stop the open promotion pull requests, all or one's, from merging.
+# hold_prs [issue...] — stop the open promotion pull requests, all or those issues', from merging.
 # Auto-merge comes off, then the pull request leaves the merge queue (a queued one no
 # longer has auto-merge), then it becomes a draft: dev-lead arms auto-merge after every
 # approval, and only a draft is something GitHub never merges. follow_pr undoes it.
 hold_prs() {
-  local prs pr n state rc=0
+  local prs pr n state issues rc=0
+  issues="$(jq -nc '$ARGS.positional' --args "$@")" || return 1
   prs="$(pat gh pr list -R "$REPO" --state open --limit 500 --json number,headRefName,isCrossRepository,isDraft,autoMergeRequest)" \
     || { error "could not list the open pull requests, so a promotion could still merge"; return 1; }
   while IFS= read -r pr; do
@@ -109,7 +110,9 @@ hold_prs() {
       pat gh pr ready "$n" -R "$REPO" --undo >/dev/null || { error "could not make #$n a draft"; rc=1; continue; }
     fi
     say "- #$n: held as a draft, without auto-merge"
-  done < <(jq -c --arg p "$BRANCH_PREFIX${1:+$1-}" '.[] | select((.isCrossRepository | not) and (.headRefName | startswith($p)) and (.autoMergeRequest != null or (.isDraft | not)))' <<<"$prs")
+  done < <(jq -c --arg p "$BRANCH_PREFIX" --argjson i "$issues" '
+    (if $i == [] then [$p] else $i | map("\($p)\(.)-") end) as $starts
+    | .[] | select((.isCrossRepository | not) and (.headRefName | startswith($starts[])) and (.autoMergeRequest != null or (.isDraft | not)))' <<<"$prs")
   return "$rc"
 }
 
@@ -576,6 +579,7 @@ run_queue() {
 
 run_promotion() {
   local record rc=0 off=""
+  local -a held
   say "## Model promotion"
   REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
   : "${GH_TOKEN:?GH_TOKEN is not set}" "${MODEL_PROMOTE_PAT:?MODEL_PROMOTE_PAT is not set}"
@@ -595,11 +599,13 @@ run_promotion() {
   D="$WORK/record"; P="$WORK/policy.json"
   yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
   read_issues || return 1
-  mg_records held < "$WORK/issues.json" > "$WORK/held.json" && mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" \
+  # Everything that is not ready is held, a closed record included: closing the issue ends the
+  # rollout, and nothing follows its pull request any more.
+  mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" \
+    && jq --slurpfile r "$WORK/ready.json" '[.[].number] - [$r[0][].number] | .[]' "$WORK/issues.json" > "$WORK/held" \
     || die "could not read the onboarding issues"
-  while IFS= read -r record; do
-    hold_prs "$record" || rc=1
-  done < <(jq -r '.[].number' "$WORK/held.json")
+  mapfile -t held < "$WORK/held"
+  if [[ "${#held[@]}" -gt 0 ]]; then hold_prs "${held[@]}" || rc=1; fi
   while IFS= read -r record; do
     promote_record "$record" || rc=1
   done < <(jq -c 'sort_by(.number)[]' "$WORK/ready.json")
