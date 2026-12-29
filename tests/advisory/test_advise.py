@@ -413,6 +413,14 @@ class Skipped(Case):
         self.assertEqual(self.reasons(self.run_it("deep", env=env, kimi=[chat()])),
                          {"astra": "no_key", "kimi": None, "kimiazure": "no_key"})
 
+    def test_a_fallback_that_is_never_called_does_not_reserve_budget_for_a_reader_after_it(self):
+        readers = self.config["readers"]
+        self.config["readers"] = {name: readers[name] for name in ("kimi", "kimiazure", "astra")}
+        self.config["ceiling_usd_per_review"] = 4.78
+        env = {"ADVISORY_AZURE_KEY": KEYS["ADVISORY_AZURE_KEY"]}
+        self.assertEqual(self.reasons(self.run_it("deep", env=env, astra=[response("completed")])),
+                         {"kimi": "no_key", "kimiazure": "not_called", "astra": None})
+
 
 class Raises(Case):
     def test_a_reader_that_raises_is_its_own_loss(self):

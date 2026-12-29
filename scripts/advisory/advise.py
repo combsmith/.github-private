@@ -123,11 +123,15 @@ def refusal(read: Read, prompt: tuple | None, left: Decimal) -> str | None:
 def choose(reads: dict, prompt: tuple | None, ceiling: Decimal) -> None:
     """Gives each reader that is not to be asked its reason, in the config's order."""
     left = ceiling
+    seen = set()
     for read in reads.values():
         try:
             read.skip = refusal(read, prompt, left)
         except Exception:       # an entry that cannot be read is that reader's loss alone
             read.skip = "transport"
+        if read.skip is None and read.first is not None and (read.first not in reads or (read.first in seen and reads[read.first].skip)):
+            read.skip = "not_called"    # certainly never called: it must not reserve budget for those after it
+        seen.add(read.name)
         if read.skip is None:
             left -= read.worst
     for read in reads.values():
