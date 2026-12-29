@@ -93,6 +93,27 @@ _is() { jq -e "$1" <<<"${2:-$output}" >/dev/null || { echo "not true: $1 in ${2:
   run ! mv_quota_block gemini "$T/none" gemini-a
 }
 
+@test "quota: rows are globs, the most specific one of a key counts, and none is no cap" {
+  printf '1\tgemini-9*\tpaid\t5\tnone\t20\n1\tgemini-9-pro\tpaid\t0\t0\t0\n' > "$T/caps"
+  [ -z "$(mv_quota_block gemini "$T/caps" gemini-9-flash)" ]
+  [[ "$(mv_quota_block gemini "$T/caps" gemini-9-pro)" == "gemini-9-pro may not be called"* ]]
+  [[ "$(mv_quota_block gemini "$T/caps" gemini-8)" == "gemini-8 has no row"* ]]
+  # another key may still call it
+  printf '2\tgemini-9-pro\tpaid\tnone\tnone\tnone\n' >> "$T/caps"
+  [ -z "$(mv_quota_block gemini "$T/caps" gemini-9-pro)" ]
+}
+
+@test "A/B: a model of the other provider is refused before anything is paid for" {
+  local pair
+  for pair in "claude gemini-x claude-y" "claude claude-x gemini-y" "gemini claude-x gemini-y"; do
+    read -r p c i <<<"$pair"
+    run bash "$ROOT/scripts/evals/model-ab-dispatch.sh" --validate-only --provider "$p" --candidate "$c" --incumbent "$i" --sets triage
+    echo "$pair: $output"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--provider $p "* ]]
+  done
+}
+
 # ── Gemini: the list and the dates page ──────────────────────────────────────
 
 @test "dates: a date, none, N/A, the deprecated section and unreadable text are told apart" {

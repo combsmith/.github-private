@@ -65,31 +65,31 @@ mv_has_shadow() {
 # from being called; prints nothing when they do not. A model needs one key with a number
 # above 0 on every window. No row, or `unknown`, is no permission: the caps are a
 # maintainer decision and are never guessed.
-mv_quota_block() {
-  local provider="$1" caps="$2" model why
+mv_quota_block() (
+  local provider="$1" caps="$2" model idx row rpm tpm rpd found ok
   shift 2
   [[ "$provider" = gemini ]] || return 0
   [[ -r "$caps" ]] || return 1
+  # A subshell: the row lookup of the engine, on this caps file.
+  # shellcheck source=scripts/lib/gemini-quota.sh
+  source "$(dirname "${BASH_SOURCE[0]}")/gemini-quota.sh" || return 1
+  GEMINI_QUOTA_CAPS="$caps"
   for model in "$@"; do
-    why="$(awk -F'\t' -v m="$model" '
-      function glob2re(g,   re) {
-        re = g
-        gsub(/[.[\]()^$+{}|\\]/, "\\\\&", re)
-        gsub(/\*/, ".*", re)
-        gsub(/\?/, ".", re)
-        return "^" re "$"
-      }
-      # "none" is no cap on that window (gemini-quota.sh); 0 and unknown are no permission.
-      function open_(v) { return v == "none" || v + 0 > 0 }
-      /^[[:space:]]*#/ || NF < 6 || $1 == "setting" { next }
-      m ~ glob2re($2) { row = 1; if (open_($4) && open_($5) && open_($6)) ok = 1 }
-      END {
-        if (ok) exit
-        printf "%s %s in scripts/lib/gemini-quota-caps.tsv\n", m, (row ? "may not be called: no key has a cap above 0" : "has no row")
-      }' "$caps")" || return 1
-    [[ -z "$why" ]] || { printf '%s\n' "$why"; return 0; }
+    found="" ok=""
+    while IFS= read -r idx; do
+      row="$(gq_caps_for "$idx" "$model")" || return 1
+      [[ -n "$row" ]] || continue
+      found=1
+      IFS=$'\t' read -r _ rpm tpm rpd <<<"$row"
+      # `none` is no cap on that window
+      if [[ "$rpm" =~ ^(none|0*[1-9][0-9]*)$ && "$tpm" =~ ^(none|0*[1-9][0-9]*)$ && "$rpd" =~ ^(none|0*[1-9][0-9]*)$ ]]; then ok=1; break; fi
+    done < <(awk -F'\t' '!/^[[:space:]]*#/ && NF >= 6 && $1 != "setting" && !seen[$1]++ { print $1 }' "$caps")
+    [[ -z "$ok" ]] || continue
+    if [[ -n "$found" ]]; then printf '%s may not be called: no key has a cap above 0 in scripts/lib/gemini-quota-caps.tsv\n' "$model"
+    else printf '%s has no row in scripts/lib/gemini-quota-caps.tsv\n' "$model"; fi
+    return 0
   done
-}
+)
 
 # mv_dates_gemini   (stdin: Google's deprecations page, Markdown with HTML tables)
 # Prints {<model id>: {released, state, retires}}. released = epoch seconds or null.

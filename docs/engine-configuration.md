@@ -252,7 +252,7 @@ never reported as safe.
 
 **Copilot models are neither detected nor watched.** No source lists the ids that the Copilot chains use, or
 their retirement dates, in a form a program can read. The reasons are in `detection.disabled` and
-`retirement.not_watched` in the policy file, and every run prints them. Check GitHub's page of
+`retirement.not_watched` in the policy file, and every daily run that is not paused prints them. Check GitHub's page of
 [supported models](https://docs.github.com/en/copilot/reference/ai-models/supported-models) by hand.
 
 **Retired models.** Mark a model `retired` when no chain, pin, eval judge, A/B
