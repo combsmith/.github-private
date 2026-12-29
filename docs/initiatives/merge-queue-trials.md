@@ -122,7 +122,7 @@ The T4 result below predicts that the queue drops the fixed Dependabot body (#15
     dev-lead's auto-merge added it to the queue at 22:12:56Z.
   - In group commit `3e5f8228`, `duplicate-decl-gate` (run 52625119382) failed at the
     sentinel step. CodeQL failed after the removal, as on #3056. dev-lead left it out:
-    since #3074 it keeps only the group checks that completed by the removal.
+    since #3074 it keeps only the group checks that completed before the removal.
   - The queue removed the PR at 22:15:45Z with `reason: "failed_checks"`. The approval
     stood, and `autoMergeRequest` was null.
   - The dev-lead-retry sweep (run 52630592381, scripts at `2cbba7d9`) logged this line:
