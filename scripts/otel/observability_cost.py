@@ -37,7 +37,7 @@ def read_tsv(path, columns):
     if not os.path.exists(path):
         return None
     with open(path, encoding="utf-8") as f:
-        rows = [line.rstrip("\n").split("\t") for line in f]
+        rows = [line.rstrip("\r\n").split("\t") for line in f]
     return [r for r in rows if len(r) == columns]
 
 
