@@ -125,6 +125,8 @@ for effort in "$CANDIDATE_EFFORT" "$INCUMBENT_EFFORT"; do
   [[ -z "$effort" ]] || effort_level_valid "$effort" \
     || die "invalid effort '$effort' (expected one of: $EFFORT_LEVELS)"
 done
+# engine.sh sends only Claude an effort; the evidence must not name one that never ran.
+[[ "$PROVIDER" = claude ]] || { CANDIDATE_EFFORT=""; INCUMBENT_EFFORT=""; }
 
 # Default matrix: both held-out sets named in the story.
 if [[ "$#" -gt 0 ]]; then

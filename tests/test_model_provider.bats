@@ -595,6 +595,11 @@ SH
   _is '.verdict == "accept"'
   [ "$(sort -u "$SEEN")" = $'gemini gemini gemini-new\ngemini gemini gemini-old' ]
   [ "$(sort -u "$JUDGED")" = "claude claude the-judge" ]
+  # called directly with an effort: Gemini gets none, so the evidence names none
+  AB_PROVIDER=gemini AB_CANDIDATE_EFFORT=high AB_INCUMBENT_EFFORT=low EVALS_DIR="$T/evals" EVAL_ENGINE_CMD="$T/gen" EVAL_JUDGE_CMD="$T/judge" AB_JUDGE_MODEL=the-judge \
+    run --separate-stderr bash "$ROOT/scripts/evals/model-ab.sh" gemini-new gemini-old triage
+  [ "$status" -eq 0 ]
+  _is '.candidate_effort == null and .incumbent_effort == null'
 }
 
 @test "A/B: a model of another provider, an effort for Gemini and an unknown provider are refused" {
