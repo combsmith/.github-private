@@ -253,3 +253,11 @@ EOF
   dup="$(extract_markdown_headings "$WORKDIR/atx-close.md" | LC_ALL=C sort | uniq -d)"
   [[ "$dup" == *"## Phase 2"* ]]
 }
+
+@test "workflow wiring: the required duplicate-decl-gate job runs the scan" {
+  # Kept from the removed T5 hook suite (#3052): without this, the required
+  # check could stay green while its job no longer runs the scan.
+  local workflow="$REPO_ROOT/.github/workflows/duplicate-decl-gate.yml"
+  grep -q '^  duplicate-decl-gate:$' "$workflow"
+  grep -q '^        run: bash scripts/check-duplicate-decls.sh$' "$workflow"
+}
