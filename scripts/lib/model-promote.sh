@@ -227,12 +227,22 @@ mo_canary_stages() {
 
 # ── Part 2: the chain change ─────────────────────────────────────────────────
 
-# mo_rate_group <config.json> <model>   (stdin: the provider's rate-limits page, Markdown)
+# mo_rate_group <config.json> <model> [provider]   (stdin: the provider's rate-limits page, Markdown)
 # Prints the model's rate_limit_group. Models in one table row share a limit, so it is
 # the group of a catalogued model in the same row, or a new one named after this model.
 # Fails when the model is in no row, in rows that disagree, or when the row's catalogued
-# models do not have one group between them.
+# models do not have one group between them. Google limits every Gemini model on its own
+# (#2131), so there the group is the model itself, as long as the page still says that.
 mo_rate_group() {
+  if [[ "${3:-claude}" = gemini ]]; then
+    jq -Rrs --slurpfile cfg "$1" --arg m "$2" '
+      if gsub("\\s+"; " ") | contains("Limits vary depending on the specific model being used") | not then
+        error("the rate-limits page no longer says that each model has its own limit")
+      elif any($cfg[0].models | to_entries[]; .key != $m and .value.rate_limit_group == $m) then
+        error("the group \($m) is already used by another model")
+      else $m end'
+    return
+  fi
   jq -Rrs --slurpfile cfg "$1" --arg m "$2" '
     def stem: sub("^claude-"; "") | sub("-[0-9]{8}$"; "");
     # does the row entry (sonnet-5-6, or opus-4-x for a whole major) name this stem?
@@ -253,10 +263,11 @@ mo_rate_group() {
         | if any($known[]; .id != $m and .group == $new) then error("the group \($new) is already used by a model with another limit") else $new end end'
 }
 
-# mo_catalog_entry <provider> <group> <issue> — the catalog entry of a promoted model.
+# mo_catalog_entry <provider> <group> <issue> [status] — the catalog entry of a promoted
+# model, active unless a status is given (mv_catalog_status).
 mo_catalog_entry() {
-  jq -nc --arg p "$1" --arg g "$2" --arg n "$3" \
-    '{provider: $p, status: "active", rate_limit_group: $g, notes: ["Added by model onboarding (#\($n))."]}'
+  jq -nc --arg p "$1" --arg g "$2" --arg n "$3" --arg s "${4:-active}" \
+    '{provider: $p, status: $s, rate_limit_group: $g, notes: ["Added by model onboarding (#\($n))."]}'
 }
 
 # mo_with_model <config.json> <model> <entry json> — the config with the model in the

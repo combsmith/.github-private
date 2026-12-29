@@ -99,6 +99,10 @@ with the merged rows. Exit 0 means unchanged. Exit 3 means the rollout was pause
 means the price was not checked. Only exit 0 may promote. The `promote` job calls it
 ([how promotion works](evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
 
+Gemini rates come from Google's pricing page: the paid column of the Standard table, at the text price. A
+Gemini row names the exact model id, not `<id>*`, because `gemini-X*` would also match `gemini-X-lite`. When the
+page gives a price that changes on a date, the pull request holds the price of today, so add the later one by hand.
+
 A rollout pauses when the source gives no price for the model, or when its price differs from the
 merged rows ("price change invalidates cost evidence"). The reason is a comment on the onboarding
 issue, which also gets the label `model-onboarding:paused`; remove the label to resume. A page that

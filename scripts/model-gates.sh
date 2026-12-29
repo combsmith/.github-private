@@ -49,6 +49,8 @@ POLICY="${MODEL_ROLLOUT_POLICY:-$ROOT/config/model-rollout-policy.yml}"
 NOW="${MODEL_GATES_NOW:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}"
 TODAY="${NOW:0:10}"
 AB_WORKFLOW="model-ab.yml"
+# The fleet's own Gemini caps (#2146): checked before a Gemini A/B is started.
+QUOTA_CAPS="${GEMINI_QUOTA_CAPS:-$ROOT/scripts/lib/gemini-quota-caps.tsv}"
 # A dispatched run is listed within seconds; after this it is taken not to exist.
 AB_APPEAR_SECONDS=7200
 # Artifacts are deleted after 30 days, so evidence cannot be older.
@@ -119,10 +121,12 @@ ab_dispatch() {
     "$MODEL" "$INCUMBENT" "$sets" "${effort:-CLI default}" "$request" > "$D/text.md"
   post_event "$event" "$D/text.md" || return 1
   DISPATCHED=true
+  local -a provider=()
+  [[ "$PROVIDER" = claude ]] || provider=(-f provider="$PROVIDER")
   # One attempt per dispatch: this pipeline does the retries, within the cap.
   gh workflow run "$AB_WORKFLOW" -R "$REPO" --ref "$BRANCH" -f candidate="$MODEL" -f incumbent="$INCUMBENT" \
     -f candidate_effort="$effort" -f incumbent_effort="$effort" -f sets="$sets" -f runs=1 \
-    -f toolless_persona_sets=true -f request_id="$request" >/dev/null \
+    -f toolless_persona_sets=true -f request_id="$request" "${provider[@]}" >/dev/null \
     || { error "could not dispatch the A/B of $MODEL (#$ISSUE)"; return 1; }
   say "- \`$MODEL\` (#$ISSUE): started the A/B on $sets"
 }
@@ -429,14 +433,14 @@ shadow_sweep() {
 
 # ── One record ───────────────────────────────────────────────────────────────
 
-# pause <trigger> <reason> — the label first: without it the next run would read the
+# pause <trigger> <reason> [about] — the label first: without it the next run would read the
 # comment as a pause that was lifted.
 pause() {
   gh label create "$MPP_PAUSED_LABEL" -R "$REPO" --color b60205 \
     --description "The rollout waits for a human; the reason is in a comment" >/dev/null 2>&1 || true
   gh issue edit "$ISSUE" -R "$REPO" --add-label "$MPP_PAUSED_LABEL" >/dev/null || { error "could not label #$ISSUE as paused"; return 1; }
-  mg_pause_text "$1" "$2" "$MODEL" > "$D/text.md"
-  if ! post_event "$(jq -nc --arg t "$1" '{step: "pause", trigger: $t}')" "$D/text.md"; then
+  mg_pause_text "$1" "$2" "$MODEL" "${3:-}" > "$D/text.md"
+  if ! post_event "$(jq -nc --arg t "$1" --arg a "${3:-}" '{step: "pause", trigger: $t} + (if $a == "" then {} else {about: $a} end)')" "$D/text.md"; then
     gh issue edit "$ISSUE" -R "$REPO" --remove-label "$MPP_PAUSED_LABEL" >/dev/null || error "#$ISSUE is labelled as paused without a reason: $1"
     return 1
   fi
@@ -445,12 +449,13 @@ pause() {
 
 # advance <record json> <paused: true|false> — take one record as far as it can go.
 advance() {
-  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint="" open_inc
+  local record="$1" paused="$2" tasks plan open action kind rc step has=0 hint="" open_inc has_shadow=true quota_block
   PAUSED="$paused"
   ISSUE="$(jq -r .number <<<"$record")"; MODEL="$(jq -r .model <<<"$record")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$record")"
   tasks="$(jq -c '.tasks // []' <<<"$record")"
-  if [[ "$(jq -r .provider <<<"$record")" != claude ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
-    error "the record in #$ISSUE has no usable Claude model and incumbent"
+  PROVIDER="$(jq -r .provider <<<"$record")"
+  if ! mv_known "$PROVIDER" || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
+    error "the record in #$ISSUE has no usable provider, model and incumbent"
     return 1
   fi
   mpp_has_row "$PRICING_TABLE" "$MODEL" "$TODAY" || has=$?
@@ -471,7 +476,10 @@ advance() {
   fi
   CAP="$(mg_cap "$P" "$tasks")" || return 1
   ROUTING="$(jq --argjson t "$tasks" '.quality_gate.routing_tiers - (.quality_gate.routing_tiers - $t) != []' "$P")" || return 1
-  if ! plan="$(mg_plan "$P" "$tasks" 2>/dev/null)"; then
+  mv_has_shadow "$PROVIDER" || has_shadow=false
+  quota_block="$(mv_quota_block "$PROVIDER" "$QUOTA_CAPS" "$MODEL" "$INCUMBENT")" \
+    || { error "could not read the Gemini quota caps"; return 1; }
+  if ! plan="$(mg_plan "$P" "$tasks" "$PROVIDER" 2>/dev/null)"; then
     # Without a cap the record pauses before any set is needed.
     [[ "$CAP" = null ]] || { error "the policy names no held-out set for a target task of #$ISSUE"; return 1; }
     plan='[{"effort":"","tasks":[],"sets":[]}]'
@@ -492,8 +500,8 @@ advance() {
 
   for ((step = 0; step < MAX_STEPS; step++)); do
     action="$(jq -nc --arg incumbent "$INCUMBENT" --argjson paused "$paused" --argjson routing "$ROUTING" --argjson cap "$CAP" --argjson live "$LIVE" \
-        --argjson plan "$plan" --arg today "$TODAY" --slurpfile events "$D/events.json" --slurpfile p "$P" \
-        '{incumbent: $incumbent, paused: $paused, routing: $routing, cap: $cap, max_infra_retries: $p[0].quality_gate.max_infra_retries,
+        --argjson has_shadow "$has_shadow" --arg quota_block "$quota_block" --argjson plan "$plan" --arg today "$TODAY" --slurpfile events "$D/events.json" --slurpfile p "$P" \
+        '{incumbent: $incumbent, paused: $paused, routing: $routing, has_shadow: $has_shadow, quota_block: $quota_block, cap: $cap, max_infra_retries: $p[0].quality_gate.max_infra_retries,
           max_insufficient_windows: $p[0].shadow.max_insufficient_windows,
           live_spend_usd: $live, today: $today, plan: $plan, events: $events[0]}' | mg_next)" \
       || { error "could not decide the next step of $MODEL (#$ISSUE)"; return 1; }
@@ -506,7 +514,7 @@ advance() {
       shadow-start) shadow_start "$(jq -r .effort <<<"$action")" || return $(( $? == 2 ? 0 : 1 )); return 0 ;;
       shadow-evaluate) shadow_evaluate "$action" || rc=$? ;;
       shadow-stop) shadow_end "$(shadow_event stopped "$([[ "$paused" = true ]] && echo "${OFF:-the rollout is paused or queued}" || jq -r .reason <<<"$action")")" null || rc=$? ;;
-      pause) pause "$(jq -r .trigger <<<"$action")" "$(jq -r .reason <<<"$action")" || return 1; return 0 ;;
+      pause) pause "$(jq -r .trigger <<<"$action")" "$(jq -r .reason <<<"$action")" "$(jq -r '.about // ""' <<<"$action")" || return 1; return 0 ;;
       done)
         printf '**Quality gates passed.** %s\n\nThe next stage is promotion.\n' "$(spend_line)" > "$D/text.md"
         post_event "$(jq -nc --argjson t "$tasks" '{step: "gates-passed", tasks: $t}')" "$D/text.md" || return 1

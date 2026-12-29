@@ -91,6 +91,15 @@ gemini-3.5-flash*	2026-06-11	0.30	0.03	0.30	1.20
 # against https://ai.google.dev/gemini-api/docs/pricing (retrieved 2026-07-13):
 # paid-tier input 1.50 / cache_read 0.15 / output 9.00. cache_write mirrors input (VERIFY).
 gemini-3.5-flash*	2026-07-14	1.50	0.15	1.50	9.00
+# The two Gemini models in service (#2131): exact rows, so neither takes the wildcard rates
+# below. Read 2026-12-29 from https://aistudio.google.com/docs/pricing.md (Standard, paid
+# tier). They start on that day: the page does not say since when the rates apply. It does
+# announce that 3.8 Flash doubles on 2027-01-01. Pro costs more over 200,000 prompt tokens.
+# cache_write mirrors input: Google has no charge for writing the cache.
+gemini-3.8-flash	2026-12-29	0.75	0.075	0.75	3.75
+gemini-3.8-flash	2027-01-01	1.50	0.15	1.50	7.50
+gemini-3.1-pro-preview	2026-12-29	2.00	0.20	2.00	12.00
+gemini-3.1-pro-preview	2026-12-29	4.00	0.40	4.00	18.00	200000
 *gemini*flash*	2025-01-01	0.50	0.05	0.50	2.00
 *gemini*pro*	2025-01-01	2.00	0.20	2.00	8.00
 

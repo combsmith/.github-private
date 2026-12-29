@@ -153,10 +153,10 @@ select_chains() {
     url="$(jq -r --arg p "$PROVIDER" '.default.rate_limit_source[$p] // ""' "$P")"
     code="$(curl -sSL --proto '=https' --max-time 60 --retry 3 -o "$D/limits.md" -w '%{http_code}' "$url")" && [[ "$code" = 200 ]] \
       || { error "the rate-limit source $url could not be read"; return 1; }
-    GROUP="$(mo_rate_group "$CONFIG" "$MODEL" < "$D/limits.md")" \
+    GROUP="$(mo_rate_group "$CONFIG" "$MODEL" "$PROVIDER" < "$D/limits.md")" \
       || { STOP="the rate-limit group of the model could not be worked out from $url; add the model with its rate_limit_group to \`$CONFIG_PATH\`"; return 3; }
   fi
-  ENTRY="$(mo_catalog_entry "$PROVIDER" "$GROUP" "$ISSUE")"
+  ENTRY="$(mo_catalog_entry "$PROVIDER" "$GROUP" "$ISSUE" "$(mv_catalog_status "$PROVIDER" "$MODEL")")"
   # Only for the choice: a model this rollout replaces because it retires is no fallback.
   mo_with_model "$CONFIG" "$MODEL" "$ENTRY" | jq --argjson r "$RETIREMENT" '
     reduce $r.models[]? as $m (.; if .models[$m] then .models[$m].retirement_date //= ($r.deadline // "not scheduled") else . end)' > "$D/catalog.json" || return 1
@@ -506,8 +506,8 @@ load_record() {
   ISSUE="$(jq -r .number <<<"$1")"; MODEL="$(jq -r .model <<<"$1")"; INCUMBENT="$(jq -r '.incumbent // ""' <<<"$1")"
   PROVIDER="$(jq -r .provider <<<"$1")"; TASKS="$(jq -c '.tasks // []' <<<"$1")"
   RETIREMENT="$(jq -c '.retirement // {}' <<<"$1")"
-  if [[ "$PROVIDER" != claude || "$TASKS" = "[]" ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
-    error "the record in #$ISSUE has no usable Claude model, incumbent and tasks"
+  if ! mv_known "$PROVIDER" || [[ "$TASKS" = "[]" ]] || ! md_is_model_id "$MODEL" || ! md_is_model_id "$INCUMBENT"; then
+    error "the record in #$ISSUE has no usable provider, model, incumbent and tasks"
     return 1
   fi
   rm -rf "$D"; mkdir "$D"
@@ -556,14 +556,23 @@ apply_queue() {
 }
 
 run_queue() {
-  local queued record rc=0 max
+  local queued record rc=0 max p
   read_issues && mqu_records < "$WORK/issues.json" > "$WORK/all.json" || { error "could not read the queue"; return 1; }
   queued="$(jq -c '.[] | select(.state == "open" and .queued)' "$WORK/all.json")" || return 1
   [[ -n "$queued" ]] || return 0
-  bash "$ROOT/scripts/model-detection.sh" models > "$WORK/models.json" || { error "the model list could not be read, so every queued record stays queued"; return 1; }
+  # One provider's list that cannot be read must not hold up the other's queue. An `error`
+  # record stays queued, and fails the run.
+  while IFS= read -r p; do
+    bash "$ROOT/scripts/model-detection.sh" models "$p" > "$WORK/models-$p.json" || rm -f "$WORK/models-$p.json"
+  done < <(jq -r .provider <<<"$queued" | sort -u)
   : > "$WORK/rechecked.json"
   while IFS= read -r record; do
-    mqu_recheck "$CONFIG" "$WORK/models.json" "$record" >> "$WORK/rechecked.json" || { error "could not recheck #$(jq -r .number <<<"$record")"; return 1; }
+    p="$(jq -r .provider <<<"$record")"
+    if [[ ! -e "$WORK/models-$p.json" ]]; then
+      jq -c '{number, action: "error", reason: "the \(.provider) model list could not be read", released: null, record: null}' <<<"$record" >> "$WORK/rechecked.json"
+      continue
+    fi
+    mqu_recheck "$CONFIG" "$WORK/models-$p.json" "$record" >> "$WORK/rechecked.json" || { error "could not recheck #$(jq -r .number <<<"$record")"; return 1; }
   done <<<"$queued"
   max="$(jq .concurrency.max_rollouts_in_flight_per_family_tier "$P")"
   jq -n --slurpfile r "$WORK/all.json" --slurpfile c "$WORK/rechecked.json" '{records: $r[0], rechecked: $c}' | mqu_plan "$max" > "$WORK/plan.json" \

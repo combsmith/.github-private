@@ -293,7 +293,7 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   exception and defer to the template instead.
 - **Exception:** `model-detection.yml` (#2125, epic #2113) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is a daily (`11 8 * * *`) + `workflow_dispatch`
-  job that compares Anthropic's `GET /v1/models` with the chains in `config/ai-engines.json` and opens
+  job that compares Anthropic's `GET /v1/models` and Google's `GET /v1beta/models` with the chains in `config/ai-engines.json` and opens
   one `model-onboarding` issue per line, for the newest model newer than the current one of that line. It makes no model
   call. A refused or incomplete comparison fails the run; it never reports "no new models". The kill
   switch and the one-in-flight limit come from `config/model-rollout-policy.yml` (ADR-0022). Pure logic is
@@ -324,6 +324,9 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   retiring models (#2130): a retiring current model starts or links its successor's onboarding with the
   deadline, and the `fallback` job opens a pull request that replaces a retiring fallback (see
   [`docs/engine-configuration.md`](../engine-configuration.md#when-a-configured-model-is-retiring)).
+  Every stage takes the provider as an argument or reads it from the record (#2131). What differs between Claude
+  and Gemini is in `scripts/lib/model-provider.sh` (tests in `tests/test_model_provider.bats`). Copilot is off; the
+  policy file records why.
   It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +

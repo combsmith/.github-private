@@ -476,7 +476,7 @@ run_watch() {
   oldest="$(date -u -d "$NOW - $(( $(jq .post_promotion_watch.days_after_stable "$P") + 7 )) days" +%Y-%m-%dT%H:%M:%SZ)" || return 1
   jq -c --arg o "$oldest" --slurpfile i "$WORK/issues.json" '
     ([$i[0][] | select(.state == "open" or (.closed_at // "") >= $o) | .number]) as $recent
-    | [.[] | select((.number | IN($recent[])) and (.queued | not) and .provider == "claude" and .incumbent != null and (.tasks // []) != [])] | sort_by(.number)[]' \
+    | [.[] | select((.number | IN($recent[])) and (.queued | not) and (.provider | IN("claude", "gemini")) and .incumbent != null and (.tasks // []) != [])] | sort_by(.number)[]' \
     "$WORK/all.json" > "$WORK/watched.json" || return 1
   while IFS= read -r record; do
     watch_record "$record" || RC=1

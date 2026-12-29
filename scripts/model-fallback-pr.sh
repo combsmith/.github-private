@@ -5,7 +5,8 @@ set -euo pipefail
 #
 #   model-fallback-pr.sh policy   print `kill_switch=<repository variable>` from the
 #                                 policy file, for the workflow to look the value up
-#   model-fallback-pr.sh open     open the pull requests
+#   model-fallback-pr.sh open [provider]   open the pull requests for the chains of
+#                                 claude (the default) or gemini (#2131)
 #
 # With two models per chain, a retiring fallback leaves no spare. For each one, this opens
 # one pull request that puts another fallback in every chain that has it, and writes its
@@ -19,7 +20,8 @@ set -euo pipefail
 #
 # Environment:
 #   RETIRING            JSON [{model, deadline}]: the `retiring` output of
-#                       scripts/model-detection.sh. Empty: it made no list
+#                       scripts/model-detection.sh for the same provider. Empty: it made
+#                       no list
 #   GH_TOKEN            contents and pull requests: write. A PAT: checks do not run on a
 #                       pull request opened with the Actions token
 #   GITHUB_REPOSITORY   owner/repo
@@ -36,7 +38,7 @@ source "$ROOT/scripts/lib/model-retirement.sh"
 CONFIG="${AI_ENGINES_CONFIG:-$ROOT/config/ai-engines.json}"
 POLICY="${MODEL_ROLLOUT_POLICY:-$ROOT/config/model-rollout-policy.yml}"
 CONFIG_PATH="config/ai-engines.json"
-PROVIDER=claude
+PROVIDER="${2:-claude}"
 
 error() { printf '::error::model-fallback-pr: %s\n' "$*" >&2; }
 die() { error "$*"; exit 1; }
@@ -124,11 +126,11 @@ case "${1:-}" in
     [[ "$switch" =~ ^[A-Z][A-Z0-9_]*$ ]] || die "$POLICY has no usable kill switch"
     printf 'kill_switch=%s\n' "$switch"
     exit 0 ;;
-  open) ;;
-  *) die "usage: model-fallback-pr.sh policy | open" ;;
+  open) mv_known "$PROVIDER" || die "the chains of $PROVIDER are not watched" ;;
+  *) die "usage: model-fallback-pr.sh policy | open [provider]" ;;
 esac
 
-say "## Retiring fallbacks"
+if [[ "$PROVIDER" = claude ]]; then say "## Retiring fallbacks"; else say "## Retiring fallbacks: $PROVIDER"; fi
 if md_switch_on "${KILL_SWITCH_VALUE:-}"; then
   say "Stopped: the rollout kill switch is set. Nothing was checked."
   exit 0

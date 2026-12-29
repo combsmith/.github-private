@@ -1061,6 +1061,18 @@ _queue_setup() {
   [ ! -e "$T/comments-42.json" ]
 }
 
+@test "script: one provider's list that cannot be read does not hold up the other's queue (#2131)" {
+  _queue_setup
+  _issue 43 gemini-9-flash flash gemini-3.8-flash '["triage"]' queued
+  jq '.[-1].body |= sub("\"provider\":\"claude\""; "\"provider\":\"gemini\"")' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"
+  # no GOOGLE_API_KEY, so the Gemini list cannot be read
+  GOOGLE_API_KEY="" run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 1 ]
+  [ "$(jq -c '.[1].labels | map(.name)' "$T/issues.json")" = '["model-onboarding"]' ]
+  jq -e '.[2].labels | any(.name == "model-onboarding:queued")' "$T/issues.json"
+}
+
 @test "script: a superseded queued record is closed as not planned" {
   _queue_setup
   jq '.data |= map(select(.id != "claude-sonnet-5-7"))' "$T/models-page.json" > "$T/m" && mv "$T/m" "$T/models-page.json"

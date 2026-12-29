@@ -215,11 +215,13 @@ main() {
   repo_root="$(cd "$script_dir/../.." && pwd)"
   # shellcheck source=../lib/effort-levels.sh
   source "$script_dir/../lib/effort-levels.sh"
+  # shellcheck source=../lib/model-provider.sh
+  source "$script_dir/../lib/model-provider.sh"
 
   command -v jq >/dev/null 2>&1 || die "jq is required but not installed"
 
   local candidate_effort="${AB_CANDIDATE_EFFORT:-}" incumbent_effort="${AB_INCUMBENT_EFFORT:-}"
-  local candidate="" incumbent="" sets_raw="triage deep-review" runs_raw="1"
+  local provider="${AB_PROVIDER:-claude}" candidate="" incumbent="" sets_raw="triage deep-review" runs_raw="1"
   local evals_dir="${EVALS_DIR:-$repo_root/evals}" out_file="" validate_only=false allow_persona=false
   # Prompt root mirrors run-eval.sh's EVAL_PROMPTS_DIR so the offline prereq check
   # resolves the SAME skill-prompt tree the child will score against (#1952).
@@ -228,6 +230,7 @@ main() {
     case "$1" in
       # Explicit arity check + die (exit 2), NOT ${2:?…}: the :? expansion aborts
       # with status 1, which would collide with model-ab.sh's "regression" exit.
+      --provider)  [[ "$#" -ge 2 ]] || die "--provider needs a value"; provider="$2"; shift 2 ;;
       --candidate) [[ "$#" -ge 2 ]] || die "--candidate needs a value"; candidate="$2"; shift 2 ;;
       --incumbent) [[ "$#" -ge 2 ]] || die "--incumbent needs a value"; incumbent="$2"; shift 2 ;;
       --candidate-effort) [[ "$#" -ge 2 ]] || die "--candidate-effort needs a value"; candidate_effort="$2"; shift 2 ;;
@@ -277,6 +280,17 @@ main() {
       || die "invalid effort '$effort' (expected one of: $EFFORT_LEVELS, or empty for the CLI default)"
   done
   export AB_CANDIDATE_EFFORT="$candidate_effort" AB_INCUMBENT_EFFORT="$incumbent_effort"
+
+  # The provider decides which variable pins an arm (#2131). A model of another provider
+  # would be asked of the wrong API, after the paid probe.
+  mv_known "$provider" || die "unknown provider '$provider' (expected claude or gemini)"
+  if [[ "$provider" = gemini ]]; then
+    [[ "$candidate" == gemini-* && "$incumbent" == gemini-* ]] \
+      || die "--provider gemini needs two Gemini models (got '$candidate' and '$incumbent')"
+    [[ -z "$candidate_effort$incumbent_effort" ]] \
+      || die "Gemini takes no effort: engine.sh sends it none"
+  fi
+  export AB_PROVIDER="$provider"
 
   # Candidate and incumbent must differ: comparing a model against itself spends
   # both arms' tokens on two nondeterministic runs of ONE model, and the score delta
