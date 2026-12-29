@@ -72,19 +72,24 @@ PY
   done
 }
 
-@test "bucket policy: Data Exports may only put objects under cost/, for this account's exports" {
+@test "bucket policy: Data Exports may only put objects under cost/ and read the policy, for this account's exports" {
   run python3 - "$FOUNDATION" <<PY
 ${_load}
 st = res["TelemetryBucketPolicy"]["Properties"]["PolicyDocument"]["Statement"]
-allow = [s for s in st if s["Effect"] == "Allow"]
-assert len(allow) == 1, allow
-s = allow[0]
-assert s["Principal"] == {"Service": "bcm-data-exports.amazonaws.com"}, s
-assert lst(s["Action"]) == ["s3:PutObject"], s
-assert lst(s["Resource"]) == ["\${TelemetryBucket.Arn}/cost/*"], s
-assert s["Condition"] == {
-    "StringEquals": {"aws:SourceAccount": "AWS::AccountId"},
-    "ArnLike": {"aws:SourceArn": "arn:aws:bcm-data-exports:us-east-1:\${AWS::AccountId}:export/*"}}, s
+allow = {s["Sid"]: s for s in st if s["Effect"] == "Allow"}
+assert sorted(allow) == ["DataExportsReadBucketPolicy", "DataExportsWriteCost"], allow
+principals = {"Service": ["billingreports.amazonaws.com", "bcm-data-exports.amazonaws.com"]}
+cond = {"StringLike": {"aws:SourceAccount": "AWS::AccountId", "aws:SourceArn": [
+    "arn:aws:cur:us-east-1:\${AWS::AccountId}:definition/*",
+    "arn:aws:bcm-data-exports:us-east-1:\${AWS::AccountId}:export/*"]}}
+w, r = allow["DataExportsWriteCost"], allow["DataExportsReadBucketPolicy"]
+for s in (w, r):
+    assert s["Principal"] == principals, s
+    assert s["Condition"] == cond, s
+assert lst(w["Action"]) == ["s3:PutObject"], w
+assert lst(w["Resource"]) == ["\${TelemetryBucket.Arn}/cost/*"], w
+assert lst(r["Action"]) == ["s3:GetBucketPolicy"], r
+assert lst(r["Resource"]) == ["TelemetryBucket.Arn"], r
 assert any(x["Sid"] == "DenyInsecureTransport" for x in st), st
 print("ok")
 PY
@@ -142,7 +147,7 @@ PY
   [ "$output" = "ok" ] || { echo "$output"; false; }
 }
 
-@test "observability-cost.sql: tagged spend, plus the account's Glue and Grafana, before credits and tax" {
+@test "observability-cost.sql: tagged spend, plus the account's Glue and Grafana, before credits and tax; credits beside it" {
   run python3 - <<'PY'
 import json
 import otel_athena_sqlite as q
@@ -173,13 +178,13 @@ item("AmazonGrafana", 5)                               # tagged
 item("AWSNew", 1)                                      # a tagged service without a name here
 got = [tuple(r.values()) for r in q.run(db, "observability-cost.sql")]
 assert got == [
-    ("2026-11-16", "Amazon Athena", "tag", 0.25),
-    ("2026-12-05", "AWS Glue", "account", 0.1),
-    ("2026-12-05", "AWSNew", "tag", 1.0),
-    ("2026-12-05", "Amazon Managed Grafana", "account", 4.0),
-    ("2026-12-05", "Amazon Managed Grafana", "tag", 5.0),
-    ("2026-12-05", "Amazon S3", "tag", 0.003),
-    ("2026-12-20", "Amazon Athena", "tag", 0.5)], got
+    ("2026-11-16", "Amazon Athena", "tag", 0.25, 0.0),
+    ("2026-12-05", "AWS Glue", "account", 0.1, 0.0),
+    ("2026-12-05", "AWSNew", "tag", 1.0, 0.0),
+    ("2026-12-05", "Amazon Managed Grafana", "account", 4.0, 0.0),
+    ("2026-12-05", "Amazon Managed Grafana", "tag", 5.0, 0.0),
+    ("2026-12-05", "Amazon S3", "tag", 0.003, -10.0),
+    ("2026-12-20", "Amazon Athena", "tag", 0.5, 0.0)], got
 print(",".join(q.run(db, "observability-cost.sql")[0]))
 PY
   [ "$output" = "$(head -n 1 "${FIX}/observability-cost.csv" | tr -d '"')" ] || { echo "$output"; false; }
@@ -192,8 +197,8 @@ PY
 @test "report: AWS cost by service over the window, summed before it is rounded" {
   build
   s="$(section)"
-  # three S3 days of $0.004 are $0.01; the days outside the window are left out
-  grep -qF -- '- AWS: $4.54 before credits and tax (Amazon Managed Grafana $4.50, Amazon Athena $0.03, Amazon S3 $0.01, AWS Glue $0.00). 3 of 14 days have cost data.' <<< "$s" || { echo "$s"; false; }
+  # three S3 days of $0.004 are $0.01; the days outside the window, and their credit, are left out
+  grep -qF -- '- AWS: $4.54 before credits and tax (Amazon Managed Grafana $4.50, Amazon Athena $0.03, Amazon S3 $0.01, AWS Glue $0.00). 3 of 14 days have cost data. Credits and refunds against it: $-0.02.' <<< "$s" || { echo "$s"; false; }
   # not read offline: said so, not shown as 0
   grep -q -- '^- Runner time: not read' <<< "$s"
   grep -q -- '^- Agents acting on telemetry: not read' <<< "$s"

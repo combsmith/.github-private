@@ -25,10 +25,11 @@ WITH line_items AS (
     line_item_product_code AS product,
     coalesce(element_at(resource_tags, 'user_workload'), '') = 'agent-observability' AS tagged,
     line_item_usage_account_id = bill_payer_account_id AS own_account,
+    line_item_line_item_type IN ('Credit', 'Refund') AS is_credit,
     line_item_unblended_cost AS cost
   FROM otel_agent.aws_cost
   WHERE billing_period >= substr(CAST(current_date - INTERVAL '35' DAY AS varchar), 1, 7)
-    AND line_item_line_item_type NOT IN ('Credit', 'Refund', 'Tax')
+    AND line_item_line_item_type <> 'Tax'
 )
 SELECT
   day,
@@ -40,7 +41,8 @@ SELECT
     ELSE product
   END AS service,
   CASE WHEN tagged THEN 'tag' ELSE 'account' END AS attribution,
-  round(sum(cost), 6) AS cost_usd
+  round(sum(CASE WHEN is_credit THEN 0 ELSE cost END), 6) AS cost_usd,
+  round(sum(CASE WHEN is_credit THEN cost ELSE 0 END), 6) AS credit_usd
 FROM line_items
 WHERE day >= CAST(current_date - INTERVAL '35' DAY AS varchar)
   AND day <= CAST(current_date - INTERVAL '1' DAY AS varchar)

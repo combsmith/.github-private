@@ -944,7 +944,8 @@ The query's columns, one row per day, service and attribution:
 | `day` | The day (UTC) of the usage, one of the last 35 whole days. AWS can still correct a recent day |
 | `service` | The AWS service: Amazon S3, Amazon Athena, AWS Glue, Amazon Managed Grafana, or the product code of any other tagged one |
 | `attribution` | `tag`: the line item carries `workload=agent-observability`. `account`: a Glue or Managed Grafana line item without it, in the pipeline's account. A Glue database cannot be tagged, so that is all of the account's Glue, an upper bound |
-| `cost_usd` | Billed cost in dollars, to 6 decimals: a day of S3 is a fraction of a cent, so round only the sum |
+| `cost_usd` | Billed cost in dollars before credits and refunds, to 6 decimals: a day of S3 is a fraction of a cent, so round only the sum |
+| `credit_usd` | Credits and refunds applied to the same rows, in dollars, to 6 decimals; negative or zero. Kept apart so the gross cost shows what observability uses even while a credit pays for it |
 
 Setup, by a maintainer: [`../aws/README.md`](../aws/README.md#observability-cost-3106).
 

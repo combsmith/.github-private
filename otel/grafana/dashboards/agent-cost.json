@@ -262,7 +262,7 @@
       "id": 7,
       "type": "timeseries",
       "title": "AWS cost per day by service",
-      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106). Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. Runner time and the agent runs on telemetry issues are in the weekly report.",
+      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106); credit is the credits and refunds against it. Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. Runner time and the agent runs on telemetry issues are in the weekly report.",
       "gridPos": {
         "x": 0,
         "y": 38,
@@ -295,7 +295,8 @@
           "id": "organize",
           "options": {
             "excludeByName": {
-              "attribution": true
+              "attribution": true,
+              "credit_usd": true
             }
           }
         },
@@ -343,7 +344,7 @@
           {
             "matcher": {
               "id": "byRegexp",
-              "options": "/^cost/"
+              "options": "/^(cost|credit)/"
             },
             "properties": [
               {
@@ -379,6 +380,12 @@
                 "operation": "groupby"
               },
               "cost": {
+                "aggregations": [
+                  "sum"
+                ],
+                "operation": "aggregate"
+              },
+              "credit": {
                 "aggregations": [
                   "sum"
                 ],

@@ -115,19 +115,38 @@ Resources:
               Bool:
                 aws:SecureTransport: 'false'
           # AWS Data Exports delivers the CUR 2.0 cost export (#3106) under cost/
-          # and nowhere else, only for exports this account created. The service
-          # runs in us-east-1 whatever the bucket's region.
+          # and nowhere else, only for this account's exports. AWS's destination
+          # policy names both billing principals and lets them read the bucket
+          # policy, which create-export checks. The services run in us-east-1
+          # whatever the bucket's region.
           - Sid: DataExportsWriteCost
             Effect: Allow
             Principal:
-              Service: bcm-data-exports.amazonaws.com
+              Service:
+                - billingreports.amazonaws.com
+                - bcm-data-exports.amazonaws.com
             Action: s3:PutObject
             Resource: !Sub '${TelemetryBucket.Arn}/cost/*'
             Condition:
-              StringEquals:
+              StringLike:
                 aws:SourceAccount: !Ref AWS::AccountId
-              ArnLike:
-                aws:SourceArn: !Sub arn:aws:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*
+                aws:SourceArn:
+                  - !Sub arn:aws:cur:us-east-1:${AWS::AccountId}:definition/*
+                  - !Sub arn:aws:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*
+          - Sid: DataExportsReadBucketPolicy
+            Effect: Allow
+            Principal:
+              Service:
+                - billingreports.amazonaws.com
+                - bcm-data-exports.amazonaws.com
+            Action: s3:GetBucketPolicy
+            Resource: !GetAtt TelemetryBucket.Arn
+            Condition:
+              StringLike:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn:
+                  - !Sub arn:aws:cur:us-east-1:${AWS::AccountId}:definition/*
+                  - !Sub arn:aws:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*
 
   GithubOidcProvider:
     Type: AWS::IAM::OIDCProvider

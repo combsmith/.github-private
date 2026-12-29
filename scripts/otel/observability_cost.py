@@ -51,11 +51,14 @@ def aws_line(rows, error, start, end):
     for r in rows:
         name = " ".join((r.get("service") or "").replace("|", "/").split())
         services[name] = services.get(name, 0) + (num(r, "cost_usd") or 0)
+    credits = sum(num(r, "credit_usd") or 0 for r in rows)
     parts = ", ".join(f"{name} {usd(cost)}" for name, cost in sorted(services.items(), key=lambda x: (-x[1], x[0])))
     days = (datetime.date.fromisoformat(end) - datetime.date.fromisoformat(start)).days + 1
     have = len({r["day"][:10] for r in rows})
     line = (f"- AWS: {usd(sum(services.values()))} before credits and tax ({parts}). "
             f"{have} of {days} days have cost data.")
+    if credits:
+        line += f" Credits and refunds against it: {usd(credits)}."
     if not any((r.get("attribution") or "").strip() == "tag" for r in rows):
         line += " No line item carries the cost allocation tag, so only Glue and Managed Grafana are counted."
     return line
