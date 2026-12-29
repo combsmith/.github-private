@@ -58,11 +58,18 @@ Parameters:
       (ADR-0019 decision 8 names who is notified).
 
 Resources:
+  # workload=agent-observability is the cost allocation tag (#3106): it is on every
+  # resource whose type takes tags, and otel/athena/queries/observability-cost.sql
+  # sums the spend that carries it. A new resource needs it too.
+
   TelemetryBucket:
     Type: AWS::S3::Bucket
     DeletionPolicy: Retain
     UpdateReplacePolicy: Retain
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       BucketName: !Sub otel-agent-telemetry-${AWS::AccountId}-${AWS::Region}
       PublicAccessBlockConfiguration:
         BlockPublicAcls: true
@@ -107,10 +114,46 @@ Resources:
             Condition:
               Bool:
                 aws:SecureTransport: 'false'
+          # AWS Data Exports delivers the CUR 2.0 cost export (#3106) under cost/
+          # and nowhere else, only for this account's exports. AWS's destination
+          # policy names both billing principals and lets them read the bucket
+          # policy, which create-export checks. The services run in us-east-1
+          # whatever the bucket's region.
+          - Sid: DataExportsWriteCost
+            Effect: Allow
+            Principal:
+              Service:
+                - billingreports.amazonaws.com
+                - bcm-data-exports.amazonaws.com
+            Action: s3:PutObject
+            Resource: !Sub '${TelemetryBucket.Arn}/cost/*'
+            Condition:
+              StringLike:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn:
+                  - !Sub arn:aws:cur:us-east-1:${AWS::AccountId}:definition/*
+                  - !Sub arn:aws:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*
+          - Sid: DataExportsReadBucketPolicy
+            Effect: Allow
+            Principal:
+              Service:
+                - billingreports.amazonaws.com
+                - bcm-data-exports.amazonaws.com
+            Action: s3:GetBucketPolicy
+            Resource: !GetAtt TelemetryBucket.Arn
+            Condition:
+              StringLike:
+                aws:SourceAccount: !Ref AWS::AccountId
+                aws:SourceArn:
+                  - !Sub arn:aws:cur:us-east-1:${AWS::AccountId}:definition/*
+                  - !Sub arn:aws:bcm-data-exports:us-east-1:${AWS::AccountId}:export/*
 
   GithubOidcProvider:
     Type: AWS::IAM::OIDCProvider
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       Url: https://token.actions.githubusercontent.com
       ClientIdList:
         - sts.amazonaws.com
@@ -122,6 +165,9 @@ Resources:
   ShipperRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       RoleName: otel-shipper
       Description: Central OTel shipper (#2728); writes redacted CI telemetry to S3.
       MaxSessionDuration: 3600
@@ -176,6 +222,9 @@ Resources:
   ParquetRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       RoleName: otel-parquet
       Description: Daily Parquet conversion (#2710); rewrites parquet/ from raw/ with Athena.
       MaxSessionDuration: 3600
@@ -266,7 +315,7 @@ Resources:
 
   # The weekly anomaly report (#2889, .github/workflows/otel-anomaly-report.yml,
   # scripts/otel-anomaly-report.sh). Read-only over the data: it runs SELECTs
-  # over otel_agent in its OWN workgroup, reads parquet/ through Athena, and
+  # over otel_agent in its OWN workgroup, reads parquet/ and cost/ through Athena, and
   # writes nothing but that workgroup's query results
   # (athena-results/anomaly-report/) and its own results table,
   # parquet/anomaly_results/ (#2907), the one prefix it may also delete in. No
@@ -275,6 +324,9 @@ Resources:
   AnomalyReportRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       RoleName: otel-anomaly-report
       # Keep this description unchanged: the provisioner may not call
       # iam:UpdateRoleDescription, so editing it fails a stack update (#2907).
@@ -323,6 +375,12 @@ Resources:
                 Effect: Allow
                 Action: s3:GetObject
                 Resource: !Sub '${TelemetryBucket.Arn}/parquet/*'
+              # The AWS cost export (#3106), for the report's Observability cost
+              # section (otel_agent.aws_cost).
+              - Sid: ReadCost
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${TelemetryBucket.Arn}/cost/*'
               - Sid: OwnQueryResults
                 Effect: Allow
                 Action:
@@ -355,6 +413,7 @@ Resources:
                   StringLike:
                     s3:prefix:
                       - parquet/*
+                      - cost/*
                       - athena-results/anomaly-report/*
 
   # The Glue database of the Athena tables (otel/athena/ddl/). The tables
@@ -374,6 +433,9 @@ Resources:
   AthenaWorkGroup:
     Type: AWS::Athena::WorkGroup
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       Name: otel
       Description: Agent-session telemetry queries and the daily Parquet conversion (#2710).
       State: ENABLED
@@ -394,6 +456,9 @@ Resources:
   AnomalyReportWorkGroup:
     Type: AWS::Athena::WorkGroup
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       Name: otel-report
       Description: Weekly OTel anomaly report queries (#2889); read-only over otel_agent.
       State: ENABLED
@@ -414,6 +479,9 @@ Resources:
   LaptopIngestRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       RoleName: otel-laptop-ingest
       Description: Maintainer-laptop collector ingest (#2712); write-only.
       MaxSessionDuration: 43200
@@ -440,6 +508,9 @@ Resources:
   MonthlyBudget:
     Type: AWS::Budgets::Budget
     Properties:
+      ResourceTags:
+        - Key: workload
+          Value: agent-observability
       Budget:
         # Changing notifications replaces the budget; CloudFormation creates the
         # replacement first, so a change there also needs a new name.

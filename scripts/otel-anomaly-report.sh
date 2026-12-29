@@ -27,11 +27,17 @@ set -euo pipefail
 #   model-mix.sql (#3044)             the Model mix section (scripts/otel/model_mix.py)
 #   laptop-sessions.sql (#3043)       the Laptop sessions section and its
 #                                     detection (scripts/otel/laptop_sessions.py)
+#   observability-cost.sql (#3106)    the AWS part of the Observability cost
+#                                     section (scripts/otel/observability_cost.py)
 #
 # Churn (#3103) also reads the runs since the window, unsettled as they are
 # (run-features-churn.csv), and asks GitHub whether each churning work item is
 # open and what triggered the runs of one that mostly change nothing. Only
 # public repositories are asked about, and only by a live build.
+#
+# Observability cost (#3106) also reads from GitHub, for GITHUB_REPOSITORY and
+# only in a live build: the runs of the otel-* workflows in the window, the
+# telemetry issues, and the PRs opened for them.
 #
 # The window: a run is settled once its newest partition is older than the
 # 7-day rewrite window (run-features `unsettled`), so the 14 newest settled
@@ -57,18 +63,19 @@ set -euo pipefail
 # partition for the same day is kept).
 #
 # Modes of build:
-#   live      ANOMALY_DRY_RUN=false: the eight queries in the Athena workgroup
+#   live      ANOMALY_DRY_RUN=false: the nine queries in the Athena workgroup
 #             (AWS credentials in the environment: the workflow's role,
 #             otel-anomaly-report). Results are read from the query's own
 #             output location; the bucket is never named here.
-#   offline   ANOMALY_INPUT_DIR=<dir> holding the seven query results as CSV
+#   offline   ANOMALY_INPUT_DIR=<dir> holding the nine query results as CSV
 #             (run-features.csv, run-outliers-mad.csv, persona-daily-series.csv,
 #             tool-loops.csv, cost-per-outcome.csv, prompt-cache.csv, model-mix.csv,
-#             laptop-sessions.csv; downloaded from the console,
+#             laptop-sessions.csv, observability-cost.csv; downloaded from the console,
 #             or test fixtures). It may also hold a precomputed iforest.tsv or
 #             changepoints.tsv, and the GitHub answers work-item-states.tsv and
-#             run-triggers.tsv (without them a state is "unknown"). No AWS or
-#             GitHub call.
+#             run-triggers.tsv (without them a state is "unknown"), and
+#             observability-runs.tsv and observability-items.tsv (without them
+#             that cost is "not read"). No AWS or GitHub call.
 #   dry-run   otherwise (the default): print the window and the queries; no AWS
 #             call and no report.
 #
@@ -79,9 +86,10 @@ set -euo pipefail
 #   OTEL_ATHENA_WORKGROUP  default otel-report (otel/aws/foundation.yaml AnomalyReportWorkGroup)
 #   ATHENA_POLL_SECONDS    seconds between status polls (default 5)
 #   ATHENA_MAX_POLLS       polls before a query is stopped (default 180)
-#   GITHUB_REPOSITORY      publish: the repository the issue is opened in
-#   GH_TOKEN               build (live): any token, for the churn lookups, which
-#                          read public repositories only;
+#   GITHUB_REPOSITORY      publish: the repository the issue is opened in;
+#                          build (live): the one the observability cost is read for
+#   GH_TOKEN               build (live): any token, for the churn and cost lookups,
+#                          which read public repositories only;
 #                          publish: a token with issues: write and actions: read
 #   DEV_LEAD_TOKEN         publish: dev-lead's PAT (GH_PAT_DON_PETRY), used ONLY
 #                          to add the dev-lead label: a label added with
@@ -107,7 +115,9 @@ REPORT_PY="${SCRIPT_DIR}/otel/anomaly_report.py"
 LABEL="otel-anomaly-report"
 ISSUE_LABEL="otel-anomaly"
 OUTCOMES=(fixed wont-fix false-positive not-seen-again)
-QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix laptop-sessions)
+QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix laptop-sessions observability-cost)
+# The labels of the issues this pipeline opens (#3106)
+TELEMETRY_LABELS=("$ISSUE_LABEL" "$LABEL" otel-surge)
 MAD_WINDOW_DAYS=21
 IFOREST_TOP=5
 MIB=1048576
@@ -333,7 +343,7 @@ collect_offline() {
       printf -- '- %s: not in the input directory\n' "$name"
     fi
   done
-  for f in iforest.tsv changepoints.tsv work-item-states.tsv run-triggers.tsv; do
+  for f in iforest.tsv changepoints.tsv work-item-states.tsv run-triggers.tsv observability-runs.tsv observability-items.tsv; do
     if [[ -f "${src}/${f}" ]]; then
       cp "${src}/${f}" "${dir}/${f}"
     fi
@@ -413,6 +423,71 @@ collect_github() {
   fi
 }
 
+# otel_runs <repo>: "<workflow><TAB><runs><TAB><minutes>" for each otel-*.yml
+# workflow, over its finished runs created in the window. A run's time is from its
+# start to its last update: with two jobs in parallel it counts once.
+otel_runs() {
+  local f name seconds
+  for f in "${REPO_ROOT}"/.github/workflows/otel-*.yml; do
+    name="$(basename "$f" .yml)"
+    seconds="$(gh api --paginate "repos/${1}/actions/workflows/${name}.yml/runs?created=${START_DATE}..${END_DATE}&per_page=100" \
+      --jq '.workflow_runs[] | select(.status == "completed" and .conclusion != "skipped")
+        | (.updated_at | fromdateiso8601) - (.run_started_at | fromdateiso8601)' 2>/dev/null)" || return 1
+    awk -v n="$name" 'NF { runs++; s += $1 } END { printf "%s\t%d\t%.1f\n", n, runs, s / 60 }' <<< "$seconds"
+  done
+}
+
+# telemetry_items <repo>: "<repo><TAB>issue|pr<TAB><number>" for each issue this
+# pipeline opened (by label, open or closed), and for each PR whose branch
+# dev-lead named after one of them (dev-lead/issue-<number>-...).
+telemetry_items() {
+  local repo="$1" label found issues="" page=1 prs
+  for label in "${TELEMETRY_LABELS[@]}"; do
+    found="$(gh api --paginate "repos/${repo}/issues?labels=${label}&state=all&per_page=100" \
+      --jq '.[] | [(if .pull_request then "pr" else "issue" end), .number] | @tsv' 2>/dev/null)" || return 1
+    issues+="${found}"$'\n'
+  done
+  issues="$(awk 'NF' <<< "$issues" | sort -u)"
+  [[ -n "$issues" ]] || return 0
+  awk -v r="$repo" '{ print r "\t" $0 }' <<< "$issues"
+  # A PR an agent worked on in the window was updated since the window began.
+  while :; do
+    prs="$(gh api "repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page}" \
+      --jq '.[] | [.number, .updated_at[:10], .head.ref] | @tsv' 2>/dev/null)" || return 1
+    awk -F'\t' -v r="$repo" 'NR == FNR { if ($1 == "issue") want[$2] = 1; next }
+      match($3, /^dev-lead\/issue-[0-9]+/) && (substr($3, 16, RLENGTH - 15) in want) { print r "\tpr\t" $1 }' \
+      <(printf '%s\n' "$issues") <(printf '%s\n' "$prs")
+    awk -F'\t' -v s="$START_DATE" 'NF { n++; last = $2 } END { exit !(n == 100 && last >= s) }' <<< "$prs" || return 0
+    page=$(( page + 1 ))
+  done
+}
+
+# collect_observability <dir>: observability-runs.tsv and observability-items.tsv
+# (#3106). A failed call leaves its file out, so the report says "not read" and
+# never gives a partial figure. Never fails the build.
+collect_observability() {
+  local dir="$1" repo="${GITHUB_REPOSITORY:-}" failed=""
+  if [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && command -v gh >/dev/null 2>&1; then
+    if otel_runs "$repo" > "${dir}/runs.tmp"; then
+      mv "${dir}/runs.tmp" "${dir}/observability-runs.tsv"
+    else
+      failed="runner time"
+    fi
+    if telemetry_items "$repo" > "${dir}/items.tmp"; then
+      mv "${dir}/items.tmp" "${dir}/observability-items.tsv"
+    else
+      failed+="${failed:+ and }telemetry issues"
+    fi
+    rm -f "${dir}/runs.tmp" "${dir}/items.tmp"
+  else
+    failed="runner time and telemetry issues"
+  fi
+  printf -- '- GitHub lookups for the observability cost: failed: %s\n' "${failed:-none}"
+  if [[ -n "$failed" ]]; then
+    echo "::warning title=OTel anomaly report::the observability cost lookups failed: ${failed}" >&2
+  fi
+}
+
 # ---------------------------------------------------------------------------
 # commands
 # ---------------------------------------------------------------------------
@@ -446,6 +521,7 @@ cmd_build() {
     done
     printf -- '- would run `scripts/otel/changepoints.py` and `scripts/otel/run_anomalies.py --top %s`\n' "$IFOREST_TOP"
     printf -- '- would ask GitHub for the state and the triggers of the churning public work items\n'
+    printf -- '- would ask GitHub for the runs of the `otel-*` workflows and the telemetry issues and their PRs\n'
     return 0
   fi
 
@@ -473,6 +549,7 @@ cmd_build() {
     "${dir}/run-features.csv" "${dir}/run-features-churn.csv"
   if [[ "$mode" == live ]]; then
     collect_github "$dir"
+    collect_observability "$dir"
   fi
   analyse "$dir"
   if ! python3 "$REPORT_PY" results --dir "$dir" --start "$START_DATE" --end "$END_DATE" \

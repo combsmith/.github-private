@@ -34,14 +34,21 @@ Parameters:
       admits only combsmith/.github-private.
 
 Resources:
-  # Read-only over curated data: parquet/, raw/source=factory/ (factory_runs)
-  # and the Glue catalog; write only athena-results/. No other raw/ and no state/.
+  # workload=agent-observability is the cost allocation tag (#3106): it is on every
+  # resource whose type takes tags, and otel/athena/queries/observability-cost.sql
+  # sums the spend that carries it. A new resource needs it too.
+
+  # Read-only over curated data: parquet/, raw/source=factory/ (factory_runs),
+  # cost/ (aws_cost) and the Glue catalog; write only athena-results/. No other raw/ and no state/.
   # No desk-otel-boundary: an admin creates this role, and the boundary (which
   # caps the provisioner-made pipeline roles) lacks the Athena and Glue listing
   # calls the Grafana Athena plugin makes. The inline policy below is the cap.
   GrafanaRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       RoleName: desk-otel-grafana
       AssumeRolePolicyDocument:
         Version: '2012-10-17'
@@ -105,6 +112,7 @@ Resources:
                   StringLike:
                     s3:prefix:
                       - parquet/*
+                      - cost/*
                       - athena-results/*
                       - raw/source=factory/*
               # The bucket root only one level deep (top-level prefixes), never a
@@ -132,6 +140,11 @@ Resources:
                   # factory_runs reads the factory Run results in place (#2755):
                   # codes and counts only, no session or content.
                   - !Sub arn:aws:s3:::${BucketName}/raw/source=factory/*
+              # The AWS cost export (#3106), read as otel_agent.aws_cost.
+              - Sid: ReadCost
+                Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub arn:aws:s3:::${BucketName}/cost/*
               - Sid: AthenaResults
                 Effect: Allow
                 Action:
@@ -144,6 +157,9 @@ Resources:
   Workspace:
     Type: AWS::Grafana::Workspace
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       Name: otel-agent
       Description: Private dashboards over otel_agent (combsmith/.github-private#2714)
       AccountAccessType: CURRENT_ACCOUNT
@@ -174,6 +190,9 @@ Resources:
   GrafanaDeployerRole:
     Type: AWS::IAM::Role
     Properties:
+      Tags:
+        - Key: workload
+          Value: agent-observability
       RoleName: otel-grafana-deployer
       Description: Applies the OTel Grafana dashboards on merge to main (#2841).
       MaxSessionDuration: 3600

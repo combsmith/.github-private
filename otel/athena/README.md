@@ -22,6 +22,7 @@ from the Environment secret of the same name.
 | [`ddl/40-run_outcomes.sql`](./ddl/40-run_outcomes.sql) | `run_outcomes`: the dev-lead job-end outcome records (#2709), Parquet, by `event_date` |
 | [`ddl/50-factory_runs.sql`](./ddl/50-factory_runs.sql) | `factory_runs`: one software-factory Run result per row (#2755), read in place from the shipper's JSON lines under `raw/source=factory/`. Partition projection on `dt`; no Parquet copy |
 | [`ddl/60-anomaly_results.sql`](./ddl/60-anomaly_results.sql) | `anomaly_results`: the weekly report's change points and Isolation Forest runs, kept over time (#2907). One CSV per `run_date` under `parquet/anomaly_results/`, written by the [weekly anomaly report](#weekly-anomaly-report). Partition projection on `run_date` |
+| [`ddl/70-aws_cost.sql`](./ddl/70-aws_cost.sql) | `aws_cost`: the AWS cost export (CUR 2.0) that AWS Data Exports writes under `cost/` (#3106), read in place. Partition projection on `billing_period`. See [Observability cost](#observability-cost) |
 | [`convert/*.sql`](./convert/) | One `INSERT INTO` per Parquet table. Each reads a window of `raw_otlp` and writes a window of event dates |
 | [`queries/held-runs-skills-cost.sql`](./queries/held-runs-skills-cost.sql) | The saved query |
 | [`queries/factory-runs-per-day.sql`](./queries/factory-runs-per-day.sql) | Factory Runs and cost per day, by status and release (#2755). A share is shown only for a status group of at least 20 Runs |
@@ -37,6 +38,7 @@ from the Environment secret of the same name.
 | [`queries/model-mix.sql`](./queries/model-mix.sql) | Cost per run, turns per run and output tokens per turn by persona, task tier, model and work-item kind, over the weekly report's window (#3044). See [Model mix](#model-mix) |
 | [`queries/daily-surge.sql`](./queries/daily-surge.sql) | Runs and cost per day, persona, repository and work item over the last 15 whole days, unsettled ones included (#3042). Input to the [daily surge check](#daily-surge-check) |
 | [`queries/laptop-sessions.sql`](./queries/laptop-sessions.sql) | Laptop sessions' requests and cost per settled week, session (as a hash) and agent type, over the weekly report's window and a 4-week baseline (#3043). See [Laptop sessions](#laptop-sessions) |
+| [`queries/observability-cost.sql`](./queries/observability-cost.sql) | What this pipeline costs on AWS per day and service, over the last 35 whole days (#3106). See [Observability cost](#observability-cost) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -261,6 +263,15 @@ confirmation on #2710:
      --name laptop-sessions \
      --description "Laptop session cost and subagent fan-out per week (#3043)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/laptop-sessions.sql)"
+   ```
+
+   And the observability-cost query (#3106):
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name observability-cost \
+     --description "AWS cost of the observability pipeline per day and service (#3106)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/observability-cost.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -908,6 +919,36 @@ agent name: do not name a subagent after a private repository, a customer or a
 person. A name with anything but letters, digits and `_.:-` is folded into
 `(other)`.
 
+## Observability cost
+
+`queries/observability-cost.sql` and
+[`scripts/otel/observability_cost.py`](../../scripts/otel/observability_cost.py)
+(#3106) answer: *what does watching the agents cost?* The Agent cost dashboard shows
+the AWS part per day. The [weekly report](#weekly-anomaly-report) gives all three parts
+for its window. Tests: `tests/otel_observability_cost.bats`.
+
+| Part | Source | What it is |
+|---|---|---|
+| AWS | `otel_agent.aws_cost`, the AWS cost export | Billed cost before credits, refunds and tax |
+| Runner time | The Actions API | Minutes from start to last update of every finished run of this repository's `otel-*` workflows created in the window, waiting for a runner included. $0.00: GitHub's standard runners are free for a public repository |
+| Agents acting on telemetry | The report's [run features](#run-features), matched with issues and PRs from the GitHub API | Cost and tokens of the settled CI runs, of any persona, on an issue labelled `otel-anomaly`, `otel-anomaly-report` or `otel-surge`, or on a PR whose branch dev-lead named after one (`dev-lead/issue-<number>-...`). A list-price estimate. The tokens are input, output and cache reads; run features carry no cache writes |
+
+A part the report could not read says so; it is never shown as 0. The dashboard has
+the AWS part only: no table says how long the workflows ran or which issues are about
+telemetry.
+
+The query's columns, one row per day, service and attribution:
+
+| Column | Definition |
+|---|---|
+| `day` | The day (UTC) of the usage, one of the last 35 whole days. AWS can still correct a recent day |
+| `service` | The AWS service: Amazon S3, Amazon Athena, AWS Glue, Amazon Managed Grafana, or the product code of any other tagged one |
+| `attribution` | `tag`: the line item carries `workload=agent-observability`. `account`: a Glue or Managed Grafana line item without it, in the pipeline's account. A Glue database cannot be tagged, so that is all of the account's Glue, an upper bound |
+| `cost_usd` | Billed cost in dollars before credits and refunds, to 6 decimals: a day of S3 is a fraction of a cent, so round only the sum |
+| `credit_usd` | Credits and refunds applied to the same rows, in dollars, to 6 decimals; negative or zero. Kept apart so the gross cost shows what observability uses even while a credit pays for it |
+
+Setup, by a maintainer: [`../aws/README.md`](../aws/README.md#observability-cost-3106).
+
 ## Weekly anomaly report
 
 [`.github/workflows/otel-anomaly-report.yml`](../../.github/workflows/otel-anomaly-report.yml)
@@ -946,7 +987,8 @@ cost over 3x their persona's median run, then **Churn** (#3037): the 10
 work items with the most runs in the window (at least 2), with their cost, no-edit
 share, share of runs with 2 turns or fewer and state on GitHub (`open`, `merged` or
 `closed`, or `unknown` when it could not be read; #3103); private ones only as a count. Then
-**Laptop sessions** (#3043, see [Laptop sessions](#laptop-sessions)).
+**Laptop sessions** (#3043, see [Laptop sessions](#laptop-sessions)) and
+**Observability cost** (#3106, see [Observability cost](#observability-cost)).
 Then single flags (folded) and the checklist. A **cluster** joins runs that share persona, flagged metric and
 tool (the metric of an Isolation Forest flag is its most deviant feature; only
 tool loops carry a tool). One is listed when it has two or more runs, or one run
@@ -995,13 +1037,15 @@ To build the report by hand from CSVs downloaded from the console (named after
 their query, for example `run-features.csv`):
 
 ```sh
-ANOMALY_INPUT_DIR=<dir with the seven CSVs> scripts/otel-anomaly-report.sh build /tmp/report
+ANOMALY_INPUT_DIR=<dir with the nine CSVs> scripts/otel-anomaly-report.sh build /tmp/report
 ```
 
 An offline build asks GitHub nothing, so the churning items' states are `unknown`
 unless the directory also holds `work-item-states.tsv` (repository, `pr` or `issue`,
 number, state) and `run-triggers.tsv` (repository, run ID, attempt, event, reason),
-tab-separated.
+tab-separated. For the same reason, runner time and the agents acting on telemetry
+are "not read" without `observability-runs.tsv` (workflow, runs, minutes) and
+`observability-items.tsv` (repository, `pr` or `issue`, number).
 
 **Refresh saved queries after a detector change.** Neither the Grafana apply
 nor the weekly report updates an Athena named query: a saved copy keeps the SQL
@@ -1018,7 +1062,7 @@ report says the change points were not run. Check that
 `run-outliers-mad.csv` has `log_mad` and `run_kind` columns and `tool-loops.csv` a
 `longest_same_tool_run_p99` column before trusting an offline build.
 
-Cost: eight queries a week, each billed at the 10 MB minimum at the measured
+Cost: nine queries a week, each billed at the 10 MB minimum at the measured
 volume, about $0.00 a week; each live run prints its scan cost in its summary.
 
 ## Investigation issues
