@@ -14,8 +14,8 @@ set -euo pipefail
 # and CI like any other.
 #
 # Off unless the repository variable MODEL_ONBOARDING_PROMOTION is `true`. When it is
-# off, when the kill switch is set, or when a record is paused, any promotion pull request
-# that is still open is held as a draft (see hold_prs), and nothing else happens.
+# off, when the kill switch is set, or when a record is not active (paused, queued, closed, not
+# labelled as one), any promotion pull request that is still open is held as a draft (see hold_prs), and nothing else happens.
 #
 # Environment:
 #   GH_TOKEN              issues: write. The Actions token: only its comments are read
@@ -85,12 +85,15 @@ record_wait() {
 
 # ── Pull requests ────────────────────────────────────────────────────────────
 
-# hold_prs [issue] — stop the open promotion pull requests, all or one's, from merging.
+# hold_prs [issue | --except [issue...]] — stop the open promotion pull requests from merging:
+# all, one issue's, or all but those of some issues.
 # Auto-merge comes off, then the pull request leaves the merge queue (a queued one no
 # longer has auto-merge), then it becomes a draft: dev-lead arms auto-merge after every
 # approval, and only a draft is something GitHub never merges. follow_pr undoes it.
 hold_prs() {
-  local prs pr n state rc=0
+  local prs pr n state issues except=true rc=0
+  case "${1:-}" in --except) shift ;; ?*) except=false ;; esac
+  issues="$(jq -nc '$ARGS.positional' --args "$@")" || return 1
   prs="$(pat gh pr list -R "$REPO" --state open --limit 500 --json number,headRefName,isCrossRepository,isDraft,autoMergeRequest)" \
     || { error "could not list the open pull requests, so a promotion could still merge"; return 1; }
   while IFS= read -r pr; do
@@ -109,7 +112,8 @@ hold_prs() {
       pat gh pr ready "$n" -R "$REPO" --undo >/dev/null || { error "could not make #$n a draft"; rc=1; continue; }
     fi
     say "- #$n: held as a draft, without auto-merge"
-  done < <(jq -c --arg p "$BRANCH_PREFIX${1:+$1-}" '.[] | select((.isCrossRepository | not) and (.headRefName | startswith($p)) and (.autoMergeRequest != null or (.isDraft | not)))' <<<"$prs")
+  done < <(jq -c --arg p "$BRANCH_PREFIX" --argjson i "$issues" --argjson x "$except" '
+    .[] | select((.isCrossRepository | not) and (.headRefName | test("^" + $p + "[0-9]+-") and ((.[($p | length):] | split("-")[0] | IN($i[])) != $x)) and (.autoMergeRequest != null or (.isDraft | not)))' <<<"$prs")
   return "$rc"
 }
 
@@ -576,6 +580,7 @@ run_queue() {
 
 run_promotion() {
   local record rc=0 off=""
+  local -a active
   say "## Model promotion"
   REPO="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
   : "${GH_TOKEN:?GH_TOKEN is not set}" "${MODEL_PROMOTE_PAT:?MODEL_PROMOTE_PAT is not set}"
@@ -595,11 +600,15 @@ run_promotion() {
   D="$WORK/record"; P="$WORK/policy.json"
   yq -o=json . "$POLICY" > "$P" || die "could not read $POLICY"
   read_issues || return 1
-  mg_records held < "$WORK/issues.json" > "$WORK/held.json" && mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" \
-    || die "could not read the onboarding issues"
-  while IFS= read -r record; do
-    hold_prs "$record" || rc=1
-  done < <(jq -r '.[].number' "$WORK/held.json")
+  # Hold every promotion pull request that belongs to no active record: nothing follows it, also
+  # when the issue was closed or lost its label. Before the records are read, because a damaged
+  # one stops the run.
+  # Only an issue that carries a record marker is active: mg_records skips one without it.
+  mpp_ready_issues < "$WORK/issues.json" | jq --arg label "$MD_LABEL" '
+    .[] | select(.pull_request == null and ((.body // "") | contains("<!-- \($label)-record:"))) | .number' > "$WORK/active" || die "could not read the onboarding issues"
+  mapfile -t active < "$WORK/active"
+  hold_prs --except "${active[@]}" || rc=1
+  mg_records ready < "$WORK/issues.json" > "$WORK/ready.json" || die "could not read the onboarding issues"
   while IFS= read -r record; do
     promote_record "$record" || rc=1
   done < <(jq -c 'sort_by(.number)[]' "$WORK/ready.json")
