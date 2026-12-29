@@ -72,8 +72,17 @@ mv_quota_block() {
   [[ -r "$caps" ]] || return 1
   for model in "$@"; do
     why="$(awk -F'\t' -v m="$model" '
+      function glob2re(g,   re) {
+        re = g
+        gsub(/[.[\]()^$+{}|\\]/, "\\\\&", re)
+        gsub(/\*/, ".*", re)
+        gsub(/\?/, ".", re)
+        return "^" re "$"
+      }
+      # "none" is no cap on that window (gemini-quota.sh); 0 and unknown are no permission.
+      function open_(v) { return v == "none" || v + 0 > 0 }
       /^[[:space:]]*#/ || NF < 6 || $1 == "setting" { next }
-      $2 == m { row = 1; if ($4 + 0 > 0 && $5 + 0 > 0 && $6 + 0 > 0) ok = 1 }
+      m ~ glob2re($2) { row = 1; if (open_($4) && open_($5) && open_($6)) ok = 1 }
       END {
         if (ok) exit
         printf "%s %s in scripts/lib/gemini-quota-caps.tsv\n", m, (row ? "may not be called: no key has a cap above 0" : "has no row")

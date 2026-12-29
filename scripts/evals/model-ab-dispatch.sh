@@ -287,6 +287,10 @@ main() {
   if [[ "$provider" = gemini ]]; then
     [[ "$candidate" == gemini-* && "$incumbent" == gemini-* ]] \
       || die "--provider gemini needs two Gemini models (got '$candidate' and '$incumbent')"
+  elif [[ "$candidate" == gemini-* || "$incumbent" == gemini-* ]]; then
+    die "--provider $provider cannot take a Gemini model (got '$candidate' and '$incumbent')"
+  fi
+  if [[ "$provider" = gemini ]]; then
     [[ -z "$candidate_effort$incumbent_effort" ]] \
       || die "Gemini takes no effort: engine.sh sends it none"
   fi
