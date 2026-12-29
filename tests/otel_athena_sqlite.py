@@ -1,11 +1,12 @@
 """Run an otel/athena/queries file in SQLite, with the Trino features it uses stubbed.
 
-Used by tests/otel_prompt_cache.bats. Every model costs $2 per MTok input, $0.20
+Used by tests/otel_prompt_cache.bats and tests/otel_model_mix.bats. Every model costs $2 per MTok input, $0.20
 cache read (0.1x input) and $10 output, except 'unpriced', which has no price, and
 a model whose name starts 'half', whose cache read is $0.10 (0.05x input, as on
 Opus 5.5). TODAY is the queries' current_date.
 """
 import datetime
+import json
 import pathlib
 import re
 import sqlite3
@@ -16,7 +17,7 @@ TODAY = datetime.date(2026, 12, 21)
 COLUMNS = ("persona", "ring", "service_version", "repository", "workflow", "run_id", "run_attempt", "session_id",
            "model", "agent_name", "event_name", "raw_source", "event_date", "event_sequence", "time_unix_nano",
            "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
-           "cache_creation_5m_tokens", "cache_creation_1h_tokens")
+           "cache_creation_5m_tokens", "cache_creation_1h_tokens", "pr_number", "issue_number", "attributes")
 OUTCOMES = ("repository", "workflow", "run_id", "run_attempt", "conclusion", "hold_applied", "fallback",
             "event_date", "raw_source", "time_unix_nano")
 
@@ -78,6 +79,8 @@ def connect():
     db.create_aggregate("approx_percentile", 2, ApproxPercentileAggregate)
     db.create_function("least", 2, lambda a, b: None if a is None or b is None else min(a, b))
     db.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
+    # a map column is stored as JSON text
+    db.create_function("element_at", 2, lambda m, k: None if m is None else json.loads(m).get(k))
     db.execute(f"CREATE TABLE session_events ({', '.join(COLUMNS)})")
     db.execute(f"CREATE TABLE run_outcomes ({', '.join(OUTCOMES)})")
     return db
@@ -102,10 +105,11 @@ def request(db, sid, ts, rd=0, wr=0, **kw):
 def translate(name):
     sql = (ROOT / "otel/athena/queries" / name).read_text()
     sql = "\n".join(line for line in sql.splitlines() if not line.lstrip().startswith("--"))
+    priced = "${claude_prices}" in sql
     sql, n = re.subn(r"CAST\(\$\{claude_prices\} AS array\(row\(.*?\)\)\) AS prices", "1 AS prices", sql, flags=re.S)
-    assert n == 1, "no price list"
+    assert n == priced, "no price list"
     sql, n = re.subn(r"element_at\(filter\(p\.prices, x -> .*?\), 1\) AS price", "1 AS price", sql, flags=re.S)
-    assert n == 1, "no price lookup"
+    assert n == priced, "no price lookup"
     for col, rate in (("p_in", "2.0"), ("p_read", "(CASE WHEN model LIKE 'half%' THEN 0.1 ELSE 0.2 END)"), ("p_out", "10.0")):
         sql = sql.replace(f"price.{col}", f"(CASE WHEN model <> 'unpriced' THEN {rate} END)")
     sql = re.sub(r"CAST\(current_date - INTERVAL '(\d+)' DAY AS varchar\)",

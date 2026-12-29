@@ -15,6 +15,8 @@ scripts/otel-anomaly-report.sh collects them in one directory:
   iforest.tsv               scripts/otel/run_anomalies.py (#2888)
   prompt-cache.csv          otel/athena/queries/prompt-cache.sql (#3040), for the
                             Prompt cache section (prompt_cache.py)
+  model-mix.csv             otel/athena/queries/model-mix.sql (#3044), for the
+                            Model mix section (model_mix.py)
 
 An analysis whose file is missing, or that left <name>.error beside it, is
 reported as "not run" with the error's first line.
@@ -58,6 +60,7 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
+import model_mix  # noqa: E402
 import prompt_cache  # noqa: E402
 
 PUBLIC_SQL = os.path.join(HERE, "..", "..", "otel", "athena", "queries", "cost-per-outcome.sql")
@@ -575,6 +578,13 @@ def cache_section(d, start, end):
     return prompt_cache.section([] if err else read_csv(path), err, start, end, THRESHOLDS)
 
 
+def mix_section(d, start, end):
+    """The report's Model mix section (#3044)."""
+    path = os.path.join(d, "model-mix.csv")
+    err = error_of(d, "model-mix") or (None if os.path.exists(path) else "no result")
+    return model_mix.section([] if err else read_csv(path), err, start, end)
+
+
 # ---------------------------------------------------------------------------
 # render
 # ---------------------------------------------------------------------------
@@ -596,8 +606,8 @@ def render(d, start, end, week, public):
     cp_err, changes, cp_short = load_changepoints(d, start, end)
 
     head = [MARKER.format(week=week), ""]
-    # the two sections that do not depend on a flag
-    extra = cache_section(d, start, end) + churn_section(runs, start, end, public)
+    # the three sections that do not depend on a flag
+    extra = cache_section(d, start, end) + mix_section(d, start, end) + churn_section(runs, start, end, public)
     errors = [e for e in flags.status.values() if e] + ([cp_err] if cp_err else [])
     if not flags.items and not changes and not errors:
         n = len(runs)

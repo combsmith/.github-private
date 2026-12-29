@@ -950,6 +950,62 @@
           "sqlFile": "otel/grafana/sql/desk-cost-by-agent.sql"
         }
       ]
+    },
+    {
+      "id": 19,
+      "type": "table",
+      "title": "Model mix: cost, turns and output by persona, tier and model",
+      "description": "CI runs in range, split by the kind of work item (pr, issue or none). runs: those in which the model answered. cost_per_run: what the model cost in such a run. The output columns are percentiles of output tokens per model turn. Rates and percentiles are empty under 20 runs. tier is '(not recorded)' for events from before #3044. Each cost is a list-price estimate.",
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 24,
+        "h": 11
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^cost(_per_run)?$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/_output_tokens$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "short"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/model-mix.sql"
+        }
+      ]
     }
   ]
 }
