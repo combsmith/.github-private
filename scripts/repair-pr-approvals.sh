@@ -37,6 +37,13 @@ failed=0
 automerge_enabled=0
 skipped=0
 
+# True (rc 0) when the PR carries needs-human-review or its labels are unreadable.
+pr_is_held() {
+  local held
+  held=$(gh pr view "$1" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || true)
+  [[ "$held" != "false" ]]
+}
+
 # Build list of all repos
 while IFS= read -r repo; do
   [[ -z "$repo" ]] && continue
@@ -62,8 +69,7 @@ while IFS= read -r repo; do
 
     # Never approve a PR that waits for a person: auto-merge would act on it at once.
     # Unreadable labels count as held (#3158).
-    held=$(gh pr view "$pr_url" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || true)
-    if [[ "$held" != "false" ]]; then
+    if pr_is_held "$pr_url"; then
       echo "  - PR #$pr_num - labelled needs-human-review, or its labels could not be read — skipping"
       skipped=$((skipped + 1))
       continue
@@ -82,6 +88,13 @@ while IFS= read -r repo; do
         skipped=$((skipped + 1))
         continue
       fi
+      # Re-check the hold right before the write: a label added since the first read
+      # must not receive an approval.
+      if pr_is_held "$pr_url"; then
+        echo "    - labelled needs-human-review (or labels unreadable) just before approving — skipping"
+        skipped=$((skipped + 1))
+        continue
+      fi
       if jq -n --arg sha "$head_sha" --arg body "$comment" '{event: "APPROVE", commit_id: $sha, body: $body}' |
         gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - >/dev/null 2>&1; then
         echo "    ✓ Posted approval review"
@@ -94,7 +107,9 @@ while IFS= read -r repo; do
         automerge=$(jq -r 'if type == "object" then (.auto_merge != null | tostring) else "unknown" end' <<<"${pr_json:-null}" 2>/dev/null || echo unknown)
         if [[ "$automerge" != "true" ]]; then
           mq_rc=0
-          if ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
+          if pr_is_held "$pr_url"; then
+            echo "    - labelled needs-human-review after approving — not enabling auto-merge"
+          elif ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
             echo "    - base is not the default branch (or unreadable) — not enabling auto-merge (#3012)"
           else
             mq_auto_merge_gate "$repo" "$pr_num" "$head_sha" || mq_rc=$?
