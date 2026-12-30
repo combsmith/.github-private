@@ -2,8 +2,9 @@
 -- (#3131, for the decision in #2820, epic #2812), from the dev-lead outcome
 -- records (#3114).
 --
--- THE WINDOW: set the two dates in the win CTE below (the one place), both included (UTC event
--- dates). They are the first 14 full days after #3114 merged. A ring has data only
+-- THE WINDOW: set the two dates in the event_date BETWEEN below, both included (UTC event
+-- dates). They stay literals so Athena prunes partitions; the '(all)' settled test near the
+-- end repeats the end date, so change it there too (a test fails if they differ). They are the first 14 full days after #3114 merged. A ring has data only
 -- from the day its channel tag got #3114, so start on the first full day after
 -- that. Rows from before it have no intent and count in no measure.
 --
@@ -44,10 +45,7 @@
 --
 -- Every column is defined in otel/athena/README.md ("Hooks soak").
 -- Register it as an Athena saved (named) query: see otel/athena/README.md.
-WITH win AS (
-  SELECT '2026-12-31' AS start_date, '2027-01-13' AS end_date
-),
-runs AS (
+WITH runs AS (
   SELECT
     o.run_id, o.run_attempt,
     coalesce(max(o.ring), '(none)') AS ring,
@@ -57,7 +55,7 @@ runs AS (
     max(o.rate_limit_source) AS rate_limit_source,
     max(o.event_date) AS outcome_date
   FROM otel_agent.run_outcomes o
-  WHERE o.event_date BETWEEN (SELECT start_date FROM win) AND (SELECT end_date FROM win)
+  WHERE o.event_date BETWEEN '2026-12-31' AND '2027-01-13'
     AND o.persona = 'dev-lead'
   GROUP BY o.run_id, o.run_attempt
 ),
@@ -107,6 +105,6 @@ SELECT
   c.both_runs,
   c.regex_only_runs,
   CASE WHEN c.rate_limited_runs >= 20 THEN round(CAST(c.structured_only_runs + c.both_runs AS double) / c.rate_limited_runs, 4) END AS structured_share,
-  CASE WHEN c.ring = '(all)' THEN (SELECT end_date FROM win) ELSE c.last_outcome_date END < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
+  CASE WHEN c.ring = '(all)' THEN '2027-01-13' ELSE c.last_outcome_date END < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
 FROM counts c
 ORDER BY CASE WHEN c.ring = '(all)' THEN 0 ELSE 1 END, c.ring
