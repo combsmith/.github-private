@@ -259,7 +259,8 @@ class Split(Case):
     def split(self, diff: str, room: int) -> list:
         """The parts of a diff that must split, at `room` bytes over the least, checked against every rule of a part."""
         limit = self.least() + room
-        fault, parts = advice.split_prompt(self.RULES, diff, limit)
+        fault, parts, left_out = advice.split_prompt(self.RULES, diff, limit)
+        self.assertEqual(left_out, {})
         self.assertIsNone(fault)
         self.assertGreater(len(parts), 1)
         shown = [self.shown(prompt) for prompt, _ in parts]
@@ -279,7 +280,7 @@ class Split(Case):
 
     def test_a_diff_that_fits_is_one_part_with_the_prompt_of_today(self):
         limit = self.bytes_of(advice.build_prompt(self.RULES, DIFF))
-        fault, parts = advice.split_prompt(self.RULES, DIFF, limit)
+        fault, parts, _ = advice.split_prompt(self.RULES, DIFF, limit)
         self.assertEqual((fault, len(parts)), (None, 1))
         prompt, paths = parts[0]
         self.assertEqual(paths, {"scripts/one.sh"})
@@ -289,7 +290,7 @@ class Split(Case):
         self.assertEqual(uncoded(prompt), uncoded(advice.build_prompt(self.RULES, DIFF)))
 
     def test_a_diff_of_nothing_is_one_part(self):
-        fault, parts = advice.split_prompt(None, "", 190000)
+        fault, parts, _ = advice.split_prompt(None, "", 190000)
         self.assertEqual((fault, [paths for _, paths in parts]), (None, [set()]))
 
     def test_one_byte_over_the_limit_is_split(self):
@@ -378,12 +379,73 @@ class Split(Case):
         lost = file_of("big", "@@ nonsense @@\n" + "+x\n" * 3000)
         name = file_of("n" * 4000, hunk_of(1, 50))
         for diff, limit, code in ((DIFF, self.least(), "rules_too_long"), (DIFF, 1, "rules_too_long"),
-                                  (DIFF + big + DIFF, self.least() + 5000, "line_too_long"),
+                                  (big, self.least() + 5000, "line_too_long"),
                                   (name, self.least() + 5000, "header_too_long"),
                                   (lost, self.least() + 5000, "hunk_unreadable")):
             with self.subTest(code=code):
-                self.assertEqual(advice.split_prompt(self.RULES, diff, limit), (code, []))
+                fault, parts, left_out = advice.split_prompt(self.RULES, diff, limit)
+                self.assertEqual((fault, parts), (code, []))
+                self.assertLessEqual(set(left_out.values()), {code})
                 self.assertIn(code, advice.UNSPLIT)
+
+    def test_a_prompt_that_fits_exactly_is_not_refused(self):
+        self.assertEqual(advice.split_prompt(self.RULES, "", self.least())[0], None)
+        self.assertEqual(advice.split_prompt(self.RULES, "", self.least() - 1)[:2], ("rules_too_long", []))
+
+    def test_the_list_holds_its_last_line_inside_its_bound(self):
+        paths = ["file%02d" % n for n in range(30)]
+        self.assertEqual(advice._listed(paths, 0), "")
+        for most in range(0, 600):
+            listed = advice._listed(paths, most)
+            self.assertLessEqual(len(listed.encode("utf-8")), most)
+        everything = advice._listed(paths, 100000)
+        self.assertNotIn("more", everything)
+        self.assertEqual(advice._listed(paths, len(everything.encode("utf-8"))), everything)
+        self.assertIn("more", advice._listed(paths, len(everything.encode("utf-8")) - 1))
+
+    def test_a_line_that_fits_with_no_list_is_not_refused_at_the_boundary(self):
+        diff = file_of("a", hunk_of(1, 1)) + file_of("b", "@@ -0,0 +1 @@\n+%s\n" % ("x" * 3000))
+        for room in range(3300, 3700, 3):
+            fault, parts, left_out = advice.split_prompt(self.RULES, diff, self.least() + room)
+            self.assertEqual(fault, None, room)
+            self.assertEqual(left_out, {}, room)
+
+    def test_a_file_that_cannot_be_split_is_left_out_and_the_others_are_sent(self):
+        many = [file_of("small%d" % n, hunk_of(1, 3)) for n in range(40)]
+        small = "".join(many)
+        blob = file_of("blob.min.js", "@@ -0,0 +1 @@\n+%s\n" % ("x" * 40000))
+        limit = self.least() + 20000
+        fault, parts, left_out = advice.split_prompt(self.RULES, "".join(many[:20]) + blob + "".join(many[20:]),
+                                                     limit)
+        self.assertEqual((fault, left_out), (None, {"blob.min.js": "line_too_long"}))
+        shown = [self.shown(prompt) for prompt, _ in parts]
+        for (prompt, paths), text in zip(parts, shown):
+            self.assertLessEqual(self.bytes_of(prompt), limit)
+            self.assertIn('* "blob.min.js" (not shown)\n', text)
+            self.assertIn("1 of these files", text)
+            self.assertNotIn("blob.min.js", paths)
+        self.assertEqual([line for text in shown for line in changed_lines(text)], changed_lines(small))
+
+    def test_a_split_hunk_of_bare_empty_lines_keeps_its_line_numbers(self):
+        body = "".join(" ctx %d\n\n" % n for n in range(400))
+        fault, parts, _ = advice.split_prompt(self.RULES, file_of("big", "@@ -1,800 +1,800 @@\n" + body), self.least() + 1500)
+        self.assertEqual(fault, None)
+        self.assertGreater(len(parts), 2)
+        start = 1
+        for prompt, _ in parts:
+            piece = self.shown(prompt)
+            piece = piece[piece.index("@@ -"):]
+            found = re.match(r"@@ -(\d+),(\d+) \+(\d+),(\d+) @@", piece)
+            lines = piece.split("\n")[1:]
+            if lines and lines[-1] == "":
+                lines.pop()
+            while lines and lines[-1] == "":
+                lines.pop()                 # the blank line that ends the shown text, as the marker leaves it
+            self.assertEqual([int(n) for n in found.groups()][::2], [start, start])
+            self.assertEqual(int(found[2]), int(found[4]))
+            self.assertLessEqual(int(found[2]), len(lines) + 2)
+            start += int(found[2])
+        self.assertEqual(start, 801)
 
 
 class CutShort(Case):
