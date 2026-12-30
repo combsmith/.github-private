@@ -1006,7 +1006,7 @@ PY
   [ "$status" -eq 0 ]
   [ "$(grep -c "FROM otel_agent\." <<< "$output")" -eq 1 ]
   grep -Eq "WHERE o\.event_date BETWEEN \(SELECT start_date FROM win\) AND \(SELECT end_date FROM win\)" <<< "$output"
-  [ "$(grep -Ec "'[0-9]{4}-[0-9]{2}-[0-9]{2}'" <<< "$(grep -v '^--' "$q")")" -eq 1 ]
+  [ "$(grep -Eo "'[0-9]{4}-[0-9]{2}-[0-9]{2}'" <<< "$(grep -v '^--' "$q")" | wc -l)" -eq 2 ]
   # In Trino 1.0 * a / b on bigints is a decimal with ONE digit: 0.95 would read 0.9 or 1.0
   run ! grep -Eq "1\.0 \*" <<< "$output"
   header="$(grep '^--' "$q")"
