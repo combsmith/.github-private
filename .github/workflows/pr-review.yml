@@ -173,7 +173,7 @@ jobs:
       contents: read
       pull-requests: write
       checks: read
-    timeout-minutes: 60
+    timeout-minutes: 90 # and JOB_TIMEOUT_MINUTES in the "Work out the job's deadline" step
     # Early exit conditions (avoids spinning up the runner for guaranteed no-ops):
     #   check_suite  — only proceed when CI succeeded and there's an associated PR.
     #                  Failing suites are always skipped by review-one-pr.sh; empty
@@ -400,6 +400,16 @@ jobs:
             echo "::warning::ANTHROPIC_API_KEY is set without CLAUDE_CODE_OAUTH_TOKEN: Claude has no fallback when the key's credit is spent."
           fi
           echo "engine token present (or non-claude engine) — proceeding"
+
+      - name: Work out the job's deadline
+        # When timeout-minutes stops this job, in epoch seconds (#3147). An expression
+        # cannot read timeout-minutes, so JOB_TIMEOUT_MINUTES repeats it
+        # (tests/test_advisory_reads.bats fails if the two differ). No later than second,
+        # so that "now" is the job's start to within seconds.
+        id: deadline
+        env:
+          JOB_TIMEOUT_MINUTES: "90"
+        run: echo "epoch=$(($(date +%s) + JOB_TIMEOUT_MINUTES * 60))" >> "$GITHUB_OUTPUT"
 
       - name: Validate pr-review ref input
         # Mirrors dev-lead-reusable.yml's validate-agent-ref-step (#2968, code-scanning
@@ -708,6 +718,8 @@ jobs:
           ADVISORY_BEDROCK_KEY: ${{ secrets.ADVISORY_BEDROCK_KEY }}
           # In the runner's temp directory, which the review model's user cannot enter.
           ADVISORY_READS_DIR: ${{ runner.temp }}/advisory-reads
+          # No advisory read is made that could leave the review too little time (#3147).
+          PR_REVIEW_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
         run: bash scripts/review-batch.sh
 
       - name: Upload debug log on failure

@@ -31,6 +31,7 @@ EOS
   cat > scripts/review-one-pr.sh <<'EOS'
 #!/bin/bash
 env | grep -E '^ADVISORY_(AZURE|BEDROCK)_KEY=' > "$REVIEW_ENV_LOG" || true
+echo "${PR_REVIEW_DEADLINE_EPOCH:-none}" > "$REVIEW_ENV_LOG.deadline"
 echo '{"reason":"already-reviewed-at-head"}'
 exit 100
 EOS
@@ -52,4 +53,10 @@ EOS
   unset ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY
   run bash scripts/review-batch.sh
   [ ! -s "$REVIEW_ENV_LOG" ]
+}
+
+@test "the job's deadline reaches review-one-pr.sh (#3147)" {
+  export PR_REVIEW_DEADLINE_EPOCH=1798600000
+  run bash scripts/review-batch.sh
+  [ "$(cat "$REVIEW_ENV_LOG.deadline")" = 1798600000 ]
 }
