@@ -14,9 +14,11 @@
 #   ADVISORY_AZURE_KEY, ADVISORY_BEDROCK_KEY   given to advise.py and to nothing else.
 #   PR_REVIEW_ADVISORY_DAY_USD   replaces ceiling_usd_per_day of config/advisory-readers.json
 #                             when not empty (#3090).
+#   PR_REVIEW_DEADLINE_EPOCH  when the job times out, in epoch seconds (#3147). Without it, or
+#                             too close to it, no reader is asked.
 #   GITHUB_REPOSITORY         where the run's artifacts are, which hold the day's spend.
 #
-# Sourced by review-one-pr.sh after engine.sh (emit_token_record) and
+# Sourced by review-one-pr.sh after engine.sh (emit_token_record, DEEP_TIMEOUT_SEC) and
 # deep-specialist.sh (classify_triage_type). Defines functions only.
 
 _ADVISORY_READS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,13 +27,16 @@ _ADVISORY_READS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ADVISORY_READS_TIMEOUT_SEC="${ADVISORY_READS_TIMEOUT_SEC:-1560}"
 # The same for day_spend.py, whose requests share 180 s (WHOLE there).
 ADVISORY_DAY_TIMEOUT_SEC="${ADVISORY_DAY_TIMEOUT_SEC:-210}"
+# Kept free beside the reads' limit and the review model's (#3147): day_spend.py's limit, the
+# seconds each `timeout` waits before it kills (10, 10 and engine.sh's 30), and 40 to post.
+_ADVISORY_TIME_MARGIN_SEC=300
 
 # advisory_reads_init — settle the mode, and take this feature's variables out of the
 # environment: no process this shell starts (a model CLI, gh, the posting script) sees
 # them. They stay readable here, where a verdict is checked for a key's value.
 advisory_reads_init() {
   export -n ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY PR_REVIEW_ADVISORY_READS ADVISORY_READS_DIR \
-    PR_REVIEW_ADVISORY_DAY_USD
+    PR_REVIEW_ADVISORY_DAY_USD PR_REVIEW_DEADLINE_EPOCH
   case "${PR_REVIEW_ADVISORY_READS:-off}" in
     off | shadow | on) ;;
     *)
@@ -42,6 +47,24 @@ advisory_reads_init() {
 }
 
 advisory_reads_enabled() { [[ "${PR_REVIEW_ADVISORY_READS:-off}" != "off" ]]; }
+
+# _advisory_time_allows — whether the reads, and then the review, both fit before the job's
+#   deadline (#3147). If not, it says why. run_agentic gives the single and the deep path's
+#   model the same limit, DEEP_TIMEOUT_SEC.
+_advisory_time_allows() {
+  local deadline="${PR_REVIEW_DEADLINE_EPOCH:-}" left needed
+  # 12 digits at most, so that the arithmetic cannot overflow.
+  if [[ ! "$deadline" =~ ^[0-9]{1,12}$ ]]; then
+    echo "    [advisory] the job's deadline is not known — no read"
+    return 1
+  fi
+  left=$((10#$deadline - $(date +%s)))
+  needed=$((ADVISORY_READS_TIMEOUT_SEC + ${DEEP_TIMEOUT_SEC:-2400} + _ADVISORY_TIME_MARGIN_SEC))
+  if [[ "$left" -lt "$needed" ]]; then
+    echo "    [advisory] too little time left in the job: $left s, and $needed s are needed — no read"
+    return 1
+  fi
+}
 
 # advisory_reads_run <pr_url> <head_sha> <base_ref> <triage_json> <diff_file>
 #   Ask the readers about one PR, once per head commit: an engine fallback runs
@@ -71,6 +94,7 @@ advisory_reads_run() (
     echo "    [advisory] no diff to send — no read"
     exit 0
   fi
+  _advisory_time_allows || exit 0
   # Only a public repository's diff goes to the readers' vendors. A visibility that
   # cannot be read is not public.
   if [[ "$(gh api "repos/$repo" --jq .visibility 2>/dev/null </dev/null)" != "public" ]]; then
