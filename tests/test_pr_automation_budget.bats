@@ -1169,7 +1169,10 @@ gh1116_fixture() {
   j=$(gather_pr_automation_events 176 combsmith/demo 2>"$BATS_TEST_TMPDIR/err")
   [ "$(compute_pr_automation_cycles "$j")" = "10" ]
   local w; w=$(jq -r '.[] | select(.future_dated == true) | .when' <<<"$j")
-  [ -n "$w" ] && [[ ! "$w" < "$before" ]] && [[ "$w" < "2999" ]]
+  # One check per line: in an && list only the last part can fail the test.
+  [ -n "$w" ]
+  [[ ! "$w" < "$before" ]]
+  [[ "$w" < "2999" ]]
   grep -qF "1 event(s) dated after this gather" "$BATS_TEST_TMPDIR/err"
   # The same commit dated in the past resets as before.
   jq 'map(if .commit.author.date == "2999-01-01T00:00:00Z" then .commit.author.date = "2026-10-09T06:00:00Z" else . end)' \
