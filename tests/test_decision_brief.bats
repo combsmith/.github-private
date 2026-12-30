@@ -831,6 +831,41 @@ post_disc() {
   ! grep -qF 'PRIVATE KEY-----' "$TMP/comments.json" || false
 }
 
+@test "post-discussion (#2953 review): a footerless key header that would cut a file short stops the post before any write" {
+  # Redaction drops everything after a key header with no footer (fail closed).
+  # Posting that would land a truncated brief on the Discussion, so
+  # post-discussion.sh refuses before it posts or edits anything (the brief.md
+  # comment included, and the earlier completion marker is not withdrawn), in a
+  # dry run too. Assembled from pieces so no literal key header is committed.
+  pkg="$(copy_good)"
+  local dashes="-----"
+  printf '\n%sBEGIN OPENSSH PRIVATE KEY%s\nFAKEKEYBODYAAAA\nThe rest of the research.\n' "$dashes" "$dashes" >>"$pkg/market-research.md"
+  printf '%s' '[{"id":"DC_old","body":"<!-- decision-brief:widget-lint:brief.md -->\nold\n<!-- decision-brief:widget-lint:complete -->\n","viewerCanUpdate":true,"viewerDidAuthor":true}]' >"$TMP/comments.json"
+  cp "$TMP/comments.json" "$TMP/comments.before"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"market-research.md"*"private-key header with no footer"* ]]
+  ! grep -qE 'addDiscussionComment|updateDiscussionComment' "$GH_LOG.req" || false
+  cmp -s "$TMP/comments.json" "$TMP/comments.before"
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"market-research.md"*"private-key header with no footer"* ]]
+  [ ! -s "$TMP/dry.jsonl" ]
+  # The first and the last file (which carries the completion marker) too.
+  local f
+  for f in brief.md ost.md; do
+    pkg="$TMP/pkg-$f"; cp -R "$FIX/good" "$pkg"
+    printf '\n%sBEGIN RSA PRIVATE KEY%s\nFAKEKEYBODYAAAA\n' "$dashes" "$dashes" >>"$pkg/$f"
+    : >"$GH_LOG.req"
+    post_disc "$pkg"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$f"*"private-key header with no footer"* ]]
+    ! grep -qE 'addDiscussionComment|updateDiscussionComment' "$GH_LOG.req" || false
+  done
+  cmp -s "$TMP/comments.json" "$TMP/comments.before"
+}
+
 # heads — the marker line of every comment on the stub Discussion, in thread order.
 heads() { jq -r '.[] | .body | split("\n")[0]' "$TMP/comments.json" | paste -sd'|' -; }
 
