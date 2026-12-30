@@ -692,3 +692,12 @@ wf() { python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sy
   [ $((mins * 60)) -ge $((reads + deep + margin + 600)) ]
   grep -q "JOB_TIMEOUT_MINUTES: \"$mins\"" "$WF"
 }
+
+@test "copied: a whitespace-padded short message is not a copy-length text (#3154)" {
+  run python3 -I -c "
+import sys; sys.path.insert(0, 'scripts/advisory')
+import handover
+print(handover.copied({'x': [{'title': ' ' * 40 + 'a', 'message': ' ' * 40 + 'a'}]}))"
+  [ "$status" -eq 0 ]
+  [ "$output" = "None" ]
+}

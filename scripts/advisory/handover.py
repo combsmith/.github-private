@@ -136,10 +136,12 @@ def copied(readers: dict) -> re.Pattern | None:
             for text in (said.get("title"), said.get("message")):
                 if not isinstance(text, str):
                     continue
-                if len(text) >= LEAST_TEXT or "@" in text:
-                    texts.add(" ".join(text.split()))
-                texts.update(" ".join(part.split()) for part in re.split(r"(?<=[.!?])\s+", text)
-                             if len(part) >= LEAST_SENTENCE or "@" in part)
+                whole = " ".join(text.split())
+                if len(whole) >= LEAST_TEXT or "@" in whole:
+                    texts.add(whole)
+                for part in re.split(r"(?<=[.!?])\s+", whole):
+                    if len(part) >= LEAST_SENTENCE or "@" in part:
+                        texts.add(part)
     texts.discard("")
     if not texts:
         return None
