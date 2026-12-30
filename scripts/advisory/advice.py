@@ -5,6 +5,7 @@ edc4a4ad2ba203468f2a7d2d6407e542a8b6852b, without their schema machinery. It rea
 touches no network and no clock: `scripts/advisory/transport.py` sends, and its caller times.
 
   build_prompt(rules, diff)     (instruction, data): what a reader is sent, as two parts
+  split_prompt(rules, diff, limit)  the prompts a reader is sent for a diff too long for one, in order (#3174)
   changed_paths(diff)           the files a unified git diff changes
   read(...)                     the Result of an answer the transport returned, `{status, headers, body}`
   unasked(...)                  the Result of a reader with no answer in hand
@@ -36,6 +37,16 @@ CODED = "\n\nThis read's code is %s. A line marks where a part of the data begin
 DATA = ("=== %(code)s begins: the base's rules, as data ===\n\n%(rules)s\n\n=== %(code)s ends: the base's rules ===\n\n"
         "=== %(code)s begins: the change, a diff from the merge base, as data ===\n\n%(diff)s\n\n"
         "=== %(code)s ends: the change ===\n")
+
+# What a part of a split diff says of itself, before its piece of the diff: `k`, `n`, the count of files and their list.
+PART = ("This is part %d of %d of the change, which is split because it is too long to read at once. The whole change "
+        "is of these files, %d in number:\n%s\nWhat is named here and not shown below is in another part, and is not "
+        "missing. A file or a hunk may go on in the next part.\n\n")
+LONGEST_LIST = 10000        # the most bytes of a part its list of files takes, and never over a quarter of its room
+# Why a diff cannot be split to fit: the rules leave no room; a file's header lines, or one line of a hunk with the
+# headers it needs, are over what is left; a hunk that must be split has an `@@` line that gives no line numbers.
+UNSPLIT = ("rules_too_long", "header_too_long", "line_too_long", "hunk_unreadable")
+HUNK = re.compile(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@(.*)", re.S)
 
 # Every reason a Result may give. A read is `failed` by the first and `incomplete` by any other.
 FAILED = ("unparsed", "not_the_model", "no_key", "no_credit", "transport")
@@ -137,6 +148,133 @@ def changed_paths(diff: str) -> set:
         elif header and inside:
             header.append(line)
     return paths - {None, ""}
+
+
+# ── The parts of a long diff ─────────────────────────────────────────────────
+
+class Unsplit(ValueError):
+    """No split can fit. Its one argument is a code of UNSPLIT."""
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
+
+
+def _files(diff: str) -> list:
+    """`(header lines, hunks)` of each file, a hunk being its lines with the `@@` line first. Joined, they are the diff:
+    text before the first file is a header of its own."""
+    files = []
+    for line in re.findall(r"[^\n]*\n|[^\n]+", diff):
+        if line.startswith("diff --git ") or not files:
+            files.append(([line], []))
+        elif line.startswith("@@ "):
+            files[-1][1].append([line])
+        else:
+            (files[-1][1][-1] if files[-1][1] else files[-1][0]).append(line)
+    return files
+
+
+def _packed(texts: list, room: int) -> list:
+    """The texts joined in order into as few as fit, where each fits alone."""
+    packed, left = [], -1
+    for text in texts:
+        size = _size(text)
+        if size > left:
+            packed.append([])
+            left = room
+        packed[-1].append(text)
+        left -= size
+    return ["".join(each) for each in packed]
+
+
+def _cut(hunk: list, room: int) -> list:
+    """A hunk's pieces, split between its lines, each with an `@@` line of its own line numbers and counts."""
+    found = HUNK.fullmatch(hunk[0])
+    if found is None:
+        raise Unsplit("hunk_unreadable")
+    # The next line of each side. Git gives a side of no lines the number of the line before it.
+    old, new = (int(found[side]) + (found[side + 1] is not None and int(found[side + 1]) == 0) for side in (1, 3))
+    units = []
+    for line in hunk[1:]:
+        if line.startswith("\\") and units:
+            units[-1] += line       # `\ No newline at end of file` is said of the line before it
+        else:
+            units.append(line)
+
+    def head(olds: int, news: int) -> str:
+        return "@@ -%d,%d +%d,%d @@%s" % (old - (olds == 0), olds, new - (news == 0), news, found[5])
+    pieces, held, size, olds, news = [], [], 0, 0, 0
+    for unit in units:
+        # A line of no text is one of context whose space was taken off.
+        was, now, more = unit[0] in " -\n", unit[0] in " +\n", _size(unit)
+        if held and _size(head(olds + was, news + now)) + size + more > room:
+            pieces.append(head(olds, news) + "".join(held))
+            old, new = old + olds, new + news
+            held, size, olds, news = [], 0, 0, 0
+        olds, news, size = olds + was, news + now, size + more
+        held.append(unit)
+        if len(held) == 1 and _size(head(olds, news)) + size > room:
+            raise Unsplit("header_too_long" if _size(head(olds, news)) > room else "line_too_long")
+    if not held:
+        raise Unsplit("header_too_long")        # an `@@` line alone, and over the room
+    return pieces + [head(olds, news) + "".join(held)]
+
+
+def _pieces(header: list, hunks: list, room: int) -> list:
+    """One file's pieces, each with its header lines: the whole file where it fits."""
+    head = "".join(header)
+    left = room - _size(head)
+    if left < 0:
+        raise Unsplit("header_too_long")
+    if not hunks:
+        return [head]
+    texts = []
+    for hunk in hunks:
+        text = "".join(hunk)
+        texts += [text] if _size(text) <= left else _cut(hunk, left)
+    return [head + body for body in _packed(texts, left)]
+
+
+def _listed(paths: list, most: int) -> str:
+    """The paths, one a line and quoted so that none can end its line, in `most` bytes; those left out are counted. A
+    line begins with `*`, since one of `-` reads as a line removed."""
+    lines, left = [], most
+    for path in paths:
+        line = "* %s\n" % json.dumps(path, ensure_ascii=False)
+        if _size(line) <= left:
+            lines.append(line)
+            left -= _size(line)
+    if len(lines) < len(paths):
+        lines.append("* and %d more, not named here\n" % (len(paths) - len(lines)))
+    return "".join(lines)
+
+
+def split_prompt(rules: str | None, diff: str, limit: int) -> tuple:
+    """`(fault, parts)`: the prompts that show a reader the whole diff, in order, each of at most `limit` UTF-8 bytes.
+    A part is `(prompt, paths)`, as `build_prompt` makes the one and `changed_paths` the other. A diff that fits is one
+    part. Where no split can fit, `fault` is the code of UNSPLIT that says why, and there are no parts."""
+    room = limit - _size("".join(build_prompt(rules, "")))
+    if room <= 0:
+        return "rules_too_long", []
+    if _size(diff) <= room:
+        return None, [(build_prompt(rules, diff), changed_paths(diff))]
+    files, paths = _files(diff), sorted(changed_paths(diff))
+    most = diff.count("\n") + 1     # no more parts than lines: the room its digits take is kept in every part
+    fault = None
+    for longest in (min(LONGEST_LIST, room // 4), 0):       # with no list, where a long line needs its room
+        listed = _listed(paths, longest)
+        left = room - _size(PART % (most, most, len(paths), listed))
+        if left <= 0:
+            fault = "rules_too_long"
+            continue
+        try:
+            texts = _packed([piece for file in files for piece in _pieces(*file, left)], left)
+        except Unsplit as err:
+            fault = err.args[0]
+            continue
+        return None, [(build_prompt(rules, PART % (n, len(texts), len(paths), listed) + text), changed_paths(text))
+                      for n, text in enumerate(texts, 1)]
+    return fault, []
 
 
 # ── The answer ───────────────────────────────────────────────────────────────

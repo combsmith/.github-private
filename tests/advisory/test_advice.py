@@ -214,6 +214,178 @@ new mode 100755
         self.assertEqual(advice.changed_paths(""), set())
 
 
+def changed_lines(text: str) -> list:
+    """Every added and removed line of a diff, in order, with its file, its sign and its own line number there."""
+    found, file, inside = [], None, False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            file, inside = line, False
+        elif line.startswith("@@ "):
+            old, new = (int(n) for n in re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line).groups())
+            inside = True
+        elif inside and line[:1] in ("+", "-", " "):
+            if line[0] != " ":
+                found.append((file, line[0], old if line[0] == "-" else new, line))
+            old, new = old + (line[0] != "+"), new + (line[0] != "-")
+    return found
+
+
+def file_of(name: str, *hunks: str) -> str:
+    return "diff --git a/%s b/%s\nindex 1111111..2222222 100644\n--- a/%s\n+++ b/%s\n" % ((name,) * 4) + "".join(hunks)
+
+
+def hunk_of(start: int, count: int, text: str = "x") -> str:
+    """A hunk that replaces `count` lines, with a line of context before each."""
+    body = "".join(" context %d\n-old %d %s\n+new %d %s\n" % (n, n, text, n, text) for n in range(count))
+    return "@@ -%d,%d +%d,%d @@ def f():\n%s" % (start, 2 * count, start, 2 * count, body)
+
+
+class Split(Case):
+    RULES = "the rules: \u00e9"
+
+    def least(self, rules=RULES) -> int:
+        """The bytes of a prompt of these rules and no diff."""
+        return self.bytes_of(advice.build_prompt(rules, ""))
+
+    def bytes_of(self, prompt: tuple) -> int:
+        return len("".join(prompt).encode("utf-8"))
+
+    def shown(self, prompt: tuple) -> str:
+        """What a prompt holds between the markers of the change."""
+        code = re.search(r"code is ([0-9a-f]{32})\.", prompt[0]).group(1)
+        self.assertEqual(prompt[1].count(code), 4)
+        return re.split(r"^=== %s .* ===$" % code, prompt[1], flags=re.M)[3]
+
+    def split(self, diff: str, room: int) -> list:
+        """The parts of a diff that must split, at `room` bytes over the least, checked against every rule of a part."""
+        limit = self.least() + room
+        fault, parts = advice.split_prompt(self.RULES, diff, limit)
+        self.assertIsNone(fault)
+        self.assertGreater(len(parts), 1)
+        shown = [self.shown(prompt) for prompt, _ in parts]
+        for n, ((prompt, paths), text) in enumerate(zip(parts, shown), 1):
+            self.assertLessEqual(self.bytes_of(prompt), limit)
+            self.assertIn(self.RULES, prompt[1])
+            self.assertIn("part %d of %d" % (n, len(parts)), text)
+            self.assertEqual(paths, advice.changed_paths(text))
+        self.assertEqual(set().union(*(paths for _, paths in parts)), advice.changed_paths(diff))
+        self.assertEqual([line for text in shown for line in changed_lines(text)], changed_lines(diff))
+        for text in shown:
+            for old, new, body in re.findall(r"^@@ -\d+,(\d+) \+\d+,(\d+) @@.*\n((?:[-+ \\].*\n?)*)", text, flags=re.M):
+                signs = [line[0] for line in body.split("\n") if line]
+                self.assertEqual((int(old), int(new)), (len(signs) - signs.count("+") - signs.count("\\"),
+                                                        len(signs) - signs.count("-") - signs.count("\\")))
+        return shown
+
+    def test_a_diff_that_fits_is_one_part_with_the_prompt_of_today(self):
+        limit = self.bytes_of(advice.build_prompt(self.RULES, DIFF))
+        fault, parts = advice.split_prompt(self.RULES, DIFF, limit)
+        self.assertEqual((fault, len(parts)), (None, 1))
+        prompt, paths = parts[0]
+        self.assertEqual(paths, {"scripts/one.sh"})
+
+        def uncoded(pair):
+            return [re.sub(r"[0-9a-f]{32}", "CODE", text) for text in pair]
+        self.assertEqual(uncoded(prompt), uncoded(advice.build_prompt(self.RULES, DIFF)))
+
+    def test_a_diff_of_nothing_is_one_part(self):
+        fault, parts = advice.split_prompt(None, "", 190000)
+        self.assertEqual((fault, [paths for _, paths in parts]), (None, [set()]))
+
+    def test_one_byte_over_the_limit_is_split(self):
+        diff = file_of("one", hunk_of(1, 100)) + file_of("two", hunk_of(1, 100))
+        self.assertEqual(len(self.split(diff, len(diff) - 1)), 2)
+
+    def test_files_that_fit_are_kept_whole_and_in_order(self):
+        files = [file_of("file%d" % n, hunk_of(7, 20)) for n in range(9)]
+        shown = self.split("".join(files), 2500)
+        for file in files:
+            self.assertEqual(sum(file in text for text in shown), 1)
+
+    def test_every_part_lists_the_paths_of_the_whole_change(self):
+        files = [file_of("file%d" % n, hunk_of(7, 20)) for n in range(9)]
+        for text in self.split("".join(files), 2500):
+            for n in range(9):
+                self.assertIn('* "file%d"\n' % n, text)
+
+    def test_a_file_over_the_limit_is_split_between_its_hunks(self):
+        hunks = [hunk_of(1 + 100 * n, 20) for n in range(8)]
+        shown = self.split(file_of("big", *hunks), 2500)
+        head = file_of("big")
+        for text in shown:
+            self.assertEqual(text.count(head), 1)
+        for hunk in hunks:
+            self.assertEqual(sum(hunk in text for text in shown), 1)
+
+    def test_a_hunk_over_the_limit_is_split_between_its_lines(self):
+        for text in self.split(file_of("before", hunk_of(3, 2)) + file_of("big", hunk_of(41, 400), hunk_of(2000, 3))
+                               + file_of("after", hunk_of(5, 2)), 2000):
+            for line in re.findall(r"^@@ .*$", text, flags=re.M):
+                self.assertTrue(line.endswith("@@ def f():"))
+
+    def test_an_added_and_a_deleted_file_are_split_with_the_missing_side_empty(self):
+        for sign, at, name in (("+", "@@ -0,0 +1,300 @@", "-0,0 +"), ("-", "@@ -1,300 +0,0 @@", " +0,0 @@")):
+            body = "".join("%sline %d\n" % (sign, n) for n in range(300))
+            for text in self.split(file_of("big", at + "\n" + body), 1500):
+                self.assertIn(name, text)
+
+    def test_text_of_many_bytes_is_counted_in_bytes(self):
+        text = "\u65e5\u672c\u8a9e \U0001f600"
+        self.split(file_of("big", hunk_of(1, 200, text)) + file_of("caf\u00e9", hunk_of(1, 20, text)), 1500)
+
+    def test_every_limit_holds(self):
+        diff = file_of("a", hunk_of(9, 6, "\u00e9")) + file_of("b", hunk_of(95, 12), hunk_of(990, 9)) + file_of("c", hunk_of(1, 1))
+        for room in range(600, len(diff.encode("utf-8")), 7):
+            self.split(diff, room)
+
+    def test_a_line_break_of_another_kind_ends_no_line(self):
+        self.split(file_of("big", hunk_of(1, 200, "a\u2028+b\x0c-c\r")), 1500)
+
+    def test_the_mark_of_no_newline_stays_with_its_line(self):
+        mark = "\\ No newline at end of file\n"
+        body = "".join("-%s\n" % ("x" * 40) for _ in range(30)) + mark + "+y\n" + mark
+        diff = file_of("big", "@@ -1,30 +1 @@\n" + body)
+        for room in range(700, 1300, 9):
+            for text in self.split(diff, room):
+                self.assertNotRegex(text, r"@@\n\\")
+
+    def test_a_file_with_no_hunk_and_a_note_before_the_first_file_are_kept(self):
+        note = "# NOTE: assembled from the files' patches\n"
+        mode = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
+        shown = "".join(self.split(note + mode + file_of("big", hunk_of(1, 200)), 1500))
+        self.assertEqual((shown.count(note), shown.count(mode)), (1, 1))
+
+    def test_the_list_of_very_many_files_is_bounded(self):
+        diff = "".join(file_of("a/long/directory/name/file%04d" % n, hunk_of(1, 1)) for n in range(3000))
+        shown = self.split(diff, 100000)
+        for text in shown:
+            listed = re.findall(r'^\* "', text, flags=re.M)
+            self.assertIn("* and %d more, not named here\n" % (3000 - len(listed)), text)
+            self.assertGreater(len(listed), 100)
+            self.assertLess(len(text[:text.index("diff --git ")].encode("utf-8")), advice.LONGEST_LIST + 500)
+
+    def test_a_path_cannot_end_its_line_of_the_list(self):
+        diff = file_of("big", hunk_of(1, 200)) + 'diff --git "a/x\\ny" "b/x\\ny"\nold mode 100644\nnew mode 100755\n'
+        for text in self.split(diff, 1500):
+            self.assertIn('* "x\\ny"\n', text)
+
+    def test_a_line_that_fits_only_without_the_list_is_still_sent(self):
+        names = "".join(file_of("a/long/directory/name/file%02d" % n, hunk_of(1, 1)) for n in range(40))
+        self.split(names + file_of("big", "@@ -0,0 +1 @@\n+%s\n" % ("x" * 4000)), 4600)
+
+    def test_what_no_split_can_fit_has_a_code_and_no_part(self):
+        big = file_of("big", "@@ -1 +1 @@\n-x\n+%s\n" % ("\u00e9" * 3000))
+        lost = file_of("big", "@@ nonsense @@\n" + "+x\n" * 3000)
+        name = file_of("n" * 4000, hunk_of(1, 50))
+        for diff, limit, code in ((DIFF, self.least(), "rules_too_long"), (DIFF, 1, "rules_too_long"),
+                                  (DIFF + big + DIFF, self.least() + 5000, "line_too_long"),
+                                  (name, self.least() + 5000, "header_too_long"),
+                                  (lost, self.least() + 5000, "hunk_unreadable")):
+            with self.subTest(code=code):
+                self.assertEqual(advice.split_prompt(self.RULES, diff, limit), (code, []))
+                self.assertIn(code, advice.UNSPLIT)
+
+
 class CutShort(Case):
     def test_a_whole_object_in_an_answer_cut_short_is_no_read(self):
         cut = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}
