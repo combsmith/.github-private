@@ -701,6 +701,9 @@ jobs:
           # Advisory reads by two other model families (#3089, ADR-0026): off, shadow
           # or on. Guide: docs/engine-configuration.md ("Advisory reads").
           PR_REVIEW_ADVISORY_READS: ${{ vars.PR_REVIEW_ADVISORY_READS || 'off' }}
+          # The day's ceiling in USD, 0 to 500 (#3090). Unset: ceiling_usd_per_day in
+          # config/advisory-readers.json.
+          PR_REVIEW_ADVISORY_DAY_USD: ${{ vars.PR_REVIEW_ADVISORY_DAY_USD }}
           ADVISORY_AZURE_KEY: ${{ secrets.ADVISORY_AZURE_KEY }}
           ADVISORY_BEDROCK_KEY: ${{ secrets.ADVISORY_BEDROCK_KEY }}
           # In the runner's temp directory, which the review model's user cannot enter.
