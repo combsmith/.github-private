@@ -32,20 +32,30 @@ redact_secrets() {
   # initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
   # tests/test_redact.bats holds the cases from the #2953 security reads.
   #
-  # The PEM rules run FIRST. A token rule whose class holds '-' (sk-, ya29.,
-  # Bearer, AIza) run on into a header ate its leading dashes, so the header no
-  # longer matched and the key body passed through (#2953 review). A line the
-  # range deletes takes any token on it along; every other line still gets the
-  # token rules below.
+  # A key header is fenced off from the token rules first (#2953 review). A
+  # token rule whose class holds '-' (sk-, ya29., Bearer, AIza) run on into a
+  # header ate its leading dashes, so the header no longer matched and the key
+  # body passed through. The first line puts a newline (a byte sed never has
+  # in a line, and in no token class) before each header, so a token stops
+  # there; the last line removes it. Only the header is fenced: a token run on
+  # into a footer still breaks it and keeps the range open, as before (fail
+  # closed). The rules otherwise run in their old order, so the output differs
+  # from before only where a token touched a header. The one-line block takes
+  # any token-class run glued to its header with it, as the token rule did
+  # when it counted the header's dashes. A replacement writes the newline as a
+  # backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
   sed -E \
-    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
-***REDACTED-PRIVATE-KEY***' \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----/\
+&/g' \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
     -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
-    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g'
+    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
+    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
+***REDACTED-PRIVATE-KEY***' \
+    -e 's/\n//g'
 }

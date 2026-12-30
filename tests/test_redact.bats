@@ -88,10 +88,10 @@ next line" ]
   ! grep -q AAA <<<"$out" || false
 }
 
-# pr-review escalation on #2953 (claim 3): the token rules ran before the PEM
-# rules, and a token pattern whose class holds '-' (sk-, sk-ant-, ya29., Bearer,
-# AIza) ate the dashes of a header it touched, so the header no longer matched
-# and the key body passed through. The PEM rules now run first.
+# pr-review escalation on #2953 (claim 3): a token rule whose class holds '-'
+# (sk-, sk-ant-, ya29., Bearer, AIza) ate the dashes of a header it touched, so
+# the header no longer matched and the key body passed through. The header is
+# now fenced off from the token rules; nothing else about the order changed.
 @test "a token run on into a key header does not hide the header (sk-, sk-ant-, ya29., Bearer, AIza, gh, PAT)" {
   local pre out
   for pre in sk-FAKEFAKEFAKEFAKEFAKEFAKE sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE ya29.FAKE \
@@ -105,15 +105,28 @@ after" ]
   done
 }
 
-@test "a token run on into a key footer still closes the block, and a token on its own line is still redacted" {
-  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "sk-FAKEFAKEFAKEFAKEFAKEFAKE$E" after sk-FAKEFAKEFAKEFAKEFAKEFAKE | redact_secrets)"
+@test "a token run on into a key footer still keeps the block open (fail closed), as before" {
+  # The broken footer does not close the block, so the lines up to the next
+  # clean footer are dropped too, as they were before the header fence.
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "sk-FAKEFAKEFAKEFAKEFAKEFAKE$E" FAKEKEYBODY2 "$E" after | redact_secrets)"
   [ "$out" = "$M
-after
-***REDACTED-API-KEY***" ]
+after" ]
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$E ghp_FAKEFAKEFAKEFAKEFAKEFAKE" FAKEKEYBODY2 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
 }
 
-@test "a one-line block touched by a token on both sides is redacted, and the token after it too" {
+@test "a one-line block touched by a token on both sides is redacted, glued fragments too" {
   out="$(printf '%s\n' "x ya29.FAKE${B}FAKEKEYBODY${E}sk-FAKEFAKEFAKEFAKEFAKEFAKE" | redact_secrets)"
   no_key_material "$out"
   [[ "$out" != *"sk-FAKE"* && "$out" != *"ya29.FAKE"* ]]
+  # A fragment below its rule's length, glued to the header: the old rules
+  # counted the header's dashes toward the length and redacted it.
+  out="$(printf '%s\n' "x sk-FAKEFAKEFAKEFAKEFAK${B}FAKEKEYBODY${E} tail" | redact_secrets)"
+  [ "$out" = "x $M tail" ]
+}
+
+@test "two one-line blocks and the text between them on one line become one marker" {
+  out="$(printf '%s\n' "a ${B}K1${E} mid ${B}K2${E} z" | redact_secrets)"
+  [ "$out" = "a $M z" ]
 }
