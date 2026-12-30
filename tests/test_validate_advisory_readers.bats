@@ -51,8 +51,8 @@ _refused() {
   [ "$status" -eq 0 ]
   [ "${lines[0]}" = "10 50" ]
   [ "${lines[1]}" = "astra combsmith-pr-review.services.ai.azure.com gpt-6.2-astra gpt-6.2-astra responses deep none max xhigh 72000 190000 120 900 10 40" ]
-  [ "${lines[2]}" = "kimi bedrock-runtime.us-west-2.amazonaws.com global.moonshotai.kimi-k3.1 global.moonshotai.kimi-k3.1 chat single+deep none max xhigh 64000 190000 900 540 4 20" ]
-  [ "${lines[3]}" = "kimiazure combsmith-pr-review.services.ai.azure.com kimi-k3.1-pro Kimi-K3.1 chat single+deep kimi max xhigh 61130 190000 900 540 2.3 11.5" ]
+  [ "${lines[2]}" = "kimi bedrock-runtime.us-west-2.amazonaws.com global.moonshotai.kimi-k3.1 global.moonshotai.kimi-k3.1 chat single+deep none xhigh high 64000 190000 900 540 4 20" ]
+  [ "${lines[3]}" = "kimiazure combsmith-pr-review.services.ai.azure.com kimi-k3.1-pro Kimi-K3.1 chat single+deep kimi xhigh high 61130 190000 900 540 2.3 11.5" ]
   [ "${#lines[@]}" -eq 4 ]
 }
 

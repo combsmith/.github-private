@@ -74,6 +74,10 @@ The links are pinned to software-factory commit `edc4a4ad2`.
 - **One Actions variable sets the mode.** The factory's readers are on by configuration, and its repo
   variable `FACTORY_ADVISORY_OFF` can only turn named readers off (factory decision 2512). Here the reads
   are off until a maintainer sets `PR_REVIEW_ADVISORY_READS` to `shadow` or `on`, with no release.
+- **Kimi thinks less.** It is asked at `xhigh` on a critical PR and `high` on any other, on Bedrock and on
+  Azure. The factory asks it at `max` and `xhigh`. In the shadow soak those settings cost $0.70 a read,
+  over the limit of $0.52, twice the factory's average (#3176). In a test on 20 PR heads, `max` found no
+  more than `xhigh`, and `high` cost about half as much with no loss that one read a head could show.
 - **Private repositories are excluded.** The factory lets a diff go to both vendors for every repository it
   serves.
 
