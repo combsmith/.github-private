@@ -1,0 +1,8 @@
+{
+  "name": "ci-gemini-cli",
+  "private": true,
+  "description": "Lockfile-pinned Gemini CLI for CI. Install with: npm ci --ignore-scripts --prefix requirements/ci/npm/gemini-cli (#3143)",
+  "dependencies": {
+    "@google/gemini-cli": "0.74.1"
+  }
+}

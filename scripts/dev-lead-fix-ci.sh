@@ -10,6 +10,8 @@ set -euo pipefail
 source "$(dirname "${BASH_SOURCE[0]}")/engine.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/git-identity.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/pr-worktree.sh"
+# fp_render / fp_cleanup (#3038): the stable half of the prompt is system prompt text.
+source "$(dirname "${BASH_SOURCE[0]}")/lib/foundation-prompt.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/auto-merge.sh"
 source "$(dirname "${BASH_SOURCE[0]}")/lib/pr-automation-budget.sh"
 # Structured PR-body backfill (#1805): heal an existing PR whose body is still
@@ -120,6 +122,9 @@ collect_logs() {
   fi
 }
 
+# render_ci_template <template> <output>
+render_ci_template() { envsubst < "$1" > "$2"; }
+
 build_prompt() {
   local prompt_template="${PROMPTS_DIR}/fix-ci.md"
   local check_name app_slug details_url
@@ -137,7 +142,7 @@ build_prompt() {
   export FAILURE_LOGS ANNOTATIONS
 
   local rendered="/tmp/dev-lead-fix-ci-prompt-$$.md"
-  envsubst < "$prompt_template" > "$rendered"
+  fp_render render_ci_template "$prompt_template" "$rendered"
   echo "$rendered"
 }
 
@@ -419,7 +424,7 @@ main() {
     break
   done
 
-  rm -f "$prompt_file"
+  fp_cleanup "$prompt_file"
 }
 
 # Source-guard: tests source this to exercise the helpers; CI executes it.

@@ -34,6 +34,11 @@ lists in [`scripts/lib/engine-models.sh`](../scripts/lib/engine-models.sh).
 `claude,gemini`. Start the value with an engine name (no leading space): the
 workflows read the primary from the start of the value.
 
+The prompt-cache lifetime of each agent's Claude sessions is set in the
+workflows, not by a variable: see [Prompt-cache TTL per agent](prompt-cache-ttl.md).
+What a session shares with other sessions is covered in
+[Prompt foundation prefix](prompt-foundation-prefix.md).
+
 ## Model lists (AI_MODELS_*)
 
 Each provider's default chains come from `config/ai-engines.json`. One variable
@@ -43,8 +48,10 @@ replaced before a release lands the change in the file. The parsing is in
 
 Each entry is `<key>=<model>[,<fallback>,…]`. Separate entries with `;` or new
 lines. Keys are case-insensitive and spaces around names are ignored. A key you
-leave out keeps its default. A chain is walked left to right on a rate limit,
-before the next engine in `AI_ENGINES` is tried.
+leave out keeps its default. An override may list any number of models: the
+[two-model rule](#the-two-model-rule-current-and-fallback) is for the file only. A chain is
+walked left to right on a rate limit, before the next engine in `AI_ENGINES` is
+tried.
 
 Every provider takes the same six keys, one per task:
 
@@ -70,11 +77,11 @@ this table falls behind):
 
 | Key | `AI_MODELS_CLAUDE` | `AI_MODELS_GEMINI` | `AI_MODELS_COPILOT` |
 |---|---|---|---|
-| `triage` | `claude-haiku-4-5-20251001,claude-sonnet-5-5,claude-sonnet-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
-| `deep` | `claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
-| `audit` | `claude-opus-5-6,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
-| `action` | `claude-sonnet-5-5,claude-sonnet-5,claude-opus-5-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
-| `single` | `claude-opus-5-6,claude-opus-4-8,claude-opus-4-7` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `triage` | `claude-haiku-4-5-20251001,claude-sonnet-5-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
+| `deep` | `claude-opus-5-6,claude-opus-4-8` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `audit` | `claude-opus-5-6,claude-opus-4-8` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
+| `action` | `claude-sonnet-5-5,claude-sonnet-5` | `gemini-3.8-flash,gemini-3.1-pro-preview` | `openai/o4-mini` |
+| `single` | `claude-opus-5-6,claude-opus-4-8` | `gemini-3.1-pro-preview,gemini-3.8-flash` | `openai/o4-mini` |
 | `duck` | `claude-sonnet-5-5` | the first `triage` model | the `triage` model |
 | `fable` | `claude-fable-5-2` | — | — |
 
@@ -104,7 +111,7 @@ stay for the tests and the model A/B runner, and operators should not set them.
 An unknown key, an entry without `=`, or a malformed model id is ignored, and
 that tier keeps the file's chain. Each problem is logged once per run as a
 `::warning::`. The run log's `engine:` line shows the chains in use, for
-example `deep: opus 5.6 [opus 4.8, sonnet 5.5]`.
+example `deep: opus 5.6 [opus 4.8]`.
 
 ## The engine configuration file (config/ai-engines.json)
 
@@ -141,9 +148,9 @@ The file has three sections:
 
 | Section | Holds |
 |---|---|
-| `models` | One entry per model id: `provider` (`claude`, `gemini` or `copilot`), `status` (`active`, `preview` or `retired`), and optional `notes`. |
+| `models` | One entry per model id: `provider` (`claude`, `gemini` or `copilot`), `status` (`active`, `preview` or `retired`), and optional `rate_limit_group`, `retirement_date` and `notes`. |
 | `providers` | `enabled` for each of `claude`, `gemini` and `copilot`, plus `fallback_order`, the default order across providers (today's `AI_ENGINES` default). |
-| `tasks` | `triage`, `deep`, `audit`, `action`, `single` and `duck`, plus Claude's `fable` family key. Each gives an ordered chain per provider, primary first. A provider left out has no default for that task. For `duck`, a provider left out uses its first `triage` model. |
+| `tasks` | `triage`, `deep`, `audit`, `action`, `single` and `duck`, plus Claude's `fable` family key. Each gives a chain per provider: `[current, fallback]`, except Copilot chains, `duck` and `fable`, which hold one model. A provider left out has no default for that task. For `duck`, a provider left out uses its first `triage` model. |
 
 A task may also carry `prefer`, a list of providers. The schema accepts it so
 that per-task provider preference can be added later, but nothing reads it.
@@ -159,11 +166,98 @@ the schema. It also fails when:
   [`scripts/lib/model-pricing.tsv`](../scripts/lib/model-pricing.tsv). Rows are
   matched on the id without its vendor prefix, the way token records store it
   (`openai/o4-mini` is priced by the `o4-mini*` row);
-- `duck`, `fable` or any Copilot chain lists more than one model.
+- `duck`, `fable` or any Copilot chain lists more than one model;
+- any other chain does not list exactly two models, the two share a
+  `rate_limit_group`, or one of them has none.
 
 To check a change locally, run `python3 scripts/validate-ai-engines.py` (it
 needs `jsonschema`) and `bats tests/test_ai_engines_parity.bats
 tests/dev-lead/unit/test_engine_models.bats`.
+
+### The two-model rule: current and fallback
+
+Every chain in the file is `[current, fallback]`
+([ADR-0023](architecture/adr/0023-two-model-chains.md), #2948). `duck`, `fable`
+and every Copilot chain hold the current model alone, because the code keeps only
+the first one there. When both models of a chain are throttled, the next provider
+in `AI_ENGINES` takes over.
+
+A promotion replaces the pair. The fallback is the first of these that qualifies:
+
+1. the previous current model;
+2. the existing fallback;
+3. the current model of another task of the same provider (`triage` is asked last,
+   `fable` is not asked, and neither is a task promoted in the same run).
+
+A model qualifies when it is `active`, has no `retirement_date`, and is in a
+different `rate_limit_group` from the new current model. A model with no group does
+not qualify. If nothing qualifies, the promotion stops for a human.
+`mc_select_chains` in [`scripts/lib/model-chain.sh`](../scripts/lib/model-chain.sh)
+implements this:
+
+```bash
+source scripts/lib/model-chain.sh
+mc_select_chains config/ai-engines.json claude-opus-5-6 deep audit single
+```
+
+To roll back, revert the promotion's pull request. The old model does not need to
+stay in the chain.
+
+**Rate-limit groups.** Claude's groups are from
+[Anthropic's rate-limits page](https://platform.claude.com/docs/en/api/rate-limits)
+(read 2026-12-27). Use these names when you add a model:
+
+| `rate_limit_group` | Models |
+|---|---|
+| `opus-5.5-5.6` | Opus 5.5, Opus 5.6 |
+| `opus-4.x` | Opus 4.5, 4.6, 4.7, 4.8 |
+| `sonnet-5.5-5.6` | Sonnet 5.5, Sonnet 5.6 |
+| `sonnet-5` | Sonnet 5 |
+| `sonnet-4.6` | Sonnet 4.6 |
+| `haiku-5.5` | Haiku 5.5 |
+| `haiku-4.5` | Haiku 4.5 |
+| `fable-5.2` | Fable 5.2 |
+| `fable-5-5.1` | Fable 5, Fable 5.1 |
+
+Each Gemini model in the file has its own group, named after the model: Google limits each model on its own. The groups are the best published
+guide, not a guarantee: the agents may sign in with a subscription token, whose
+limits may be shared more widely.
+
+**Retirement dates.** Set `retirement_date` when the provider announces one. A
+"not sooner than" date on Anthropic's deprecations page is not an announcement. A shutdown date
+on Google's page is: Google calls it the earliest possible one, so plan for it.
+The pull request that replaces a retiring fallback sets it for you when the provider has given a date.
+For a retiring current model, set it by hand. Without it, `mc_select_chains` can keep
+that model as the fallback when its successor is promoted, and the next daily run then
+opens a pull request to replace it.
+
+### When a configured model is retiring
+
+`model-detection.yml` checks every model in the Claude and Gemini chains each day
+(#2130, #2131). A Claude model counts as retiring when Anthropic's model list no longer calls it
+`active`, or gives it a `deprecated_at` or `retires_at` date. A Gemini model counts as retiring when
+[Google's deprecations page](https://aistudio.google.com/docs/deprecations) gives it a shutdown date or
+lists it as deprecated. That page is `retirement.source` in `config/model-rollout-policy.yml`.
+
+| Retiring model | What happens |
+|---|---|
+| Current model, with a newer active model in its line | The `model-onboarding` issue of the newest one is opened. If it exists, it gets a comment (and is reopened if closed) when the models, date, tasks or pause are new to it. The issue carries the deadline. |
+| Current model, no newer model in its line | An issue "Model retirement: … has no successor", labelled `model-onboarding:paused`. A person chooses. |
+| Current model, fewer than `retirement.min_lead_days` days left | The onboarding issue is also labelled `model-onboarding:paused`. Remove the label to let the rollout go on; it is not paused again for the same date. If the provider moves the date far enough out, a comment says so and the label stays, because something else may have paused the rollout too. |
+| Current model of one task, while the successor is also measured against another task's model | The issue is also labelled `model-onboarding:paused`, because the quality gates compare with one model only. Remove the label if that comparison is enough for every task. |
+| Fallback | A pull request replaces it with the model `mc_select_chains` chooses. If none qualifies, the run fails until a person chooses one. While that pull request is open, the run warns when a fallback in it is retiring too. |
+
+A Gemini chain model with no readable row on that page is reported as "not watched" in the run summary. It is
+never reported as safe.
+
+**Copilot models are neither detected nor watched.** No source lists the ids that the Copilot chains use, or
+their retirement dates, in a form a program can read. The reasons are in `detection.disabled` and
+`retirement.not_watched` in the policy file, and every daily run that is not paused prints them. Check GitHub's page of
+[supported models](https://docs.github.com/en/copilot/reference/ai-models/supported-models) by hand.
+
+**Retired models.** Mark a model `retired` when no chain, pin, eval judge, A/B
+default or baseline uses it. Keep its price rows, so old token records can still be
+priced.
 
 ## Precedence
 
@@ -401,6 +495,15 @@ gh variable set TRIAGE_SHADOW_MODEL --body <candidate-id> --repo combsmith/.gith
 As with tier 4, a called workflow reads the **caller's** variables, so set both in each
 calling repository, or at the organization level.
 
+- **The candidate's effort.** `TRIAGE_SHADOW_EFFORT` (optional: `low`, `medium`, `high`, `xhigh`, `max`)
+  sets the reasoning effort of the candidate's call only (#2127). Unset, the candidate runs at the CLI
+  default, even when `CLAUDE_TRIAGE_EFFORT` gives the incumbent another one. An unknown level means no
+  shadow run. The report keeps runs at different efforts apart.
+- **The onboarding pipeline sets these variables too**, in this repository, when it is switched on. See
+  [the pipeline](evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates). It records its own shadow in
+  `TRIAGE_SHADOW_OWNER` and ends it when no open onboarding issue accounts for it. Never set that variable by hand:
+  without a match there, a shadow is yours and the pipeline does not end it. To take over a shadow the pipeline
+  started, delete `TRIAGE_SHADOW_OWNER` and close its issue.
 - **It stops by itself.** The end date is the last UTC day the shadow runs. It is
   required, and may be at most `shadow.window_cap_days` (14, in
   `config/model-rollout-policy.yml`) ahead. With a missing, invalid or more distant
@@ -414,10 +517,10 @@ calling repository, or at the organization level.
   credentials are set and the API key is refused, the same model is retried on the
   OAuth token, so the total can reach about twice that. It does add its own running
   time to the job, and no deadline bounds it against the job's remaining time: a job
-  already near the 60-minute `review` limit when the shadow starts can end before the
+  already near the 90-minute `review` limit when the shadow starts can end before the
   review posts.
 - **What is logged.** Each run adds a `kind: "triage_shadow"` record to
-  `TOKEN_LOG_FILE`: `model`, `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
+  `TOKEN_LOG_FILE`: `model`, `effort` (`null` = the CLI default), `outcome` (`ok`, `refusal`, `rate-limited`, `timeout`,
   `error` or `invalid-json`), `escalate` and `risk`, the same for the incumbent
   (`incumbent_*`), and `comparison` (`MATCH`, `DIVERGED` or `REGRESSION`, as in
   [shadow mode](release/shadow-mode.md)). A would-be false approve is
@@ -431,6 +534,77 @@ calling repository, or at the organization level.
   with the candidate's id, so the token report prices it on its own row. Failed calls
   write no token record, as on every tier.
 - **Code.** `scripts/lib/triage-shadow.sh`.
+
+## Advisory reads (other model families, opt-in)
+
+Between triage and the review model, PR review can ask two other model families to read
+the PR (#3083, [ADR-0026](architecture/adr/0026-advisory-reads-by-other-model-families.md)).
+The readers, their prices and their limits are in `config/advisory-readers.json`. They are
+not engines: `AI_ENGINES` and the model lists do not affect them.
+
+| `PR_REVIEW_ADVISORY_READS` | What happens |
+|---|---|
+| unset, `off`, or any other value | nothing is asked |
+| `shadow` | the reads run and are recorded; no prompt, verdict or posted text mentions them |
+| `on` | the reads run, are recorded, and are given to the review model as claims to check |
+
+As with shadow triage, a called workflow reads the **caller's** variables and secrets.
+
+- **Keys.** `ADVISORY_AZURE_KEY` and `ADVISORY_BEDROCK_KEY`. A reader without its key is not asked.
+- **Which readers, and how hard.** The path is the one triage chose. The effort is `critical` when
+  triage says risk `HIGH` or type `security`, otherwise `elsewhere`.
+- **Public repositories only.** Nothing is sent when the repository is not public or its visibility
+  cannot be read.
+- **At most so much a day.** Before anyone is asked, the review adds up every `advisory-reads`
+  artifact created since 00:00 UTC in the repository the workflow runs in, and the reads made
+  earlier in the same job. A read of unknown cost counts at its worst case. If that sum plus this
+  review's worst case is over the ceiling, no reader is asked and each Result says `budget`. If the
+  sum cannot be read in full, no reader is asked and each says `budget_unreadable`.
+- **The day's ceiling** is `ceiling_usd_per_day` in `config/advisory-readers.json`. The repository
+  variable `PR_REVIEW_ADVISORY_DAY_USD` replaces it without a release: a plain number from 0 to 500,
+  such as `20` or `7.50`. With any other value no reader is asked, and the run has a warning. Reviews
+  running at the same time do not see each other's spend, so a day can go over (ADR-0026).
+- **What `on` gives the review model.** The completed Results go into one file, whose path is
+  `ADVISORY_READS_FILE`, without control, bidirectional and zero-width characters. The single and
+  deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` appended; synthesis,
+  audit and action get `advisory-adopted.md`, and not the file. With no completed Result every prompt
+  is what it is with the reads off. The rubber duck and tier 4 are told nothing.
+- **What `on` posts.** One line says which readers read the change, and the reason code of each that
+  did not. A finding the review model confirmed and took from a reader has `adopted_from`, and the post
+  credits that reader. The name counts only if it is in the config and that read completed; any other is
+  removed. A reader's title or sentence copied as it stands is removed too, if it has 40 characters or
+  more or mentions somebody (`@name`). A single word, such as a path or a variable, stays. When tier 4 replaces the verdict, the
+  line stays and the credits go, since the findings are then tier 4's.
+- **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
+- **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
+  That time comes out of the `review` job's 90 minutes, which all PRs in the job share.
+- **Skipped when time is short.** No reader is asked unless the job has time left for the reads'
+  limit (`ADVISORY_READS_TIMEOUT_SEC`, 1560 s), the review model's limit (`DEEP_TIMEOUT_SEC`, 2400 s
+  on both paths) and a margin of 300 s. A job deadline that is missing or not a whole number skips
+  the reads too. One `[advisory]` line in the log says which, and the review goes on. **With these
+  defaults 71 minutes are needed, so in the 90-minute job a PR gets reads only when it is reached within about the first 19 minutes.** Until then, change one of the limits
+  or the job's `timeout-minutes` (with `JOB_TIMEOUT_MINUTES` beside it).
+- **What is recorded.** The Results and `cost.json` are in the artifact `advisory-reads` (30 days),
+  under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier
+  `advisory`, with engine `azure` or `bedrock`. Its counts are 0 where the vendor gave none;
+  `cost.json` then holds the worst case.
+- **A badly formed answer.** Each finding is read by itself (`scripts/advisory/advice.py`). Repaired: an
+  unknown `category` becomes `uncategorised`; a `line` that is not a whole number from 1 to 999999999
+  becomes null; a title is cut to 200 characters; a field that is not one of the six is left out;
+  `severity` may be in any case. Dropped: a finding with no known severity, no message, no title, a control
+  or hidden character in its title, or a `file` that is neither a path nor null. The Result's `malformed`
+  counts the findings that broke each rule, and one finding can break several.
+- **An answer that is no read** is `unparsed`, and the Result's `fault` says why: `not_text` (the host's
+  answer has no single text), `not_json` (this includes text before or after the object, and a second
+  object), `key_twice`, `not_the_schema`, `too_many` (more than 100 findings) or `no_usable_finding`. The
+  last means that a finding was dropped as badly formed and none was left to keep. The log line and the
+  report show `fault` and `malformed`, which hold fixed codes and counts, never a reader's words.
+- **The report.** `GH_TOKEN=<token> bash scripts/advisory-report.sh --days 7` (at most 30) prints, from
+  this repository's artifacts, what each reader cost, how long it took, what it found and what was badly
+  formed, the spend per day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
+  match: pr-review's posted review of the same commit names the same file within 5 lines. It posts
+  nothing. For a caller repository, set `GITHUB_REPOSITORY`.
+- **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/` (`handover.py` for the mode `on`).
 
 ## Model isolation in PR review
 

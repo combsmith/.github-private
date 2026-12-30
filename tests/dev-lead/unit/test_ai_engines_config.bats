@@ -12,8 +12,8 @@
 #
 # Each case points AI_ENGINES_CONFIG (the lib's test seam) at a copy of the
 # committed file changed in one place, so a pass proves the value came from the
-# file. tests/dev-lead/unit/test_engine_models.bats, unchanged, proves the
-# committed file gives the same defaults the old built-in table did.
+# file. A case that names today's models uses the frozen copy in fixtures/, so that a
+# model promotion (#2128) does not break it.
 
 SCRIPT_DIR="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 MODELS_LIB="$SCRIPT_DIR/scripts/lib/engine-models.sh"
@@ -56,7 +56,7 @@ _engine() {
 @test "file: the path resolves next to the lib, not the working directory" {
   cd "$BATS_TEST_TMPDIR"
   [ "$(ai_engines_config_path)" = "$CONFIG" ]
-  [ "$(ai_models_default claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_default claude deep)" = "$(jq -r '.tasks.deep.claude | join(",")' "$CONFIG")" ]
 }
 
 @test "file: ai_models_default reads each chain from the file" {
@@ -254,12 +254,12 @@ _engine() {
 }
 
 @test "load: ai_engines_config_load caches the file for later lookups in this shell" {
-  cp "$CONFIG" "$FIXTURE"
+  cp "$SCRIPT_DIR/tests/dev-lead/fixtures/ai-engines.json" "$FIXTURE"
   export AI_ENGINES_CONFIG="$FIXTURE"
   ai_engines_config_load
   rm -f "$FIXTURE"
   # Served from the cache: the file is gone.
-  [ "$(ai_models_default claude deep)" = "claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5" ]
+  [ "$(ai_models_default claude deep)" = "claude-opus-5-6,claude-opus-4-8" ]
   # Pointing at another path rereads (and so fails here).
   export AI_ENGINES_CONFIG="$BATS_TEST_TMPDIR/other.json"
   run ai_models_default claude deep
@@ -381,11 +381,12 @@ _engine() {
 }
 
 @test "overrides: an AI_MODELS_* key that differs from the file is listed with the file's chain" {
-  export AI_MODELS_CLAUDE="deep=claude-opus-4-8; triage=claude-haiku-4-5-20251001,claude-sonnet-5-5,claude-sonnet-5"
+  export AI_ENGINES_CONFIG="$SCRIPT_DIR/tests/dev-lead/fixtures/ai-engines.json"
+  export AI_MODELS_CLAUDE="deep=claude-opus-4-8; triage=claude-haiku-4-5-20251001,claude-sonnet-5-5"
   export AI_MODELS_GEMINI="audit=gemini-3.8-flash"
   run ai_engines_overrides
   [ "$status" -eq 0 ]
-  [[ "$output" == *"AI_MODELS_CLAUDE deep=claude-opus-4-8 (file: claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5)"* ]]
+  [[ "$output" == *"AI_MODELS_CLAUDE deep=claude-opus-4-8 (file: claude-opus-5-6,claude-opus-4-8)"* ]]
   [[ "$output" == *"AI_MODELS_GEMINI audit=gemini-3.8-flash (file: gemini-3.1-pro-preview,gemini-3.8-flash)"* ]]
   # A key equal to the file is not an override worth folding back.
   [[ "$output" != *"triage"* ]]

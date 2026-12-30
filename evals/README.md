@@ -61,6 +61,16 @@ advisory prompt, so its case carries a `(diff, acceptance_criteria, analysis,
 expected.verdict)` shape and is **exempt from the `input` pre-fetched-context
 contract** below. It is governed by its own `evals/spec-drift/case.schema.json`.
 
+**A case with advisory claims (#3156).** A deep-tier case of `pr-review` or
+`deep-review` may have `advisory_reads`: the claims file pr-review gives its review
+model in the mode `on`, as `scripts/advisory/handover.py claims` writes it. The scorer
+hands it over with the review's own function (`advisory_reads_with`): the shared block
+after the prompt, and the path in `ADVISORY_READS_FILE`. `expected` may then name
+`adopted_from` (readers to credit) and `must_not_raise` (false claims). `deep-review` is
+scored on a tier without tools, which cannot open a file, so there these cases run on
+the live reviewer's model with read-only tools, and the report's `engine_model_observed`
+says `mixed:`. `model-ab.sh` leaves them out.
+
 `example-skill/` is a template: copy its `dev/` and `holdout/` layout — and, when
 a new skill's decision shape differs from the root, its `case.schema.json` — when
 adding a new skill's eval set.

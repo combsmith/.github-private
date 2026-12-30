@@ -81,6 +81,13 @@ on:
       # over DON_PETRY_BOT_GH_PAT when set; see docs/pr-review-agent/machine-user-setup.md.
       DON_PETRY_BOT_GH_PAT_CLASSIC:
         required: false
+      ADVISORY_AZURE_KEY:
+        # The advisory readers' keys (#3089, ADR-0026), one per vendor. Optional: a
+        # reader without its key is not asked. Only the "Review each PR" step gets
+        # them, and only scripts/advisory/advise.py uses them.
+        required: false
+      ADVISORY_BEDROCK_KEY:
+        required: false
 
 # ── Reusable-only (#497 self-host pinning) ───────────────────────────────
 # Event-driven triggering now lives in the thin caller `pr-review-trigger.yml`,
@@ -166,7 +173,7 @@ jobs:
       contents: read
       pull-requests: write
       checks: read
-    timeout-minutes: 60
+    timeout-minutes: 90 # and JOB_TIMEOUT_MINUTES in the "Work out the job's deadline" step
     # Early exit conditions (avoids spinning up the runner for guaranteed no-ops):
     #   check_suite  — only proceed when CI succeeded and there's an associated PR.
     #                  Failing suites are always skipped by review-one-pr.sh; empty
@@ -308,6 +315,8 @@ jobs:
       # 14 days ahead). Guide: docs/engine-configuration.md ("Shadow triage").
       TRIAGE_SHADOW_MODEL: ${{ vars.TRIAGE_SHADOW_MODEL || '' }}
       TRIAGE_SHADOW_END_DATE: ${{ vars.TRIAGE_SHADOW_END_DATE || '' }}
+      # The candidate's reasoning effort only; empty = the CLI default (#2127).
+      TRIAGE_SHADOW_EFFORT: ${{ vars.TRIAGE_SHADOW_EFFORT || '' }}
       # Pin via vars.CLAUDE_CODE_VERSION for fully reproducible caching; default
       # 'latest' caches an install indefinitely under that key — flush via the
       # Actions cache UI or bump the variable to pick up new releases.
@@ -391,6 +400,16 @@ jobs:
             echo "::warning::ANTHROPIC_API_KEY is set without CLAUDE_CODE_OAUTH_TOKEN: Claude has no fallback when the key's credit is spent."
           fi
           echo "engine token present (or non-claude engine) — proceeding"
+
+      - name: Work out the job's deadline
+        # When timeout-minutes stops this job, in epoch seconds (#3147). An expression
+        # cannot read timeout-minutes, so JOB_TIMEOUT_MINUTES repeats it
+        # (tests/test_advisory_reads.bats fails if the two differ). No later than second,
+        # so that "now" is the job's start to within seconds.
+        id: deadline
+        env:
+          JOB_TIMEOUT_MINUTES: "90"
+        run: echo "epoch=$(($(date +%s) + JOB_TIMEOUT_MINUTES * 60))" >> "$GITHUB_OUTPUT"
 
       - name: Validate pr-review ref input
         # Mirrors dev-lead-reusable.yml's validate-agent-ref-step (#2968, code-scanning
@@ -552,6 +571,13 @@ jobs:
       - name: Install review engine CLIs
         env:
           CLAUDE_CODE_VERSION: ${{ steps.claude_code_version.outputs.install || vars.CLAUDE_CODE_VERSION || 'latest' }}
+          # No Google key while the CLI is installed (#3143). This hides the job-level
+          # values from this step only; the steps that call Gemini still get them.
+          GOOGLE_API_KEY: ''
+          GEMINI_API_KEY: ''
+          GOOGLE_API_KEY_2: ''
+          GOOGLE_API_KEY_3: ''
+          GOOGLE_API_KEY_4: ''
         run: |
           set -euo pipefail
 
@@ -564,13 +590,14 @@ jobs:
           export PATH="$HOME/.npm-global/bin:$PATH"
 
           npm_install_retry() {
-            # npm_install_retry <package> [attempts=3] [delay_seconds=15]
+            # npm_install_retry <package> <command...> — 3 attempts, 15 seconds apart
             local package="$1"
-            local attempts="${2:-3}"
-            local delay="${3:-15}"
+            shift
+            local attempts=3
+            local delay=15
             local attempt=1
             while [ "$attempt" -le "$attempts" ]; do
-              if npm install -g "$package"; then
+              if "$@"; then
                 return 0
               fi
               if [ "$attempt" -lt "$attempts" ]; then
@@ -587,25 +614,44 @@ jobs:
               echo "claude-code cache hit: $(claude --version)"
               return 0
             fi
-            npm_install_retry "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" || return 1
+            npm_install_retry claude-code \
+              npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" || return 1
             # Log the version actually in use on a fresh install too (#1957).
             echo "claude-code installed: $(claude --version 2>/dev/null || echo unavailable)"
+          }
+
+          # The Gemini CLI comes from a committed lockfile, without install scripts
+          # (#3143). To move the version: docs/repo-standards/gemini.md.
+          install_gemini() {
+            # The shared CLI cache can hold a gemini installed without a version, by a run
+            # from before #3143. Remove it, so it cannot stand in for the pinned one.
+            rm -rf "$HOME/.npm-global/bin/gemini" "$HOME/.npm-global/lib/node_modules/@google/gemini-cli"
+            # An older agent ref can lack the lockfile. That must not fail the job.
+            if [ ! -f requirements/ci/npm/gemini-cli/package-lock.json ]; then
+              echo "::warning::Gemini CLI not installed: no requirements/ci/npm/gemini-cli lockfile at this agent ref"
+              return 0
+            fi
+            npm_install_retry gemini-cli \
+              npm ci --ignore-scripts --no-audit --no-fund --prefix requirements/ci/npm/gemini-cli || return 1
+            echo "$GITHUB_WORKSPACE/requirements/ci/npm/gemini-cli/node_modules/.bin" >> "$GITHUB_PATH"
+            export PATH="$GITHUB_WORKSPACE/requirements/ci/npm/gemini-cli/node_modules/.bin:$PATH"
+            echo "gemini CLI installed: $(gemini --version 2>/dev/null || echo unavailable)"
           }
 
           case "$REVIEW_ENGINE" in
             claude)
               install_claude
               # Best-effort install of fallbacks for duck/fallback support
-              npm_install_retry "@google/gemini-cli" || true
+              install_gemini || true
               if ! command -v gemini >/dev/null 2>&1; then
-                echo "::warning::gemini CLI unavailable — Gemini rate-limit fallback will be unavailable"
+                echo "::warning::Gemini CLI unavailable — Gemini rate-limit fallback will be unavailable"
               fi
               if ! env GH_TOKEN="$COPILOT_GITHUB_TOKEN" gh copilot --version > /dev/null 2>&1; then
                 echo "::warning::gh copilot built-in unavailable with user token — rate-limit fallback will be unavailable."
               fi
               ;;
             gemini)
-              npm_install_retry "@google/gemini-cli"
+              install_gemini
               install_claude || true
               ;;
             copilot)
@@ -614,9 +660,9 @@ jobs:
                 gh extension install github/gh-copilot || true
               fi
               install_claude || true
-              npm_install_retry "@google/gemini-cli" || true
+              install_gemini || true
               if ! command -v gemini >/dev/null 2>&1; then
-                echo "::warning::gemini CLI unavailable — Gemini duck review will be skipped"
+                echo "::warning::Gemini CLI unavailable — Gemini duck review will be skipped"
               fi
               ;;
             *)
@@ -662,6 +708,18 @@ jobs:
         env:
           CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Advisory reads by two other model families (#3089, ADR-0026): off, shadow
+          # or on. Guide: docs/engine-configuration.md ("Advisory reads").
+          PR_REVIEW_ADVISORY_READS: ${{ vars.PR_REVIEW_ADVISORY_READS || 'off' }}
+          # The day's ceiling in USD, 0 to 500 (#3090). Unset: ceiling_usd_per_day in
+          # config/advisory-readers.json.
+          PR_REVIEW_ADVISORY_DAY_USD: ${{ vars.PR_REVIEW_ADVISORY_DAY_USD }}
+          ADVISORY_AZURE_KEY: ${{ secrets.ADVISORY_AZURE_KEY }}
+          ADVISORY_BEDROCK_KEY: ${{ secrets.ADVISORY_BEDROCK_KEY }}
+          # In the runner's temp directory, which the review model's user cannot enter.
+          ADVISORY_READS_DIR: ${{ runner.temp }}/advisory-reads
+          # No advisory read is made that could leave the review too little time (#3147).
+          PR_REVIEW_DEADLINE_EPOCH: ${{ steps.deadline.outputs.epoch }}
         run: bash scripts/review-batch.sh
 
       - name: Upload debug log on failure
@@ -685,5 +743,20 @@ jobs:
         with:
           name: token-usage-${{ github.run_id }}
           path: /tmp/token-usage-${{ github.run_id }}.jsonl
+          if-no-files-found: ignore
+          retention-days: 30
+
+      - name: Upload advisory reads
+        # Each reader's Result and cost.json, one directory per PR and head commit.
+        # always(): what a read cost counts whether or not the review step passed. A
+        # failed upload must not fail the review.
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: advisory-reads
+          path: ${{ runner.temp }}/advisory-reads
+          # Repository directories may be dot-prefixed (.github-private).
+          include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30

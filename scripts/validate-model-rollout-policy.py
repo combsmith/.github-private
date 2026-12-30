@@ -9,6 +9,7 @@ against SCHEMA below. It fails when the file:
   - cannot be read, is not valid YAML, or is not a mapping;
   - lacks a key SCHEMA requires, or has a key SCHEMA does not know;
   - holds a value of the wrong type, out of range, or outside its allowed set;
+  - has a failed-call limit so low that one failure in shadow.min_prs calls breaks it;
   - holds `TBD` anywhere, in any case, at any depth. Every value in the policy
     is a maintainer decision (discussion #2095), so an open value is an error.
 
@@ -29,8 +30,12 @@ DEFAULT_POLICY = REPO_ROOT / "config" / "model-rollout-policy.yml"
 
 # The chain tiers of config/ai-engines.json that a rollout can change.
 CHAIN_TIERS = ("triage", "deep", "audit", "action", "single")
+# Every task a rollout is judged on: the tiers, and duck, which has no cap of its own.
+GATED_TASKS = CHAIN_TIERS + ("duck",)
 PAUSE_TRIGGERS = (
     "holdout_regression",
+    "shadow_regression",
+    "shadow_inconclusive_after_windows",
     "compatibility_mismatch",
     "liveness_or_probe_failure",
     "refusal_or_error_rate_spike",
@@ -42,6 +47,11 @@ PAUSE_TRIGGERS = (
     "price_change_invalidates_cost_evidence",
     "price_missing_from_source",
     "data_retention_not_acceptable",
+    "no_fallback_qualifies",
+    "retirement_without_successor",
+    "retirement_deadline_too_close",
+    "retirement_several_incumbents",
+    "provider_cannot_be_evaluated",
 )
 TBD = re.compile(r"\bTBD\b", re.IGNORECASE)
 
@@ -67,14 +77,23 @@ def listof(item, unique=False):
     return {"type": "list", "item": item, "unique": unique}
 
 
+def mapof(item, optional=False):
+    """A mapping with free string keys (model ids) and one leaf spec for the values."""
+    return {"type": "map", "item": item, "optional": optional}
+
+
 PCT = number(0, 100)
 NONEMPTY = string(pattern=r"\S")
+HTTPS = string(pattern=r"^https://\S+\Z")
 
 SCHEMA = {
     "version": integer(),  # one_of checked below
+    # Copilot is the one provider that is off (#2131). Each place needs its reason.
+    "detection": {"disabled": {"copilot": NONEMPTY}},
     "default": {
         "chain_source": NONEMPTY,
-        "fallback_order": string(one_of=("keep_existing_next_hop",)),
+        "fallback_order": string(one_of=("previous_current_then_existing_fallback_then_other_task",)),
+        "rate_limit_source": {"claude": HTTPS, "gemini": HTTPS},
     },
     "quality_gate": {
         "comparator": NONEMPTY,
@@ -82,12 +101,17 @@ SCHEMA = {
         "routing_tiers": listof(string(one_of=CHAIN_TIERS), unique=True),
         "routing_max_false_approves": string(one_of=("incumbent",)),
         "holdout_cases_per_set": integer(1),
+        "sets_by_task": {
+            task: listof(string(pattern=r"^[a-z0-9]+(-[a-z0-9]+)*\Z"), unique=True)
+            for task in GATED_TASKS
+        },
+        "max_infra_retries": integer(0),
     },
     "cost": {
         "unit": string(one_of=("usd_per_invocation",)),
         "max_increase_pct": number(0),
         "evidence_method": string(one_of=("reprice_incumbent_records",)),
-        "price_source": {"claude": string(pattern=r"^https://\S+\Z")},
+        "price_source": {"claude": HTTPS, "gemini": HTTPS},
     },
     "latency": {
         "p50_max_increase_pct": number(0),
@@ -96,10 +120,23 @@ SCHEMA = {
     "spend_cap_usd": {tier: number(0) for tier in CHAIN_TIERS},
     "shadow": {
         "window_cap_days": integer(1),
+        "min_prs": integer(1),
+        "min_escalate_agreement_pct": PCT,
+        "max_failed_calls_pct": PCT,
+        "max_insufficient_windows": integer(1),
     },
     "rings": {
         "spike_cap_multiplier": number(1),
+        "traffic_by_task": {
+            task: listof(string(pattern=r"^[a-z0-9-]+/[a-z0-9-]+\Z"), unique=True) for task in GATED_TASKS
+        },
+        "min_calls": integer(1),
+        "max_sweeps_to_next": integer(1),
         "dwell_and_sample_from": listof(NONEMPTY, unique=True),
+    },
+    "post_promotion_watch": {
+        "interval_hours": integer(4),  # model-detection.yml runs the watch every 4 hours
+        "days_after_stable": integer(1),
     },
     "refusal": {
         "at_triage": string(one_of=("escalate_to_deep",)),
@@ -117,6 +154,12 @@ SCHEMA = {
     },
     "data_retention": {
         "max_required_days": integer(0),
+        "required_days_by_model": mapof(integer(0), optional=True),
+    },
+    "retirement": {
+        "min_lead_days": integer(0),
+        "source": {"gemini": HTTPS},
+        "not_watched": {"copilot": NONEMPTY},
     },
     "kill_switch": {
         "repository_variable": string(pattern=r"^[A-Z][A-Z0-9_]*\Z"),
@@ -248,6 +291,19 @@ def _check_leaf(value, spec, path, problems):
                     problems.append(f"{path}: duplicate entry {item!r}")
                 seen.add(item)
         return
+    if kind == "map":
+        if not isinstance(value, dict):
+            problems.append(f"{path}: must be a mapping")
+            return
+        for key, item in value.items():
+            if not isinstance(key, str) or not key.strip():
+                problems.append(f"{path}: key {key!r} must be a non-empty string")
+            child = _join(path, key)
+            if isinstance(spec["item"], dict) and "type" not in spec["item"]:
+                _check_node(item, spec["item"], child, problems)
+            else:
+                _check_leaf(item, spec["item"], child, problems)
+        return
     raise ValueError(f"unknown spec type {kind}")  # a bug in SCHEMA
 
 
@@ -258,6 +314,8 @@ def _check_node(node, schema, path, problems):
     for key, spec in schema.items():
         child = _join(path, key)
         if key not in node:
+            if spec.get("optional") is True:
+                continue
             problems.append(f"{child}: missing")
         elif isinstance(spec, dict) and "type" not in spec:
             _check_node(node[key], spec, child, problems)
@@ -268,6 +326,18 @@ def _check_node(node, schema, path, problems):
             problems.append(f"{_join(path, key)}: unknown key")
 
 
+def _check_failed_calls(policy, problems):
+    """One failed call must not make a window of min_prs pull requests inconclusive (#3062)."""
+    shadow = policy.get("shadow")
+    if not isinstance(shadow, dict):
+        return
+    prs, pct = shadow.get("min_prs"), shadow.get("max_failed_calls_pct")
+    if any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in (prs, pct)):
+        return  # already reported as missing or the wrong type
+    if prs >= 1 and pct * prs < 100:
+        problems.append("shadow.max_failed_calls_pct: must allow one failed call in shadow.min_prs calls")
+
+
 def check(policy):
     """Return the list of problems with a parsed policy (empty when valid)."""
     problems = []
@@ -275,6 +345,7 @@ def check(policy):
         return ["the file: must be a mapping"]
     _find_tbd(policy, "", problems)
     _check_node(policy, SCHEMA, "", problems)
+    _check_failed_calls(policy, problems)
     version = policy.get("version")
     if isinstance(version, int) and not isinstance(version, bool) and version not in SUPPORTED_VERSIONS:
         problems.append(

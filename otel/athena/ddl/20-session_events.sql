@@ -16,7 +16,16 @@
 -- Resource columns (source .. issue_number) come from scripts/lib/otel-attrs.sh
 -- and join this table to metrics and run_outcomes on run_id and run_attempt.
 -- attributes keeps every allowlisted record attribute as text, so a field
--- that has no column yet can still be queried.
+-- that has no column yet can still be queried. It also holds one resource
+-- attribute, tier: the engine's task tier (#3044).
+--
+-- Add a new column LAST. CREATE ... IF NOT EXISTS leaves an existing table as it
+-- is, so `otel-parquet.sh ddl` adds the columns it lacks with ALTER TABLE, which
+-- appends. Rows written before a column existed read NULL.
+--
+-- cache_creation_5m_tokens .. request_status (#3039) are NULL when the event did
+-- not carry them. Claude Code reports BOTH cache lifetimes as 0 when the API gave
+-- no split, so 0 and 0 next to cache_creation_tokens > 0 means unknown.
 CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.session_events (
   source string,
   raw_source string,
@@ -50,7 +59,14 @@ CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.session_events (
   cache_read_tokens bigint,
   cache_creation_tokens bigint,
   attributes map<string,string>,
-  raw_dt string
+  raw_dt string,
+  cache_creation_5m_tokens bigint,
+  cache_creation_1h_tokens bigint,
+  ttft_ms bigint,
+  query_source string,
+  effort string,
+  speed string,
+  request_status string
 )
 PARTITIONED BY (event_date string)
 STORED AS PARQUET

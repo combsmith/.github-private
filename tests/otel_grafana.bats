@@ -271,7 +271,197 @@ links = [pr for o in sessions["fieldConfig"]["overrides"] if o["matcher"]["optio
          for pr in o["properties"] if pr["id"] == "links"]
 assert links and "/d/otel-session?var-session=" in links[0]["value"][0]["url"]
 kpis = (root / "otel/grafana/sql/cache-kpis.sql").read_text()
-assert "0.9 * sum(rd) - 0.25 * sum(wr)" in kpis and "estimate" in kpis
+assert "sum(read_saving) - sum(write_premium)" in kpis and "estimate" in kpis
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "cache-kpis: the write premium uses the reported 5m/1h split, else the lifetime cost_usd implies (#3039)" {
+  run python3 - "$REPO" <<'PY'
+import pathlib, re, sys
+sql = (pathlib.Path(sys.argv[1]) / "otel/grafana/sql/cache-kpis.sql").read_text()
+code = " ".join(l for l in sql.splitlines() if not l.startswith("--"))
+code = re.sub(r"\s+", " ", code)
+# The split first. Claude Code reports 0 and 0 when the API gave no split, so 0 is not a split.
+split = "WHEN w5m + w1h > 0 THEN 0.25 * w5m + 1.0 * w1h"
+# Else 1.0x when what is left of the cost is nearer 2x input than 1.25x, for the write tokens.
+infer = ("WHEN (1e6 * cost_usd - price.p_in * inp - price.p_read * rd - price.p_out * outp) "
+         "/ nullif(price.p_in * nullif(wr, 0), 0) >= 1.625 THEN 1.0 * wr")
+assert split in code and infer in code, code
+assert code.index(split) < code.index(infer) < code.index("ELSE 0.25 * wr END AS write_premium")
+assert "coalesce(cache_creation_5m_tokens, 0) AS w5m" in code and "coalesce(cache_creation_1h_tokens, 0) AS w1h" in code
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "--render fills cache-kpis with the Claude rows of model-pricing.tsv, best match first (#3039)" {
+  run python3 "$APPLY" --render "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run python3 - "$REPO" "$OUT/otel-prompt-cache.json" <<'PY'
+import json, re, subprocess, sys
+repo, path = sys.argv[1:]
+sqls = [t["rawSQL"] for p in json.load(open(path))["panels"] for t in p["targets"]]
+sql = next(s for s in sqls if "write_premium" in s)
+assert "claude_prices" not in sql
+rows = [(m[1], m[2], int(m[3]), *map(float, m.group(4, 5, 6))) for m in re.finditer(
+    r"ROW\('([^']+)', '([\d-]+)', (-?\d+), ([\d.e-]+), ([\d.e-]+), ([\d.e-]+)\)", sql)]
+tsv = [l.split("\t") for l in open(f"{repo}/scripts/lib/model-pricing.tsv") if l.startswith("claude-")]
+assert len(rows) == len(tsv) > 10, (len(rows), len(tsv))
+# The first row that matches is the rate price_for picks: model, date and prompt size.
+def first(model, day, prompt):
+    for pat, since, over, *rates in rows:
+        rx = "".join(".*" if c == "%" else "." if c == "_" else re.escape(c) for c in pat)
+        if re.fullmatch(rx, model) and since <= day and prompt > over:
+            return rates
+cases = [(g.strip("*") + s, day, n) for g in {r[0] for r in tsv} for s in ("", "-20991231")
+         for day in ("2025-06-01", "2026-10-07", "2026-10-08", "2026-12-27") for n in (1, 100000, 100001)]
+script = 'source "$1"; while read -r m d n; do printf "%s\n" "$(price_for "$m" "$d" "$n")"; done'
+out = subprocess.run(["bash", "-c", script, "_", f"{repo}/scripts/lib/model-pricing.sh"], text=True, check=True,
+                     capture_output=True, input="".join("%s %s %d\n" % c for c in cases)).stdout.splitlines()
+for case, line in zip(cases, out, strict=True):
+    want = [float(x) for x in line.split()]
+    got = first(*case)
+    assert (got or []) == ([want[0], want[1], want[3]] if want else []), (case, got, want)
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "cache-poor-sessions counts gaps over the cache lifetime in force: 5 minutes or 60 (#3041)" {
+  # The query runs in SQLite, with the Trino functions and Grafana macros it uses stubbed.
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, re, sqlite3, sys
+root = pathlib.Path(sys.argv[1])
+sql = (root / "otel/grafana/sql/cache-poor-sessions.sql").read_text()
+sql = "\n".join(l for l in sql.splitlines() if not l.lstrip().startswith("--"))
+sql = sql.replace("$__rawTimeFrom('yyyy-MM-dd')", "'2026-12-01'").replace("$__rawTimeTo('yyyy-MM-dd')", "'2026-12-02'")
+sql = sql.replace("$__timeFilter(event_ts)", "1 = 1")
+sql = sql.replace("${source:singlequote}", "'ci','laptop'").replace("${persona:singlequote}", "'dev-lead'")
+sql = sql.replace("otel_agent.session_events", "session_events")
+sql = re.sub(r"\btry_cast\(", "CAST(", sql)
+assert "$" not in sql, sql
+
+class CountIf:
+    def __init__(self): self.n = 0
+    def step(self, x): self.n += bool(x)
+    def finalize(self): return self.n
+db = sqlite3.connect(":memory:")
+db.row_factory = sqlite3.Row
+db.create_aggregate("count_if", 1, CountIf)
+db.create_function("element_at", 2, lambda m, k: json.loads(m).get(k))
+db.create_function("date_parse", 2, lambda s, f: s)
+db.create_function("date_add", 3, lambda u, n, s: s)
+db.create_function("date_format", 2, lambda s, f: "2026-11-24")
+db.create_function("to_unixtime", 1, lambda t: t)
+db.execute("""CREATE TABLE session_events (session_id, raw_source, persona, repository, event_ts, cost_usd, agent_name,
+  input_tokens, cache_read_tokens, cache_creation_tokens, time_unix_nano, event_sequence, attributes, event_date, event_name)""")
+# every session: six main-thread requests, gaps of 1, 6, 6, 1 and 61 minutes
+MINUTES = [0, 1, 7, 13, 14, 75]
+def session(sid, split, agent=None, source="ci"):
+    for i, m in enumerate(MINUTES):
+        db.execute("INSERT INTO session_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                   (sid, source, "dev-lead", "r", m * 60, 0.1, agent, 10, 1000, 100, m * 60 * 10**9, i,
+                    json.dumps(split), "2026-12-01", "claude_code.api_request"))
+FIVE = {"cache_creation_5m_tokens": "100", "cache_creation_1h_tokens": "0"}
+HOUR = {"cache_creation_5m_tokens": "0", "cache_creation_1h_tokens": "100"}
+session("five", FIVE)
+session("hour", HOUR)
+session("nosplit", {})                                                             # before #3039
+session("zeros", {"cache_creation_5m_tokens": "0", "cache_creation_1h_tokens": "0"})  # API did not report it
+session("desk", FIVE, source="laptop")
+session("subagent", HOUR)
+session("subagent", FIVE, agent="Explore")   # subagents' 5-minute writes say nothing of the main thread
+session("subagent", FIVE, agent="Plan")
+got = {r["session_id"]: (r["cache_ttl_min"], r["gaps_over_ttl"]) for r in db.execute(sql)}
+want = {"five": (5, 3), "desk": (5, 3), "hour": (60, 1), "nosplit": (60, 1), "zeros": (60, 1), "subagent": (60, 1)}
+assert got == want, got
+panels = json.loads((root / "otel/grafana/dashboards/prompt-cache.json").read_text())["panels"]
+desc = next(p for p in panels if p["targets"][0]["sqlFile"].endswith("cache-poor-sessions.sql"))["description"]
+assert "gaps_over_ttl" in desc and "cache_ttl_min" in desc and "gaps_over_5m" not in desc, desc
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "ok" ]
+}
+
+@test "the outcomes dashboard ranks work items by runs, with the no-edit and short-run shares (#3037)" {
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, re, sys
+root = pathlib.Path(sys.argv[1])
+d = json.loads((root / "otel/grafana/dashboards/outcomes.json").read_text())
+ids = [p["id"] for p in d["panels"]]
+assert len(ids) == len(set(ids)), ids
+panel = next(p for p in d["panels"] if p["targets"][0]["sqlFile"].endswith("work-item-churn.sql"))
+assert panel["type"] == "table" and "list-price estimate" in panel["description"], panel
+sql = (root / panel["targets"][0]["sqlFile"]).read_text()
+final = sql.rsplit("\nSELECT", 1)[1]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final.split("\nFROM", 1)[0], re.M)
+assert cols == ["repository", "item", "runs", "cost", "no_edit_share", "short_run_share"], cols
+assert "ORDER BY runs DESC" in final, final
+assert "tool_name IN ('Edit', 'Write')" in sql and "model_turns <= 2" in sql
+assert "${persona:singlequote}" in sql and "raw_source = 'ci'" in sql
+units = {o["matcher"]["options"]: pr["value"] for o in panel["fieldConfig"]["overrides"]
+         for pr in o["properties"] if pr["id"] == "unit"}
+assert any(re.search(k.strip("/"), "no_edit_share") and re.search(k.strip("/"), "short_run_share")
+           and v == "percentunit" for k, v in units.items()), units
+# no two panels overlap
+cells = {}
+for p in d["panels"]:
+    g = p["gridPos"]
+    for x in range(g["x"], g["x"] + g["w"]):
+        for y in range(g["y"], g["y"] + g["h"]):
+            assert (x, y) not in cells, (p["title"], cells[(x, y)])
+            cells[(x, y)] = p["title"]
+print("ok")
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "cache-turn1-foundation takes each session's first main-thread request, per ring and version (#3038)" {
+  # The query runs in SQLite, with the Trino functions and Grafana macros it uses stubbed.
+  run python3 - "$REPO" <<'PY'
+import json, pathlib, sqlite3, statistics, sys
+root = pathlib.Path(sys.argv[1])
+name = "otel/grafana/sql/cache-turn1-foundation.sql"
+sql = "\n".join(l for l in (root / name).read_text().splitlines() if not l.lstrip().startswith("--"))
+sql = sql.replace("$__rawTimeFrom('yyyy-MM-dd')", "'2026-12-01'").replace("$__rawTimeTo('yyyy-MM-dd')", "'2026-12-02'")
+sql = sql.replace("$__timeFilter(event_ts)", "event_ts >= 0")
+sql = sql.replace("${source:singlequote}", "'ci'").replace("${persona:singlequote}", "'dev-lead'")
+sql = sql.replace("otel_agent.session_events", "session_events")
+assert "$" not in sql, sql
+
+class Median:
+    def __init__(self): self.v = []
+    def step(self, x, q): self.v.append(x)
+    def finalize(self): return statistics.median_low(self.v)
+db = sqlite3.connect(":memory:")
+db.row_factory = sqlite3.Row
+db.create_aggregate("approx_percentile", 2, Median)
+db.create_function("date_parse", 2, lambda s, f: s)
+db.create_function("date_add", 3, lambda u, n, s: s)
+db.create_function("date_format", 2, lambda s, f: "2026-11-24")
+db.execute("""CREATE TABLE session_events (session_id, raw_source, persona, ring, repository, service_version, model,
+  event_ts, agent_name, cache_read_tokens, cache_creation_tokens, time_unix_nano, event_sequence, event_date, event_name)""")
+def request(sid, ring, ts, rd, wr, agent=None, version="2.1.358"):
+    db.execute("INSERT INTO session_events VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+               (sid, "ci", "dev-lead", ring, "r", version, "m", ts, agent, rd, wr, ts, 0, "2026-12-01", "claude_code.api_request"))
+for i in range(20):
+    request(f"ring0-{i}", "ring0", 5, 1, 1, agent="Explore")   # a subagent is not the main thread
+    request(f"ring0-{i}", "ring0", 10, 30000, 10000)
+    request(f"ring0-{i}", "ring0", 20, 99999, 99999)           # turn 2
+request("stable-0", "stable", 10, 15000, 25000)                # too few for a median
+request("old", "ring0", -5, 7, 7)                              # turn 1 before the range:
+request("old", "ring0", 10, 88888, 88888)                      # ...this is its turn 2
+request("other", "ring0", 10, 500, 500, version="2.1.300")
+got = {(r["ring"], r["claude_code_version"]): (r["sessions"], r["read_p50"], r["write_p50"], r["read_share"]) for r in db.execute(sql)}
+want = {("ring0", "2.1.358"): (20, 30000, 10000, 75.0), ("stable", "2.1.358"): (1, None, None, 37.5),
+        ("ring0", "2.1.300"): (1, None, None, 50.0)}
+assert got == want, got
+panels = json.loads((root / "otel/grafana/dashboards/prompt-cache.json").read_text())["panels"]
+assert [p for p in panels if p["targets"][0]["sqlFile"] == name], "no panel"
+assert len({p["id"] for p in panels}) == len(panels)
 print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }

@@ -1,6 +1,9 @@
 #!/usr/bin/env bats
 # Issue #2117 — a triage refusal (`stop_reason: "refusal"`) escalates the PR to deep
 # review instead of failing the review, and is recorded as the triage outcome.
+# Issue #3000 — a deep-review refusal tries the next deep model, then a person
+# (the "deep:" tests; the same refusal under the model sandbox is in
+# tests/test_model_sandbox.bats).
 #
 # Routing: scripts/review-one-pr.sh runs end to end from a copy of scripts/ whose
 # engine.sh has a stubbed run_triage appended. Recording: the real run_triage runs
@@ -13,6 +16,8 @@ FIRST="claude-haiku-5-5"
 SECOND="claude-sonnet-5-6"
 # duration_ms 429 is deliberate: read as text, this envelope looks like a rate limit.
 REFUSAL='{"type":"result","subtype":"success","is_error":true,"api_error_status":null,"stop_reason":"refusal","duration_ms":429,"result":"API Error: the model cannot help with this.","usage":{"input_tokens":2468,"output_tokens":6}}'
+DEEP_ONE="claude-opus-5-6"
+DEEP_TWO="claude-opus-4-8"
 CLEARED='{"escalate":false,"risk":"LOW","type":"logic","signals":[],"summary":"ok"}'
 
 setup() {
@@ -120,6 +125,9 @@ case "$*" in
   *--disallowed-tools*)
     printf 'triage %s\n' "$model" >> "$CLAUDE_CALLS"
     case "$TRIAGE_MODE" in
+      throttled-then-refusal)
+        if [ "$model" = "$FIRST" ]; then echo "Claude AI usage limit reached"; else printf '%s\n' "$REFUSAL"; fi
+        exit 1 ;;
       refusal)      printf '%s\n' "$REFUSAL"; exit 1 ;;
       refusal-rc0)  printf '%s\n' "$REFUSAL"; exit 0 ;;
       nonjson)      envelope 'Looks good to me.' ;;
@@ -129,6 +137,20 @@ case "$*" in
   *)
     printf 'review %s\n' "$model" >> "$CLAUDE_CALLS"
     printf '%s\n' "${TRIAGE_RESULT:-}" > "$TEST_DIR/triage_result_seen"
+    mode=""
+    [ "$model" = "$DEEP_ONE" ] && mode="${DEEP_ONE_MODE:-}"
+    [ "$model" = "$DEEP_TWO" ] && mode="${DEEP_TWO_MODE:-}"
+    case "$mode" in
+      refusal)     printf '%s\n' "$REFUSAL"; exit 1 ;;
+      refusal-rc0) printf '%s\n' "$REFUSAL"; exit 0 ;;
+      # Wrote an approval, then refused: that file is no verdict.
+      late-refusal)
+        printf '%s' '{"decision":"approve","risk":"LOW","escalate_to_opus":false}' > "$OUTPUT_FILE"
+        printf '%s\n' "$REFUSAL"; exit 1 ;;
+      silent)      envelope "I wrote no verdict."; exit 0 ;;
+      # Drops a verdict an earlier run left at the shared path; it writes none.
+      ratelimit)   rm -f "$OUTPUT_FILE"; echo "Claude AI usage limit reached, resets 11:20pm (UTC)"; exit 1 ;;
+    esac
     jq -cn --arg b "Fine. <!-- pr-review-agent v1 sha=$FIXED_SHA decision=approved risk=LOW -->" \
       '{decision:"approve",risk:"LOW",escalate_to_opus:false,summary:"fine",findings:[],body:$b}' > "$OUTPUT_FILE"
     envelope "done" ;;
@@ -145,6 +167,8 @@ CEOF
   export DEV_LEAD_SIDECAR_DIR="$TEST_DIR/sidecar"
   export CLAUDE_API_KEY_EXHAUSTED_FILE="$TEST_DIR/api-key-exhausted"
   export CLAUDE_TRIAGE_MODEL_CHAIN="$FIRST,$SECOND" REFUSAL CLEARED
+  export CLAUDE_DEEP_MODEL_CHAIN="$DEEP_ONE,$DEEP_TWO" FIRST DEEP_ONE DEEP_TWO
+  unset DEEP_ONE_MODE DEEP_TWO_MODE AI_DELEGATION_ENABLED DELEGATION_ORGS CLAUDE_ORGS
   unset FORCE_REVIEW PR_REVIEW_ADJUDICATE PR_REVIEW_DIAGNOSE PR_REVIEW_MODEL_USER TRIAGE_MODE \
         TRIAGE_SHADOW_MODEL TRIAGE_SHADOW_END_DATE TRIAGE_SHADOW_TIMEOUT_SEC RUNNER_TEMP \
         ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN _CLAUDE_API_KEY_EXHAUSTED \
@@ -268,6 +292,14 @@ assert_escalated() {
   [ -z "$(triage_records)" ]
 }
 
+@test "engine: a throttled first model and a refusing second give one refusal record, for the second" {
+  export TRIAGE_MODE=throttled-then-refusal
+  triage
+  [ "$status" -eq 1 ]
+  [ "$(cat "$CLAUDE_CALLS")" = "$(printf 'triage %s\ntriage %s' "$FIRST" "$SECOND")" ]
+  [ "$(triage_records)" = "[\"$SECOND\",\"refusal\",2468,6]" ]
+}
+
 @test "engine: a record of another tier has no outcome field" {
   source "$REPO_ROOT/scripts/engine.sh"
   echo "text" > "$TEST_DIR/f"
@@ -294,4 +326,162 @@ assert_escalated() {
   assert_escalated
   [ "$(jq -c 'select(.kind == "triage_shadow") | [.outcome, .incumbent_model, .incumbent_escalate, .incumbent_risk, .comparison]' "$TOKEN_LOG_FILE")" = \
     "[\"refusal\",\"$FIRST\",null,null,\"BOTH_FAILED\"]" ]
+}
+
+# ── deep review (#3000) ──────────────────────────────────────────────────────
+
+deep_records() { jq -c 'select(.kind == null and .tier == "deep") | [.model, .outcome, .input_tokens, .output_tokens]' "$TOKEN_LOG_FILE"; }
+
+# The real run_agentic on the deep tier, called directly.
+deep() {
+  # shellcheck source=../scripts/engine.sh
+  source "$REPO_ROOT/scripts/engine.sh"
+  echo "prompt" > "$TEST_DIR/prompt.md"
+  export OUTPUT_FILE="$TEST_DIR/deep.json"
+  run run_agentic "$TEST_DIR/prompt.md" "${1:-$ENGINE_DEEP_MODEL}" "${2:-deep}"
+  echo "$output" >&2; cat "$TOKEN_LOG_FILE" >&2
+}
+
+# A whole review whose triage refuses, so it reaches deep review.
+review_deep() {
+  export TRIAGE_MODE=refusal
+  # `gh pr edit --add-label` has to stick, or the hand-off cannot confirm its label.
+  sed -i.bak 's/^if \[ "$1" = "pr" \] && \[ "$2" = "view" \]; then$/if [ "$1 $2 $4 $5" = "pr edit --add-label needs-human-review" ]; then jq ".labels=[{name:\\"needs-human-review\\"}]" "$SNAPSHOT" > "$SNAPSHOT.new" \&\& mv "$SNAPSHOT.new" "$SNAPSHOT"; exit 0; fi\n&/' "$TEST_DIR/bin/gh"
+  grep -q 'pr edit --add-label' "$TEST_DIR/bin/gh"
+  run bash "$REPO_ROOT/scripts/review-one-pr.sh" "$PR_URL"
+  echo "$output" >&2; cat "$TOKEN_LOG_FILE" >&2; cat "$POSTED_COMMENTS" >&2
+}
+
+assert_handed_to_person() {
+  [ "$status" -eq 101 ]
+  [[ "$output" == *"[tier2] every deep model left in the chain refused"* ]]
+  [ "$(jq -r '.labels[].name' "$SNAPSHOT")" = "needs-human-review" ]
+  grep -q "pr-review-agent human-escalation v1" "$POSTED_COMMENTS"
+  grep -q "deep review model refused" "$POSTED_COMMENTS"
+  ! grep -q "fix-requested" "$POSTED_COMMENTS" || false
+  [ ! -s "$POSTED_REVIEW" ]
+}
+
+@test "deep engine: the first model refuses, the second answers; one record each" {
+  export DEEP_ONE_MODE=refusal
+  deep
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"done"* ]]
+  [[ "$output" != *'"stop_reason"'* ]]
+  [ "$(cat "$CLAUDE_CALLS")" = "$(printf 'review %s\nreview %s' "$DEEP_ONE" "$DEEP_TWO")" ]
+  [ "$(deep_records)" = "$(printf '["%s","refusal",2468,6]\n["%s","ok",1000,100]' "$DEEP_ONE" "$DEEP_TWO")" ]
+  [ "$(jq -r .decision "$OUTPUT_FILE")" = "approve" ]
+}
+
+@test "deep engine: every model refuses, with exit code 0 or 1: failure, envelope, no verdict" {
+  export DEEP_ONE_MODE=refusal-rc0 DEEP_TWO_MODE=refusal
+  deep
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"$REFUSAL"* ]]
+  [ ! -e "$OUTPUT_FILE" ]
+  [ "$(deep_records)" = "$(printf '["%s","refusal",2468,6]\n["%s","refusal",2468,6]' "$DEEP_ONE" "$DEEP_TWO")" ]
+}
+
+@test "deep engine: an answered call is recorded as ok, under the model that answered" {
+  export DEEP_ONE_MODE=ratelimit
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(deep_records)" = "[\"$DEEP_TWO\",\"ok\",1000,100]" ]
+}
+
+@test "deep engine: time spent on a throttled model is not charged to the next one" {
+  # The first deep model throttles after two seconds.
+  mv "$TEST_DIR/bin/claude" "$TEST_DIR/bin/claude-stub"
+  printf '#!/bin/bash\ncase "$*" in *"--model $SLOW_MODEL "*) sleep 2 ;; esac\nexec claude-stub "$@"\n' > "$TEST_DIR/bin/claude"
+  chmod +x "$TEST_DIR/bin/claude"
+  deep_ms() { jq -c 'select(.tier == "deep") | [.model, .outcome, (.duration_ms != null and .duration_ms < 2000)]' "$TOKEN_LOG_FILE"; }
+
+  export SLOW_MODEL="$DEEP_ONE" DEEP_ONE_MODE=ratelimit DEEP_TWO_MODE=refusal
+  export CLAUDE_DEEP_MODEL_CHAIN="$DEEP_ONE,$DEEP_TWO,$SECOND"
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(deep_ms)" = "$(printf '["%s","refusal",true]\n["%s","ok",true]' "$DEEP_TWO" "$SECOND")" ]
+
+  # Refused, throttled, answered: the answer is not charged for the throttled call.
+  : > "$TOKEN_LOG_FILE"
+  export SLOW_MODEL="$DEEP_TWO" DEEP_ONE_MODE=refusal DEEP_TWO_MODE=ratelimit
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(deep_ms)" = "$(printf '["%s","refusal",true]\n["%s","ok",true]' "$DEEP_ONE" "$SECOND")" ]
+}
+
+@test "deep engine: another engine's record has no outcome, as its refusals are not detected" {
+  printf '#!/bin/bash\ncat > /dev/null\necho done\n' > "$TEST_DIR/bin/gemini"
+  chmod +x "$TEST_DIR/bin/gemini"
+  export REVIEW_ENGINE=gemini GOOGLE_API_KEY=fake
+  deep
+  [ "$status" -eq 0 ]
+  [ "$(jq -c 'select(.tier == "deep") | [.engine, has("outcome")]' "$TOKEN_LOG_FILE")" = '["gemini",false]' ]
+}
+
+@test "deep engine: a refusal is found with token logging off" {
+  export DEEP_ONE_MODE=refusal
+  unset TOKEN_LOG_FILE
+  source "$REPO_ROOT/scripts/engine.sh"
+  echo "prompt" > "$TEST_DIR/prompt.md"
+  export OUTPUT_FILE="$TEST_DIR/deep.json"
+  run run_agentic "$TEST_DIR/prompt.md" "$ENGINE_DEEP_MODEL" deep
+  [ "$status" -eq 0 ]
+  [ "$(wc -l < "$CLAUDE_CALLS")" -eq 2 ]
+}
+
+@test "deep engine: a verdict file written by a model that then refused is removed" {
+  export DEEP_ONE_MODE=late-refusal DEEP_TWO_MODE=silent
+  deep
+  [ "$status" -eq 0 ]
+  [ ! -e "$OUTPUT_FILE" ]
+}
+
+@test "deep engine: another tier's refusal still ends its chain" {
+  export CLAUDE_AUDIT_MODEL_CHAIN="$DEEP_ONE,$DEEP_TWO" DEEP_ONE_MODE=refusal
+  deep "$DEEP_ONE" audit
+  [ "$status" -eq 1 ]
+  [ "$(cat "$CLAUDE_CALLS")" = "review $DEEP_ONE" ]
+}
+
+@test "deep: the first model refuses and the second reviews the PR" {
+  export DEEP_ONE_MODE=refusal
+  review_deep
+  assert_escalated
+  grep -qx "review $DEEP_TWO" "$CLAUDE_CALLS"
+  [ "$(deep_records | jq -c '.[0:2]')" = "$(printf '["%s","refusal"]\n["%s","ok"]' "$DEEP_ONE" "$DEEP_TWO")" ]
+}
+
+@test "deep: every model refuses, so the PR goes to a person; 429 in the envelope is no rate limit" {
+  export DEEP_ONE_MODE=refusal DEEP_TWO_MODE=refusal-rc0
+  review_deep
+  assert_handed_to_person
+  [[ "$output" != *"rate limit detected"* ]]
+  [[ "$output" != *"cascade failed at tier 2"* ]]
+}
+
+@test "deep: a refused review goes to a person even with delegation and tier 4 on" {
+  export DEEP_ONE_MODE=refusal DEEP_TWO_MODE=refusal PR_REVIEW_ADJUDICATE=true DELEGATION_ORGS=combsmith
+  review_deep
+  assert_handed_to_person
+  [[ "$output" != *"[tier4]"* ]]
+}
+
+@test "deep: an approval written before the refusal is never used" {
+  export DEEP_ONE_MODE=late-refusal DEEP_TWO_MODE=late-refusal
+  review_deep
+  assert_handed_to_person
+}
+
+@test "deep: a real rate limit still exits 2, also after a refusal" {
+  export DEEP_ONE_MODE=ratelimit DEEP_TWO_MODE=ratelimit
+  review_deep
+  [ "$status" -eq 2 ]
+  export DEEP_ONE_MODE=refusal
+  : > "$CLAUDE_CALLS"
+  run bash "$REPO_ROOT/scripts/review-one-pr.sh" "$PR_URL"
+  echo "$output" >&2
+  grep -qx "review $DEEP_TWO" "$CLAUDE_CALLS"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"[tier2] rate limit detected"* ]]
 }

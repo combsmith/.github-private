@@ -253,3 +253,24 @@ EOF
   dup="$(extract_markdown_headings "$WORKDIR/atx-close.md" | LC_ALL=C sort | uniq -d)"
   [[ "$dup" == *"## Phase 2"* ]]
 }
+
+@test "workflow wiring: the required duplicate-decl-gate job runs the scan unconditionally" {
+  # Kept from the removed T5 hook suite (#3052): without this, the required
+  # check could stay green (a skipped job reports success) while scanning nothing.
+  run env WF="$REPO_ROOT/.github/workflows/duplicate-decl-gate.yml" python3 - <<'PY'
+import os, sys
+import yaml
+with open(os.environ["WF"], encoding="utf-8") as fh:
+    job = yaml.safe_load(fh)["jobs"]["duplicate-decl-gate"]
+if "if" in job:
+    sys.exit("job has an if: condition")
+steps = [s for s in job.get("steps", []) if str(s.get("run", "")).strip() == "bash scripts/check-duplicate-decls.sh"]
+if len(steps) != 1:
+    sys.exit("expected exactly one scan step, found %d" % len(steps))
+if "if" in steps[0]:
+    sys.exit("scan step has an if: condition")
+print("wired")
+PY
+  [ "$status" -eq 0 ]
+  [ "$output" = "wired" ]
+}

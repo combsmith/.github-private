@@ -184,6 +184,7 @@ _fmt_usd_or_na() {
 #   13 known (1 priced / 0 unpriced)
 #   14 over_prompt_tokens of the price row used (0 = the base price, or unpriced)
 #   15 cost_usd at the base price  16 cache_read_cost_usd at the base price
+#   17 outcome ("ok", "refusal"; empty when the call recorded none, #2129)
 canary_annotate() {
   local dir="$1"
   local files=("$dir"/*.jsonl)
@@ -196,7 +197,7 @@ canary_annotate() {
   # than be silently discarded or coerced to placeholder labels / zero counts, which
   # could let the surviving rows score a bogus PASS on partial evidence. Recognized
   # non-token audit kinds (finding_verification, lsp_cold_start, gemini_key_cooldown,
-  # gemini_attempt, gemini_rejection_sample, triage_shadow, triage_shadow_deep — see scripts/lib/token-metrics.sh and
+  # gemini_attempt, gemini_rejection_sample, triage_shadow, triage_shadow_deep, rate_limit_sample — see scripts/lib/token-metrics.sh and
   # scripts/lib/gemini-quota.sh; keep in sync) are legitimately skipped, not scored.
   # duration_ms stays optional: real emit_token_record output carries none yet, so a
   # missing/null duration is "", not invalid.
@@ -212,7 +213,8 @@ canary_annotate() {
           (.kind // "token_usage") as $k
           | if ($k == "finding_verification" or $k == "lsp_cold_start" or $k == "gemini_key_cooldown"
                 or $k == "gemini_attempt" or $k == "gemini_rejection_sample"
-                or $k == "triage_shadow" or $k == "triage_shadow_deep") then empty
+                or $k == "triage_shadow" or $k == "triage_shadow_deep"
+                or $k == "rate_limit_sample") then empty
             elif $k == "token_usage" then
               # ts must be a canonical, valid UTC instant (a "2026-09-26garbage" string
               # would sort in-window lexically); token counts must be non-negative
@@ -247,7 +249,8 @@ canary_annotate() {
         (.input_tokens // 0 | tostring), (.cache_read_tokens // 0 | tostring),
         (.cache_creation_tokens // 0 | tostring), (.output_tokens // 0 | tostring),
         (.context // ""),
-        (if (.duration_ms == null) then "" else (.duration_ms | tostring) end)
+        (if (.duration_ms == null) then "" else (.duration_ms | tostring) end),
+        (.outcome | if type == "string" and test("^[a-z-]+\\z") then . else "" end)
       ] | join("\u001f")' "${files[@]}" 2>/dev/null \
   | awk -F'\037' -v OFS='\t' -v table="${PRICING_TABLE:-}" '
       # One awk pass with the dated price table loaded once (same selection rule as
@@ -296,7 +299,7 @@ canary_annotate() {
           zcrcost = sprintf("%.6f", $6 * tcr[zi] / 1000000)
           known = 1
         } else { cost = "-1"; crcost = "-1"; zcost = "-1"; zcrcost = "-1"; known = 0 }
-        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known, (known ? bo : 0), zcost, zcrcost
+        print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, cost, crcost, known, (known ? bo : 0), zcost, zcrcost, $11
       }'
 }
 

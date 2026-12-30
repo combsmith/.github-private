@@ -205,6 +205,8 @@ jobs:
       ACTION_TIMEOUT_SEC: ${{ vars.ACTION_TIMEOUT_SEC || '' }}
       # Oldest saved work a re-dispatched issue resumes from, in days (#1706).
       CHECKPOINT_MAX_AGE_DAYS: ${{ vars.CHECKPOINT_MAX_AGE_DAYS || '' }}
+      # The prompt-cache TTL is not set here: it depends on the intent, so engine.sh
+      # sets it (prompt_cache_ttl_for_intent, #3140, docs/prompt-cache-ttl.md).
       GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY_WRITER || secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS || github.token }}
       GEMINI_CLI_TRUST_WORKSPACE: "true"
       DEV_LEAD_SCRIPTS: .dev-lead/scripts
@@ -218,6 +220,11 @@ jobs:
       ENGINE_FALLBACK_LOG_FILE: /tmp/dev-lead-engine-fallback-${{ github.run_id }}.tsv
       ENGINE_INVOCATION_LOG_FILE: /tmp/dev-lead-engine-invocations-${{ github.run_id }}.tsv
       HOLD_LABEL_APPLIED_FILE: /tmp/dev-lead-hold-applied-${{ github.run_id }}
+      # What the canary hooks did (#3114): engine.sh appends the source of each
+      # rate-limit decision (structured, regex or both); dev-lead-fix-reviews.sh
+      # writes the claim-correction block count and the pass's terminal status.
+      ENGINE_RATE_LIMIT_SOURCE_FILE: /tmp/dev-lead-rate-limit-source-${{ github.run_id }}
+      CLAIM_CORRECTION_OUTCOME_FILE: /tmp/dev-lead-claim-correction-${{ github.run_id }}
 
     steps:
       - name: Engine token preflight (#1525)
@@ -307,12 +314,14 @@ jobs:
           # config/ holds ai-engines.json, the engine defaults the scripts read (#1973).
           # otel/ holds the collector config (#2708), so it runs at the same
           # channel commit as the scripts.
+          # requirements/ci/npm/gemini-cli holds the Gemini CLI lockfile (#3143).
           sparse-checkout: |
             scripts
             config
             prompts/dev-lead
             personas/dev-lead
             otel
+            requirements/ci/npm/gemini-cli
 
       - name: Protect dev-lead scripts from accidental git staging
         run: echo ".dev-lead/" >> .gitignore
@@ -498,13 +507,17 @@ jobs:
       # of adding to the run's wall-clock. The Claude Code env is set later
       # ("Enable Claude Code telemetry"), and only once the collector listens.
       # The steps stand down while the opt-in OTel probe (#2704) owns the endpoint.
-      - name: Start OTel collector (advisory)
+      # The push job reuses this step and the flush step (#3114).
+      - &start-otel-collector-step
+        name: Start OTel collector (advisory)
         if: env.INTENT_TYPE != 'skip' && env.INTENT_TYPE != 'enable-auto-merge' && vars.OTEL_PROBE != 'true'
         continue-on-error: true
         timeout-minutes: 1
         env:
           OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
           OTELCOL_OTLP_PORT: '4318'
+          # The collector needs no GitHub token; keep the job's out of its environment.
+          GH_TOKEN: ''
         run: |
           mkdir -p "$OTEL_DIR/out"
           chmod 700 "$OTEL_DIR"
@@ -571,19 +584,40 @@ jobs:
           # Log the CLI version in use, cached or fresh (#1957).
           echo "claude-code version: $(claude --version 2>/dev/null || echo unavailable)"
 
+          # The Gemini CLI comes from a committed lockfile, without install scripts
+          # (#3143), and only from this checkout, never the target repository's. It is a
+          # fallback, so a missing lockfile (an older agent ref) or a failed install only
+          # warns. To move the version: docs/repo-standards/gemini.md.
+          install_gemini() {
+            # The shared CLI cache can hold a gemini installed without a version, by a run
+            # from before #3143. Remove it, so it cannot stand in for the pinned one.
+            rm -rf "$HOME/.npm-global/bin/gemini" "$HOME/.npm-global/lib/node_modules/@google/gemini-cli"
+            if [ ! -f .dev-lead/requirements/ci/npm/gemini-cli/package-lock.json ]; then
+              echo "::warning::Gemini CLI not installed: no .dev-lead/requirements/ci/npm/gemini-cli lockfile"
+              return 0
+            fi
+            npm ci --ignore-scripts --no-audit --no-fund --prefix .dev-lead/requirements/ci/npm/gemini-cli || {
+              echo "::warning::Gemini CLI not installed: the install from the lockfile failed"
+              return 0
+            }
+            echo "$GITHUB_WORKSPACE/.dev-lead/requirements/ci/npm/gemini-cli/node_modules/.bin" >> "$GITHUB_PATH"
+            export PATH="$GITHUB_WORKSPACE/.dev-lead/requirements/ci/npm/gemini-cli/node_modules/.bin:$PATH"
+            echo "gemini CLI installed: $(gemini --version 2>/dev/null || echo unavailable)"
+          }
+
           case "$DEV_LEAD_ENGINE" in
             claude)
-              npm install -g @google/gemini-cli || true
+              install_gemini
               if ! gh copilot --version >/dev/null 2>&1; then
                 gh extension install github/gh-copilot || true
               fi ;;
             gemini)
-              npm install -g @google/gemini-cli || true
+              install_gemini
               if ! gh copilot --version >/dev/null 2>&1; then
                 gh extension install github/gh-copilot || true
               fi ;;
             copilot)
-              npm install -g @google/gemini-cli || true
+              install_gemini
               if ! gh copilot --version >/dev/null 2>&1; then
                 gh extension install github/gh-copilot || true
               fi ;;
@@ -875,14 +909,22 @@ jobs:
       # A guarded pass stopped before its push and wrote the handoff. Publish its
       # digest as a job output: the test-suite job runs PR code and cannot change
       # this job's outputs, so the push job only accepts the tarball this job wrote.
+      # A handoff for another intent or PR is not this run's: tjh_publish refuses it
+      # and the job fails (#3059). The run's own intent comes from the classify step's
+      # outputs, not env.INTENT_*, which a later step can change through GITHUB_ENV.
       - name: Hand off to the test-suite job
         id: handoff
         if: always()
         env:
           ARTIFACT: dev-lead-handoff-${{ github.run_id }}-${{ github.run_attempt }}
+          RUN_INTENT: ${{ steps.intent.outputs.intent_type }}
+          RUN_CONTEXT: ${{ steps.intent.outputs.intent_context }}
         run: |
           if [ -f "$DEV_LEAD_HANDOFF_DIR/outputs" ]; then
-            cat "$DEV_LEAD_HANDOFF_DIR/outputs" >> "$GITHUB_OUTPUT"
+            # shellcheck source=/dev/null
+            source .dev-lead/scripts/lib/test-job-handoff.sh
+            published="$(tjh_publish "$DEV_LEAD_HANDOFF_DIR/outputs" "$RUN_INTENT" "$RUN_CONTEXT")"
+            printf '%s\n' "$published" >> "$GITHUB_OUTPUT"
             echo "artifact=$ARTIFACT" >> "$GITHUB_OUTPUT"
             echo "::notice::handed off to test-suite: $(grep '^handoff_sha256=' "$DEV_LEAD_HANDOFF_DIR/outputs")"
           fi
@@ -905,7 +947,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 30
 
-      # Outcome record (#2709, discussion #2695 gap 2): ONE record per run, keyed
+      # Outcome record (#2709, discussion #2695 gap 2): this job's record, keyed
       # by run_id, so session telemetry joins to how the run ended. It holds the
       # job status so far, whether a hold label landed, the engines the run called
       # (from engine.sh's invocation log and the token ledger) and whether the
@@ -916,6 +958,10 @@ jobs:
       # flush. When no collector runs (a skip, or a failed start), the record is
       # only printed to the log. Advisory: continue-on-error, bounded, and every
       # failure is a warning.
+      # It also holds the intent and which source classified the first rate limit
+      # (#3114). The claim-correction fields are set only when the pass ended here:
+      # on a handoff the push job knows the verdict and writes a second record with
+      # the same run_id ("Record push outcome").
       - name: Record dev-lead run outcome (advisory)
         if: always() && vars.OTEL_PROBE != 'true'
         continue-on-error: true
@@ -929,6 +975,7 @@ jobs:
           ISSUE_NUMBER: ${{ env.INTENT_ISSUE_NUMBER }}
           JOB_STATUS: ${{ job.status }}
           HANDOFF: ${{ steps.handoff.outputs.handoff }}
+          RUN_INTENT: ${{ steps.intent.outputs.intent_type }}
         run: |
           # shellcheck source=/dev/null
           source .dev-lead/scripts/lib/otel-attrs.sh
@@ -952,12 +999,21 @@ jobs:
             fi
             if [ -n "$reason" ]; then fallback=true; else fallback=false; fi
           fi
+          rl_source=""
+          if [ -r "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]; then
+            rl_source="$(outcome_rate_limit_source < "$ENGINE_RATE_LIMIT_SOURCE_FILE")"
+          fi
+          cc=()
+          if [ "${HANDOFF:-}" != "true" ] && [ -r "${CLAIM_CORRECTION_OUTCOME_FILE:-}" ]; then
+            mapfile -t cc < <(outcome_cc_args < "$CLAIM_CORRECTION_OUTCOME_FILE")
+          fi
           record="$(dev_lead_outcome_record \
             run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
             repository="${GITHUB_REPOSITORY:-}" pr_number="${PR_NUMBER:-}" \
             issue_number="${ISSUE_NUMBER:-}" conclusion="${JOB_STATUS:-}" \
             hold_applied="$hold" engines_used="$engines" \
-            fallback="$fallback" fallback_reason="$reason")"
+            fallback="$fallback" fallback_reason="$reason" \
+            intent="${RUN_INTENT:-}" rate_limit_source="$rl_source" "${cc[@]}")"
           echo "dev-lead outcome: $record"
           pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
           if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then
@@ -986,7 +1042,8 @@ jobs:
       # cancelled pass still flushes what its session sent. Empty output files are
       # removed, so a run with no Claude session uploads nothing. The log is never
       # printed here, because by now the collector has handled telemetry.
-      - name: Flush OTel collector (advisory)
+      - &flush-otel-collector-step
+        name: Flush OTel collector (advisory)
         if: always() && vars.OTEL_PROBE != 'true'
         continue-on-error: true
         timeout-minutes: 2
@@ -1177,6 +1234,8 @@ jobs:
       BOT_USER: 'don-petry'
       DEV_LEAD_DRY_RUN: ${{ (vars.AGENTS_PAUSED == 'true' || vars.DEV_LEAD_DRY_RUN == 'true') && 'true' || 'false' }}
       GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS || github.token }}
+      # Written by dev-lead-fix-reviews.sh, read by "Record push outcome" (#3114).
+      CLAIM_CORRECTION_OUTCOME_FILE: /tmp/dev-lead-claim-correction-${{ github.run_id }}
 
     steps:
       - name: Checkout caller repo
@@ -1199,9 +1258,13 @@ jobs:
             config
             prompts/dev-lead
             personas/dev-lead
+            otel
 
       - name: Protect dev-lead scripts from accidental git staging
         run: echo ".dev-lead/" >> .git/info/exclude
+
+      # In the background, so the install overlaps the push below (#3114).
+      - *start-otel-collector-step
 
       - name: Resolve persona identity
         run: |
@@ -1238,6 +1301,79 @@ jobs:
           bash .dev-lead/scripts/dev-lead-fix-reviews.sh || rc=$?
           [ "${rc:-0}" -eq 2 ] && exit 0
           exit "${rc:-0}"
+
+      # Outcome record of a pass that handed off (#3114): the dispatch job cannot see
+      # the verdict, so this job writes a second record with the same run_id and
+      # run_attempt. It holds the intent, the claim-correction fields and this job's
+      # status; the engine facts are in the dispatch job's record. It goes through the
+      # collector started above, the only path to storage (ADR-0019 decision 1).
+      # The wait for a collector still installing is bounded (OTEL_WAIT_SEC).
+      # Advisory: continue-on-error, bounded, and every failure is a warning.
+      - name: Record push outcome (advisory)
+        if: always() && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          OTEL_DIR: ${{ runner.temp }}/otel-${{ github.run_id }}
+          OTELCOL_OTLP_PORT: '4318'
+          OTEL_WAIT_SEC: '30'
+          OTEL_PERSONA: dev-lead
+          AGENT_REF: ${{ steps.agent-ref.outputs.ref }}
+          PR_NUMBER: ${{ needs.dispatch.outputs.pr_number }}
+          JOB_STATUS: ${{ job.status }}
+          RUN_INTENT: ${{ needs.dispatch.outputs.intent }}
+        run: |
+          # shellcheck source=/dev/null
+          source .dev-lead/scripts/lib/otel-attrs.sh
+          # shellcheck source=/dev/null
+          source .dev-lead/scripts/lib/dev-lead-outcome.sh
+          cc=()
+          if [ -r "${CLAIM_CORRECTION_OUTCOME_FILE:-}" ]; then
+            mapfile -t cc < <(outcome_cc_args < "$CLAIM_CORRECTION_OUTCOME_FILE")
+          fi
+          record="$(dev_lead_outcome_record \
+            run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
+            repository="${GITHUB_REPOSITORY:-}" pr_number="${PR_NUMBER:-}" \
+            conclusion="${JOB_STATUS:-}" intent="${RUN_INTENT:-}" "${cc[@]}")"
+          echo "dev-lead push outcome: $record"
+          # The same ring source as the dispatch job's record.
+          case "$AGENT_REF" in
+            refs/tags/*) OTEL_JOB_WORKFLOW_REF="combsmith/.github-private/.github/workflows/dev-lead-reusable.yml@${AGENT_REF}" ;;
+            *) OTEL_JOB_WORKFLOW_REF="" ;;
+          esac
+          export OTEL_JOB_WORKFLOW_REF
+          payload="$(dev_lead_outcome_otlp "$record" "$(otel_resource_attributes)" "$(date +%s%N)")"
+          pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
+          deadline=$(( SECONDS + OTEL_WAIT_SEC ))
+          code=""
+          # A refused connection (000) means the collector is still starting.
+          while [[ "$pid" =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null; do
+            code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 \
+              -H 'Content-Type: application/json' --data-binary @- \
+              "http://127.0.0.1:${OTELCOL_OTLP_PORT}/v1/logs" <<< "$payload" || true)"
+            if [ "$code" != "000" ] || (( SECONDS >= deadline )); then break; fi
+            sleep 0.5
+          done
+          if [ "$code" = "200" ]; then
+            echo "push outcome record sent to the collector"
+          else
+            echo "::warning::the push outcome record is not shipped (collector HTTP ${code:-none}; advisory, #3114)"
+          fi
+
+      - *flush-otel-collector-step
+
+      # Named apart from the dispatch job's artifact, which is already uploaded.
+      # scripts/otel-shipper.sh accepts the -push suffix.
+      - name: Upload push outcome (advisory)
+        if: always() && vars.OTEL_PROBE != 'true'
+        continue-on-error: true
+        timeout-minutes: 2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: otel-${{ github.run_id }}-${{ github.run_attempt }}-push
+          path: ${{ runner.temp }}/otel-${{ github.run_id }}/out/otel-logs.jsonl
+          if-no-files-found: ignore
+          retention-days: 1
 
   # ── ci-relay ──────────────────────────────────────────────────────────────────
   # Handles check_run completed failure events. No LLM — resolves PR number and

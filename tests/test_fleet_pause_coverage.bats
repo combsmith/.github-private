@@ -40,6 +40,7 @@ NEWLY_GATED=(
   release-notes.yml stale-manager.yml skill-eval-report.yml model-ab.yml
   dev-lead-retry.yml pr-review-sweep.yml
   hooks-probe.yml
+  otel-daily-surge.yml
 )
 
 setup() {

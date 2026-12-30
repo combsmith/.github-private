@@ -139,7 +139,7 @@ case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*)
     echo '[{"body":"<!-- dev-lead-fix-reviews pr=54 intent=rebase status=exhausted -->","user":{"login":"donpetry-bot"},"created_at":"2026-01-01T00:00:00Z"}]' ;;
   *"api"*"pulls/"*)
-    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+    echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -211,7 +211,7 @@ case "$ARGS" in
   *"pr comment"*)
     echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
   *"api"*"pulls/"*)
-    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+    echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -326,7 +326,7 @@ ARGS="$*"
 case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
   *"pr comment"*) echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
-  *"api"*"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"api"*"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -380,7 +380,7 @@ ARGS="$*"
 case "$ARGS" in
   *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
   *"pr comment"*) echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
-  *"api"*"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"api"*"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -399,6 +399,100 @@ GHEOF
   grep -q "merge-base=ok" "$ENGINE_SEEN_FILE"
   grep -qx "conflicts=conflict.txt" "$ENGINE_SEEN_FILE"
   [[ "$output" != *"history could not be deepened"* ]]
+}
+
+# ── rebase base branch comes from the PR (#3079) ──────────────────────────────
+# The workflow's rebase step passes no BASE_REF. The rebase arm must read the
+# PR's own base, not assume `main`.
+
+# _rebase_base_pass <gh-base-case>: run a rebase pass, with BASE_REF unset, on a
+# PR branch that conflicts with epic/phase1 in one file and with main in another
+# file. <gh-base-case> is the shell the gh stub runs for the `.base.ref` read. The
+# engine stub records its prompt and what it conflicts with, then fails so the run
+# stops before the push.
+_rebase_base_pass() {
+  local git_repo="$BATS_TEST_TMPDIR/clone" work="$BATS_TEST_TMPDIR/base-work"
+  local g=(git -c user.email=t@test -c user.name=T)
+  export ENGINE_SEEN_FILE="$BATS_TEST_TMPDIR/engine_seen"
+  : > "$ENGINE_SEEN_FILE"
+  _shallow_rebase_repo "$git_repo"
+  # epic/phase1 forks from the shared base commit and changes phase1.txt; the
+  # PR branch changes the same file differently.
+  "${g[@]}" clone -q "file://$BATS_TEST_TMPDIR/remote.git" "$work"
+  "${g[@]}" -C "$work" checkout -q -b epic/phase1 "$("${g[@]}" -C "$work" merge-base origin/main origin/feat)"
+  echo base > "$work/phase1.txt"
+  "${g[@]}" -C "$work" add phase1.txt
+  "${g[@]}" -C "$work" commit -qm "phase1"
+  "${g[@]}" -C "$work" checkout -q feat
+  echo pr > "$work/phase1.txt"
+  "${g[@]}" -C "$work" add phase1.txt
+  "${g[@]}" -C "$work" commit -qm "pr phase1"
+  "${g[@]}" -C "$work" push -q origin feat epic/phase1
+  "${g[@]}" -C "$git_repo" fetch -q --depth 1 origin
+  "${g[@]}" -C "$git_repo" reset -q --hard origin/feat
+
+  for engine in claude gemini; do
+    cat > "$STUB_BIN_DIR/$engine" <<'STUB'
+#!/usr/bin/env bash
+{
+  echo "base=${BASE_REF}"
+  echo "conflicts=${CONFLICTING_FILES}"
+  printf '%s\n' "$@"
+  [ -t 0 ] || cat
+} >> "$ENGINE_SEEN_FILE"
+exit 1
+STUB
+    chmod +x "$STUB_BIN_DIR/$engine"
+  done
+  cat > "$STUB_BIN_DIR/gh" <<GHEOF
+#!/usr/bin/env bash
+ARGS="\$*"
+case "\$ARGS" in
+  "api repos/combsmith/.github-private/pulls/54 --jq .base.ref // empty") $1 ;;
+  *"api"*"repos/"*"issues/"*"comments"*) echo "[]" ;;
+  *"pr comment"*) echo "COMMENT_POSTED: \$ARGS"; exit 0 ;;
+  *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
+  *) echo "{}" ;;
+esac
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+
+  cd "$git_repo"
+  run bash -c "
+    unset BASE_REF
+    export INTENT_TYPE=rebase DEV_LEAD_DRY_RUN=false
+    export PR_NUMBER=54 HEAD_SHA=ddd444eee555 HEAD_REF=feat REPO='combsmith/.github-private'
+    export REVIEW_ENGINE=claude PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    export PATH=\"$STUB_BIN_DIR:\$PATH\"
+    bash '$FIX_REVIEWS_SCRIPT' </dev/null
+  " 2>&1
+}
+
+@test "fix-reviews: rebase with no BASE_REF rebases onto the PR's own base, not main (#3079)" {
+  _rebase_base_pass 'echo epic/phase1'
+
+  grep -qx "base=epic/phase1" "$ENGINE_SEEN_FILE"
+  grep -qx "conflicts=phase1.txt" "$ENGINE_SEEN_FILE"
+  grep -q "git rebase origin/epic/phase1" "$ENGINE_SEEN_FILE"
+  grep -qx "Rebased onto: epic/phase1" "$ENGINE_SEEN_FILE"
+  [[ "$output" != *"falling back to main"* ]]
+}
+
+@test "fix-reviews: rebase falls back to main, and says so, when the PR's base cannot be read (#3079)" {
+  # gh prints the error body on stdout when an API call fails: it is not a base.
+  _rebase_base_pass "echo '{\"message\":\"Server Error\"}'; exit 1"
+
+  grep -qx "base=main" "$ENGINE_SEEN_FILE"
+  grep -qx "conflicts=conflict.txt" "$ENGINE_SEEN_FILE"
+  grep -qx "Rebased onto: main" "$ENGINE_SEEN_FILE"
+  [[ "$output" == *"::warning::rebase: could not read the base branch of PR #54"*"falling back to main"* ]]
+}
+
+@test "fix-reviews: rebase falls back to main, and says so, when the PR's base reads empty (#3079)" {
+  _rebase_base_pass 'exit 0'
+
+  grep -qx "base=main" "$ENGINE_SEEN_FILE"
+  [[ "$output" == *"falling back to main"* ]]
 }
 
 @test "fix-reviews: unknown INTENT_TYPE → exits 1" {
@@ -519,7 +613,7 @@ case "$ARGS" in
   *"pr comment"*)
     echo "COMMENT_POSTED: $ARGS"; exit 0 ;;
   *"pulls/"*)
-    echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"}}' ;;
+    echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"}}' ;;
   *"copilot"*)
     echo "hit your limit"; exit 1 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
@@ -1027,7 +1121,7 @@ ARGS="$*"
 case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"}}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"}}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -1091,7 +1185,7 @@ case "\$ARGS" in
   *"pr comment"*)
     echo "\$*" >> "$comment_file"
     exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"}}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"}}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -1246,7 +1340,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1393,7 +1487,7 @@ case "\$ARGS" in
     # The claim names the commit THIS pass produced (resolved at call time), not the
     # pre-pass base_sha: since #2013 a pre-pass SHA is the stale-claim defect and
     # never verifies (see the "#2013: … PRE-PASS head" case below).
-    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Applied in fix.txt: added the fix. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"'"\$(git rev-parse HEAD)"'\",\"files\":[\"fix.txt\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
+    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"},"authorAssociation":"NONE","body":"Missing a guard.","createdAt":"2026-08-31T10:00:00Z","lastEditedAt":null},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Applied in fix.txt: added the fix. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"'"\$(git rev-parse HEAD)"'\",\"files\":[\"fix.txt\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_addressed_bot","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -1401,7 +1495,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1478,7 +1572,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1536,7 +1630,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1611,7 +1705,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1699,7 +1793,7 @@ case "\$ARGS" in
     fi
     ;;
   *"PullRequestReviewThread"*)
-    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"donpetry-bot","__typename":"User"},"body":"${marker_reply}","createdAt":"2026-09-01T10:00:00Z"},${POST_MARKER_NODE}]}}}}'
+    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"},"authorAssociation":"NONE","body":"Missing a guard.","createdAt":"2026-08-31T10:00:00Z","lastEditedAt":null},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"${marker_reply}","createdAt":"2026-09-01T10:00:00Z"},${POST_MARKER_NODE}]}}}}'
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_1735","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"codeant-ai[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -1707,7 +1801,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -1827,6 +1921,11 @@ _2045_run_case() {
               comments:{nodes:[{author:{login:"chatgpt-codex-connector",__typename:$t}}]}}]}}}}}' > "$fx/threads.json"
   printf '%s' "${DEFER_ISSUE_JSON:-}" > "$fx/issue.json"
   printf '%s' "${DEFER_ISSUE_COMMENTS:-[]}" > "$fx/issue-comments.json"
+  # DEFER_SPENT_HOLD non-empty -> the PR carries an expired blocked hold on this head (#3099).
+  if [ -n "${DEFER_SPENT_HOLD:-}" ]; then
+    printf '[{"id":7009,"body":"<!-- dev-lead-fix-reviews pr=54 sha=%s intent=%s status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' \
+      "$base_sha" "${DEFER_INTENT:-fix-reviews}" > "$fx/pr-comments.json"
+  fi
 
   cat > "$STUB_BIN_DIR/gh" << GHEOF
 #!/usr/bin/env bash
@@ -1864,8 +1963,13 @@ case "\$ARGS" in
   *"pulls/"*"--jq .auto_merge // empty"*) [ -z "\${DEFER_AM_ON:-}" ] && echo '{"merge_method":"squash"}' ;;
   *"pulls/"*"--jq .state"*) echo open ;;
   *"pulls/"*"--jq .head.sha"*) echo "${base_sha}" ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
+  *"pr comment"*"reason=resolve-failed"*)
+    # Later listings return the retry marker this pass posted.
+    echo '[{"id":7002,"body":"<!-- dev-lead-fix-reviews pr=54 sha=${base_sha} intent=fix-reviews status=blocked reason=resolve-failed -->"}]' > "$fx/pr-comments.json"
+    exit 0 ;;
+  *"issues/54/comments"*) if [ -s "$fx/pr-comments.json" ]; then cat "$fx/pr-comments.json"; else echo "[]"; fi ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
@@ -1972,6 +2076,24 @@ _2045_open_issue() {
   [[ "$_HARNESS_OUTPUT" == *"more than 100 comments"* ]]
   run grep -q "PRRT_2045" "$_MUTATIONS_FILE"
   [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): a deferred thread longer than one page keeps the spent hold" {
+  export DEFER_HAS_NEXT_PAGE=true DEFER_SPENT_HOLD=1
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  _2045_run_case
+  [[ "$_HARNESS_OUTPUT" == *"more than 100 comments"* ]]
+  run grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
+  [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): control — the same pass on a one-page thread clears the spent hold" {
+  export DEFER_SPENT_HOLD=1
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  _2045_run_case
+  grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
 }
 
 @test "resolve_deferred_bot_threads (#2045): thread with no reply from us does not abort under set -e" {
@@ -2387,7 +2509,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2511,7 +2633,7 @@ case "\$ARGS" in
     fi
     ;;
   *"PullRequestReviewThread"*)
-    echo '{"data":{"node":{"isResolved":false,"path":"scripts/other.sh","comments":{"nodes":[{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed in scripts/other.sh. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"'"\$(git rev-parse HEAD)"'\",\"files\":[\"scripts/other.sh\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
+    echo '{"data":{"node":{"isResolved":false,"path":"scripts/other.sh","comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"},"authorAssociation":"NONE","body":"Missing a guard.","createdAt":"2026-08-31T10:00:00Z","lastEditedAt":null},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed in scripts/other.sh. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"'"\$(git rev-parse HEAD)"'\",\"files\":[\"scripts/other.sh\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_1044","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -2519,7 +2641,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2568,7 +2690,7 @@ case "\$ARGS" in
     fi
     ;;
   *"PullRequestReviewThread"*)
-    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed in fix.txt. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"${absent_sha}\",\"files\":[\"fix.txt\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
+    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"},"authorAssociation":"NONE","body":"Missing a guard.","createdAt":"2026-08-31T10:00:00Z","lastEditedAt":null},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed in fix.txt. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"${absent_sha}\",\"files\":[\"fix.txt\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_absent","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -2576,7 +2698,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2622,7 +2744,7 @@ case "\$ARGS" in
     fi
     ;;
   *"PullRequestReviewThread"*)
-    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1, not valid json} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
+    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"},"authorAssociation":"NONE","body":"Missing a guard.","createdAt":"2026-08-31T10:00:00Z","lastEditedAt":null},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1, not valid json} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_malformed","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -2630,7 +2752,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2677,7 +2799,7 @@ case "\$ARGS" in
     fi
     ;;
   *"PullRequestReviewThread"*)
-    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"a-maintainer","__typename":"User"},"body":"ACCEPTED — required before merge","createdAt":"2099-01-01T00:00:00Z"},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed in fix.txt. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"'"\$(git rev-parse HEAD)"'\",\"files\":[\"fix.txt\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
+    echo '{"data":{"node":{"isResolved":false,"path":"fix.txt","comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"},"authorAssociation":"NONE","body":"Missing a guard.","createdAt":"2026-08-31T10:00:00Z","lastEditedAt":null},{"author":{"login":"a-maintainer","__typename":"User"},"body":"ACCEPTED — required before merge","createdAt":"2099-01-01T00:00:00Z"},{"author":{"login":"donpetry-bot","__typename":"User"},"body":"Fixed in fix.txt. <!-- dev-lead:addressed -->\n<!-- dev-lead:claim {\"v\":1,\"sha\":\"'"\$(git rev-parse HEAD)"'\",\"files\":[\"fix.txt\"]} -->","createdAt":"2026-09-01T10:00:00Z"}]}}}}'
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_disposition","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -2685,7 +2807,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${base_sha}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -2752,7 +2874,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${GATE_HEAD_SHA}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${GATE_HEAD_SHA}"},"auto_merge":null}' ;;
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
@@ -3125,7 +3247,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3388,7 +3510,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3444,7 +3566,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3494,7 +3616,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3548,7 +3670,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3598,7 +3720,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3652,7 +3774,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3730,7 +3852,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3773,7 +3895,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3836,7 +3958,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3896,7 +4018,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -3957,7 +4079,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4004,7 +4126,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4067,7 +4189,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4115,7 +4237,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4168,7 +4290,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4226,7 +4348,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4273,7 +4395,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4318,7 +4440,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4368,7 +4490,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4420,7 +4542,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4470,7 +4592,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4532,7 +4654,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4594,7 +4716,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4643,7 +4765,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4704,7 +4826,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"ddd444eee555"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4751,7 +4873,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4808,7 +4930,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4861,7 +4983,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4916,7 +5038,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -4969,7 +5091,7 @@ case "$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -5025,7 +5147,7 @@ case "\$ARGS" in
   *"pr checkout"*) exit 0 ;;
   *"pr comment"*) echo "COMMENT_POSTED"; exit 0 ;;
   *"pr merge"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
 esac
@@ -5056,6 +5178,196 @@ STUB
   [[ "$output" == *"COMMENT_POSTED"* ]]
   rm -rf "$tmpdir"
   rm -f "$deletions_file"
+}
+
+# ── Spent hold markers (#3099) ─────────────────────────────────────────────────
+
+# _spent_hold_case <intent> <threads: open|unreadable> — a no-commit pass with green
+# CI on a head that still carries an expired status=blocked hold (comment 9103).
+# Records deletions in $BATS_TEST_TMPDIR/deletions.
+# SPENT_COMMENTS: the PR's issue-comment nodes, as resolve_dispositioned_comments
+# fetches them (default none). SPENT_COMMENTS_FAIL=1 makes that fetch fail.
+# SPENT_NODE_STATE: the {isMinimized,minimizedReason} its re-check reads.
+_spent_hold_case() {
+  local intent="$1" workdir="$BATS_TEST_TMPDIR/workdir"
+  export SPENT_THREADS="$2" SPENT_INTENT="$1" SPENT_DELETIONS="$BATS_TEST_TMPDIR/deletions"
+  : > "$SPENT_DELETIONS"
+  mkdir -p "$workdir"
+  git -C "$workdir" init -q
+  echo "initial" > "$workdir/file.txt"
+  git -C "$workdir" add .
+  git -C "$workdir" -c user.email="t@test" -c user.name="T" commit -q -m "init"
+
+  cat > "$STUB_BIN_DIR/gh" << 'GHEOF'
+#!/usr/bin/env bash
+ARGS="$*"
+case "$ARGS" in
+  *"check-runs"*)
+    echo '{"check_runs":[{"name":"Lint","status":"completed","conclusion":"success","details_url":"https://example.com"}]}' ;;
+  *"statuses"*) echo '[]' ;;
+  *"pulls/"*"reviews"*) echo '[]' ;;
+  *"minimizeComment"*) echo '{"data":{}}' ;;
+  *"on IssueComment"*)
+    default_state='{"isMinimized":false,"minimizedReason":null}'
+    echo '{"data":{"node":'"${SPENT_NODE_STATE:-$default_state}"'}}' ;;
+  *"graphql"*"authorAssociation body isMinimized"*)
+    [ -z "${SPENT_COMMENTS_FAIL:-}" ] || { echo "secondary rate limit" >&2; exit 1; }
+    echo '{"data":{"repository":{"pullRequest":{"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":'"${SPENT_COMMENTS:-[]}"'}}}}}' ;;
+  *"graphql"*)
+    # has_tier1_blockers is the one query selecting only isResolved and the first author.
+    if [ "$SPENT_THREADS" = "unreadable" ] && [[ "$ARGS" == *"nodes{isResolved comments(first:1){nodes{author{login __typename}}}}"* ]]; then
+      echo "secondary rate limit" >&2; exit 1
+    fi
+    echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"id":"PRRT_3099","isResolved":false,"isOutdated":false,"comments":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"},"body":"finding"}]}}]},"reviewDecision":null}}}}' ;;
+  *"-X DELETE"*) echo "$ARGS" >> "$SPENT_DELETIONS" ;;
+  *"issues/"*"comments"*)
+    echo '[{"id":9103,"body":"<!-- dev-lead-fix-reviews pr=54 sha=abc123 intent='"$SPENT_INTENT"' status=blocked reason=blocked reset='"${SPENT_RESET:-2020-01-01T00:00:00Z}"' -->"},{"id":9104,"body":"<!-- dev-lead-fix-reviews pr=54 sha=0ther intent='"$SPENT_INTENT"' status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]' ;;
+  *"pr checkout"*|*"pr comment"*|*"pr merge"*) exit 0 ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc123"},"auto_merge":null}' ;;
+  *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
+  *) echo "{}" ;;
+esac
+GHEOF
+  printf '#!/usr/bin/env bash\necho "No actionable items."\n' > "$STUB_BIN_DIR/claude"
+  chmod +x "$STUB_BIN_DIR/gh" "$STUB_BIN_DIR/claude"
+
+  run bash -c "
+    cd '$workdir'
+    export INTENT_TYPE='$intent' DEV_LEAD_DRY_RUN=false
+    export PR_NUMBER=54 HEAD_SHA=abc123 REPO='combsmith/.github-private'
+    export REVIEW_ENGINE=claude BASE_REF=main PROMPTS_DIR='$SCRIPT_DIR/prompts/dev-lead'
+    bash '$FIX_REVIEWS_SCRIPT'
+  " 2>&1
+}
+
+@test "fix-reviews (#3099): a pass left with only bot threads deletes the hold it was retrying" {
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+  # A hold on another head is not this pass's to clear.
+  run grep -q "issues/comments/9104" "$SPENT_DELETIONS"
+  [ "$status" -eq 1 ]
+}
+
+@test "review-changes (#3099): a pass left with only bot threads deletes the hold it was retrying" {
+  _spent_hold_case review-changes open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+}
+
+@test "fix-reviews (#3099): a pass whose replies could not be stamped keeps the hold" {
+  export PASS_REPLIES_UNKNOWN=1
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  [[ "$output" == *"ran without a reply recorder"* ]]
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
+@test "fix-reviews (#3099): a hold whose reset= is still in the future is kept" {
+  export SPENT_RESET="2099-01-01T00:00:00Z"
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Unresolved bot review threads remain"* ]]
+  run grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+  [ "$status" -eq 1 ]
+}
+
+@test "fix-reviews (#3099): an unreadable thread list keeps the hold, so the pass is retried" {
+  _spent_hold_case fix-reviews unreadable
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"bot-thread query failed"* ]]
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
+# ── Spent hold: an outstanding human comment (#3123) ───────────────────────────
+
+# _spent_human_comment [typename] — an undispositioned issue comment, IC_ORIG.
+_spent_human_comment() {
+  jq -nc --arg t "${1:-User}" '{id:"IC_ORIG", author:{login:"some-reviewer", __typename:$t},
+    authorAssociation:"MEMBER", body:"Please double-check the null path.",
+    isMinimized:false, minimizedReason:null, createdAt:"2026-09-26T20:00:00Z", lastEditedAt:null}'
+}
+
+# _spent_hold_kept — the pass ended normally on the bot-threads branch, hold kept.
+_spent_hold_kept() {
+  [ "$status" -eq 0 ] || return 1
+  [[ "$output" == *"Unresolved bot review threads remain"* ]] || return 1
+  [ ! -s "$SPENT_DELETIONS" ]
+}
+
+@test "fix-reviews (#3123): a human comment with no disposition keeps the hold, and the pass still succeeds" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"skipping comment IC_ORIG — no authorized dev-lead disposition reply"* ]]
+  _spent_hold_kept
+}
+
+@test "review-changes (#3123): a human comment with no disposition keeps the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  _spent_hold_case review-changes open
+  [[ "$output" == *"skipping comment IC_ORIG — no authorized dev-lead disposition reply"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): a human comment whose disposition is not authorized keeps the hold" {
+  export BOT_USER="donpetry-bot"
+  export SPENT_COMMENTS="[$(_spent_human_comment),$(_disp_reply R1 2026-09-26T21:00:00Z invalid IC_ORIG)]"
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"disposition 'invalid' not authorized to resolve (is_human=true"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): a human comment whose state cannot be confirmed keeps the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]" SPENT_NODE_STATE='{}'
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"its current state could not be confirmed"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): a human comment minimized for another reason still blocks approval, so it keeps the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  export SPENT_NODE_STATE='{"isMinimized":true,"minimizedReason":"outdated"}'
+  _spent_hold_case fix-reviews open
+  [[ "$output" == *"already minimized at re-check"* ]]
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): an unreadable comment list keeps the hold" {
+  export SPENT_COMMENTS_FAIL=1
+  _spent_hold_case fix-reviews open
+  _spent_hold_kept
+}
+
+@test "fix-reviews (#3123): control — a human comment resolved since enumeration does not keep the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment)]"
+  export SPENT_NODE_STATE='{"isMinimized":true,"minimizedReason":"resolved"}'
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"already minimized at re-check"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+}
+
+@test "fix-reviews (#3123): control — an undispositioned bot comment has its own retry and does not keep the hold" {
+  export SPENT_COMMENTS="[$(_spent_human_comment Bot)]"
+  _spent_hold_case fix-reviews open
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"skipping comment IC_ORIG — no authorized dev-lead disposition reply"* ]]
+  grep -q "issues/comments/9103" "$SPENT_DELETIONS"
+}
+
+@test "fix-reviews (#3099): the resolve-failed marker this pass posted is not cleared as spent" {
+  export DEFER_THREAD_COMMENTS="$(_2045_comments 'Deferring. <!-- dev-lead:deferred ref=#2050 -->')"
+  export DEFER_ISSUE_JSON="$(_2045_open_issue)"
+  export DEFER_RESOLVE_FAIL=1
+  _2045_run_case
+  [ "$_HARNESS_STATUS" -eq 1 ]
+  [[ "$_HARNESS_OUTPUT" == *"Unresolved bot review threads remain"* ]]
+  grep -q "status=blocked reason=resolve-failed" "$BATS_TEST_TMPDIR/gh-calls"
+  run grep -q "DELETE.*comments/7002" "$BATS_TEST_TMPDIR/gh-calls"
+  [ "$status" -eq 1 ]
 }
 
 # ── No-op guard (#1340): never push a fix that nets base…head to zero ──────────
@@ -5110,7 +5422,7 @@ case "\$ARGS" in
   *"reviews"*) echo '[]' ;;
   *"graphql"*) echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":null},"nodes":[]}}}}}' ;;
   *"issues/"*"comments"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${head_sha}"},"auto_merge":null,"state":"open"}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${head_sha}"},"auto_merge":null,"state":"open"}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -5313,10 +5625,10 @@ _residue_gh_stub() {
 #!/usr/bin/env bash
 echo "\$*" >> "${calls_file}"
 if [ -n "${base}" ]; then
-  "${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main"}/"base":{"ref":"${base}"}/'
+  "${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main","repo":{"default_branch":"main"}}/"base":{"ref":"${base}"}/'
   exit "\${PIPESTATUS[0]}"
 fi
-"${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main"},//'
+"${STUB_BIN_DIR}/gh-noop" "\$@" | sed 's/"base":{"ref":"main","repo":{"default_branch":"main"}},//'
 exit "\${PIPESTATUS[0]}"
 GHEOF
   chmod +x "$STUB_BIN_DIR/gh"
@@ -5596,7 +5908,7 @@ case "\$ARGS" in
   *"graphql"*) echo '${threads_json}' ;;
   *"issues/"*"comments"*) echo '${comments_json}' ;;
   *"issues/comments/"*) exit 0 ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"'"${EV_HEAD_SHA}"'"},"auto_merge":null,"state":"open"}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"'"${EV_HEAD_SHA}"'"},"auto_merge":null,"state":"open"}' ;;
   *) echo "{}" ;;
 esac
 GHEOF
@@ -6760,7 +7072,7 @@ case "\$ARGS" in
     fi
     ;;
   *"PullRequestReviewThread"*)
-    printf '%s\n' "{\"data\":{\"node\":{\"isResolved\":false,\"path\":\"fix.txt\",\"comments\":{\"nodes\":[{\"author\":{\"login\":\"donpetry-bot\",\"__typename\":\"User\"},\"body\":\"\${reply}\",\"createdAt\":\"2099-01-01T00:00:00Z\"}]}}}}"
+    printf '%s\n' "{\"data\":{\"node\":{\"isResolved\":false,\"path\":\"fix.txt\",\"comments\":{\"nodes\":[{\"author\":{\"login\":\"gemini-code-assist\",\"__typename\":\"Bot\"},\"authorAssociation\":\"NONE\",\"body\":\"Missing a guard.\",\"createdAt\":\"2026-08-31T10:00:00Z\",\"lastEditedAt\":null},{\"author\":{\"login\":\"donpetry-bot\",\"__typename\":\"User\"},\"body\":\"\${reply}\",\"createdAt\":\"2099-01-01T00:00:00Z\"}]}}}}"
     ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_2013","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"coderabbitai[bot]","__typename":"Bot"}}]}}]}}}}}'
@@ -6782,7 +7094,7 @@ case "\$ARGS" in
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
   *"pulls/"*".base.ref"*) echo main ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${T2013_BASE}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${T2013_BASE}"},"auto_merge":null}' ;;
   *"issues/54/comments"*) cat "$T2013_ISSUE" ;;
   *"issues/"*"comments"*) echo '[]' ;;
   *"pr checkout"*) exit 0 ;;
@@ -7462,6 +7774,49 @@ RACE
   grep -q "dev-lead:retracted" "$T2013_PATCH"
 }
 
+@test "push race: the merge queue refuses the push and the branch moved too — stops on the first refusal" {
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work fix-reviews
+  _test_job
+  _auto_rebase_2799 other.txt
+  # The PR joins the queue while the moved head is checked (the git stub runs
+  # T2799_RACE on merge-tree), and the gate's first queued read also sees main merged
+  # into the branch, so the push is refused AND the remote head moved.
+  _race_push
+  export T2799_MOVE="$BATS_TEST_TMPDIR/move.sh" T2799_QUEUED="$BATS_TEST_TMPDIR/queued"
+  mv "$T2799_REWIND" "$T2799_MOVE"; unset T2799_REWIND
+  export T2799_RACE="$BATS_TEST_TMPDIR/race.sh" T2799_READS="$BATS_TEST_TMPDIR/queue-reads"
+  echo ": > '$T2799_QUEUED'" > "$T2799_RACE"
+  # Over the suite's merge-queue shim (mq_gh_shim.bash): queued once T2799_QUEUED exists.
+  eval "$(declare -f gh | sed '1s/^gh /mq_gh_shim_inner /')"
+  gh() {
+    if [[ "$*" == *"api graphql"*"mergeQueueEntry"*"latestOpinionatedReviews"* ]] && [ -f "$T2799_QUEUED" ]; then
+      echo read >> "$T2799_READS"
+      if [ -f "$T2799_MOVE" ]; then bash "$T2799_MOVE" >&2; rm -f "$T2799_MOVE"; fi
+      printf '{"data":{"repository":{"pullRequest":{"id":"PR_54","state":"OPEN","headRefOid":"%s","mergeQueueEntry":{"id":"MQE_1"},"latestOpinionatedReviews":{"nodes":[]}}}}}' "$T2013_BASE"
+      return 0
+    fi
+    mq_gh_shim_inner "$@"
+  }
+  export -f gh mq_gh_shim_inner
+  export T2013_BASE
+
+  _run_2143 push fix-reviews
+  echo "$output"
+  [ -f "$T2799_RACE.ran" ]
+  [ ! -e "$T2799_MOVE" ]
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is in the merge queue (dev-lead never pushes to a queued branch)"* ]]
+  [[ "$output" != *"checking it again"* ]]
+  # One gate refusal: the loop never asks the queue again (the exit's auto-merge
+  # restore reads the state too, so the reads are not counted).
+  [ "$(grep -c "so this pass's commits are not pushed" <<<"$output")" -eq 1 ]
+  [ -s "$T2799_READS" ]
+  grep -q "dev-lead:retracted" "$T2013_PATCH"
+}
+
 @test "#2799: the branch is rewound just before the push — the removed commits are not restored" {
   T2013_PR_SETUP="echo pr > pr.txt" \
     _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
@@ -7819,7 +8174,7 @@ case "\$ARGS" in
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"abc"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"abc"},"auto_merge":null}' ;;
   *"issues/"*"comments"*) echo '[]' ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
@@ -8528,6 +8883,9 @@ _nochange_resolver_case() {
   # $2 = epoch: set | unset
   # $3 = commit: yes (the pass pushes a fix) | no (a no-commit pass, #2161)
   # NC_RESOLVE_FAIL=1 makes resolveReviewThread fail (#2161).
+  # No-commit pass only (#3123): NC_SPENT_HOLD=1 puts an expired blocked hold (comment
+  # 7009) on this head, NC_BODY is the maintainer's reply, NC_VERDICT_AT its createdAt,
+  # and NC_THREAD_CHANGES=1 makes every read of the thread differ from the one before.
   local mode="$1" epoch="${2:-set}" commit="${3:-yes}"
   # NC_BOT_EDIT sets the bot finding's lastEditedAt: null (default) | absent | <timestamp>.
   local NC_LE
@@ -8544,7 +8902,7 @@ _nochange_resolver_case() {
   : > "$MUTATIONS_FILE"
   : > "$PATCH_FILE"
   if [ "$mode" = "maintainer" ]; then
-    printf 'No change needed, false positive.' > "$BODY_FILE"
+    printf '%s' "${NC_BODY:-No change needed, false positive.}" > "$BODY_FILE"
   else
     : > "$BODY_FILE"
   fi
@@ -8581,9 +8939,10 @@ case "\$ARGS" in
     ;;
   *"fullDatabaseId"*)
     if [ "$commit" = "no" ]; then
+      if [ "${NC_THREAD_CHANGES:-0}" = "1" ]; then printf ' ' >> "$BODY_FILE"; fi
       jq -cn --rawfile b "$BODY_FILE" '{data:{node:{isResolved:false,comments:{pageInfo:{hasNextPage:false},nodes:[
         {${NC_LE}author:{login:"gemini-code-assist",__typename:"Bot"},authorAssociation:"NONE",body:"Missing a guard.",createdAt:"2098-01-01T00:00:00Z",fullDatabaseId:"2401234567"},
-        {author:{login:"don-petry",__typename:"User"},authorAssociation:"MEMBER",body:\$b,createdAt:"2099-01-01T00:00:00Z",lastEditedAt:null,fullDatabaseId:"2401239999"}]}}}}'
+        {author:{login:"don-petry",__typename:"User"},authorAssociation:"MEMBER",body:\$b,createdAt:"${NC_VERDICT_AT-2099-01-01T00:00:00Z}",lastEditedAt:null,fullDatabaseId:"2401239999"}]}}}}'
     else
       echo '{"data":{"node":{"isResolved":false,"comments":{"pageInfo":{"hasNextPage":false},"nodes":[]}}}}'
     fi
@@ -8593,13 +8952,29 @@ case "\$ARGS" in
       {${NC_LE}author:{login:"gemini-code-assist",__typename:"Bot"},authorAssociation:"NONE",body:"Missing a guard.",createdAt:"2098-01-01T00:00:00Z"},
       {author:{login:"don-petry",__typename:"User"},authorAssociation:"MEMBER",body:\$b,createdAt:"2099-01-01T00:00:00Z"}]}}}}'
     ;;
+  *"nodes{isResolved comments(first:1){nodes{author{login __typename}}}}"*)
+    # has_tier1_blockers' count: it sees the open bot thread only when a hold is staged.
+    if [ -n "${NC_SPENT_HOLD:-}" ]; then
+      echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"isResolved":false,"comments":{"nodes":[{"author":{"login":"gemini-code-assist","__typename":"Bot"}}]}}]}}}}}'
+    else
+      echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[]}}}}}'
+    fi
+    ;;
+  *"-X DELETE"*) : ;;
+  *"issues/54/comments"*)
+    if [ -n "${NC_SPENT_HOLD:-}" ]; then
+      echo '[{"id":7009,"body":"<!-- dev-lead-fix-reviews pr=54 sha=${NC_BASE_SHA} intent=fix-reviews status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"}]'
+    else
+      echo '{}'
+    fi
+    ;;
   *"reviewThreads"*)
     echo '{"data":{"repository":{"pullRequest":{"reviewThreads":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[{"id":"PRRT_nochange_bot","isResolved":false,"isOutdated":false,"origin":{"nodes":[{"author":{"login":"gemini-code-assist[bot]","__typename":"Bot"}}]}}]}}}}}'
     ;;
   *"check-runs"*) echo '{"check_runs":[]}' ;;
   *"statuses"*) echo '[]' ;;
   *"pulls/"*"reviews"*) echo '[]' ;;
-  *"pulls/"*) echo '{"base":{"ref":"main"},"head":{"sha":"${NC_BASE_SHA}"},"auto_merge":null}' ;;
+  *"pulls/"*) echo '{"base":{"ref":"main","repo":{"default_branch":"main"}},"head":{"sha":"${NC_BASE_SHA}"},"auto_merge":null}' ;;
   *"pr checkout"*|*"pr comment"*|*"pr merge"*) exit 0 ;;
   *"pr view"*"isCrossRepository"*) echo '{"isCrossRepository":false}' ;;
   *) echo "{}" ;;
@@ -8696,6 +9071,46 @@ GITEOF
 @test "resolve_deferred_bot_threads (#2161): lastEditedAt absent from the snapshot does NOT resolve the thread" {
   NC_BOT_EDIT=absent _nochange_resolver_case maintainer set no
   ! grep -q "PRRT_nochange_bot" "$MUTATIONS_FILE"
+}
+
+# ── #3123: a no-change skip that leaves the thread open keeps the spent hold ─────
+# The bot-thread retry skips a thread that already has our reply, so the hold is the
+# only thing that brings dev-lead back to it.
+
+# _nochange_hold_kept <skip-notice> — the skip ran, resolved nothing, and the pass
+# reached the clear-the-hold branch without deleting hold 7009.
+_nochange_hold_kept() {
+  [[ "$output" == *"$1"* ]] || return 1
+  [[ "$output" == *"Unresolved bot review threads remain"* ]] || return 1
+  [ ! -s "$MUTATIONS_FILE" ] || return 1
+  ! grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
+}
+
+@test "resolve_deferred_bot_threads (#3123): a bot finding newer than the no-change verdict keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_BOT_EDIT=2099-06-01T00:00:00Z _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "a bot comment was created or edited after the no-change disposition"
+}
+
+@test "resolve_deferred_bot_threads (#3123): a required disposition blocking the no-change verdict keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_BODY='No change needed here, but the other guard MUST BE FIXED.' \
+    _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "a required maintainer disposition blocks the no-change verdict"
+}
+
+@test "resolve_deferred_bot_threads (#3123): a thread that changed during the no-change check keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_THREAD_CHANGES=1 _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "thread changed during no-change disposition check"
+}
+
+@test "resolve_deferred_bot_threads (#3123): an unparseable no-change verdict keeps the spent hold" {
+  NC_SPENT_HOLD=1 NC_VERDICT_AT='' _nochange_resolver_case maintainer set no
+  _nochange_hold_kept "a no-change disposition could not be parsed"
+}
+
+@test "resolve_deferred_bot_threads (#3123): control — a no-change verdict that resolves its thread clears the spent hold" {
+  NC_SPENT_HOLD=1 _nochange_resolver_case maintainer set no
+  grep -q "PRRT_nochange_bot" "$MUTATIONS_FILE"
+  grep -q "DELETE.*comments/7009" "$BATS_TEST_TMPDIR/gh-calls"
 }
 
 # ── #2166: the harness states stale dispositions in the prompt ─────────────────
@@ -9099,4 +9514,121 @@ DEOF
   _start_post 2026-10-10T13:03:53Z
   [ "$status" -eq 0 ]
   [ ! -s "$POSTED" ]
+}
+
+# ── #3097: fix-bot-comment gets the failed checks' annotations ────────────────
+# On google-app-scripts PR 748 SonarCloud's "Quality Gate failed" comment named a
+# rating but no file or line, and the prompt said to infer the finding from the
+# diff. Each pass pushed a guess, the gate failed again and its next comment
+# started the next pass. The finding was in the check run's annotations all along.
+
+# _annotations_env <ci-status-json>: run export_failed_check_annotations against a
+# gh stub serving $ANN_DIR/<check-run id>.json (no file: the read fails). Prints
+# FAILED_CHECK_ANNOTATIONS; the ids asked for land in $ANN_DIR/calls.
+_annotations_env() {
+  cat > "$STUB_BIN_DIR/gh" <<'GHEOF'
+#!/usr/bin/env bash
+id=$(sed -nE 's#.*check-runs/([0-9]+)/annotations.*#\1#p' <<< "$*")
+echo "$id" >> "$ANN_DIR/calls"
+[ -f "$ANN_DIR/$id.json" ] || exit 1
+cat "$ANN_DIR/$id.json"
+GHEOF
+  chmod +x "$STUB_BIN_DIR/gh"
+  CI_STATUS_JSON="$1" run bash -c "
+    set -euo pipefail
+    eval \"\$(sed -n '/^export_failed_check_annotations()/,/^}/p' '$FIX_REVIEWS_SCRIPT')\"
+    export_failed_check_annotations >/dev/null 2>&1
+    printenv FAILED_CHECK_ANNOTATIONS
+  "
+}
+
+@test "fix-reviews(#3097): a failed check's annotation reaches FAILED_CHECK_ANNOTATIONS; passing checks are not read" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  echo '[{"path":"src/index.js","start_line":2122,"annotation_level":"warning","title":"Remove this \"===\" check; it will always be false.","message":"\n```\nSee more"}]' > "$ANN_DIR/11.json"
+  _annotations_env '[{"id":11,"name":"SonarCloud Code Analysis","conclusion":"failure"},{"id":12,"name":"Lint","conclusion":"success"},{"name":"legacy","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [ "$(cat "$ANN_DIR/calls")" = "11" ]
+  local row
+  row=$(grep '^\[{' <<< "$output")
+  [ "$(jq -r '.[0] | "\(.check)|\(.path)|\(.line)|\(.title)"' <<< "$row")" = 'SonarCloud Code Analysis|src/index.js|2122|Remove this "===" check; it will always be false.' ]
+  # Untrusted text stays inside one JSON line: it cannot close the prompt's fence.
+  [ "$(grep -c '^```' <<< "$output")" -eq 2 ]
+}
+
+@test "fix-reviews(#3097): an unreadable annotation list is reported as unreadable, never as none" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  _annotations_env '[{"id":11,"name":"SonarCloud Code Analysis","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "Could not be determined"*"SonarCloud Code Analysis"* ]]
+}
+
+@test "fix-reviews(#3097): one unreadable check does not hide another check's annotations" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  echo '[{"path":"a.js","start_line":3,"title":"bug","message":"m"}]' > "$ANN_DIR/12.json"
+  _annotations_env '[{"id":11,"name":"Gate","conclusion":"failure"},{"id":12,"name":"Sonar","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"path":"a.js"'* ]]
+  [[ "$output" == *"could not read"*"Gate"* ]]
+}
+
+@test "fix-reviews(#3097): no failed check, or one without annotations, says None" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  _annotations_env '[]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "None."* ]]
+  echo '[]' > "$ANN_DIR/11.json"
+  _annotations_env '[{"id":11,"name":"Sonar","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == "None."* ]]
+}
+
+@test "fix-reviews(#3097): the annotation text is bounded below the exec limit and says it was cut" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  jq -nc '[range(100) | {path:"a.js", start_line:., title:("é" * 5000), message:("é" * 5000)}]' > "$ANN_DIR/11.json"
+  _annotations_env '[{"id":11,"name":"Sonar","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [ "$(printf '%s' "$output" | wc -c)" -lt 100000 ]
+  [[ "$output" == *"first 50 of 100"* ]]
+}
+
+@test "fix-reviews(#3097): a null check name, an error-object reply and >10 failed checks are handled" {
+  export ANN_DIR="$BATS_TEST_TMPDIR"
+  echo '[{"path":"a.js","start_line":1,"annotation_level":"warning","title":"t","message":"m"}]' > "$ANN_DIR/21.json"
+  echo '{"message":"Not Found"}' > "$ANN_DIR/22.json"
+  _annotations_env '[{"id":21,"name":null,"conclusion":"failure"},{"id":22,"name":"Err","conclusion":"failure"}]'
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'a.js'* ]]
+  [[ "$output" == *'could not read the annotations of: Err'* ]]
+  local many
+  many=$(jq -nc '[range(1;12)|{id:(.+100),name:("c\(.)"),conclusion:"failure"}]')
+  _annotations_env "$many"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'Could not be determined'* ]]
+  [[ "$output" == *'1 further failed check'* ]]
+}
+
+@test "fix-reviews(#3097): fix-bot-comment reads the failed check's annotations before the engine runs" {
+  export INTENT_TYPE="fix-bot-comment" COMMENT_BODY="Quality Gate failed"
+  local calls_file="$BATS_TEST_TMPDIR/calls"
+  _make_assessment_gh_stub "$calls_file"
+  sed -i -e 's/{"name":"Lint"/{"id":77,"name":"Lint"/' \
+    -e 's/^case "\$ARGS" in$/case "$ARGS" in\n  *"check-runs\/77\/annotations"*) echo "[]" ;;/' "$STUB_BIN_DIR/gh"
+  run bash "$FIX_REVIEWS_SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -q "check-runs/77/annotations" "$calls_file"
+  local block
+  block="$(sed -n '/^  fix-bot-comment)$/,/build_and_run "fix-bot-comment"/p' "$FIX_REVIEWS_SCRIPT")"
+  [[ "$block" == *"fetch_pr_context"*"export_failed_check_annotations"*"build_and_run"* ]]
+}
+
+@test "fix-reviews(#3097): the prompt renders the annotations and forbids a guessed fix" {
+  local p="$SCRIPT_DIR/prompts/dev-lead/fix-bot-comment.md" vars out sec
+  vars=$(head -1 "$p" | sed 's/<!-- VARIABLES: //; s/ -->//' \
+    | tr ',' '\n' | awk '{gsub(/^ +| +$/, ""); if (length) printf "${%s}", $0}')
+  out=$(FAILED_CHECK_ANNOTATIONS='ANNOTATION_SENTINEL' envsubst "$vars" < "$p")
+  [[ "$out" == *'ANNOTATION_SENTINEL'* ]]
+  sec=$(awk '/^## SonarQube \/ SonarCloud comments$/{f=1; next} f && /^## /{exit} f' "$p")
+  [[ "$sec" == *'Failed Check Annotations'* ]]
+  [[ "$sec" == *'Never push a guess'* ]]
+  [[ "$sec" != *'you must infer'* ]]
 }

@@ -124,6 +124,26 @@ post_hold_failure_note() {
   return 1
 }
 
+# _hold_post_queued_note <repo> <number> — say on the PR, once per head, that a
+#   held PR is still in the merge queue and a maintainer must remove it. Best
+#   effort: always returns 0.
+_hold_post_queued_note() {
+  local repo="$1" number="$2" head marker
+  head=$(gh api "repos/${repo}/pulls/${number}" --jq '.head.sha' 2>/dev/null || true)
+  [[ "$head" =~ ^[0-9a-f]{40}$ ]] || head="unknown"
+  marker="<!-- dev-lead:queued-hold-unconfirmed sha=${head} -->"
+  if gh api --paginate "repos/${repo}/issues/${number}/comments?per_page=100" 2>/dev/null \
+       | jq -r '.[]?.body // ""' 2>/dev/null | grep -qF "$marker"; then
+    return 0
+  fi
+  gh pr comment "$number" --repo "$repo" --body "${marker}
+## Dev-Lead — still in the merge queue
+
+dev-lead stopped working on this PR, but it is in the merge queue, and dev-lead does not turn auto-merge off on a queued PR. **The queue can still merge it.** If it must not merge, a maintainer removes it from the queue (the merge box, \"Remove from queue\")." >/dev/null 2>&1 \
+    || echo "::warning::could not post the still-queued note on PR #${number}"
+  return 0
+}
+
 # disable_auto_merge_for_hold <repo> <number>
 #   Disable auto-merge on an escalated PR. gh fails both when auto-merge was not
 #   on and when the call is refused, so on failure check whether auto-merge is
@@ -131,6 +151,26 @@ post_hold_failure_note() {
 #   if not, it was simply off. Callers treat a non-zero return as non-fatal.
 disable_auto_merge_for_hold() {
   local repo="$1" number="$2" out active
+  # A queued PR: --disable-auto on it is untested (merge-queue ruling,
+  # 2026-12-27), so it is not run. The label holds dev-lead, but not the queue,
+  # which can still merge the PR: the hold is unconfirmed, and the run says so
+  # (it fails through hold_label_exit_guard). Only when the lib is loaded
+  # (dev-lead's scripts load it through git-push-guard.sh).
+  if declare -F mq_pr_is_queued >/dev/null 2>&1; then
+    local qrc=0
+    mq_pr_is_queued "$repo" "$number" || qrc=$?
+    if [[ "$qrc" -eq 0 ]]; then
+      echo "::error::PR #${number} is in the merge queue — dev-lead does not run --disable-auto on a queued PR, and the queue can still merge it; a maintainer must remove it from the queue if it must not merge (#2142)"
+      _hold_label_mark_failed
+      _hold_post_queued_note "$repo" "$number"
+      return 1
+    elif [[ "$qrc" -eq 2 ]]; then
+      # Unreadable: the PR may be queued, so do not run the untested --disable-auto.
+      echo "::error::could not read the merge-queue state of PR #${number} — not running --disable-auto on a PR that may be queued; unable to confirm hold (#2142)"
+      _hold_label_mark_failed
+      return 1
+    fi
+  fi
   if out=$(gh pr merge "$number" --repo "$repo" --disable-auto 2>&1); then
     return 0
   fi
@@ -160,7 +200,7 @@ hold_label_exit_guard() {
     HOLD_LABEL_FAILED=1
   fi
   [[ "${HOLD_LABEL_FAILED:-0}" = "1" ]] || return 0
-  echo "::error::a dev-lead escalation could not be held (needs-human-review not applied) — failing the run (#2142)"
+  echo "::error::a dev-lead escalation could not be held (the label, or auto-merge off, could not be confirmed) — failing the run (#2142)"
   [ "$rc" -ne 0 ] || rc=1
   exit "$rc"
 }

@@ -10,15 +10,20 @@ CSV is the result of otel/athena/queries/persona-daily-series.sql, as Athena
 writes it (header row, every value quoted, NULL as an empty field); "-" reads
 standard input. Standard library only.
 
-Each persona has six series: p50_cost_usd, p90_cost_usd and p90_model_turns,
-whose day count is `runs`; hold_rate, failure_rate and fallback_rate, whose day
-count is `outcome_runs`. A series runs from the persona's first day in the CSV
+Each persona has eight series: p50_cost_usd, p90_cost_usd, p90_model_turns and
+cache_write_cost_share, whose day count is `runs`; hold_rate, failure_rate and
+fallback_rate, whose day count is `outcome_runs`; and p50_turn1_write_tokens,
+whose day count is `cache_sessions` (#3040). A series runs from the persona's first day in the CSV
 to its last; a calendar day the persona has no row for counts as a day of 0
 runs. A rate series with no value on any day (every persona but dev-lead has no
 outcome record) is not a series and is not reported.
 
-A series with fewer than 14 days, or with any day under 20 runs, is reported as
-"insufficient data" for the affected days and is not tested. Rows with
+A day under 20 runs (a missing calendar day counts as 0) is left out of the
+series, which is then tested over its remaining days (#3030): one thin day,
+such as the first day of ingest or a holiday, no longer blanks a whole series.
+A series is reported as "insufficient data" for the affected days and is not
+tested when it has fewer than 14 days, when fewer than 14 days are left, or
+when more than a quarter of its days are under 20 runs. Rows with
 settled = false (their partitions are inside the 7-day rewrite window) are left
 out first, unless --include-unsettled.
 
@@ -57,6 +62,7 @@ import sys
 
 MIN_DAYS = 14
 MIN_RUNS = 20
+MAX_THIN_SHARE = 0.25
 NEARBY_DAYS = 2
 
 # series name -> (the column holding the day's run count, decimals to print)
@@ -67,8 +73,10 @@ SERIES = {
     "hold_rate": ("outcome_runs", 3),
     "failure_rate": ("outcome_runs", 3),
     "fallback_rate": ("outcome_runs", 3),
+    "cache_write_cost_share": ("runs", 3),
+    "p50_turn1_write_tokens": ("cache_sessions", 0),
 }
-COLUMNS = ["day", "persona", "runs", "outcome_runs", *SERIES,
+COLUMNS = ["day", "persona", "runs", "outcome_runs", "cache_sessions", *SERIES,
            "service_versions", "rings", "settled"]
 CONTEXT = (("service_version", "service_versions"), ("ring", "rings"))
 
@@ -149,7 +157,8 @@ def read_rows(handle, include_unsettled):
         if settled == "false" and not include_unsettled:
             continue
         rec = {"runs": number(row, "runs", line, int) or 0,
-               "outcome_runs": number(row, "outcome_runs", line, int) or 0}
+               "outcome_runs": number(row, "outcome_runs", line, int) or 0,
+               "cache_sessions": number(row, "cache_sessions", line, int) or 0}
         for name in SERIES:
             rec[name] = number(row, name, line)
         for _, col in CONTEXT:
@@ -247,16 +256,20 @@ def analyse(personas, args):
             thin = [d for d in calendar if d not in days or days[d][count_col] < MIN_RUNS]
             empty = [d for d in calendar
                      if d in days and days[d][count_col] >= MIN_RUNS and days[d][name] is None]
-            if thin or empty:
+            used = [d for d in calendar if d not in thin]
+            too_thin = len(used) < MIN_DAYS or len(thin) > MAX_THIN_SHARE * len(calendar)
+            if empty or too_thin:
                 why = []
-                if thin:
-                    why.append(f"day under {MIN_RUNS} runs")
+                if too_thin:
+                    why.append(f"{len(thin)} of {len(calendar)} days under {MIN_RUNS} runs")
                 if empty:
                     why.append("no value on " + ",".join(map(str, empty)))
+                affected = sorted(empty + (thin if too_thin else []))
                 out.append(("insufficient data", persona, name,
-                            ",".join(map(str, sorted(thin + empty))), "", "", "; ".join(why)))
+                            ",".join(map(str, affected)), "", "", "; ".join(why)))
                 continue
-            values = [days[d][name] for d in calendar]
+            # a thin day is left out: the series is the days with enough runs
+            values = [days[d][name] for d in used]
             points = cusum(values, args.threshold, args.drift, args.baseline_days)
             if not points:
                 out.append(("no change", persona, name, span(calendar), "", "", ""))
@@ -265,9 +278,9 @@ def analyse(personas, args):
             for i, at in enumerate(points):
                 before = statistics.fmean(values[bounds[i]:at])
                 after = statistics.fmean(values[at:bounds[i + 2]])
-                out.append(("change", persona, name, str(calendar[at]),
+                out.append(("change", persona, name, str(used[at]),
                             f"{before:.{places}f}", f"{after:.{places}f}",
-                            nearby(days, calendar[at])))
+                            nearby(days, used[at])))
     return out
 
 

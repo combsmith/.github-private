@@ -15,8 +15,10 @@
 #                         not the ring change of 2026-11-10 (more than 2 days off)
 #       flat.csv          a flat noisy series: no change point; unsettled days
 #                         are left out unless --include-unsettled
-#       insufficient.csv  a 10-day series, and a series with a day under 20
-#                         runs and a missing day: reported, not tested
+#       insufficient.csv  a 10-day series: reported, not tested; and a
+#                         20-day series with a day under 20 runs and a
+#                         missing day: those two days left out, the rest
+#                         tested, so its cost step is found (#3030)
 #   - flag and input validation (exit 2);
 #   - the README documents the method, the flags and how to read a result.
 #
@@ -36,7 +38,7 @@ setup() {
 
 # The persona-daily-series columns, in the order the query returns them.
 SERIES_COLS=(day persona runs outcome_runs p50_cost_usd p90_cost_usd p90_model_turns
-  hold_rate failure_rate fallback_rate service_versions rings settled)
+  hold_rate failure_rate fallback_rate cache_sessions cache_write_cost_share p50_turn1_write_tokens service_versions rings settled)
 
 # ===========================================================================
 # the query
@@ -132,7 +134,7 @@ PY
   # the p90 cost moved too; the flat series did not
   grep -Pq "^change\tdev-lead\tp90_cost_usd\t2026-11-16\t" <<<"$out"
   local s
-  for s in p90_model_turns hold_rate failure_rate fallback_rate; do
+  for s in p90_model_turns hold_rate failure_rate fallback_rate cache_write_cost_share p50_turn1_write_tokens; do
     grep -Pq "^no change\tdev-lead\t${s}\t2026-11-01\.\.2026-11-30\t" <<<"$out" || { echo "not flat: $s"; false; }
   done
 }
@@ -143,28 +145,58 @@ PY
   out="$output"
   echo "$out"
   run ! grep -q "^change" <<<"$out"
-  # six series tested, each over the 23 settled days only
-  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-23\t" <<<"$out")" -eq 6 ]
+  # eight series tested, each over the 23 settled days only
+  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-23\t" <<<"$out")" -eq 8 ]
   run python3 -I "$SCRIPT" --include-unsettled "${FIX}/flat.csv"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   out="$output"
   run ! grep -q "^change" <<<"$out"
-  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-30\t" <<<"$out")" -eq 6 ]
+  [ "$(grep -cP "^no change\tdev-lead\t[a-z0-9_]+\t2026-11-01\.\.2026-11-30\t" <<<"$out")" -eq 8 ]
 }
 
-@test "insufficient data: fewer than 14 days, or a day under 20 runs, is reported and not tested" {
+@test "insufficient data: fewer than 14 days is reported and not tested" {
   run python3 -I "$SCRIPT" "${FIX}/insufficient.csv"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   out="$output"
   echo "$out"
-  # nothing is tested, so nothing is found, even though pr-review's cost steps
-  run ! grep -Eq "^(change|no change)" <<<"$out"
-  [ "$(grep -cP "^insufficient data\tqa-lead\t" <<<"$out")" -eq 6 ]
+  [ "$(grep -cP "^insufficient data\tqa-lead\t" <<<"$out")" -eq 8 ]
   grep -Pq "^insufficient data\tqa-lead\tp50_cost_usd\t2026-11-01\.\.2026-11-10\t\t\t10 days, fewer than 14$" <<<"$out"
-  grep -Pq "^insufficient data\tpr-review\tp50_cost_usd\t2026-11-08,2026-11-12\t\t\tday under 20 runs$" <<<"$out"
+  run ! grep -Pq "^(change|no change)\tqa-lead\t" <<<"$out"
   # no outcome record on any day: no rate series at all, not "insufficient"
-  [ "$(grep -cP "^insufficient data\tpr-review\t" <<<"$out")" -eq 3 ]
   run ! grep -Pq "\tpr-review\t(hold|failure|fallback)_rate\t" <<<"$out"
+}
+
+@test "a day under 20 runs is left out and the rest is tested: one thin day no longer blanks a series (#3030)" {
+  # pr-review: 20 calendar days, 2026-11-08 has 12 runs and 2026-11-12 is missing
+  run python3 -I "$SCRIPT" "${FIX}/insufficient.csv"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  out="$output"
+  run ! grep -Pq "^insufficient data\tpr-review\t" <<<"$out"
+  grep -Pq "^change\tpr-review\tp50_cost_usd\t2026-11-11\t0\.50\t1\.45\t$" <<<"$out"
+  grep -Pq "^change\tpr-review\tp90_cost_usd\t2026-11-11\t" <<<"$out"
+  grep -Pq "^no change\tpr-review\tp90_model_turns\t2026-11-01\.\.2026-11-20\t" <<<"$out"
+}
+
+@test "too many thin days, or under 14 left, is still insufficient data (#3030)" {
+  local f="${BATS_TEST_TMPDIR}/thin.csv"
+  # 2026-11-08 and 2026-11-12 are thin already. 3 more: 5 of 20, a quarter,
+  # is tested; 4 more: 6 of 20, over a quarter, is not
+  awk -F, 'BEGIN{OFS=","} /pr-review/ && $1 ~ /2026-11-0[1-3]"/ {$3=$11="\"5\""} {print}' \
+    "${FIX}/insufficient.csv" > "$f"
+  run python3 -I "$SCRIPT" "$f"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Pq "^(change|no change)\tpr-review\tp50_cost_usd\t" <<<"$output"
+  awk -F, 'BEGIN{OFS=","} /pr-review/ && $1 ~ /2026-11-0[1-4]"/ {$3=$11="\"5\""} {print}' \
+    "${FIX}/insufficient.csv" > "$f"
+  run python3 -I "$SCRIPT" "$f"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Pq "^insufficient data\tpr-review\tp50_cost_usd\t2026-11-01,2026-11-02,2026-11-03,2026-11-04,2026-11-08,2026-11-12\t\t\t6 of 20 days under 20 runs$" <<<"$output"
+  run ! grep -Pq "^(change|no change)\tpr-review\t" <<<"$output"
+  # 15 calendar days, 2 thin: 13 left, under 14
+  awk -F, '!/pr-review/ || $1 <= "\"2026-11-15\""' "${FIX}/insufficient.csv" > "$f"
+  run python3 -I "$SCRIPT" "$f"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -Pq "^insufficient data\tpr-review\tp50_cost_usd\t2026-11-08,2026-11-12\t\t\t2 of 15 days under 20 runs$" <<<"$output"
 }
 
 @test "flags: threshold and drift are honoured" {

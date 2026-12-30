@@ -628,6 +628,32 @@ teardown() {
   [ "$(jq -r 'map(.id) | join(",")' <<< "$output")" = "IC_open" ]
 }
 
+# dev-lead-fix-reviews.sh runs as `bash .dev-lead/scripts/...`, so the lib is sourced
+# by a relative path, and the pass cds into the PR worktree before the export (#3121).
+@test "#3121: export_qa_advisories resolves the dev-lead login after a cd when sourced by a relative path" {
+  export PR_NUMBER=1 REPO=o/r BOT_USER=donpetry-bot
+  unset DEV_LEAD_USER
+  unset -f dev_lead_identity
+  local root="$BATS_TEST_TMPDIR/ws" expected
+  mkdir -p "$root/.dev-lead" "$root/pr-worktree"
+  ln -s "$SCRIPT_DIR/scripts" "$root/.dev-lead/scripts"
+  ln -s "$SCRIPT_DIR/personas" "$root/.dev-lead/personas"
+  expected=$(bash "$SCRIPT_DIR/scripts/lib/resolve-persona-identity.sh" dev-lead "$SCRIPT_DIR/personas" account)
+  [ -n "$expected" ]
+  COMMENTS="$(_list "$(_c IC_open "$(_advisory_body no 'Gap A.')" 2026-10-01T10:00:00Z)")"
+  PR_OBJ="{\"user\":{\"login\":\"${expected}\"}}"
+  bcr_fetch_pr_comments() { printf '%s' "$COMMENTS"; }
+  gh() { printf '%s' "$PR_OBJ"; }
+  cd "$root"
+  # shellcheck source=/dev/null
+  source .dev-lead/scripts/lib/qa-advisory-retry.sh
+  cd pr-worktree
+  run --separate-stderr export_qa_advisories
+  [ "$status" -eq 0 ]
+  [ "$stderr" = "" ]
+  [ "$(jq -r 'map(.id) | join(",")' <<< "$output")" = "IC_open" ]
+}
+
 @test "export_qa_advisories: an unresolvable dev-lead login warns and exports nothing (no hardcoded fallback)" {
   export PR_NUMBER=1 REPO=o/r
   unset DEV_LEAD_USER

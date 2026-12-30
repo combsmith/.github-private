@@ -18,7 +18,8 @@ source "$_MPP_DIR/model-detection.sh"
 
 MPP_PAUSED_LABEL="$MD_LABEL:paused"
 
-# mpp_stem <model id> — the id without a release date: what a price row is named after.
+# mpp_stem <model id> — the id without a release date. The glob of its price rows is
+# mv_price_glob (scripts/lib/model-provider.sh): <stem>* for Claude, the exact id for Gemini.
 mpp_stem() {
   sed -E 's/-[0-9]{8}$//' <<<"$1"
 }
@@ -73,7 +74,7 @@ mpp_tiers() {
 
 # mpp_rows <model id> <date> <tiers.json> — the rows for model-pricing.tsv.
 mpp_rows() {
-  jq -r --arg glob "$(mpp_stem "$1")*" --arg date "$2" '
+  jq -r --arg glob "$(mv_price_glob "$1")" --arg date "$2" '
     .[] | [$glob, $date, .input, .cache_read, .cache_write, .output] + (if .over > 0 then [.over | tostring] else [] end)
     | join("\t")' "$3"
 }
@@ -122,22 +123,31 @@ mpp_append_only() {
     END { exit (bad || !added) }' old=1 "$1" old=0 -
 }
 
+# mpp_has_row <table> <model id> <date> — true when the model has a price row of its own
+# in force on that date. A wider glob that happens to match it does not count.
+mpp_has_row() {
+  local stem own
+  stem="$(mpp_stem "$2")"
+  own="$(awk -F'\t' -v a="$stem*" -v b="$stem" -v c="$2" -v d="$3" '
+    /^[[:space:]]*#/ || NF < 6 { next }
+    ($1 == a || $1 == b || $1 == c) && $2 <= d { print 1 }' "$1")" || return 2
+  [[ -n "$own" ]]
+}
+
 # mpp_compare <table> <model id> <date> <tiers.json>
 # Compares the table with the source, for a prompt of every size. First line:
 #   missing  the model has no row of its own (a wider glob may still match it)
 #   same     every rate is equal
 #   changed  otherwise; one line per difference follows
 mpp_compare() {
-  local model="$2" date="$3" stem own overs glob eff over prompt want got diff=""
+  local model="$2" date="$3" has=0 overs glob eff over prompt want got diff=""
   local PRICING_TABLE="$1"
-  stem="$(mpp_stem "$model")"
-  own="$(awk -F'\t' -v a="$stem*" -v b="$stem" -v c="$model" -v d="$date" '
-    /^[[:space:]]*#/ || NF < 6 { next }
-    ($1 == a || $1 == b || $1 == c) && $2 <= d { print 1 }' "$PRICING_TABLE")" || return 1
-  if [[ -z "$own" ]]; then
-    echo missing
-    return 0
-  fi
+  mpp_has_row "$PRICING_TABLE" "$model" "$date" || has=$?
+  case "$has" in
+    0) ;;
+    1) echo missing; return 0 ;;
+    *) return 1 ;;
+  esac
   # Every row that can price this model sets a threshold to check, also one of another
   # glob: price_for takes the most specific match, which can be a tier of a dated glob.
   overs="$( {
@@ -165,11 +175,14 @@ mpp_compare() {
 # mpp_ready   (stdin: a JSON array of REST issues)
 # The onboarding records to price, as md_records prints them: open, and not queued,
 # waiting for a task, or paused.
-mpp_ready() {
+mpp_ready() { mpp_ready_issues | md_records; }
+
+# mpp_ready_issues   (stdin: a JSON array of REST issues) — the same choice without reading the
+# record markers, so a damaged one cannot fail it. Prints the issues.
+mpp_ready_issues() {
   jq --arg label "$MD_LABEL" '
     [.[] | select(.state == "open")
-     | select([.labels[]?.name] | any(. == "\($label):queued" or . == "\($label):needs-task" or . == "\($label):paused") | not)]' \
-    | md_records
+     | select([.labels[]?.name] | any(. == "\($label):queued" or . == "\($label):needs-task" or . == "\($label):paused") | not)]'
 }
 
 # mpp_pause_comment <trigger> <model id> <source url> [detail] — the comment that pauses

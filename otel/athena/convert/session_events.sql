@@ -21,7 +21,9 @@ INSERT INTO otel_agent.session_events (
   skill_name, agent_name, tool_name, mcp_server_name, mcp_tool_name, model,
   decision, success, duration_ms, cost_usd,
   input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-  attributes, raw_dt, event_date
+  attributes, raw_dt,
+  cache_creation_5m_tokens, cache_creation_1h_tokens, ttft_ms,
+  query_source, effort, speed, request_status, event_date
 )
 WITH lines AS (
   SELECT r.source AS raw_source, r.dt AS raw_dt, try(json_parse(r.line)) AS doc
@@ -107,8 +109,17 @@ events AS (
     try_cast(try_cast(element_at(att, 'output_tokens') AS double) AS bigint) AS output_tokens,
     try_cast(try_cast(element_at(att, 'cache_read_tokens') AS double) AS bigint) AS cache_read_tokens,
     try_cast(try_cast(element_at(att, 'cache_creation_tokens') AS double) AS bigint) AS cache_creation_tokens,
-    att AS attributes,
+    -- the task tier (#3044) is a resource attribute with no column of its own
+    CASE WHEN element_at(res, 'tier') IS NULL THEN att
+      ELSE map_concat(coalesce(att, CAST(MAP() AS map(varchar, varchar))), MAP(ARRAY['tier'], ARRAY[element_at(res, 'tier')])) END AS attributes,
     raw_dt AS raw_dt,
+    try_cast(try_cast(element_at(att, 'cache_creation_5m_tokens') AS double) AS bigint) AS cache_creation_5m_tokens,
+    try_cast(try_cast(element_at(att, 'cache_creation_1h_tokens') AS double) AS bigint) AS cache_creation_1h_tokens,
+    try_cast(try_cast(element_at(att, 'ttft_ms') AS double) AS bigint) AS ttft_ms,
+    element_at(att, 'query_source') AS query_source,
+    element_at(att, 'effort') AS effort,
+    element_at(att, 'speed') AS speed,
+    element_at(att, 'request_status') AS request_status,
     coalesce(CAST(CAST(ts AS date) AS varchar), raw_dt) AS event_date
   FROM timed
 )
@@ -119,6 +130,8 @@ SELECT
   e.skill_name, e.agent_name, e.tool_name, e.mcp_server_name, e.mcp_tool_name, e.model,
   e.decision, e.success, e.duration_ms, e.cost_usd,
   e.input_tokens, e.output_tokens, e.cache_read_tokens, e.cache_creation_tokens,
-  e.attributes, e.raw_dt, e.event_date
+  e.attributes, e.raw_dt,
+  e.cache_creation_5m_tokens, e.cache_creation_1h_tokens, e.ttft_ms,
+  e.query_source, e.effort, e.speed, e.request_status, e.event_date
 FROM events e
 WHERE e.event_date BETWEEN '${START_DATE}' AND '${END_DATE}'

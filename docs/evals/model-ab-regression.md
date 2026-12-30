@@ -75,6 +75,9 @@ In production, triage opts in to an effort through `CLAUDE_TRIAGE_EFFORT`, which
   single-id chain) is exported into the `run-eval.sh` subprocess, so `run_triage`
   routes to exactly that model. deep-review's generator also runs through
   `run_triage`, so pinning the triage chain pins the deep-review generator too.
+- **No cases with advisory claims.** They need a tool to open the claims file, so they
+  run on the live reviewer's model, which no arm sets. `EVAL_ADVISORY_CASES=skip`
+  leaves them out of both arms (#3156).
 - **Judge held fixed.** deep-review is `llm-judge` mode (`pass_threshold 0.7`), so
   its score depends on both the generator **and** the judge. The comparator wraps
   `EVAL_JUDGE_CMD` in a shim that re-pins the chain to `AB_JUDGE_MODEL` before
@@ -121,6 +124,24 @@ Both are `null` for other sets and for an un-scored arm. The counts never change
 the verdict or the exit code. The routing-tier rule in
 [`config/model-rollout-policy.yml`](../../config/model-rollout-policy.yml) judges
 them: a candidate's false-approves may not exceed the incumbent's.
+
+## Candidate preflight
+
+Before the A/B, `model-ab.yml` runs
+[`scripts/model-preflight.sh`](../../scripts/model-preflight.sh) on the candidate. It
+never changes the A/B verdict. The results are in the step summary and in the
+`model-preflight-<run id>` artifact, whose `overall` is `pass`, `fail` or `inconclusive`.
+
+| Check | What it shows |
+|-------|---------------|
+| `compatibility` | The model record supports what `engine.sh` sends for each tier. `MISMATCH` names the parameter and the tiers. The record does not report sampling parameters or prefill, so sending either is a mismatch; it does not report data retention either, and that is not one unless `config/model-rollout-policy.yml` lists a longer requirement or the liveness call is refused for it. |
+| `liveness` | The candidate answers a short prompt. |
+| `headroom` | The engine's `max_tokens: 1` request returns 2xx with `x-ratelimit-*-tokens` headers. `NO_HEADERS` is a 2xx without them; it does not hold a `pass` back. |
+| `effort` | `low`, `medium` and `high` are each accepted. |
+| `triage` | One prompt through `run_triage` parses as a triage decision, or is a `REFUSAL`. |
+
+`INCONCLUSIVE` (throttle, timeout, 5xx, credential) and `NOT_RUN` say nothing about the
+candidate: run it again. They are never a pass.
 
 ## Evidence for the go/no-go
 
@@ -176,6 +197,138 @@ What to know when reading it, or when consuming the JSON:
   nothing.
 - **Records from fork or Dependabot runs are ignored** and counted, because anyone could
   upload them.
+
+## The onboarding pipeline runs both gates
+
+The `gate` job of `model-detection.yml` (`scripts/model-gates.sh`, #2127) does the above for every started
+`model-onboarding` issue whose price is merged. It runs daily. The rules are in
+`config/model-rollout-policy.yml`, and each result is a comment on the issue.
+
+**It is off until the repository variable `MODEL_ONBOARDING_GATES` is `true`.** Once on, it spends money on
+every open record, so first put the label `model-onboarding:paused` on any record you are handling by hand.
+
+Switching it off, or setting the rollout kill switch, starts nothing more. The next run also ends a shadow window
+the pipeline started. To stop one at once, delete the variable `TRIAGE_SHADOW_MODEL`. If the comments of an open
+issue cannot be read, the run fails and the shadow stays on until a later run succeeds or its end date passes.
+
+| Step | What happens |
+|---|---|
+| A/B | Dispatches `model-ab.yml` with the union of the target tasks' sets (`quality_gate.sets_by_task`), both arms at the tasks' own effort: `high` for deep, audit and single, the CLI default for the rest. Tasks at different efforts get one A/B each. |
+| A/B result | Accept passes. A regression pauses. No verdict is run again up to `max_infra_retries` times, then pauses. The whole comparison runs again, sets that scored included, and the new result replaces the old one. A regression on a fully scored set is never retried. |
+| Triage counts | For triage, the candidate also needs no more false approves than the incumbent. More of them than an incumbent that decided every case is a regression, also when the candidate skipped cases or another set was not scored: a retry cannot make that better. Otherwise a `no_decision` that is not 0 on either side, or missing counts, is "no verdict", never a pass. |
+| Shadow (triage only) | Sets the `TRIAGE_SHADOW_*` variables for `shadow.window_cap_days`, at the effort the A/B passed at. The day after the window ends it judges the report. |
+| Shadow result | Needs `min_prs` compared PRs and `min_escalate_agreement_pct` agreement, refusals within the trigger, and no confirmed false approve. Too few PRs is INSUFFICIENT and opens another window. |
+| Failed calls | A rate limit, timeout or error says nothing about the model. The window is INSUFFICIENT only when more than `shadow.max_failed_calls_pct` of its calls failed. A PR whose only call failed is not a compared PR, so it does not count toward `min_prs`. Refusals and invalid JSON keep the limit in `refusal`. |
+| Window limit | After `shadow.max_insufficient_windows` INSUFFICIENT windows the rollout pauses with `shadow_inconclusive_after_windows` and the reason of the last one. Evidence is kept for 30 days, so more windows do not add up in a repository with too few pull requests. Removing the pause label starts the count again. |
+| Shadow nobody accounts for | Every daily run first ends a shadow the pipeline started that no open onboarding issue accounts for. See below. |
+| Spend cap | Counts every priced record in the rollout's A/B token logs (candidate, incumbent and judge), plus the candidate's shadow calls. The model's other live calls do not count. The cap is the smallest `spend_cap_usd` among the target tasks. When it is reached, the shadow is switched off and the rollout pauses. |
+| Unknown spend | An A/B that scored a set but left no token log it can price, or a shadow whose records cannot all be read (listing, download and run-lookup failures are retried via `COLLECT_ATTEMPTS`; extraction failures, malformed record files and unparseable provenance are counted as failed reads with no retry) or whose model lost its price, ends that step and pauses the rollout. The verdict of the A/B stands. The spend shown is then a minimum. |
+
+### Gemini models
+
+Gemini records take the same steps (#2131), with these differences:
+
+- **The A/B** is dispatched with `provider: gemini`. By hand: `AB_PROVIDER=gemini scripts/evals/model-ab.sh
+  <candidate> <incumbent> triage`. Both arms are pinned through `GEMINI_FLASH_MODEL_CHAIN` and take no effort. The
+  judge stays the fixed Claude model.
+- **The fleet's own caps come first.** When `scripts/lib/gemini-quota-caps.tsv` leaves the candidate or the
+  incumbent no calls, the rollout pauses with `provider_cannot_be_evaluated`. Give the model a cap before you
+  remove the label, or it pauses again.
+- **There is no shadow.** Shadow triage runs Claude candidates only. When a target task is a routing tier, the
+  rollout pauses with the same trigger after the A/B passes. Removing the label accepts the A/B alone.
+
+### Reading a result
+
+What to know when reading a result:
+
+- **`dev-lead` and `security-lead` run without tools.** They are persona sets, which a manual dispatch refuses
+  unless `toolless_persona_sets` is on. Every set runs through `run_triage` with the arm's model pinned, so the
+  two models are compared fairly, but the live persona is not scored. They also have only 2 and 4 cases. A pass
+  there is weak evidence, and the comment says so.
+- **A confirmed false approve** is a run where the candidate approved while the incumbent and the deep review
+  both escalated. The incumbent has none on those PRs, so the bar is 0. A candidate approve with no deep result
+  on record cannot be judged, and makes the window INSUFFICIENT.
+- **The cap excludes** the incumbent's live triage, the two liveness probes, and an A/B that left neither a scored
+  set nor a token log. Such an A/B may still have made paid calls. `max_infra_retries` limits how many of them
+  can run, not what they cost. The cap is checked before each run and once a day during a shadow, so spend can
+  pass it by one run or one day.
+- **To resume a paused rollout,** remove the label `model-onboarding:paused`. The step that failed runs again.
+  Earlier passes and all spend still count.
+- **A result counts only against the incumbent it was measured with.** Each step records that model. When a
+  retirement reopens an issue against another incumbent, the A/B and shadow run again. Earlier spend still counts.
+- **Closing an issue ends its shadow** at the next daily run. The same run ends a shadow whose start was never
+  recorded on the issue, because the job was killed in between. This also works with the gates off, the kill switch
+  set or the fleet paused. The spend is written on the issue. When some of it cannot be read or priced, the comment
+  says that the spend is not known, and the rollout pauses if it goes on. If the issue was deleted, only the log says so.
+- **A shadow started by hand is left alone.** Before the pipeline switches a shadow on, it writes the issue, model,
+  end date and start time to the variable `TRIAGE_SHADOW_OWNER`. A shadow whose model and end date do not match that
+  record is a person's. The pipeline also waits for such a shadow to end before it starts its own, even for the same model.
+  While an onboarding issue has an open window, a shadow of its model counts as that window.
+- **A queued rollout is held like a paused one:** nothing new starts, and a shadow window it had open is ended.
+- **The comments are the pipeline's memory.** Do not edit or delete the hidden first line of one.
+
+## The pipeline promotes a model that passed
+
+The `promote` job of `model-detection.yml` (`scripts/model-promote.sh`, #2128) takes a record from "every gate
+passed" to `stable`. It runs daily after the gates, and alone every 4 hours to follow a promotion that is open or
+merged. **It is off until the repository variable `MODEL_ONBOARDING_PROMOTION` is `true`.**
+
+| Step | What happens |
+|---|---|
+| Decide | Combines pricing, preflight, the held-out A/B, shadow (triage only) and cost. Any failure is PAUSE. Anything missing or insufficient is WAIT. Only all passed is PROMOTE. |
+| Cost before promotion | The incumbent's calls of the baseline window, priced under both models. More than `cost.max_increase_pct` in USD on any stream pauses. |
+| Pull request | One change to `config/ai-engines.json`: `[candidate]` for tasks where no fallback qualifies (shown as "none (one-model task)" in the PR), or `[candidate, fallback]` from `mc_select_chains` for tasks where one does. It needs pr-review's approval and green CI like any other, and has auto-merge on. If no fallback qualifies for any target, the rollout pauses. |
+| `next` | Each agent's `next` tag must hold the change within `rings.max_sweeps_to_next` sweeps of the Release Manager, or the rollout pauses. |
+| Rings | The Release Manager moves the tags; this job only watches. At each move the model's real calls since the merge are compared with the incumbent's baseline: cost, p50 and p95 latency, and the spike cap. Too few calls (`rings.min_calls`) waits. |
+| Finish | On `stable` for every agent, and judged there: a summary, and the issue is closed as completed. |
+| Queue | Daily, and after a close: queued records are checked again against today's chains and model list. One starts when nothing on its tasks is in flight. Of one line only the newest starts. |
+
+What to know when it runs:
+
+- **`dev-lead` waits on `ring1`** until a maintainer confirms its move to `stable` in the Release Manager. The issue says so.
+- **Pausing** (the label `model-onboarding:paused`), closing the issue or taking its label `model-onboarding` off, the kill switch, and switching the job off all hold an open
+  promotion pull request: the next run, at most 4 hours later, takes auto-merge off, removes it from the merge queue
+  and makes it a draft. To stop it at once, make it a draft yourself **and** do one of these: the job marks
+  the draft of a record that is not on hold ready again.
+- **After a hold ends,** the job marks the pull request ready and arms auto-merge. If it had been in the merge
+  queue, a maintainer adds it back: auto-merge is not armed again on a commit that was removed from the queue.
+- **After the merge** a pause cannot take the change back. The [watch](#the-pipeline-watches-a-promoted-model) does that
+  when it is on.
+- **A paused record holds its tasks,** also when it is closed: no queued model of those tasks starts until the label is removed.
+- **The refusal rate** on real traffic is not judged here. That is part of the watch.
+
+## The pipeline watches a promoted model
+
+The `watch` job of `model-detection.yml` (`scripts/model-watch.sh`, #2129) goes on where the promotion ends. It runs
+after the `promote` job, from the merge until `post_promotion_watch.days_after_stable` days after the last channel.
+**It is off until the repository variable `MODEL_ONBOARDING_WATCH` is `true`.** Switch it on together with
+`MODEL_ONBOARDING_PROMOTION`: without it, a regression after the merge only pauses.
+
+| Step | What happens |
+|---|---|
+| Evaluate | Every `post_promotion_watch.interval_hours` hours, the model's real calls are compared with the previous model's recorded ones: cost, p50 and p95 latency, the spike cap and the refusal rate. The last interval counts first; with too few calls in it, all calls since the merge do. A late check starts where the previous one stopped, and a last check covers the calls up to the end of the watch. The result is one comment on the issue, which is edited each time. |
+| INSUFFICIENT | Too few calls, or records that could not be read. It never rolls back. |
+| Pause | On a regression: the label `model-onboarding:paused` and the reason. A closed issue is reopened. Other started rollouts with a task in common are paused too. |
+| Restore | A pull request puts both models of every changed pair back. It needs pr-review's approval and green CI, and has auto-merge on. |
+| Channels | The Release Manager is asked (`Canary Rollout`, `command=rollback`) to move every channel that runs the model back to the newest release without the change, one after the other. |
+| Finish | When neither `main` nor a channel has it as the current model, the issue says so. It stays open and labelled for a person. |
+
+What to know when it runs:
+
+- **A pause by the promotion job** for cost, latency or a spike after the merge is rolled back in the same way. Any
+  other pause is left to a person.
+- **To keep the model,** close the restore pull request, then remove the label. Only calls from after the pause count then,
+  and the watch does not act on that measure (cost, latency, spike or refusals) again for this promotion. It still acts on the others.
+- **To let newer models start** after a rollback, remove the label and close the issue.
+- **`next` can get the model back** while the pull request waits, because the Release Manager cuts releases from `main`.
+  The next run, at most 4 hours later, rolls that back again.
+- **If the Release Manager cannot be asked,** the issue lists the rollbacks a maintainer runs by hand, and the job fails
+  until they are done.
+- **An error rate is not measured:** a call that failed leaves no token record. Refusals are recorded for `triage` and
+  `deep` only; for other tasks the comment says "unmeasured".
+- **The kill switch** stops all of this, but does not hold a restore pull request that is already open.
+
+The reasons are in [ADR-0025](../architecture/adr/0025-watch-after-promotion-and-rollback.md).
 
 ## From a disagreement to a held-out case
 

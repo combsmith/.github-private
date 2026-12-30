@@ -131,12 +131,14 @@ _unset_engine_overrides() {
 
 @test "overrides: a differing AI_MODELS_* key and AI_ENGINES are listed and warned" {
   _unset_engine_overrides
+  # Frozen: a model promotion (#2128) changes the real file.
+  export AI_ENGINES_CONFIG="${BATS_TEST_DIRNAME}/dev-lead/fixtures/ai-engines.json"
   export AI_MODELS_CLAUDE="deep=claude-opus-4-8"
   export AI_ENGINES="gemini,claude"
   make_claude 0 "### 1. Executive Summary"
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
-  grep -qF -- '- `AI_MODELS_CLAUDE deep=claude-opus-4-8 (file: claude-opus-5-6,claude-opus-4-8,claude-sonnet-5-5)`' pr_review_health_report.md
+  grep -qF -- '- `AI_MODELS_CLAUDE deep=claude-opus-4-8 (file: claude-opus-5-6,claude-opus-4-8)`' pr_review_health_report.md
   grep -qF -- '- `AI_ENGINES=gemini,claude → gemini claude (file: claude gemini copilot)`' pr_review_health_report.md
   [[ "$output" == *"::warning::engine override differs from config/ai-engines.json: AI_MODELS_CLAUDE deep="* ]]
   [[ "$output" == *"::warning::engine override differs from config/ai-engines.json: AI_ENGINES=gemini,claude"* ]]
