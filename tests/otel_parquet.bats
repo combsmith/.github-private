@@ -214,6 +214,16 @@ PY
   [ "$(sed -n '/^  raw_dt string,$/,/^)/p' "$ddl" | grep -c '^  ')" -eq 8 ]
 }
 
+@test "session_events: the hook timing stays in the attributes map, and the readme says how to read it (#3172)" {
+  local c="${ATHENA}/convert/session_events.sql" key
+  # the whole record map is written, with or without the resource tier
+  grep -Fq "CASE WHEN element_at(res, 'tier') IS NULL THEN att" "$c"
+  grep -Fq "ELSE map_concat(coalesce(att, " "$c"
+  for key in hook_event total_duration_ms; do
+    grep -Fq "element_at(attributes, '${key}')" "${ATHENA}/README.md" || { echo "readme lacks $key"; false; }
+  done
+}
+
 @test "convert: session_events takes skill_name from skill.name or skill_name and prefixes the event name (#2790)" {
   c="${ATHENA}/convert/session_events.sql"
   # Claude Code 2.1.341 puts the name on skill_activated as skill.name; the

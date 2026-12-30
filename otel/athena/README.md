@@ -301,6 +301,21 @@ confirmation on #2710:
 To try any file in the console, `scripts/otel-parquet.sh render <file>` prints it
 with the comments removed and the placeholders filled in.
 
+## Hook timing
+
+Claude Code logs one `claude_code.hook_execution_complete` event each time the hooks of
+one hook event finish. The conversion keeps its two timing fields (#3172) in the
+`attributes` map of `session_events`, so no table column was added and no `ddl` run is
+needed:
+
+| Field | Read it with |
+|---|---|
+| The hook event, for example `Stop` | `element_at(attributes, 'hook_event')` |
+| How long its hooks took, in ms | `try_cast(element_at(attributes, 'total_duration_ms') AS bigint)` |
+
+Both are NULL on events collected before the collector kept them, so filter on
+`total_duration_ms` being present before counting events for a percentile.
+
 ## The saved query
 
 `queries/held-runs-skills-cost.sql` returns one row per held dev-lead run attempt
