@@ -318,6 +318,53 @@ three_reviews() {
   has '**1 file(s) could not be read**, in artifact(s) 1'
 }
 
+# mark_result <id> <pr> <sha> <reader> <jq filter> — changes one Result of a tree.
+mark_result() {
+  local f="$FIX/tree.$1/o/.r/$2/$3/advice.$4.json"
+  jq "$5" "$f" > "$FIX/x"
+  mv "$FIX/x" "$f"
+}
+
+@test "badly formed answers: each reader's faults and counts, added up over its reads" {
+  three_reviews
+  mark_result 1 7 "$SHA_A" astra '.fault = null | .malformed = {category: 2, line: 1}'
+  mark_result 2 8 "$SHA_A" astra '.fault = "no_usable_finding" | .malformed = {category: 1, severity: 3}'
+  mark_result 2 8 "$SHA_A" kimi '.fault = null | .malformed = {}'
+  seal 1
+  seal 2
+  report --days 3
+  [ "$status" -eq 0 ]
+  hasnt 'could not be read'
+  has '| `astra` | `no_usable_finding` 1 | `category` 3, `line` 1, `severity` 3 |'
+  has '| `kimi` | – | – |'
+}
+
+@test "badly formed answers: a Result from before the two fields is read, and its fault is not recorded" {
+  three_reviews
+  report --days 3
+  [ "$status" -eq 0 ]
+  hasnt 'could not be read'
+  has '| `astra` | 2 | 1 (50%) | `unparsed` 1 |'
+  has '| `astra` | `not_recorded` 1 | – |'
+}
+
+@test "badly formed answers: a fault or a count that is no code does not reach the report" {
+  local change
+  # shellcheck disable=SC2016  # jq program text
+  for change in '.fault = "@octocat hi"' '.malformed = {"@octocat hi": 1}' '.malformed = {line: "@octocat hi"}' \
+                '.malformed = ["@octocat hi"]' '.malformed = {line: 1.5}'; do
+    rm -rf "$FIX/tree.1"
+    echo '{"artifacts":[]}' > "$FIX/artifacts"
+    one_finding '[]'
+    mark_result 1 7 "$SHA_A" kimi "$change"
+    seal 1
+    report
+    [ "$status" -eq 0 ]
+    hasnt octocat
+    has '**1 file(s) could not be read**, in artifact(s) 1'
+  done
+}
+
 @test "a review whose cost.json cannot be read is counted, and its spend is said to be missing" {
   one_finding '[]'
   echo '[]' > "$FIX/tree.1/o/.r/7/$SHA_A/cost.json"

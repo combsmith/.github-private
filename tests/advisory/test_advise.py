@@ -49,11 +49,11 @@ def chat(name: str = "kimi", text: str = CLEAN) -> dict:
                         "usage": {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200}})
 
 
-def response(state: str) -> dict:
+def response(state: str, text: str = CLEAN) -> dict:
     body = {"id": "resp_1", "status": state, "model": CONFIG["readers"]["astra"]["model"], "error": None}
     if state == "completed":
         body.update(output=[{"type": "message", "status": "completed", "role": "assistant",
-                             "content": [{"type": "output_text", "text": CLEAN}]}],
+                             "content": [{"type": "output_text", "text": text}]}],
                     usage={"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200})
     return answer(200, body)
 
@@ -519,6 +519,18 @@ class KeysAndLog(Case):
         for held in (*KEYS.values(), VENDOR, "vendor", "two-in-the-diff", "the base's rules"):
             self.assertNotIn(held, self.log)
             self.assertNotIn(held, written)
+
+    def test_the_log_says_why_an_answer_was_unusable_and_what_was_malformed(self):
+        good = {"severity": "major", "category": "data-integrity", "file": None, "line": "3-9", "title": "T", "message": "M"}
+        text = json.dumps({"schema": "advice-answer/1", "findings": [good, dict(good, line=None), dict(good, title="")]})
+        self.run_it("deep", kimi=[chat(text=text)], astra=[response("completed", text="no JSON")])
+        line = {line.split()[1]: line.split() for line in self.log.splitlines()}
+        for word in ("status=completed", "findings=2", "malformed_category=3", "malformed_line=2", "malformed_title=1"):
+            self.assertIn(word, line["kimi"])
+        self.assertNotIn("fault=", " ".join(line["kimi"]))
+        self.assertIn("fault=not_json", line["astra"])
+        self.assertNotIn("malformed", " ".join(line["astra"]))
+        self.assertNotIn("data-integrity", self.log)
 
     def test_an_error_of_a_class_of_its_own_is_not_named(self):
         named = type("Secret" + KEYS["ADVISORY_AZURE_KEY"], (Exception,), {})

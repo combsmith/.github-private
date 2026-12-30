@@ -60,8 +60,16 @@ rule() {
   rule BrokenJson
 }
 
-@test "advice: an extra field is no read" {
-  rule ExtraField
+@test "advice: a finding badly formed in a small way is repaired and counted" {
+  rule Repaired
+}
+
+@test "advice: a finding that cannot be used is dropped and counted, and the others stay" {
+  rule Dropped
+}
+
+@test "advice: an answer that is no read has a code that says why" {
+  rule Faults
 }
 
 @test "advice: a host's fault has a code from the list" {

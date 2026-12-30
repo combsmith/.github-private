@@ -347,6 +347,9 @@ def line_of(read: Read) -> str:
     usage = result["usage"]
     words = ["advise: " + read.name, "status=" + result["status"], "reason=" + (result["reason"] or "none"),
              "findings=%d" % len(result["findings"]), "off_change=%d" % result["off_change"], "asks=%d" % read.asks]
+    if result.get("fault"):
+        words.insert(3, "fault=" + result["fault"])
+    words += ["malformed_%s=%d" % counted for counted in result.get("malformed", {}).items()]
     words += ["%s=%d" % (name, usage[name]) for name in ("input_tokens", "output_tokens") if usage.get(name) is not None]
     words += ["seconds=%.1f" % usage.get("seconds", 0), "cost=$%.2f" % read.cost()]
     if read.created:

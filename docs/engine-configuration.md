@@ -588,9 +588,20 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier
   `advisory`, with engine `azure` or `bedrock`. Its counts are 0 where the vendor gave none;
   `cost.json` then holds the worst case.
+- **A badly formed answer.** Each finding is read by itself (`scripts/advisory/advice.py`). Repaired: an
+  unknown `category` becomes `uncategorised`; a `line` that is not a whole number from 1 to 999999999
+  becomes null; a title is cut to 200 characters; a field that is not one of the six is left out;
+  `severity` may be in any case. Dropped: a finding with no known severity, no message, no title, a control
+  or hidden character in its title, or a `file` that is neither a path nor null. The Result's `malformed`
+  counts the findings that broke each rule, and one finding can break several.
+- **An answer that is no read** is `unparsed`, and the Result's `fault` says why: `not_text` (the host's
+  answer has no single text), `not_json` (this includes text before or after the object, and a second
+  object), `key_twice`, `not_the_schema`, `too_many` (more than 100 findings) or `no_usable_finding`. The
+  last means that a finding was dropped as badly formed and none was left to keep. The log line and the
+  report show `fault` and `malformed`, which hold fixed codes and counts, never a reader's words.
 - **The report.** `GH_TOKEN=<token> bash scripts/advisory-report.sh --days 7` (at most 30) prints, from
-  this repository's artifacts, what each reader cost, how long it took and what it found, the spend per
-  day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
+  this repository's artifacts, what each reader cost, how long it took, what it found and what was badly
+  formed, the spend per day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
   match: pr-review's posted review of the same commit names the same file within 5 lines. It posts
   nothing. For a caller repository, set `GITHUB_REPOSITORY`.
 - **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/` (`handover.py` for the mode `on`).

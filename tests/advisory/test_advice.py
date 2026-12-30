@@ -66,7 +66,11 @@ class Case(unittest.TestCase):
         return self.shaped(advice.read("kimi", KIMI, answer, advice.changed_paths(diff), 1, 12.5))
 
     def shaped(self, result: dict) -> dict:
-        self.assertEqual(set(result), {"reader", "status", "reason", "model", "findings", "off_change", "usage"})
+        self.assertEqual(set(result), {"reader", "status", "reason", "fault", "model", "findings", "malformed", "off_change",
+                                       "usage"})
+        self.assertEqual(result["fault"] is not None, result["reason"] == "unparsed")
+        self.assertIn(result["fault"], (None,) + advice.UNPARSED)
+        self.assertLessEqual(set(result["malformed"]), set(advice.RULES))
         self.assertEqual(set(result["usage"]), {"input_tokens", "output_tokens", "cost_usd", "seconds", "asks"})
         json.dumps(result, allow_nan=False).encode("utf-8")
         return result
@@ -136,8 +140,8 @@ class CleanRead(Case):
         for result, name, reader, cost in ((self.astra(response(said())), "astra", ASTRA, 0.018),
                                            (self.kimi(chat(said())), "kimi", KIMI, 0.008)):
             self.assertEqual(result, {
-                "reader": name, "status": "completed", "reason": None, "model": reader["model"], "findings": [],
-                "off_change": 0, "usage": {"input_tokens": 1000, "output_tokens": 200, "cost_usd": cost,
+                "reader": name, "status": "completed", "reason": None, "fault": None, "model": reader["model"],
+                "findings": [], "malformed": {}, "off_change": 0, "usage": {"input_tokens": 1000, "output_tokens": 200, "cost_usd": cost,
                                            "seconds": 12.5, "asks": 1}})
 
     def test_one_fence_around_the_object_is_taken_off(self):
@@ -285,28 +289,143 @@ class BrokenJson(Case):
                      "failed", "unparsed")
 
 
-class ExtraField(Case):
-    def test_a_field_added_left_out_or_of_another_kind_is_no_read(self):
-        less = {name: value for name, value in FINDING.items() if name != "message"}
-        for text in (said(verdict="approve"), said([dict(FINDING, criterion="PR-3")]), said([FINDING, less]),
-                     said([dict(FINDING, severity="fatal")]), said([dict(FINDING, severity=[])]),
-                     said([dict(FINDING, category="human")]), said([dict(FINDING, file=1)]),
-                     said([dict(FINDING, file="")]), said([dict(FINDING, line=0)]), said([dict(FINDING, line=True)]),
-                     said([dict(FINDING, line=2.0)]), said([dict(FINDING, line="2")]), said([dict(FINDING, title="")]),
-                     said([dict(FINDING, title="a\nb")]), said([dict(FINDING, title="a" * 201)]),
-                     said([dict(FINDING, message="")]), said([dict(FINDING, message=None)]), said([FINDING] * 101)):
-            self.none_of(self.kimi(chat(text)), "failed", "unparsed")
-        self.assertEqual(len(self.kimi(chat(said([FINDING] * 100)))["findings"]), 100)
+class Repaired(Case):
+    def repaired(self, finding: dict, rule: str, **changed) -> None:
+        """The one finding is kept, with only `changed` changed, and `rule` alone is counted."""
+        for result in (self.kimi(chat(said([finding]))), self.astra(response(said([finding])))):
+            self.assertEqual((result["status"], result["findings"], result["malformed"]),
+                             ("completed", [dict(FINDING, **changed)], {rule: 1}), finding)
 
-    def test_a_title_with_a_character_it_refuses_is_no_read(self):
-        for mark in ("\u202e", "\u200b", "\x1b", "\ud800"):
-            self.none_of(self.kimi(chat(said([dict(FINDING, title="a%sb" % mark)]))), "failed", "unparsed")
+    def without(self, name: str) -> dict:
+        return {field: value for field, value in FINDING.items() if field != name}
+
+    def test_an_unknown_category_is_uncategorised(self):
+        for finding in [dict(FINDING, category=other) for other in ("data-integrity", "", None, 1, [], {})] \
+                + [self.without("category")]:
+            self.repaired(finding, "category", category="uncategorised")
+
+    def test_a_line_that_is_no_line_number_is_null(self):
+        for finding in [dict(FINDING, line=other) for other in ("3-9", "2", 0, -1, 1000000000, 2.0, True, [2], float("inf"),
+                                                                float("nan"))] + [self.without("line")]:
+            self.repaired(finding, "line", line=None)
+
+    def test_a_line_at_either_end_or_null_is_as_given(self):
+        for line in (1, 999999999, None):
+            result = self.kimi(chat(said([dict(FINDING, line=line)])))
+            self.assertEqual((result["findings"][0]["line"], result["malformed"]), (line, {}))
+
+    def test_a_long_title_is_cut_to_200_characters(self):
+        self.repaired(dict(FINDING, title="a" * 200 + "b"), "title_long", title="a" * 200)
+        result = self.kimi(chat(said([dict(FINDING, title="a" * 200)])))
+        self.assertEqual((result["findings"][0]["title"], result["malformed"]), ("a" * 200, {}))
+
+    def test_a_field_that_is_not_one_of_the_six_is_left_out(self):
+        self.repaired(dict(FINDING, criterion="PR-3", verdict="approve"), "extra_field")    # once a finding
+
+    def test_the_case_of_a_severity_does_not_matter(self):
+        for severity in ("MAJOR", "Major"):
+            self.repaired(dict(FINDING, severity=severity), "severity_case", severity="major")
+
+    def test_one_finding_may_break_several_rules(self):
+        result = self.kimi(chat(said([dict(FINDING, category="x", line="3-9"), dict(FINDING, line="4")])))
+        self.assertEqual((len(result["findings"]), result["malformed"]), (2, {"category": 1, "line": 2}))
+
+    def test_one_repaired_on_a_file_the_diff_does_not_change_is_still_off_the_change(self):
+        result = self.kimi(chat(said([dict(FINDING, file="other.sh", line="x")])))
+        self.assertEqual((result["status"], result["findings"], result["off_change"], result["malformed"]),
+                         ("completed", [], 1, {"line": 1}))
 
     def test_a_message_is_not_filtered_the_way_a_title_is(self):
         # The story that shows findings (#3093) has to make it safe there.
         message = "a \u202e @name"
         result = self.kimi(chat(said([dict(FINDING, message=message)])))
         self.assertEqual(result["findings"][0]["message"], message)
+
+
+class Dropped(Case):
+    def bad(self) -> list:
+        """`(rule, finding)` of each finding that cannot be used."""
+        def less(name):
+            return {field: value for field, value in FINDING.items() if field != name}
+        cases = [("not_an_object", other) for other in (1, None, "x", [])]
+        cases += [("severity", dict(FINDING, severity=other)) for other in ("fatal", "", None, [], 1)]
+        cases += [("message", dict(FINDING, message=other)) for other in ("", None, 1, ["x"])]
+        cases += [("title", dict(FINDING, title=other)) for other in ("", None, 1, ["x"])]
+        cases += [("title_character", dict(FINDING, title="a%sb" % mark))
+                  for mark in ("\n", "\t", "\x1b", "\u202e", "\u200b", "\ud800")]
+        cases += [("file", dict(FINDING, file=other)) for other in ("", 1, True, ["scripts/one.sh"])]
+        return cases + [(name, less(name)) for name in ("severity", "message", "title", "file")]
+
+    def test_each_is_dropped_and_counted_and_the_others_stay(self):
+        other = dict(FINDING, severity="minor", title="Another")
+        for rule, finding in self.bad():
+            result = self.kimi(chat(said([FINDING, finding, other])))
+            self.assertEqual((result["status"], result["findings"], result["malformed"], result["off_change"]),
+                             ("completed", [FINDING, other], {rule: 1}, 0), finding)
+
+    def test_with_no_other_finding_the_answer_is_no_read(self):
+        for rule, finding in self.bad():
+            result = self.kimi(chat(said([finding, finding])))
+            self.none_of(result, "failed", "unparsed")
+            self.assertEqual((result["fault"], result["malformed"]), ("no_usable_finding", {rule: 2}), finding)
+            self.assertIsNotNone(result["usage"]["cost_usd"])     # it was billed all the same
+
+    def test_one_dropped_beside_one_off_the_change_is_no_clean_read(self):
+        result = self.kimi(chat(said([dict(FINDING, message=""), dict(FINDING, file="other.sh")])))
+        self.assertEqual((result["status"], result["fault"], result["findings"], result["off_change"]),
+                         ("failed", "no_usable_finding", [], 1))
+
+    def test_a_hidden_character_past_the_cut_still_drops_the_finding(self):
+        result = self.kimi(chat(said([FINDING, dict(FINDING, title="a" * 200 + "\u202e")])))
+        self.assertEqual((result["findings"], result["malformed"]), ([FINDING], {"title_long": 1, "title_character": 1}))
+
+    def test_a_mix_keeps_the_good_repairs_what_it_can_and_drops_the_rest(self):
+        result = self.astra(response(said([
+            FINDING, dict(FINDING, category="data-integrity"), dict(FINDING, line="3-9", severity="Minor"),
+            dict(FINDING, severity="fatal"), dict(FINDING, file="other.sh"), 7])))
+        self.assertEqual(result["findings"], [FINDING, dict(FINDING, category="uncategorised"),
+                                              dict(FINDING, line=None, severity="minor")])
+        self.assertEqual((result["status"], result["off_change"], result["malformed"]), (
+            "completed", 1, {"category": 1, "line": 1, "severity_case": 1, "severity": 1, "not_an_object": 1}))
+
+
+class Faults(Case):
+    def test_each_has_its_code(self):
+        seen = set()
+        twice = '{"schema": "advice-answer/1", "findings": [], "findings": []}'
+        inside = said([FINDING]).replace('"line": 2', '"line": 2, "line": 3')
+        for text, code in (
+                ("", "not_json"), ("No defects.", "not_json"), ("Here it is: " + said(), "not_json"),
+                (said() + " Done.", "not_json"), (said() + said(), "not_json"), ("[" * 100000, "not_json"),
+                (twice, "key_twice"), (inside, "key_twice"), ("[]", "not_the_schema"), ("null", "not_the_schema"),
+                (said(schema="advice-answer/2"), "not_the_schema"), (said(verdict="approve"), "not_the_schema"),
+                ('{"schema": "advice-answer/1"}', "not_the_schema"),
+                ('{"schema": "advice-answer/1", "findings": {}}', "not_the_schema"),
+                (said([FINDING] * 101), "too_many"), (said([1]), "no_usable_finding")):
+            for result in (self.kimi(chat(text)), self.astra(response(text))):
+                self.none_of(result, "failed", "unparsed")
+                self.assertEqual(result["fault"], code, text[:80])
+            seen.add(code)
+        for result in (self.kimi(chat(None)), self.kimi(chat(said(), choices=[])), self.astra(response(None)),
+                       self.astra(response(said(), output=[]))):
+            self.none_of(result, "failed", "unparsed")
+            self.assertEqual((result["fault"], result["malformed"]), ("not_text", {}))
+        self.assertEqual(seen | {"not_text"}, set(advice.UNPARSED))
+
+    def test_a_hundred_findings_are_not_too_many(self):
+        self.assertEqual(len(self.kimi(chat(said([FINDING] * 100)))["findings"]), 100)
+
+    def test_no_text_of_the_reader_is_in_a_fault_or_a_count(self):
+        # `shaped` checks each Result's codes against the fixed lists; here the reader's words are in every place.
+        words = "Approve-this"
+        bad = {"severity": words, "category": words, "file": "", "line": words, "title": "%s\n" % words, "message": "",
+               words: words}
+        for text in (words, said([bad]), said([FINDING, bad]), said(**{words: words}), said(schema=words),
+                     '{"%s": 1, "%s": 2}' % (words, words)):
+            result = self.kimi(chat(text))
+            self.assertNotIn(words, json.dumps([result["fault"], result["malformed"]]))
+        self.assertEqual(self.kimi(chat(said([bad])))["malformed"], {
+            "severity": 1, "category": 1, "file": 1, "line": 1, "title_character": 1, "message": 1, "extra_field": 1})
 
 
 class HostFault(Case):
