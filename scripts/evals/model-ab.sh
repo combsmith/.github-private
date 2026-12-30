@@ -23,6 +23,9 @@ set -euo pipefail
 # model. This holds for BOTH sets: deep-review's generator is also driven through
 # run_triage, so pinning the triage chain pins the deep-review generator too.
 #
+# Cases with advisory claims are left out (#3156): they need a tool to open the claims
+# file, so they run on the live reviewer's model, which no arm sets.
+#
 # Judge held FIXED (confound control): deep-review is llm-judge mode, so its score
 # depends on BOTH the generator AND the judge model. If pinning the generator also
 # moved the judge, a judge-model change would confound the comparison. This script
@@ -194,6 +197,7 @@ run_arm() {
   if out="$(
         env "$(mv_triage_chain_var "$PROVIDER")=$model" "${ARM_PIN[@]}" \
         CLAUDE_TRIAGE_EFFORT="$effort" \
+        EVAL_ADVISORY_CASES=skip \
         EVAL_ENGINE_CMD="$EVAL_ENGINE_CMD" \
         EVAL_JUDGE_CMD="$JUDGE_SHIM" \
         EVALS_DIR="$EVALS_DIR" \

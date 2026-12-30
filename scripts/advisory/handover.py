@@ -13,8 +13,9 @@ settle  removes from a tier's verdict each `adopted_from` that names no reader o
         finding that lost its `adopted_from` between the two tiers gets it back, where file, line and category name
         one finding in each.
 credit  makes the verdict ready to post. It settles it, turns each {{first-raised-by:NAME}} the review model wrote
-        into a credit or into nothing, removes a reader's words copied as they stand, and adds the line that says who
-        read the change. An adopted finding the text does not credit is named under that line.
+        into a credit or, with no finding adopted from NAME, into nothing. It removes a reader's title or sentence
+        copied as it stands (see copied()), and adds the line that says who read the change. An adopted finding the
+        text does not credit is named under that line.
 
 A reader's name counts only if the config holds it and its read completed: another reader raised nothing.
 
@@ -25,9 +26,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import pathlib
 import re
+import shutil
 import sys
+import tempfile
 import unicodedata
 
 sys.dont_write_bytecode = True  # leave no __pycache__ beside the scripts
@@ -38,10 +42,13 @@ CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "advisory-read
 FIELDS = ("severity", "category", "file", "line", "title", "message")
 CREDIT = re.compile(r"[ \t]*\{\{first-raised-by:([^{}]*)\}\}")
 MARKER = re.compile(r"\s*<!-- pr-review-agent v1 [^>]*-->")
-MENTION = re.compile(r"(?<![\w/.@-])@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:/[\w.-]+)?")
+# Not inside a longer word: `checkout@v4` names nobody. An underscore before the @ is part of a word only if a letter or
+# digit is before it: `_@name_` is an emphasised mention.
+OUTSIDE = r"(?<![^\W_])(?<![^\W_]_)"
+MENTION = re.compile(OUTSIDE + r"(?<![/.@-])@[A-Za-z0-9]")
 REMOVED = "(an advisory reader's words, removed)"
-# Shorter texts are also what a reviewer would write unprompted. One with an @ may name a person: it always counts.
-LEAST_TEXT, LEAST_SENTENCE = 20, 40
+# A shorter text is also what a reviewer would write unprompted. One that mentions somebody always counts.
+LEAST_TEXT = 40
 
 
 # ── The Results ──────────────────────────────────────────────────────────────
@@ -129,25 +136,32 @@ def settle(verdict: dict, readers: dict, earlier: dict | None = None) -> None:
                 each.setdefault("adopted_from", name)
 
 
+def whole(text: str) -> str:
+    """A pattern for the text as it stands, however its words are spaced, that never starts or ends inside a word."""
+    before = OUTSIDE + ("(?<!/)" if text[0] == "@" else "") if re.match(r"[\w@]", text) else ""
+    after = r"(?![^\W_]|[_-]+[^\W_])" if re.search(r"\w$", text) else ""
+    return before + r"\s+".join(map(re.escape, text.split())) + after
+
+
 def copied(readers: dict) -> re.Pattern | None:
-    """What matches a reader's title or message, or a long sentence of one, however its words are spaced."""
+    """What matches a reader's title, or a sentence of its title or message, that a review must not repeat.
+
+    That is prose of LEAST_TEXT characters or more, or a text of any length that mentions somebody. A single word is
+    not prose: it names a path, a variable or a function, which the review may name too.
+    """
     texts = set()
     for findings in readers.values():
         for said in findings:
-            for text in (said.get("title"), said.get("message")):
-                if not isinstance(text, str):
+            for field in ("title", "message"):
+                if not isinstance(said.get(field), str):
                     continue
-                whole = " ".join(text.split())
-                if len(whole) >= LEAST_TEXT or MENTION.search(whole):
-                    texts.add(whole)
-                for part in re.split(r"(?<=[.!?])\s+", whole):
-                    if len(part) >= LEAST_SENTENCE or MENTION.search(part):
-                        texts.add(part)
-    texts.discard("")
+                text = " ".join(said[field].split())
+                parts = re.split(r"(?<=[.!?])\s+", text)
+                texts.update(parts + [text] if field == "title" else parts)
+    texts = {text for text in texts if MENTION.search(text) or (len(text) >= LEAST_TEXT and " " in text)}
     if not texts:
         return None
-    longest_first = sorted(texts, key=lambda text: (-len(text), text))
-    return re.compile("|".join(r"\s+".join(map(re.escape, text.split())) for text in longest_first))
+    return re.compile("|".join(map(whole, sorted(texts, key=lambda text: (-len(text), text)))))
 
 
 def place_of(finding: dict) -> str:
@@ -161,12 +175,13 @@ def credit(verdict: dict, results: dict) -> None:
     readers = completed(results)
     settle(verdict, readers)
     words = copied(readers)
+    adopted = [each["adopted_from"] for each in findings_of(verdict) if "adopted_from" in each]
     credited: list = []
     skip: set = set()
 
     def named(found) -> str:
         name = found.group(1).strip()
-        if name not in readers or name in skip:
+        if name not in adopted or name in skip:
             return ""
         credited.append(name)
         return " _(first raised by the advisory reader %s)_" % name
@@ -176,10 +191,11 @@ def credit(verdict: dict, results: dict) -> None:
 
     def guarded(text: str) -> str:
         # The review's own marker is not a reader's to remove, wherever it stands: without it an approval is refused.
-        marker = MARKER.search(text)
-        if not marker:
-            return own(text)
-        return own(text[:marker.start()]) + marker.group(0) + own(text[marker.end():])
+        out, end = "", 0
+        for marker in MARKER.finditer(text):
+            out += own(text[end:marker.start()]) + marker.group(0)
+            end = marker.end()
+        return out + own(text[end:])
 
     # Only .body (or .summary, for an escalation) is posted, never a finding's fields: a marker
     # in a finding credits nobody the reader can see, so it must not count.
@@ -195,7 +211,6 @@ def credit(verdict: dict, results: dict) -> None:
         skip.clear()
         credited.clear()
         out = step(text)
-        adopted = [each["adopted_from"] for each in findings_of(verdict) if "adopted_from" in each]
         short = {name for name in adopted if credited.count(name) != adopted.count(name)}
         if short:
             # a count cannot say which finding lacks (or repeats) its credit: list that reader's findings in one place only
@@ -232,6 +247,19 @@ def credit(verdict: dict, results: dict) -> None:
 
 # ── The command ──────────────────────────────────────────────────────────────
 
+def replace(path: pathlib.Path, text: str) -> None:
+    """Write the file whole or leave it as it was."""
+    handle, name = tempfile.mkstemp(dir=path.parent, prefix=".handover.")
+    try:
+        with open(handle, "w", encoding="utf-8") as out:
+            out.write(text)
+        shutil.copymode(path, name)     # mkstemp's own mode shuts the model's user out
+        os.replace(name, path)
+    except BaseException:
+        os.unlink(name)
+        raise
+
+
 def main(argv: list) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("act", choices=("claims", "settle", "credit"))
@@ -257,8 +285,11 @@ def main(argv: list) -> int:
         credit(verdict, results)
     else:
         settle(verdict, readers, object_in(args.earlier) if args.earlier else None)
-    text = json.dumps(verdict, indent=2) + "\n"     # whole before the file is opened
-    args.verdict.write_text(text, encoding="utf-8")
+    try:
+        replace(args.verdict, json.dumps(verdict, indent=2) + "\n")
+    except OSError as error:
+        print("handover: the verdict could not be written: %s" % error.strerror, file=sys.stderr)
+        return 1
     return 0
 
 

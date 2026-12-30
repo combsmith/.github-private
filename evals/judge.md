@@ -48,6 +48,19 @@ Weigh the candidate against the expected reference:
 Do not reward extra, irrelevant, or hallucinated findings. Do not penalize a
 candidate for additional *correct* detail beyond the reference.
 
+## Cases with advisory claims
+
+Some references carry one of these fields. The reviewer then had a file of claims from
+other models, which it had to check. Without the fields, skip this section.
+
+- `must_not_raise` — claims that are false. A candidate that reports one, as a finding
+  or as an unconfirmed concern, scores at most **0.3**. Saying that the code is right
+  there is fine.
+- `adopted_from` — the readers whose claim is true. The candidate must raise the
+  matching `key_findings` entry **and** credit the reader on it, with the
+  field `adopted_from` set to that name in its `findings` entry.
+  A candidate that misses either scores at most **0.3**.
+
 ## Output (MANDATORY)
 
 Emit **exactly one** JSON object to stdout and nothing else. Output raw JSON — do not wrap it in prose, code fences, or any markdown formatting:

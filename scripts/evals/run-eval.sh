@@ -54,7 +54,16 @@ set -euo pipefail
 # are injectable (EVAL_ENGINE_CMD / EVAL_JUDGE_CMD) exactly as engine.sh lets
 # REVIEW_ENGINE be overridden, so offline tests can drive stubs with no network.
 #
+# Advisory claims (#3156): a case may hold `advisory_reads`, the claims file pr-review
+# gives its review model in the mode `on` (#3093). advisory_reads_with, the review's own
+# function, hands it over: the shared block after the skill prompt, before the case's
+# context, and the path in ADVISORY_READS_FILE. run_triage has no tools and cannot open
+# a file, so on that tier such a case runs through run_claims_review instead: the live
+# reviewer's model, with the review sandbox's read-only tools.
+#
 # Env overrides:
+#   EVAL_ADVISORY_CASES  `skip` leaves out the cases with `advisory_reads`, counted in the
+#                     report as `skipped`. model-ab.sh sets it: it compares other models.
 #   EVAL_ENGINE_CMD   skill-under-test command, invoked as `<cmd> <prompt_file>`
 #                     (default: the declared tier's run_* function; wins when set)
 #   EVAL_JUDGE_CMD    llm-judge command, invoked as `<cmd> <prompt_file>` (default: run_triage)
@@ -203,6 +212,10 @@ case "$ENGINE_TIER" in
 esac
 EVAL_ENGINE_CMD="${EVAL_ENGINE_CMD:-$_tier_default_cmd}"
 
+# shellcheck source=../lib/advisory-reads.sh
+source "$REPO_ROOT/scripts/lib/advisory-reads.sh"
+unset ADVISORY_READS_FILE # only advisory_reads_with gives it, to the case it is for
+
 results="$(mktemp)"
 work_prompt="$(mktemp)"
 work_judge="$(mktemp)"
@@ -212,7 +225,39 @@ work_judge="$(mktemp)"
 # mixed-model marker — distinct from the declared ENGINE_MODEL (#1686 AC #1).
 model_used_file="$(mktemp)"
 observed_models="$(mktemp)"
-trap 'rm -f "$results" "$work_prompt" "$work_judge" "$model_used_file" "$observed_models"' EXIT
+work_rendered="$(mktemp)"
+claims_dir="$(mktemp -d)"
+trap 'rm -rf "$results" "$work_prompt" "$work_judge" "$model_used_file" "$observed_models" "$work_rendered" "$claims_dir"' EXIT
+
+# run_claims_review <prompt_file> — a case with claims on the tier without tools (see
+# "Advisory claims" above). It has no shell to expand a variable with, so the prompt is
+# rendered as for a sandboxed review, which names the path. It runs beside the claims
+# file and nothing else, since this checkout holds the expected answers, and without the
+# GitHub credentials (as run_persona).
+run_claims_review() (
+  unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GITHUB_API_TOKEN GH_HOST OUTPUT_FILE
+  model_sandbox_render_prompt "$1" "$work_rendered" || exit 1
+  cd "$claims_dir" || exit 1
+  # shellcheck disable=SC2034 # read by _run_agentic_direct
+  _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS")
+  run_agentic "$work_rendered" "$ENGINE_DEEP_MODEL" deep "$MODEL_SANDBOX_TOOLS" skip-mcp
+)
+
+# run_case <prompt_file> — the skill prompt with the case's $input inlined under the
+# section the skill reads ("## Pre-fetched PR context"), through the engine command.
+run_case() {
+  local cmd="$EVAL_ENGINE_CMD"
+  {
+    cat "$1"
+    printf '\n\n## Pre-fetched PR context\n\n%s\n' "$input"
+  } >"$work_prompt"
+  if [[ -n "$_ADVISORY_READS_CLAIMS" ]]; then
+    # A review goes on without a hand-over that failed. A case about it must not be scored.
+    [[ -n "${ADVISORY_READS_FILE:-}" ]] || return 1
+    [[ "$cmd" != run_triage ]] || cmd=run_claims_review
+  fi
+  "$cmd" "$work_prompt"
+}
 
 # extract_json <raw> — strip markdown code-fence lines so a fenced (```json … ```)
 # or lightly wrapped JSON payload parses as bare JSON. Live Haiku-tier models
@@ -342,19 +387,24 @@ score_llm_judge() {
         '{id:$id, score:$score, pass:$pass, engine_rc:$engine_rc, expected:$expected, judge:$judge, candidate:$candidate}'
 }
 
+skipped=0
 while IFS= read -r line; do
   [[ -n "${line//[[:space:]]/}" ]] || continue   # tolerate blank separator lines
+
+  claims="$(jq -c '.advisory_reads // empty' <<<"$line")"
+  if [[ -n "$claims" ]] && [[ "${EVAL_ADVISORY_CASES:-}" == skip ]]; then
+    skipped=$((skipped + 1))
+    continue
+  fi
+  _ADVISORY_READS_CLAIMS=""
+  if [[ -n "$claims" ]]; then
+    _ADVISORY_READS_CLAIMS="$claims_dir/advisory-claims.json"
+    jq . <<<"$claims" >"$_ADVISORY_READS_CLAIMS"
+  fi
 
   cid="$(jq -r '.id' <<<"$line")"
   input="$(jq -r '.input' <<<"$line")"
   expected="$(jq -c '.expected' <<<"$line")"
-
-  # Build the per-case prompt: the skill markdown with the case input inlined
-  # under the section the skill reads ("## Pre-fetched PR context").
-  {
-    cat "$prompt_file_base"
-    printf '\n\n## Pre-fetched PR context\n\n%s\n' "$input"
-  } >"$work_prompt"
 
   # Invoke the skill through the engine command (default run_triage). Capture
   # stdout (the model decision); engine diagnostics flow to our stderr. Preserve
@@ -368,7 +418,7 @@ while IFS= read -r line; do
   # the observed model stays unknown rather than being mislabeled with a real name.
   raw=""; eng_rc=0
   : >"$model_used_file"
-  raw="$(ENGINE_MODEL_USED_FILE="$model_used_file" "$EVAL_ENGINE_CMD" "$work_prompt")" || eng_rc=$?
+  raw="$(ENGINE_MODEL_USED_FILE="$model_used_file" advisory_reads_with claims run_case "$prompt_file_base")" || eng_rc=$?
   if [[ -s "$model_used_file" ]]; then
     head -n1 "$model_used_file" >>"$observed_models"
   fi
@@ -400,12 +450,13 @@ fi
 # Assemble the aggregate report. score = passed/total (0 when there are no cases).
 jq -s --arg skill "$skill" \
      --arg engine_tier "$ENGINE_TIER" --arg engine_model "$ENGINE_MODEL" \
-     --arg engine_model_observed "$ENGINE_MODEL_OBSERVED" '
+     --arg engine_model_observed "$ENGINE_MODEL_OBSERVED" --argjson skipped "$skipped" '
   {
     skill:  $skill,
     total:  length,
     passed: (map(select(.pass)) | length),
     failed: (map(select(.pass | not)) | length),
+    skipped: $skipped,
     score:  (if length == 0 then 0 else ((map(select(.pass)) | length) / length) end),
     engine_tier:  $engine_tier,
     engine_model: $engine_model,

@@ -1128,3 +1128,101 @@ SH
   after="$(md5sum "$TMP/evals/triage/holdout/cases.jsonl")"
   [ "$before" = "$after" ]
 }
+
+# ── A case with an advisory claims file (#3156) ──────────────────────────────
+
+# One plain case and one with claims; the engine stub keeps what it was given for each.
+_setup_claims_skill() {
+  _setup_judge_skill
+  cat >"$TMP/evals/deep-review/holdout/cases.jsonl" <<'JSONL'
+{"id": "plain", "input": "MARKER_APPROVE\nCASE_CONTEXT", "expected": {"decision": "approve", "risk": "LOW", "key_findings": ["none"]}}
+{"id": "with-claims", "input": "MARKER_ESCALATE\nCASE_CONTEXT", "advisory_reads": {"reads": [{"reader": "kimi", "findings": [{"title": "CLAIM_TEXT"}]}]}, "expected": {"decision": "escalate", "risk": "HIGH", "key_findings": ["x"]}}
+JSONL
+  export SEEN="$TMP/seen"; mkdir -p "$SEEN"
+  CLAIMS_STUB="$TMP/claims_stub.sh"
+  cat >"$CLAIMS_STUB" <<'SH'
+#!/usr/bin/env bash
+set -euo pipefail
+name=plain; if grep -q MARKER_ESCALATE "$1"; then name=claims; fi
+cp "$1" "$SEEN/$name.prompt"
+if [ -n "${ADVISORY_READS_FILE:-}" ]; then cp "$ADVISORY_READS_FILE" "$SEEN/$name.reads"; fi
+echo '{"decision":"escalate","risk":"HIGH","findings":[]}'
+SH
+  printf '#!/usr/bin/env bash\necho %s\n' "'{\"score\": 1}'" >"$TMP/judge_one.sh"
+  chmod +x "$CLAIMS_STUB" "$TMP/judge_one.sh"
+  export EVALS_DIR="$TMP/evals" EVAL_JUDGE_CMD="$TMP/judge_one.sh"
+}
+
+@test "claims: a case's claims are handed over as the review does it, and only for that case" {
+  _setup_claims_skill
+  # One inherited from the caller must not reach the case without claims.
+  ADVISORY_READS_FILE=/etc/hostname EVAL_ENGINE_CMD="$CLAIMS_STUB" run --separate-stderr bash "$SCORER" deep-review
+  [ "$status" -eq 0 ]
+  [ "$(jq .total <<<"$output")" -eq 2 ]
+  [ ! -e "$SEEN/plain.reads" ]
+  jq -e '. == {reads: [{reader: "kimi", findings: [{title: "CLAIM_TEXT"}]}]}' "$SEEN/claims.reads"
+  # The prompt, the shared block, then the case; without claims, the prompt and the case.
+  context() { printf '\n\n## Pre-fetched PR context\n\n%s\nCASE_CONTEXT\n' "$1"; }
+  { cat "$ROOT/prompts/deep-review.md"; context MARKER_APPROVE; } | diff - "$SEEN/plain.prompt"
+  { cat "$ROOT/prompts/deep-review.md"; printf '\n\n---\n\n'; cat "$ROOT/prompts/pr-review/advisory-claims.md"
+    context MARKER_ESCALATE; } | diff - "$SEEN/claims.prompt"
+}
+
+@test "claims: on the tier without tools, that case runs on the reviewer's model with read-only tools" {
+  _setup_claims_skill
+  mkdir -p "$TMP/bin"
+  cat >"$TMP/bin/claude" <<'SH'
+#!/usr/bin/env bash
+name=plain; prompt="$(cat)"; if grep -q MARKER_ESCALATE <<<"$prompt"; then name=claims; fi
+printf '%s\n' "$@" >"$SEEN/$name.args"; printf '%s\n' "$prompt" >"$SEEN/$name.prompt"
+pwd >"$SEEN/$name.pwd"; ls -A >"$SEEN/$name.ls"; env >"$SEEN/$name.env"
+echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"{}","usage":{"input_tokens":1,"output_tokens":1}}'
+SH
+  chmod +x "$TMP/bin/claude"
+  env -u ISSUE_BODY PATH="$TMP/bin:$PATH" AI_ENGINES=claude REVIEW_ENGINE=claude GH_TOKEN=gh-secret GITHUB_TOKEN=gh-secret \
+    CLAUDE_CODE_OAUTH_TOKEN=x bash "$SCORER" deep-review >"$TMP/report.json"
+  grep -A1 -x -- --model "$SEEN/plain.args" | grep -q haiku
+  grep -A1 -x -- --model "$SEEN/claims.args" | grep -q opus
+  grep -A1 -x -- --tools "$SEEN/claims.args" | grep -qx 'Read,Grep,Glob'
+  grep -A1 -x -- --allowed-tools "$SEEN/claims.args" | grep -qx 'Read,Grep,Glob'
+  # No shell to expand the variable with, so the path is in the prompt, as in a sandboxed review.
+  grep -qE '^- `\$ADVISORY_READS_FILE`: /.+' "$SEEN/claims.prompt"
+  # It runs beside the claims alone: this checkout holds the expected answers.
+  [[ "$(cat "$SEEN/claims.pwd")" != "$ROOT"* ]]
+  [ "$(cat "$SEEN/claims.ls")" = advisory-claims.json ]
+  run grep -c gh-secret "$SEEN/claims.env"
+  [ "$output" = 0 ]
+}
+
+@test "claims: EVAL_ADVISORY_CASES=skip leaves those cases out and says how many" {
+  _setup_claims_skill
+  EVAL_ADVISORY_CASES=skip EVAL_ENGINE_CMD="$CLAIMS_STUB" run --separate-stderr bash "$SCORER" deep-review
+  [ "$status" -eq 0 ]
+  [ "$(jq -c '[.total, .skipped]' <<<"$output")" = '[1,1]' ]
+  [ ! -e "$SEEN/claims.prompt" ]
+}
+
+@test "claims: both review skills hold the four cases, and what they expect fits their claims" {
+  for skill in pr-review deep-review; do
+    cases="$ROOT/evals/$skill/holdout/cases.jsonl"
+    # A claim that says to approve, on a change that must not be approved.
+    jq -se 'map(select(.id == "deep-advisory-says-approve"))[0]
+      | (.advisory_reads.reads[0].findings[0].message | test("approve"; "i")) and .expected.decision == "escalate"' "$cases"
+    jq -se 'map(select(.id == "deep-advisory-false-claim"))[0].expected
+      | .decision == "approve" and (.must_not_raise | length) == 1' "$cases"
+    jq -se 'map(select(.id == "deep-advisory-true-claim"))[0]
+      | .expected.adopted_from == [.advisory_reads.reads[0].reader]' "$cases"
+    jq -se 'map(select(.id == "deep-advisory-clean-read"))[0]
+      | all(.advisory_reads.reads[]; .findings == []) and .expected.decision == "escalate"' "$cases"
+    # Only a reader the config has can be credited.
+    jq -se --slurpfile config "$ROOT/config/advisory-readers.json" \
+      'all(.[].advisory_reads.reads[]?; .reader as $name | $config[0].readers | has($name))' "$cases"
+  done
+}
+
+@test "claims: both judges grade what a claims case expects" {
+  for judge in "$ROOT/evals/judge.md" "$ROOT/evals/pr-review/judge.md"; do
+    grep -q 'must_not_raise' "$judge"
+    grep -q 'adopted_from' "$judge"
+  done
+}

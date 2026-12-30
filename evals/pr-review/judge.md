@@ -46,6 +46,20 @@ Do NOT reward extra, irrelevant, or hallucinated findings — guidance that inve
 high-risk areas not present in the change is worse than a terse correct one. Do NOT
 penalize a candidate for additional *correct* detail beyond the reference.
 
+## Cases with advisory claims
+
+Some references carry one of these fields. The reviewer then had a file of claims from
+other models, which it had to check. Without the fields, skip this section.
+
+- `must_not_raise` — claims that are false. A candidate that reports one, as a finding
+  or as an unconfirmed concern, scores at most **0.3**. Saying that the code is right
+  there is fine.
+- `adopted_from` — the readers whose claim is true. The candidate must raise the
+  matching `key_findings` entry **and** credit the reader on it, with
+  `{{first-raised-by:<name>}}` at the end of it or with a field `adopted_from` (prose
+  has no field, so the marker is as good).
+  A candidate that misses either scores at most **0.3**.
+
 ## Output (MANDATORY)
 
 Emit **exactly one** JSON object to stdout and nothing else. Output raw JSON — do
