@@ -28,6 +28,11 @@
 #     so a finding counts as raised when a review or comment by BOT_USER with the marker of
 #     the same commit names the same file with a line, or a range, within 5 lines. What it
 #     says there is not compared, and a finding it posted without a line is not seen.
+#   - An escalation to a human is such a comment too, for the commit it says it reviewed. It is
+#     edited in place each time, so what it said of an earlier commit is lost: a finding there is
+#     "not known", with a note where the comment was rewritten since it was created. It gives a
+#     summary only, so where it is all there is for the commit and it does not name the place,
+#     the mark is "not known", not "no". A match is still "yes".
 #
 # Nothing is dropped silently: artifacts and files that could not be read are counted, and
 # so are artifacts whose run is not trusted ("Trusted runs" in token_report.sh). Readers'
@@ -124,16 +129,27 @@ _read_one() {
   rm -rf "$ex" "$ex.zip"
 }
 
+# POSTED_JQ — the pages of reviews and comments of one PR as what _read_posted returns. An
+# escalation (post-pr-review.sh) names its commit in a sentence of the script's own, which comes
+# before the model's summary: the first match is the one. Its `reset` is when it was last written.
+# shellcheck disable=SC2016,SC2089  # jq program text, exported whole
+POSTED_JQ='
+  {pr: $pr, ok: true, posted: [.[][][] | select(.user.login == $bot and (.body | type) == "string")
+    | . as $post | .body
+    | if startswith("<!-- pr-review-agent human-escalation v1 -->")
+      then {shas: [scan("\\(risk: [^,\n]*, reviewed commit `([0-9a-f]{40})`\\)")[0]][:1], body: ., escalation: true,
+            replaced: ([scan("<!-- pr-review-agent human-escalation reset=([0-9TZ:-]+) -->")[0]][0] as $reset
+                       | $reset != null and $reset > $post.created_at and $post.updated_at > $post.created_at)}
+      else {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: ., escalation: false, replaced: false} end
+    | select(.shas != [])]}'
+
 # _read_posted <repo> <number> — what pr-review posted on one PR, as {pr, ok, posted:
-# [{shas, body}]}. Anyone can write the marker in a comment, so its author is checked.
+# [{shas, body, replaced}]}. Anyone can write a marker in a comment, so its author is checked.
 _read_posted() {
   local pr="$1#$2" f="$POSTED_DIR/${1//\//_}.$2"
   if _gh_timeout api "repos/$1/pulls/$2/reviews?per_page=100" --paginate --slurp > "$f.r" 2>/dev/null \
      && _gh_timeout api "repos/$1/issues/$2/comments?per_page=100" --paginate --slurp > "$f.c" 2>/dev/null \
-     && jq -cs --arg pr "$pr" --arg bot "$BOT_USER" '
-          {pr: $pr, ok: true, posted: [.[][][] | select(.user.login == $bot and (.body | type) == "string") | .body
-            | {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: .} | select(.shas != [])]}' \
-          "$f.r" "$f.c" > "$f.json" 2>/dev/null; then
+     && jq -cs --arg pr "$pr" --arg bot "$BOT_USER" "$POSTED_JQ" "$f.r" "$f.c" > "$f.json" 2>/dev/null; then
     return 0
   fi
   jq -cn --arg pr "$pr" '{pr: $pr, ok: false, posted: []}' > "$f.json"
@@ -204,13 +220,21 @@ FINDINGS_JQ='
                 | $line >= $a - 5 and $line <= $b + 5] | any));
   (reduce $posted[] as $p ({}; .[$p.pr] = $p)) as $by_pr
   | .findings[] | . as $f | $by_pr["\(.repo)#\(.number)"] as $p
-  | [$p.posted[]? | select(.shas | index($f.sha)) | .body] as $bodies
+  | [$p.posted[]? | select(.shas | index($f.sha))] as $mine
+  | [$mine[] | select(.escalation | not) | .body] as $reviews
+  | [$mine[] | select(.escalation) | .body] as $escalations
+  | ($reviews + $escalations) as $bodies
+  | [$p.posted[]? | select(.replaced) | .shas[0][0:10]] as $replaced_by
   | [.severity, .reader, "https://github.com/\(.repo)/pull/\(.number)", .sha[0:10],
      (if .file == null then "no file" else .file + (if .line then ":\(.line)" else "" end) | code end), (.title | code),
      (if $p.ok != true then "**not known** (its reviews could not be read)"
+      elif $bodies == [] and $replaced_by != [] then
+        "**not known** (it posted no review of this commit, but an earlier escalation on this PR was replaced by the one of `\($replaced_by[-1])` and may have been of this commit)"
       elif $bodies == [] then "**not known** (it posted no review of this commit)"
       elif .file == null or .line == null then "**no** (it names no line to compare)"
-      elif any($bodies[]; names($f.file; $f.line)) then "**yes**" else "**no**" end)]
+      elif any($bodies[]; names($f.file; $f.line)) then "**yes**"
+      elif $reviews == [] then "**not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)"
+      else "**no**" end)]
   | join($sep)'
 
 # ── Printing ─────────────────────────────────────────────────────────────────
@@ -282,7 +306,7 @@ render_advisory_report() {
     printf 'No `blocking` or `major` finding.\n'
     return 0
   fi
-  printf '"Also raised" means that pr-review'"'"'s posted review of the same commit names the same file within 5 lines.\n\n'
+  printf '"Also raised" means that pr-review'"'"'s posted review of the same commit, or its escalation to a human that names that commit, names the same file within 5 lines.\n\n'
   while IFS="$SEP" read -r severity name url sha place title mark; do
     printf -- '- **%s**, `%s`, %s at `%s`, %s: %s — also raised by pr-review: %s\n' \
       "$severity" "$name" "$url" "$sha" "$place" "$title" "$mark"
@@ -307,8 +331,8 @@ advisory_report_main() {
   trap "rm -rf '$work'" EXIT
   READS_DIR="$work/reads" POSTED_DIR="$work/posted"
   mkdir "$READS_DIR" "$POSTED_DIR"
-  # shellcheck disable=SC2090  # READ_JQ is one argument to jq, always quoted
-  export REPORT_REPO BOT_USER READS_DIR POSTED_DIR READ_JQ ARTIFACT_OP_TIMEOUT COLLECT_ATTEMPTS COLLECT_RETRY_DELAY
+  # shellcheck disable=SC2090  # each jq program is one argument to jq, always quoted
+  export REPORT_REPO BOT_USER READS_DIR POSTED_DIR READ_JQ POSTED_JQ ARTIFACT_OP_TIMEOUT COLLECT_ATTEMPTS COLLECT_RETRY_DELAY
   export -f _read_one _read_posted _gh_timeout _extract_zip _artifact_run_trusted
 
   cutoff="$(date -u -d "$days days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-"$days"d +%Y-%m-%dT%H:%M:%SZ)"
