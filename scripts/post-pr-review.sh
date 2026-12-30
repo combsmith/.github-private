@@ -240,8 +240,13 @@ else
   # Strip markers from the REDACTED text, never from the raw text: a marker's
   # [^>]* can span a key header, and stripping it first would hide the header
   # from redact_secrets. Redact again, since removing a marker can join the two
-  # halves of a token.
-  BODY=$(printf '%s\n' "$BODY" | sed -zE 's/<!-- pr-review-agent v1 sha=[a-f0-9]+[^>]*-->//g' | redact_secrets)
+  # halves of a token. The strip repeats until nothing changes, and any marker
+  # text left after it is defused, so the pieces either side of a stripped marker
+  # cannot join into a new one: only the marker rebuilt below can pass the guard.
+  BODY=$(printf '%s\n' "$BODY" \
+    | sed -zE -e ':a' -e 's/<!-- pr-review-agent v1 sha=[a-f0-9]+[^>]*-->//' -e 'ta' \
+              -e 's/pr-review-agent v1 sha=/[marker removed]/g' \
+    | redact_secrets)
   # Only when the model's own text holds an approval marker for this head and its
   # FIRST marker names this head (as the approve guard below requires of BODY),
   # so the guard still fails closed on a missing or contradictory marker.
