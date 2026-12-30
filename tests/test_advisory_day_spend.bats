@@ -17,6 +17,7 @@ setup() {
   export API="$BATS_TEST_TMPDIR/api" GH_LOG="$BATS_TEST_TMPDIR/gh.log" ASKED="$BATS_TEST_TMPDIR/asked"
   export GITHUB_REPOSITORY=combsmith/agents
   export ADVISORY_READS_DIR="$BATS_TEST_TMPDIR/reads" PR_REVIEW_ADVISORY_READS=shadow
+  export PR_REVIEW_DEADLINE_EPOCH=$(($(date +%s) + 86400)) # the job has time for the reads (#3147)
   export ADVISORY_AZURE_KEY=azure-secretvalue ADVISORY_BEDROCK_KEY=bedrock-secretvalue
   unset PR_REVIEW_ADVISORY_DAY_USD
   LIST="repos/combsmith/agents/actions/artifacts?name=advisory-reads&per_page=100&page="
@@ -89,6 +90,7 @@ reads() {
     set -euo pipefail
     classify_triage_type() { echo logic; }
     emit_token_record() { :; }
+    DEEP_TIMEOUT_SEC=2400 # engine.sh sets it
     source "$1/scripts/lib/advisory-reads.sh"
     advisory_reads_init
     advisory_reads_run "https://github.com/combsmith/example/pull/$2" abc main "{\"escalate\":false,\"risk\":\"LOW\"}" "$3"

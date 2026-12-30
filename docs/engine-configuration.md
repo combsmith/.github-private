@@ -567,6 +567,12 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 60 minutes, which all PRs in the job share.
+- **Skipped when time is short.** No reader is asked unless the job has time left for the reads'
+  limit (`ADVISORY_READS_TIMEOUT_SEC`, 1560 s), the review model's limit (`DEEP_TIMEOUT_SEC`, 2400 s
+  on both paths) and a margin of 300 s. A job deadline that is missing or not a whole number skips
+  the reads too. One `[advisory]` line in the log says which, and the review goes on. **With these
+  defaults 71 minutes are needed, so the 60-minute job skips every read** until one of the limits
+  or the job's `timeout-minutes` (with `JOB_TIMEOUT_MINUTES` beside it) is changed.
 - **What is recorded.** The Results and `cost.json` are in the artifact `advisory-reads` (30 days),
   under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier
   `advisory`, with engine `azure` or `bedrock`. Its counts are 0 where the vendor gave none;

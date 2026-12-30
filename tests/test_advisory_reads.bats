@@ -98,6 +98,8 @@ STUB
         ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN ENGINE_CLAUDE_HOOKS_FILE GITHUB_STEP_SUMMARY \
         PR_REVIEW_ADVISORY_READS MODEL_THROTTLED NO_RULES ADVISE_MODE
   export ADVISORY_READS_DIR="$TEST_DIR/reads" VISIBILITY=public
+  unset ADVISORY_READS_TIMEOUT_SEC DEEP_TIMEOUT_SEC
+  export PR_REVIEW_DEADLINE_EPOCH=$(($(date +%s) + 86400)) # time enough, unless a test says otherwise
   export ADVISORY_AZURE_KEY=azure-secretvalue ADVISORY_BEDROCK_KEY=bedrock-secretvalue
   OUT="$ADVISORY_READS_DIR/combsmith/example/17/$FIXED_SHA"
 
@@ -106,7 +108,7 @@ STUB
 run_triage() { echo triage >> "$ADVISE_LOG"; printf '%s\n' "$STUB_TRIAGE"; }
 EOF
   cat > "$TEST_DIR/repo/scripts/advisory/advise.py" <<'PY'
-import json, os, shutil, sys
+import json, os, shutil, sys, time
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
 out, seen, mode = args["--out"], os.environ["SEEN"], os.environ.get("ADVISE_MODE")
 with open(os.environ["ADVISE_LOG"], "a") as log:
@@ -125,6 +127,12 @@ def result(name, model, status, reason, asks, tokens):
                "usage": {"input_tokens": tokens[0], "output_tokens": tokens[1], "cost_usd": None,
                          "seconds": 61.5 if asks else 0, "asks": asks}},
               open("%s/advice.%s.json" % (out, name), "w"))
+if mode == "hang":  # one read finished, the other never does: advise.py's files at that moment
+    json.dump({"final": False, "readers": {"astra": {"family": "azure"}, "kimi": {"family": "bedrock"}}},
+              open(out + "/cost.json", "w"))
+    result("kimi", "global.moonshotai.kimi-k3.1", "completed", None, 1, (1200, 340))
+    time.sleep(60)
+    open(seen + "/outlived", "w").close()
 result("astra", "gpt-6.2-astra", "incomplete", "timed_out", 1, (None, None))
 result("kimi", "global.moonshotai.kimi-k3.1", "completed", None, 1, (1200, 340))
 result("kimiazure", "Kimi-K3.1", "incomplete", "not_called", 0, (None, None))
@@ -275,7 +283,7 @@ prompts() { (cd "$SEEN" && ls | grep '^prompt'); }
   review "$ESCALATED" shadow
   approved
   ls "$SEEN"/env.*
-  run grep -hE '^(ADVISORY_AZURE_KEY|ADVISORY_BEDROCK_KEY|ADVISORY_READS_DIR|PR_REVIEW_ADVISORY_READS)=|(azure|bedrock)-secretvalue' "$SEEN"/env.*
+  run grep -hE '^(ADVISORY_AZURE_KEY|ADVISORY_BEDROCK_KEY|ADVISORY_READS_DIR|PR_REVIEW_ADVISORY_READS|PR_REVIEW_DEADLINE_EPOCH)=|(azure|bedrock)-secretvalue' "$SEEN"/env.*
   echo "$output" >&2
   [ "$status" -eq 1 ]
   [ ! -e "$SEEN/leaks" ]
@@ -307,6 +315,75 @@ prompts() { (cd "$SEEN" && ls | grep '^prompt'); }
   done
 }
 
+@test "reads: a reader that hangs is stopped, the review posts and the finished read is recorded" {
+  export ADVISE_MODE=hang ADVISORY_READS_TIMEOUT_SEC=1
+  review "$CLEARED" shadow
+  approved
+  [ "$(asked)" = "advise single elsewhere" ]
+  [[ "$output" == *"advise.py exited 124"* ]]
+  [ ! -e "$SEEN/outlived" ]
+  [ "$(jq -c 'select(.tier == "advisory") | [.engine, .model, .input_tokens, .output_tokens, .outcome]' "$TOKEN_LOG_FILE")" \
+    = '["bedrock","global.moonshotai.kimi-k3.1",1200,340,"ok"]' ]
+}
+
+# ── The job's time ───────────────────────────────────────────────────────────
+
+# not_asked_for_time: the review posted, no reader was asked and one line says why.
+not_asked_for_time() {
+  approved
+  [ -z "$(asked)" ]
+  [ ! -e "$ADVISORY_READS_DIR" ]
+  [ "$(grep -cF '[advisory]' <<< "$output")" -eq 1 ]
+  [[ "$output" == *"[advisory] $1"* ]]
+}
+
+@test "time: the reads need their own limit, the review model's and 300 seconds, on either path" {
+  export ADVISORY_READS_TIMEOUT_SEC=100 DEEP_TIMEOUT_SEC=200
+  for triage in "$CLEARED" "$ESCALATED"; do
+    # 600 are needed. The review takes some seconds to reach the check.
+    rm -rf "$ADVISORY_READS_DIR"; : > "$POSTED"; : > "$ADVISE_LOG"
+    export PR_REVIEW_DEADLINE_EPOCH=$(($(date +%s) + 599))
+    review "$triage" shadow
+    not_asked_for_time "too little time left in the job"
+    [[ "$output" == *"600 s are needed"* ]]
+
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    export PR_REVIEW_DEADLINE_EPOCH=$(($(date +%s) + 660))
+    review "$triage" shadow
+    approved
+    [ "$(asked | wc -l)" -eq 1 ]
+  done
+}
+
+@test "time: with the default limits, 71 minutes are needed" {
+  export PR_REVIEW_DEADLINE_EPOCH=$(($(date +%s) + 4259))
+  review "$ESCALATED" shadow
+  not_asked_for_time "too little time left in the job"
+  [[ "$output" == *"4260 s are needed"* ]]
+}
+
+@test "time: a deadline that has passed asks nothing" {
+  export PR_REVIEW_DEADLINE_EPOCH=$(($(date +%s) - 5))
+  review "$CLEARED" shadow
+  not_asked_for_time "too little time left in the job"
+}
+
+@test "time: a missing deadline asks nothing" {
+  unset PR_REVIEW_DEADLINE_EPOCH
+  review "$CLEARED" shadow
+  not_asked_for_time "the job's deadline is not known"
+}
+
+@test "time: a deadline that is not a whole number asks nothing" {
+  for PR_REVIEW_DEADLINE_EPOCH in "" soon 99999999999.5 -99999999999 "99999999999 " 0x2540BE3FF 99999999999999999999 'a[$(touch pwned)]'; do
+    export PR_REVIEW_DEADLINE_EPOCH
+    : > "$POSTED"
+    review "$CLEARED" shadow
+    not_asked_for_time "the job's deadline is not known"
+  done
+  [ ! -e "$TEST_DIR/repo/pwned" ]
+}
+
 # ── The workflow ─────────────────────────────────────────────────────────────
 
 wf() { python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sys.argv[1])), default=str))' "$WF" | jq -r "$@"; }
@@ -324,4 +401,22 @@ wf() { python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sy
   [ "$(wf "$step | .with[\"retention-days\"]")" = 30 ]
   [ "$(wf "$step | .[\"continue-on-error\"]")" = true ]
   [ "$(wf "$step | .with.path")" = "$(wf '.jobs.review.steps[] | select(.name == "Review each PR (cascade)").env.ADVISORY_READS_DIR')" ]
+}
+
+@test "workflow: the deadline is the job's start plus its own timeout-minutes" {
+  local step='.jobs.review.steps[] | select(.id? == "deadline")'
+  # The two numbers of pr-review.yml that must not drift apart.
+  [ "$(wf "$step | .env.JOB_TIMEOUT_MINUTES")" = "$(wf '.jobs.review["timeout-minutes"]')" ]
+  # As early as it can be: only the token preflight, which must stay first, is before it.
+  [ "$(wf '.jobs.review.steps[1].id')" = deadline ]
+  [ "$(wf '.jobs.review.steps[] | select(.name == "Review each PR (cascade)").env.PR_REVIEW_DEADLINE_EPOCH')" = "\${{ steps.deadline.outputs.epoch }}" ]
+
+  local before after epoch
+  export GITHUB_OUTPUT="$TEST_DIR/github-output" JOB_TIMEOUT_MINUTES=60
+  before="$(date +%s)"
+  bash -c "$(wf "$step | .run")"
+  after="$(date +%s)"
+  epoch="$(sed -n 's/^epoch=//p' "$GITHUB_OUTPUT")"
+  [ "$epoch" -ge $((before + 3600)) ]
+  [ "$epoch" -le $((after + 3600)) ]
 }
