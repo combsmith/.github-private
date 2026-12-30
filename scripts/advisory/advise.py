@@ -257,7 +257,7 @@ def stop_for_the_day(reads: dict, said: str | None) -> Decimal | None:
     try:
         limit = Decimal(said)
         if limit.is_nan():      # a NaN compares with nothing and raises nothing: refuse it here
-            reason = "budget_unreadable"
+            reason, limit = "budget_unreadable", None   # and it is no limit for `min` to meet
         else:
             reason = "budget" if sum(read.worst for read in asked) > limit else None
     except ArithmeticError:
