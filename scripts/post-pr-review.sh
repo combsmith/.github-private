@@ -214,8 +214,39 @@ DECISION=$(jq -r '.decision' "$VERDICT_JSON")
 RISK=$(jq -r '.risk' "$VERDICT_JSON")
 # The body is model-written: redact it once here (#2830), so every artifact built
 # from it (approval review, fix-request, gate blocker) posts the scrubbed text.
-# Marker checks below run on the redacted body; redaction never touches a marker.
-BODY=$(jq -r '.body // ""' "$VERDICT_JSON" | redact_secrets)
+# Marker checks below run on the redacted body.
+#
+# redact_secrets drops everything after a private-key header with no footer, and
+# that can include the pr-review-agent marker. A random end line, appended before
+# redacting, survives only when nothing was dropped. When it is gone the text was
+# cut short (BODY_WITHHELD). The model's own markers are not copied back: they may
+# sit inside the dropped text. For an approve verdict the marker is rebuilt from
+# the verdict (decision, risk) and this run's head, as #2169 does for its word,
+# but only when the model's text held an approval marker for this head;
+# the fix-request and escalation posts build their own markers. A note says text
+# was withheld, and a cut-short fix-request goes to a human instead (it has lost
+# findings dev-lead would never see).
+NL=$'\n'
+RAW_BODY=$(jq -r '.body // ""' "$VERDICT_JSON")
+REDACT_END="redact-end-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')-$$"
+BODY_WITHHELD=false
+BODY=$(printf '%s\n%s\n' "$RAW_BODY" "$REDACT_END" | redact_secrets)
+if [[ "$BODY" == "$REDACT_END" || "$BODY" == *"$NL$REDACT_END" ]]; then
+  BODY=${BODY%"$REDACT_END"}
+  while [[ "$BODY" == *"$NL" ]]; do BODY=${BODY%"$NL"}; done
+else
+  BODY_WITHHELD=true
+  echo "::warning::the review text quoted a private-key header with no footer; the text after it is withheld from every post (#2830)"
+  BODY=$(printf '%s\n' "$RAW_BODY" | sed -zE 's/<!-- pr-review-agent v1 sha=[a-f0-9]+[^>]*-->//g' | redact_secrets)
+  # Only when the model's own text holds an approval marker for this head, so the
+  # approve guard below still fails closed on a missing or contradictory marker.
+  RAW_APPROVAL_RE="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA}[[:space:]][^>]*decision=approved?([[:space:]][^>]*)?-->"
+  if [[ "$DECISION" == "approve" || "$DECISION" == "approved" ]] && [[ "$RISK" =~ ^[A-Z]+$ ]] \
+     && [[ "$RAW_BODY" =~ $RAW_APPROVAL_RE ]]; then
+    BODY="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA} decision=approved risk=${RISK} -->$NL$NL$BODY"
+  fi
+  BODY="$BODY${NL}${NL}_Part of this review was withheld: it quoted a private-key header with no footer, so the text after the header was removed before posting (#2830)._"
+fi
 # metadata_only (#1551): the reviewer sets this true when EVERY blocking finding
 # is fixable by editing PR metadata alone (body / labels / linked issues) with no
 # code change. Absent/false ⇒ current behavior (no digest stamp, commit-only
@@ -970,9 +1001,15 @@ elif [[ "$DECISION" = "escalate" ]]; then
       echo "::warning::the review says approval is withheld only for unfinished CI, but the verdict or the live checks on $PR_URL do not confirm it — decision will be made by the standard delegation rules (#2945)"
     fi
   fi
-  if [[ "$CI_WITHHELD" = "true" ]] \
-     || { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
-     || ! adjudicate_escalates_to_human "$DECISION" "$RISK"; then
+  # A fix-request whose text was cut short by redaction has lost findings that
+  # dev-lead would then never see, so it goes to a human instead (#2830).
+  if [[ "$BODY_WITHHELD" = "true" ]]; then
+    echo "::warning::findings were withheld by redaction — escalating $PR_URL to a human instead of posting an incomplete fix-request (#2830)"
+  fi
+  if [[ "$BODY_WITHHELD" != "true" ]] && {
+       [[ "$CI_WITHHELD" = "true" ]] \
+       || { [[ "$ADJ_DECISION" == "request_changes" ]] && [[ "$RISK" != "HIGH" ]]; } \
+       || ! adjudicate_escalates_to_human "$DECISION" "$RISK"; }; then
     # Post fix-request comment
     COMMENT_FILE="/tmp/pr-comment-$$.txt"
     NEXT_CYCLE=$(( ${REVIEW_CYCLE:-0} + 1 ))
@@ -1134,6 +1171,9 @@ $BODY_WITHOUT_OLD_MARKER"
     ESC_ADJ_SECTION=""
     if [[ -n "$ADJ_NOTE" ]]; then
       ESC_ADJ_SECTION=$'\n\n'"$ADJ_NOTE"
+    fi
+    if [[ "$BODY_WITHHELD" = "true" ]]; then
+      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR."
     fi
     ESC_BODY=$(cat <<ESC_END
 $ESCALATION_COMMENT_MARKER

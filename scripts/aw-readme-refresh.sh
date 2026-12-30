@@ -240,7 +240,10 @@ overlong_lines() {
 # target unchanged.
 redact_content() {
   declare -F redact_secrets >/dev/null 2>&1 || return 1
-  if printf '%s\n' "$1" | grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----'; then
+  # No pipe here: under pipefail, `printf | grep -q` on a large input can kill
+  # printf with SIGPIPE once grep has matched, and the 141 reads as "no header".
+  local key_header='-----BEGIN [A-Z ]*PRIVATE KEY-----'
+  if [[ "$1" =~ $key_header ]]; then
     return 1
   fi
   printf '%s\n' "$1" | redact_secrets

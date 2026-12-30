@@ -130,3 +130,22 @@ EOS
   [ "$status" -eq 0 ]
   [ "$output" = "$(printf '%s\n' '# T' 'plain prose')" ]
 }
+
+@test "readme-refresh (#2965): a key header near the top of a large README is rejected under pipefail" {
+  # PRRT 7JOT1A: `printf | grep -q` lost to SIGPIPE on input larger than the pipe
+  # buffer, and the cut-short README passed as clean.
+  eval "$(awk '
+    /^redact_content\(\)/ { f=1 }
+    f                     { print }
+    f && /^\}$/           { f=0 }
+  ' "$SCRIPT")"
+  source "$(dirname "$SCRIPT")/lib/redact.sh"
+  set -o pipefail
+  local b big
+  b="-----BEGIN RSA PRIVATE"" KEY-----"
+  big="$(printf '%s\n' '# T' "$b"; for _ in $(seq 1 6000); do printf '%s\n' 'filler prose line that makes the README larger than a pipe buffer'; done)"
+  [ "${#big}" -gt 300000 ]
+  run redact_content "$big"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}

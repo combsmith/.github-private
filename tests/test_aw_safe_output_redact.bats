@@ -11,8 +11,11 @@ setup() {
   mkdir -p "$BIN"
   export POSTED="$BATS_TEST_TMPDIR/posted.txt"
   : >"$POSTED"
+  export GH_CALLS="$BATS_TEST_TMPDIR/gh_calls.txt"
+  : >"$GH_CALLS"
   cat >"$BIN/gh" <<'SH'
 #!/usr/bin/env bash
+echo "$*" >>"$GH_CALLS"
 if [ "$1 $2" = "issue comment" ]; then
   prev=""
   for a in "$@"; do
@@ -43,4 +46,19 @@ SH
   ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
   [ "$status" -eq 0 ]
   [ "$(cat "$POSTED")" = "Thanks for the report." ]
+}
+
+@test "#2830: a comment that redacts to nothing is rejected before any label is applied" {
+  # A key header with no footer drops the whole comment; built in two parts so
+  # this file holds no key header.
+  local hdr="-----BEGIN RSA PRIVATE"" KEY-----"
+  jq -n --arg c "${hdr}
+FAKEKEYBODY" '{labels:["bug"], comment:$c}' >"$RESULT"
+  cd "$ROOT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  echo "$output" >&2; cat "$GH_CALLS" >&2
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"redaction removed the whole comment"* ]]
+  [ ! -s "$GH_CALLS" ]
+  [ ! -s "$POSTED" ]
 }
