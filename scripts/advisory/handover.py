@@ -170,11 +170,15 @@ def credit(verdict: dict, results: dict) -> None:
     def own(text: str) -> str:
         return CREDIT.sub(named, words.sub(REMOVED, text) if words else text)
 
-    for holder, fields in [(verdict, ("summary",))] + [(each, ("title", "message", "description"))
-                                                       for each in findings_of(verdict)]:
-        for field in fields:
-            if isinstance(holder.get(field), str):
-                holder[field] = own(holder[field])
+    # Only .body (or .summary, for an escalation) is posted, never a finding's fields: a marker
+    # in a finding credits nobody the reader can see, so it must not count.
+    for each in findings_of(verdict):
+        for field in ("title", "message", "description"):
+            if isinstance(each.get(field), str):
+                each[field] = own(each[field])
+    credited.clear()
+    if isinstance(verdict.get("summary"), str):
+        verdict["summary"] = own(verdict["summary"])
     note = line_of(results, readers)
 
     def uncredited(done: list) -> str:
@@ -189,6 +193,7 @@ def credit(verdict: dict, results: dict) -> None:
     if verdict.get("decision") == "escalate" and isinstance(verdict.get("summary"), str):
         # an escalation to a human posts the summary, not the body
         verdict["summary"] += "\n\n" + note + uncredited(credited)
+    credited.clear()
     body = verdict.get("body")
     if not isinstance(body, str) or not body:
         return

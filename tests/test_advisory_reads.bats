@@ -479,6 +479,37 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
   [ "$(posted_body | grep -nF "$LINE" | cut -d: -f1)" -lt "$(posted_body | grep -n '^### Findings' | cut -d: -f1)" ]
 }
 
+# A finding's own fields are never posted, so a marker only there credits nobody.
+adopted_once() { # <message> <body text>
+  say single-review-verdict approve LOW "[{\"severity\":\"minor\",\"category\":\"logic\",\"file\":\"a.sh\",\"line\":7,\"message\":\"$1\",\"adopted_from\":\"kimi\"}]" "### Findings
+- $2"
+  review "$CLEARED" on
+  approved
+  [ "$(posted_body | grep -cF 'kimi')" -ge 1 ]
+}
+
+@test "adopted: a marker only in a finding's message still leaves the reader named once in the body" {
+  adopted_once 'm {{first-raised-by:kimi}}' 'my words'
+  [ "$(posted_body | grep -c 'first raised\|First raised')" -eq 1 ]
+}
+
+@test "adopted: a marker only in the body names the reader once" {
+  adopted_once 'm' 'my words {{first-raised-by:kimi}}'
+  [ "$(posted_body | grep -c 'first raised\|First raised')" -eq 1 ]
+}
+
+@test "adopted: a marker in both the message and the body names the reader once" {
+  adopted_once 'm {{first-raised-by:kimi}}' 'my words {{first-raised-by:kimi}}'
+  [ "$(posted_body | grep -c 'first raised\|First raised')" -eq 1 ]
+}
+
+@test "adopted: a marker only in a message, in a human escalation, names the reader once" {
+  say single-review-verdict escalate HIGH '[{"severity":"minor","category":"logic","file":"a.sh","line":7,"message":"m {{first-raised-by:kimi}}","adopted_from":"kimi"}]' '### Findings
+- mine'
+  review "$CLEARED" on
+  [ "$(grep -c 'First raised by an advisory reader' "$POSTED")" -eq 1 ]
+}
+
 @test "adopted: an unknown reader, or one that did not read, is removed" {
   for name in mallory astra '@octocat'; do
     : > "$POSTED"; rm -rf "$ADVISORY_READS_DIR"
