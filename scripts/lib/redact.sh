@@ -31,15 +31,21 @@ redact_secrets() {
   # key after model text must redact the model text BEFORE appending it, as
   # initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
   # tests/test_redact.bats holds the cases from the #2953 security reads.
+  #
+  # The PEM rules run FIRST. A token rule whose class holds '-' (sk-, ya29.,
+  # Bearer, AIza) run on into a header ate its leading dashes, so the header no
+  # longer matched and the key body passed through (#2953 review). A line the
+  # range deletes takes any token on it along; every other line still gets the
+  # token rules below.
   sed -E \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
+***REDACTED-PRIVATE-KEY***' \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
     -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
-    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
-***REDACTED-PRIVATE-KEY***'
+    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g'
 }

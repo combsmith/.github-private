@@ -87,3 +87,33 @@ next line" ]
   ! grep -q SECRET2 <<<"$out" || false
   ! grep -q AAA <<<"$out" || false
 }
+
+# pr-review escalation on #2953 (claim 3): the token rules ran before the PEM
+# rules, and a token pattern whose class holds '-' (sk-, sk-ant-, ya29., Bearer,
+# AIza) ate the dashes of a header it touched, so the header no longer matched
+# and the key body passed through. The PEM rules now run first.
+@test "a token run on into a key header does not hide the header (sk-, sk-ant-, ya29., Bearer, AIza, gh, PAT)" {
+  local pre out
+  for pre in sk-FAKEFAKEFAKEFAKEFAKEFAKE sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE ya29.FAKE \
+             "Bearer FAKEFAKEFAKEFAKEFAKEFAKE" AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFA \
+             ghp_FAKEFAKEFAKEFAKEFAKEFAKE github_pat_FAKEFAKEFAKEFAKEFAKE; do
+    out="$(printf '%s\n' before "$pre$B" FAKEKEYBODY1 FAKEKEYBODY2 "$E" after | redact_secrets)"
+    no_key_material "$out"
+    [ "$out" = "before
+$M
+after" ]
+  done
+}
+
+@test "a token run on into a key footer still closes the block, and a token on its own line is still redacted" {
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "sk-FAKEFAKEFAKEFAKEFAKEFAKE$E" after sk-FAKEFAKEFAKEFAKEFAKEFAKE | redact_secrets)"
+  [ "$out" = "$M
+after
+***REDACTED-API-KEY***" ]
+}
+
+@test "a one-line block touched by a token on both sides is redacted, and the token after it too" {
+  out="$(printf '%s\n' "x ya29.FAKE${B}FAKEKEYBODY${E}sk-FAKEFAKEFAKEFAKEFAKEFAKE" | redact_secrets)"
+  no_key_material "$out"
+  [[ "$out" != *"sk-FAKE"* && "$out" != *"ya29.FAKE"* ]]
+}
