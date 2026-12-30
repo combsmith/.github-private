@@ -156,6 +156,10 @@ processors:
       - dev_lead.engines_used
       - dev_lead.fallback
       - dev_lead.fallback_reason
+      - dev_lead.intent
+      - dev_lead.cc_blocks
+      - dev_lead.cc_verdict
+      - dev_lead.rate_limit_source
     # Defense in depth for the values of allowlisted keys: mask anything shaped
     # like an email, a credential (same token formats as scripts/lib/redact.sh)
     # or a file path. The path pattern masks the WHOLE token holding two or more
@@ -312,11 +316,19 @@ processors:
       - delete_key(resource.attributes, "dev_lead.conclusion") where resource.attributes["dev_lead.conclusion"] != nil and not (IsString(resource.attributes["dev_lead.conclusion"]) and IsMatch(resource.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.engines_used") where resource.attributes["dev_lead.engines_used"] != nil and not (IsString(resource.attributes["dev_lead.engines_used"]) and IsMatch(resource.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.fallback_reason") where resource.attributes["dev_lead.fallback_reason"] != nil and not (IsString(resource.attributes["dev_lead.fallback_reason"]) and IsMatch(resource.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(resource.attributes, "dev_lead.intent") where resource.attributes["dev_lead.intent"] != nil and not (IsString(resource.attributes["dev_lead.intent"]) and IsMatch(resource.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(resource.attributes, "dev_lead.cc_blocks") where resource.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(resource.attributes["dev_lead.cc_blocks"]) or (IsString(resource.attributes["dev_lead.cc_blocks"]) and IsMatch(resource.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(resource.attributes, "dev_lead.cc_verdict") where resource.attributes["dev_lead.cc_verdict"] != nil and not (IsString(resource.attributes["dev_lead.cc_verdict"]) and IsMatch(resource.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(resource.attributes, "dev_lead.rate_limit_source") where resource.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(resource.attributes["dev_lead.rate_limit_source"]) and IsMatch(resource.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
       - delete_key(log.attributes, "dev_lead.hold_applied") where log.attributes["dev_lead.hold_applied"] != nil and not (IsBool(log.attributes["dev_lead.hold_applied"]) or (IsString(log.attributes["dev_lead.hold_applied"]) and IsMatch(log.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(log.attributes, "dev_lead.fallback") where log.attributes["dev_lead.fallback"] != nil and not (IsBool(log.attributes["dev_lead.fallback"]) or (IsString(log.attributes["dev_lead.fallback"]) and IsMatch(log.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(log.attributes, "dev_lead.conclusion") where log.attributes["dev_lead.conclusion"] != nil and not (IsString(log.attributes["dev_lead.conclusion"]) and IsMatch(log.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(log.attributes, "dev_lead.engines_used") where log.attributes["dev_lead.engines_used"] != nil and not (IsString(log.attributes["dev_lead.engines_used"]) and IsMatch(log.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(log.attributes, "dev_lead.fallback_reason") where log.attributes["dev_lead.fallback_reason"] != nil and not (IsString(log.attributes["dev_lead.fallback_reason"]) and IsMatch(log.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(log.attributes, "dev_lead.intent") where log.attributes["dev_lead.intent"] != nil and not (IsString(log.attributes["dev_lead.intent"]) and IsMatch(log.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(log.attributes, "dev_lead.cc_blocks") where log.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(log.attributes["dev_lead.cc_blocks"]) or (IsString(log.attributes["dev_lead.cc_blocks"]) and IsMatch(log.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(log.attributes, "dev_lead.cc_verdict") where log.attributes["dev_lead.cc_verdict"] != nil and not (IsString(log.attributes["dev_lead.cc_verdict"]) and IsMatch(log.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(log.attributes, "dev_lead.rate_limit_source") where log.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(log.attributes["dev_lead.rate_limit_source"]) and IsMatch(log.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
       - set(log.body, "") where not IsString(log.body)
       - set(log.body, "") where not IsMatch(log.body, "^claude_code\\.[a-z_.]+$")
       - delete_matching_keys(scope.attributes, ".*")
@@ -447,11 +459,19 @@ processors:
       - delete_key(resource.attributes, "dev_lead.conclusion") where resource.attributes["dev_lead.conclusion"] != nil and not (IsString(resource.attributes["dev_lead.conclusion"]) and IsMatch(resource.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.engines_used") where resource.attributes["dev_lead.engines_used"] != nil and not (IsString(resource.attributes["dev_lead.engines_used"]) and IsMatch(resource.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.fallback_reason") where resource.attributes["dev_lead.fallback_reason"] != nil and not (IsString(resource.attributes["dev_lead.fallback_reason"]) and IsMatch(resource.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(resource.attributes, "dev_lead.intent") where resource.attributes["dev_lead.intent"] != nil and not (IsString(resource.attributes["dev_lead.intent"]) and IsMatch(resource.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(resource.attributes, "dev_lead.cc_blocks") where resource.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(resource.attributes["dev_lead.cc_blocks"]) or (IsString(resource.attributes["dev_lead.cc_blocks"]) and IsMatch(resource.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(resource.attributes, "dev_lead.cc_verdict") where resource.attributes["dev_lead.cc_verdict"] != nil and not (IsString(resource.attributes["dev_lead.cc_verdict"]) and IsMatch(resource.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(resource.attributes, "dev_lead.rate_limit_source") where resource.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(resource.attributes["dev_lead.rate_limit_source"]) and IsMatch(resource.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
       - delete_key(datapoint.attributes, "dev_lead.hold_applied") where datapoint.attributes["dev_lead.hold_applied"] != nil and not (IsBool(datapoint.attributes["dev_lead.hold_applied"]) or (IsString(datapoint.attributes["dev_lead.hold_applied"]) and IsMatch(datapoint.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(datapoint.attributes, "dev_lead.fallback") where datapoint.attributes["dev_lead.fallback"] != nil and not (IsBool(datapoint.attributes["dev_lead.fallback"]) or (IsString(datapoint.attributes["dev_lead.fallback"]) and IsMatch(datapoint.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(datapoint.attributes, "dev_lead.conclusion") where datapoint.attributes["dev_lead.conclusion"] != nil and not (IsString(datapoint.attributes["dev_lead.conclusion"]) and IsMatch(datapoint.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(datapoint.attributes, "dev_lead.engines_used") where datapoint.attributes["dev_lead.engines_used"] != nil and not (IsString(datapoint.attributes["dev_lead.engines_used"]) and IsMatch(datapoint.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(datapoint.attributes, "dev_lead.fallback_reason") where datapoint.attributes["dev_lead.fallback_reason"] != nil and not (IsString(datapoint.attributes["dev_lead.fallback_reason"]) and IsMatch(datapoint.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(datapoint.attributes, "dev_lead.intent") where datapoint.attributes["dev_lead.intent"] != nil and not (IsString(datapoint.attributes["dev_lead.intent"]) and IsMatch(datapoint.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(datapoint.attributes, "dev_lead.cc_blocks") where datapoint.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(datapoint.attributes["dev_lead.cc_blocks"]) or (IsString(datapoint.attributes["dev_lead.cc_blocks"]) and IsMatch(datapoint.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(datapoint.attributes, "dev_lead.cc_verdict") where datapoint.attributes["dev_lead.cc_verdict"] != nil and not (IsString(datapoint.attributes["dev_lead.cc_verdict"]) and IsMatch(datapoint.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(datapoint.attributes, "dev_lead.rate_limit_source") where datapoint.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(datapoint.attributes["dev_lead.rate_limit_source"]) and IsMatch(datapoint.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
 
   # Exemplars carry their own attribute set (filteredAttributes) that neither the
   # allowlist nor transform/sanitize reaches, and OTTL cannot clear them. Claude

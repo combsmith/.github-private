@@ -470,7 +470,7 @@ if [[ "${DEV_LEAD_DRY_RUN:-false}" = "false" ]] && [[ -n "${PR_NUMBER:-}" ]]; th
   # trap) puts it back however we exit; checkout_pr_in_worktree chains its own
   # cleanup onto this trap.
   # shellcheck disable=SC2154 # rc is set by the trap string itself
-  trap 'rc=$?; restore_auto_merge; [ -z "$DLH_DIR" ] || rm -rf "$DLH_DIR"; hold_label_exit_guard "$rc"' EXIT
+  trap 'rc=$?; cc_note_exit "$INTENT_TYPE" "$rc"; restore_auto_merge; [ -z "$DLH_DIR" ] || rm -rf "$DLH_DIR"; hold_label_exit_guard "$rc"' EXIT
   hold_auto_merge
   # Resolve HEAD_SHA after holding auto-merge: for issue_comment intents
   # (on-mention, fix-bot-comment) only pr_number is provided, not head_sha.
@@ -4983,6 +4983,7 @@ post_resolve_failed_marker() {
     pushed_head=$(git rev-parse HEAD 2>/dev/null || true)
     [[ -n "$pushed_head" ]] && HEAD_SHA="$pushed_head"
   fi
+  cc_note_verdict "$intent" "blocked"  # the marker's own status (#3114)
   post_reviews_rate_limited "$intent" "resolve-failed"
 }
 
@@ -5104,13 +5105,16 @@ case "$INTENT_TYPE" in
         # No-op guard (#1340): the fix nets base…head to zero — already flagged
         # for a human, auto-merge disabled. Post no applied/no-changes/retry
         # marker and do not re-enable auto-merge or resolve threads.
+        cc_note_verdict "fix-reviews" "failed"
         echo "::warning::fix-reviews produced a net-zero diff — flagged for human, not pushed (#1340)"
       elif [ "$cp_rc" -eq 4 ]; then
+        cc_note_verdict "fix-reviews" "failed"
         echo "::warning::fix-reviews was refused by a push guard (test tamper/regression, sync-stub or channel-pin) — flagged for human, not pushed (#2013/#2185/#2220)"
       else
         notify_coderabbit_resolve
         if has_hard_blockers; then
           echo "::warning::Tier-1 blockers still present ($(blocking_reason_phrase)) — posting retry marker with backoff"
+          cc_note_verdict "fix-reviews" "blocked"
           post_reviews_rate_limited "fix-reviews" "blocked"
         elif has_tier1_blockers; then
           echo "::notice::Unresolved bot review threads remain — not posting no-changes terminal to allow future retries"

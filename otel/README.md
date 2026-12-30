@@ -134,7 +134,8 @@ The logic is in [`scripts/otel-shipper.sh`](../scripts/otel-shipper.sh) and
 
 Every artifact is untrusted. One is shipped only when all of these hold:
 
-1. The name is `otel-<run_id>-<attempt>`, and the run id in the name matches the
+1. The name is `otel-<run_id>-<attempt>` (or that with `-push`, the push job's outcome
+   record, whose object and marker keys keep the suffix), and the run id in the name matches the
    listing's `workflow_run.id`.
 2. The run comes from the repository itself, not a fork.
 3. The listed size is under `SHIP_MAX_ARTIFACT_BYTES`.
@@ -257,8 +258,8 @@ combsmith/software-factory-control-room, are out of scope here.
 ## Run outcome record (story 6, #2709)
 
 Before the flush, "Record dev-lead run outcome" (`if: always()`,
-`continue-on-error: true`, `timeout-minutes: 1`) sends ONE OTLP log record per run
-to the collector. It has `event.name=dev_lead.run_outcome` and the story-4 resource
+`continue-on-error: true`, `timeout-minutes: 1`) sends the dispatch job's OTLP log
+record to the collector. It has `event.name=dev_lead.run_outcome` and the story-4 resource
 attributes, so it joins the session telemetry on `github.run_id`. Its attributes:
 
 | Attribute | Value | Source |
@@ -268,6 +269,18 @@ attributes, so it joins the session telemetry on `github.run_id`. Its attributes
 | `dev_lead.engines_used` | e.g. `claude,gemini`: every engine the writer called, including one whose call failed (#2747). A triage or rubber-duck call is listed only when it succeeds. An engine skipped before any call is not listed | `ENGINE_INVOCATION_LOG_FILE` (`scripts/engine.sh`, each engine the writer called and whether it `served` or `failed`), then the token ledger `TOKEN_LOG_FILE` |
 | `dev_lead.fallback` | bool: the writer passed over at least one engine. It does not mean another engine served the run: `dev_lead.engines_used` lists every engine the writer called, failed ones included, and `dev_lead.conclusion` tells whether the run succeeded | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
 | `dev_lead.fallback_reason` | e.g. `claude:rate-limited`: each engine passed over, and why | the same file |
+| `dev_lead.intent` | the run's intent, e.g. `fix-reviews` (#3114) | the classify step's output |
+| `dev_lead.cc_blocks` | int: how many times the claim-correction Stop hook blocked in a fix-reviews pass. Absent when the hook did not run (off, no Claude hop served, or no heartbeat), so 0 always means "ran and never blocked" | `CLAIM_CORRECTION_OUTCOME_FILE` (`scripts/lib/claim-correction.sh`) |
+| `dev_lead.cc_verdict` | the fix-reviews terminal status, with the hook on or off: `applied`, `partial`, `not-applied`, `no-changes`, `blocked` (hard blockers or an unresolved thread left a retry marker) or `failed` (the pass exited non-zero, or a push guard refused it). Absent when the pass posted no status, for example when every engine was rate-limited | the same file |
+| `dev_lead.rate_limit_source` | `structured`, `regex` or `both`: what classified the run's first rate-limited Claude hop | `ENGINE_RATE_LIMIT_SOURCE_FILE` (`scripts/engine.sh`) |
+
+**A handoff has two records (#3114).** The dispatch job cannot see the verdict of a
+pass it hands to the push job, so its record leaves `cc_blocks` and `cc_verdict` out.
+The push job writes a second record with the same `github.run_id` and
+`github.run_attempt`: the intent, the two claim-correction fields and its own
+`conclusion`. So group by run before counting runs. The push job starts and flushes the
+collector with the dispatch job's own steps, sends the record from "Record push outcome",
+and uploads the output as `otel-<run_id>-<attempt>-push`.
 
 `scripts/lib/dev-lead-outcome.sh` builds the record (pure). An input the step
 cannot know (a missing or malformed value, or the hold of a run that handed off to

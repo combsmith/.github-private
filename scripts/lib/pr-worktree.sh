@@ -106,8 +106,12 @@ checkout_pr_in_worktree() {
   _prev_exit="$(trap -p EXIT | sed -n -E "s/^trap -- '(.*)' (EXIT|0)\$/\1/p")"
   # Deliberately expand $_prev_exit now to bake the captured prior trap into the
   # new handler; it is gone by the time the trap fires.
-  # shellcheck disable=SC2064
-  trap "cleanup_pr_worktree${_prev_exit:+; $_prev_exit}" EXIT
+  # shellcheck disable=SC2064,SC2154
+  # The pass's exit status is captured first and restored after cleanup, so a
+  # chained handler that reads `rc=$?` sees the real status, not cleanup's 0.
+  # `(exit rc) && :` keeps that status without tripping errexit (set -e) before
+  # the chained handler runs.
+  trap "_pr_wt_rc=\$?; cleanup_pr_worktree; (exit \$_pr_wt_rc) && :${_prev_exit:+; $_prev_exit}" EXIT
 
   # Clear stale worktree state left by crashed prior runs on this same runner
   # before we check the PR branch out. Without this, `gh pr checkout` below

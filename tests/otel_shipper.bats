@@ -617,6 +617,37 @@ PY
   [[ "$output" == *"already shipped: 1"* ]]
 }
 
+@test "sweep: the push job's -push artifact ships next to the attempt's own, with its own marker (#3114)" {
+  _page acme/widget 1 "$(_artifact 7 otel-201-1 201)" "$(_artifact 8 otel-201-1-push 201)"
+  _run 201
+  _good_zip "${GH_FIX}/zip.7"
+  _zip "${GH_FIX}/zip.8" "otel-logs.jsonl=${FIX}/otel-logs.jsonl"
+  export OTEL_S3_BUCKET=example-bucket SHIP_DRY_RUN=false
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"shipped: 2"* ]]
+  local f
+  for f in raw/source=ci/dt=2026-12-06/signal=logs/acme.widget.201-1.jsonl \
+    raw/source=ci/dt=2026-12-06/signal=logs/acme.widget.201-1-push.jsonl \
+    state/shipper/acme/widget/201-1.json state/shipper/acme/widget/201-1-push.json; do
+    [ -f "${AWS_OBJ}/${f}" ] || { echo "missing $f"; return 1; }
+  done
+  run bash "$SCRIPT"
+  [[ "$output" == *"already shipped: 2"* ]]
+}
+
+@test "sweep: the -push suffix gets no lighter checks (#3114)" {
+  _page acme/widget 1 "$(_artifact 7 otel-999-1-push 201)" "$(_artifact 8 otel-201-1-pushx 201)" \
+    "$(_artifact 9 otel-201-1-push 201 2048 2026-12-06T08:00:00Z false 99)"
+  _run 201
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"otel-999-1-push: run-id-mismatch"* ]]
+  [[ "$output" == *"otel-201-1-pushx: bad-name"* ]]
+  [[ "$output" == *"otel-201-1-push: fork"* ]]
+  run ! grep -q '/zip' "$GH_LOG"
+}
+
 @test "sweep: an attempt already marked is not downloaded again (dedup)" {
   _page acme/widget 1 "$(_artifact 7 otel-201-1 201)"
   _run 201
