@@ -590,7 +590,9 @@ PYEOF
   if [[ ! -s "$comment_file" ]] && AW_RESULT_JSON="$result_json" python3 -c '
 import json, os, sys
 r = json.loads(os.environ["AW_RESULT_JSON"])
-sys.exit(0 if (not r.get("skip") and r.get("comment")) else 1)'; then
+c = r.get("comment")
+# Only a comment that had text is "removed by redaction"; a blank one posts nothing.
+sys.exit(0 if (not r.get("skip") and isinstance(c, str) and c.strip()) else 1)'; then
     rm -f "$comment_file"
     echo "safe-output apply: rejected — redaction removed the whole comment (a private-key header with no footer?); nothing written" >&2
     exit 1

@@ -62,3 +62,14 @@ FAKEKEYBODY" '{labels:["bug"], comment:$c}' >"$RESULT"
   [ ! -s "$GH_CALLS" ]
   [ ! -s "$POSTED" ]
 }
+
+@test "#2953 review: a whitespace-only comment is not blamed on redaction; labels apply, nothing is posted" {
+  jq -n '{labels:["bug"], comment:"  \n\t "}' >"$RESULT"
+  cd "$ROOT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  echo "$output" >&2; cat "$GH_CALLS" >&2
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"redaction removed"* ]]
+  ! grep -q '^issue comment' "$GH_CALLS" || false
+  [ ! -s "$POSTED" ]
+}
