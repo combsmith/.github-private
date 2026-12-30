@@ -170,13 +170,13 @@ class PathsAndFiles(Case):
         self.assertEqual(sorted(self.vendors.asked()), ["astra", "kimi"])
 
     def test_a_reader_is_asked_as_configured(self):
-        for effort, astras, kimis in (("critical", "max", "xhigh"), ("elsewhere", "xhigh", "high")):
+        for effort, astra_effort, kimi_effort in (("critical", "max", "xhigh"), ("elsewhere", "xhigh", "high")):
             self.run_it("deep", effort=effort, kimi=[chat()], astra=[response("completed")])
             asked = {s["name"]: s for s in self.vendors.sent if s["act"] in ("create", "chat")}
             astra, kimi = asked["astra"]["body"], asked["kimi"]["body"]
             self.assertEqual((astra["reasoning"], astra["max_output_tokens"], astra["background"], astra["store"]),
-                             ({"effort": astras}, 72000, True, True))
-            self.assertEqual((kimi["reasoning_effort"], kimi["max_completion_tokens"]), (kimis, 64000))
+                             ({"effort": astra_effort}, 72000, True, True))
+            self.assertEqual((kimi["reasoning_effort"], kimi["max_completion_tokens"]), (kimi_effort, 64000))
             self.assertEqual([m["role"] for m in kimi["messages"]], ["system", "user"])
             for told, data in ((astra["instructions"], astra["input"]), [m["content"] for m in kimi["messages"]]):
                 self.assertIn("An advisory reader's instructions", told)
