@@ -240,6 +240,8 @@ def _listed(paths: list, most: int) -> str:
     line begins with `*`, since one of `-` reads as a line removed."""
     lines, left = [], most
     for path in paths:
+        if left < 5:    # the least a line takes is `* ""` and a newline
+            break
         line = "* %s\n" % json.dumps(path, ensure_ascii=False)
         if _size(line) <= left:
             lines.append(line)
