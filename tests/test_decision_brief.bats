@@ -572,6 +572,26 @@ exit 0'
   grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$pkg/brief.md"
 }
 
+@test "open-pr (#2953 review): a footerless key header that would cut a file short stops the landing before any write" {
+  # Redaction drops everything after a key header with no footer (fail closed).
+  # Committing that would land a truncated brief, so open-pr.sh refuses instead,
+  # in a dry run too. Assembled from pieces so no literal key header is committed.
+  pkg="$(copy_good)"
+  local dashes="-----" body
+  body="$(cat "$pkg/brief.md")"
+  { printf '%sBEGIN RSA PRIVATE KEY%s\n' "$dashes" "$dashes"; printf '%s\n' "$body"; } >"$pkg/brief.md"
+  mock_gh_live
+  REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 \
+    IDEA_TITLE="WidgetLint" GIT_USER_NAME="don-petry" run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"brief.md"*"private-key header with no footer"* ]]
+  ! grep -qE 'git/blobs|git/refs|pr create' "$GH_LOG" || false
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" \
+    DISCUSSION_NUMBER=413 IDEA_TITLE="WidgetLint" GIT_USER_NAME=tester run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -ne 0 ]
+  [ ! -s "$TMP/dry.jsonl" ]
+}
+
 @test "open-pr (live, branch + PR exist): appends to the branch, comments on the PR, opens no second PR" {
   pkg="$(copy_good)"
   mock_gh_live

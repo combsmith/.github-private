@@ -86,6 +86,28 @@ while IFS= read -r f; do files+=("$f"); done < <(cd "$PACKAGE_DIR" && find . -ty
 [[ ${#files[@]} -gt 0 ]] || { echo "::error::PACKAGE_DIR '$PACKAGE_DIR' holds no files" >&2; exit 1; }
 [[ -f "$PACKAGE_DIR/brief.md" ]] || { echo "::error::PACKAGE_DIR has no brief.md" >&2; exit 1; }
 
+# ── redacted copies of the files (before any write, dry run included) ─────────
+# The package files are model-written (Mary) and land in the target repo, so each
+# is redacted before it is committed (#2830, #2953 review). land-approved.sh
+# rebuilds them from comments post-discussion.sh redacted, but a brief posted
+# before that redaction, or another caller, would otherwise commit them raw.
+# redact_secrets drops everything after a private-key header with no footer; a
+# random end line, redacted with the file, survives only when nothing was
+# dropped. A file cut short that way is refused, not landed truncated.
+red_dir="$(mktemp -d)"
+trap 'rm -rf "$red_dir"' EXIT
+redact_end="redact-end-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')-$$"
+i=0
+for f in "${files[@]}"; do
+  i=$((i + 1))
+  redact_secrets <"$PACKAGE_DIR/$f" >"$red_dir/$i" || { echo "::error::could not redact ${f}; not landing" >&2; exit 1; }
+  if [[ "$({ cat "$PACKAGE_DIR/$f"; printf '\n%s\n' "$redact_end"; } | redact_secrets | tail -n 1)" != "$redact_end" ]]; then
+    echo "::error::${f} quotes a private-key header with no footer, so redaction would cut it short; not landing (#2830). Remove the key text from the brief, then land it again." >&2
+    exit 1
+  fi
+  cmp -s "$PACKAGE_DIR/$f" "$red_dir/$i" || echo "::warning::${f}: credential-shaped text was redacted before the commit (#2830)"
+done
+
 branch="${BRANCH_PREFIX}/${SLUG}"
 dest_prefix="${IDEAS_DIR}/${SLUG}"
 disc_url="https://github.com/${REPO}/discussions/${DISCUSSION_NUMBER}"
@@ -217,18 +239,10 @@ fi
 base_tree="$(gh api "repos/${REPO}/git/commits/${parent_sha}" --jq '.tree.sha')"
 
 # ── one commit: blobs → tree → commit → ref ───────────────────────────────────
-# The package files are model-written (Mary) and land in the target repo, so each
-# is redacted before it is committed (#2830, #2953 review). land-approved.sh
-# rebuilds them from comments post-discussion.sh redacted, but a brief posted
-# before that redaction, or another caller, would otherwise commit them raw.
-red_dir="$(mktemp -d)"
-trap 'rm -rf "$red_dir"' EXIT
 tree_entries='[]'
 i=0
 for f in "${files[@]}"; do
   i=$((i + 1))
-  redact_secrets <"$PACKAGE_DIR/$f" >"$red_dir/$i" || { echo "::error::could not redact ${f}; not landing" >&2; exit 1; }
-  cmp -s "$PACKAGE_DIR/$f" "$red_dir/$i" || echo "::warning::${f}: credential-shaped text was redacted before the commit (#2830)"
   blob_sha="$(jq -n --rawfile c "$red_dir/$i" '{content:$c, encoding:"utf-8"}' \
     | gh api "repos/${REPO}/git/blobs" -X POST --input - --jq '.sha')"
   tree_entries="$(jq -c --arg p "${dest_prefix}/${f}" --arg s "$blob_sha" \
