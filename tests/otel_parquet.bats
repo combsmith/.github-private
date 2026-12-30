@@ -26,7 +26,9 @@
 #     each work item up to its first success, and folds private repositories
 #     into one 'private' row; the tool-loop query (#2886) orders each session
 #     by event_sequence with parameterised floors, each also gated on the
-#     persona's p99 from 20 sessions up (#2914); every saved query is
+#     persona's p99 from 20 sessions up (#2914); hooks-soak (#3131), run in
+#     SQLite, counts a handoff once, keeps an unknown block count out of the
+#     rate, and gives no share under 20; every saved query is
 #     listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
@@ -886,6 +888,141 @@ PY
   for c in "${WORK_ITEM_CHURN_COLS[@]}"; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" <<< "$section" || { echo "no definition: $c"; false; }
   done
+}
+
+# ---------------------------------------------------------------------------
+# hooks-soak.sql (#3131): run in SQLite, on days taken from the query's own window
+# ---------------------------------------------------------------------------
+
+# _hooks_soak: run the Python on stdin with q (the SQLite harness), START and END
+# (the query's two dates), rows() and add() defined. It must print ok.
+_hooks_soak() {
+  { cat <<'PY'
+import datetime
+import re
+import otel_athena_sqlite as q
+START, END = re.search(r"BETWEEN '(\d{4}-\d\d-\d\d)' AND '(\d{4}-\d\d-\d\d)'", q.translate("hooks-soak.sql")).groups()
+day = lambda d, n: str(datetime.date.fromisoformat(d) + datetime.timedelta(days=n))
+db = q.connect()
+def add(run_id, date=START, **kw):
+    q.outcome(db, run_id, date, **{"intent": "fix-reviews", **kw})
+def rows():
+    got = q.run(db, "hooks-soak.sql")
+    by = {r["ring"]: r for r in got}
+    assert len(by) == len(got), got
+    return by
+PY
+    cat
+    echo 'print("ok")'
+  } > "${T}/hooks_soak.py"
+  PYTHONPATH="${REPO_ROOT}/tests" PYTHONDONTWRITEBYTECODE=1 run python3 "${T}/hooks_soak.py"
+  [ "$output" = "ok" ] || { echo "$output"; false; }
+}
+
+@test "hooks-soak.sql: a handoff's two rows are one pass; a re-run attempt is its own; one row per ring and one overall" {
+  _hooks_soak <<'PY'
+# the dispatch row has the engine facts, the push row the hook's: either order
+add(1, rate_limit_source="structured", time_unix_nano=1)
+add(1, cc_blocks=1, cc_verdict="applied", time_unix_nano=2)
+add(1, run_attempt=2, cc_blocks=0, cc_verdict="no-changes")
+add(2, ring="ring0", cc_blocks=2, cc_verdict="partial")
+add(3, ring=None, cc_blocks=0, cc_verdict="applied")
+by = rows()
+assert set(by) == {"(all)", "stable", "ring0", "(none)"}, by
+s, a = by["stable"], by["(all)"]
+assert (s["fix_reviews_passes"], s["blocked_passes"], s["self_corrected_passes"], s["unknown_block_passes"]) == (2, 1, 1, 0), s
+assert (s["rate_limited_runs"], s["structured_only_runs"]) == (1, 1), s
+assert (a["fix_reviews_passes"], a["blocked_passes"], a["self_corrected_passes"], a["rate_limited_runs"]) == (4, 2, 1, 1), a
+PY
+}
+
+@test "hooks-soak.sql: a null cc_blocks is unknown, not 0, and stays out of the rate and the mean" {
+  _hooks_soak <<'PY'
+# 20 blocked passes: 9 applied, 11 not (one with no verdict); 4 of them blocked twice
+for i in range(20):
+    add(i, cc_blocks=2 if i < 4 else 1, cc_verdict="applied" if i < 9 else None if i == 9 else "not-applied")
+add(100, cc_blocks=0, cc_verdict="applied")
+for i in range(200, 205):
+    add(i, cc_verdict="applied")
+# the claim-correction hook runs on fix-reviews only
+add(300, intent="fix-ci", cc_blocks=5, cc_verdict="applied")
+add(301, intent=None)
+s = rows()["stable"]
+assert (s["fix_reviews_passes"], s["blocked_passes"], s["unknown_block_passes"]) == (26, 20, 5), s
+assert (s["self_corrected_passes"], s["self_correction_rate"]) == (9, 0.45), s
+assert s["continuations_per_blocked_pass"] == 1.2, s
+PY
+}
+
+@test "hooks-soak.sql: a share needs a denominator of 20, per row; the counts are always shown" {
+  _hooks_soak <<'PY'
+for i in range(19):
+    add(i, cc_blocks=1, cc_verdict="applied", rate_limit_source="structured")
+shares = ("self_correction_rate", "continuations_per_blocked_pass", "structured_share")
+s = rows()["stable"]
+assert (s["blocked_passes"], s["self_corrected_passes"], s["rate_limited_runs"]) == (19, 19, 19), s
+assert [s[c] for c in shares] == [None] * 3, s
+# the twentieth is on another ring: only the overall row has enough
+add(19, ring="ring1", cc_blocks=1, cc_verdict="failed", rate_limit_source="regex")
+by = rows()
+assert [by["(all)"][c] for c in shares] == [0.95, 1.0, 0.95], by
+for ring in ("stable", "ring1"):
+    assert [by[ring][c] for c in shares] == [None] * 3, by
+PY
+}
+
+@test "hooks-soak.sql: structured share is (structured + both) / all, over every intent" {
+  _hooks_soak <<'PY'
+sources = ["structured"] * 15 + ["both"] * 4 + ["regex"] * 6
+for i, source in enumerate(sources):
+    add(i, intent=("issue", "fix-ci", "fix-reviews")[i % 3], rate_limit_source=source)
+add(100)
+s = rows()["stable"]
+assert (s["rate_limited_runs"], s["structured_only_runs"], s["both_runs"], s["regex_only_runs"]) == (25, 15, 4, 6), s
+assert s["structured_share"] == 0.76, s
+PY
+}
+
+@test "hooks-soak.sql: only dev-lead records in the window count, both dates included; settled follows the newest partition" {
+  _hooks_soak <<'PY'
+add(1, day(START, -1))
+add(2, START)
+add(3, END, ring="next")
+add(4, day(END, 1))
+add(5, persona="pr-review")
+q.TODAY = datetime.date.fromisoformat(day(END, 7))
+by = rows()
+assert (by["(all)"]["fix_reviews_passes"], by["stable"]["fix_reviews_passes"], by["next"]["fix_reviews_passes"]) == (2, 1, 1), by
+# END is still the oldest day the daily conversion rewrites
+assert [bool(by[r]["settled"]) for r in ("(all)", "stable", "next")] == [False, True, False], by
+q.TODAY = datetime.date.fromisoformat(day(END, 8))
+assert all(r["settled"] for r in rows().values())
+PY
+}
+
+@test "hooks-soak.sql: prunes on event_date, divides as double, and names the thresholds and the missing overhead source" {
+  local q="${ATHENA}/queries/hooks-soak.sql" header
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c "FROM otel_agent\." <<< "$output")" -eq 1 ]
+  grep -Eq "WHERE o\.event_date BETWEEN '[0-9-]{10}' AND '[0-9-]{10}'" <<< "$output"
+  # In Trino 1.0 * a / b on bigints is a decimal with ONE digit: 0.95 would read 0.9 or 1.0
+  run ! grep -Eq "1\.0 \*" <<< "$output"
+  header="$(grep '^--' "$q")"
+  for t in "#2820" "40%" "15%" "1.2" "95%" "2 s" total_duration_ms; do
+    grep -qF -- "$t" <<< "$header" || { echo "header does not name: $t"; false; }
+  done
+}
+
+@test "readme: the hooks-soak columns are the query's, in order, each with a definition" {
+  local section want got
+  section="$(awk '/^## /{p=0} /^## Hooks soak/{p=1} p' "${ATHENA}/README.md")"
+  got="$(sed -nE 's/^\| `([a-z_]+)` \| .+ \|$/\1/p' <<< "$section")"
+  want="$(PYTHONPATH="${REPO_ROOT}/tests" PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import otel_athena_sqlite as q
+print("\n".join(c[0] for c in q.connect().execute(q.translate("hooks-soak.sql")).description))')"
+  [ -n "$want" ]
+  [ "$got" = "$want" ] || { diff <(echo "$want") <(echo "$got"); false; }
 }
 
 @test "readme: every saved query is listed and registered" {

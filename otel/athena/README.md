@@ -39,6 +39,7 @@ from the Environment secret of the same name.
 | [`queries/daily-surge.sql`](./queries/daily-surge.sql) | Runs and cost per day, persona, repository and work item over the last 15 whole days, unsettled ones included (#3042). Input to the [daily surge check](#daily-surge-check) |
 | [`queries/laptop-sessions.sql`](./queries/laptop-sessions.sql) | Laptop sessions' requests and cost per settled week, session (as a hash) and agent type, over the weekly report's window and a 4-week baseline (#3043). See [Laptop sessions](#laptop-sessions) |
 | [`queries/observability-cost.sql`](./queries/observability-cost.sql) | What this pipeline costs on AWS per day and service, over the last 35 whole days (#3106). See [Observability cost](#observability-cost) |
+| [`queries/hooks-soak.sql`](./queries/hooks-soak.sql) | The hook measures of the #2820 go/no-go, per ring and overall: self-correction rate, continuations per blocked pass and structured rate-limit coverage, over a window set by two dates (#3131). See [Hooks soak](#hooks-soak) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -279,6 +280,15 @@ confirmation on #2710:
      --name observability-cost \
      --description "AWS cost of the observability pipeline per day and service (#3106)" \
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/observability-cost.sql)"
+   ```
+
+   And the hooks-soak query (#3131). Set its two window dates first:
+
+   ```sh
+   aws athena create-named-query --work-group otel --database otel_agent \
+     --name hooks-soak \
+     --description "Hook measures for the soak go/no-go, per ring (#3131)" \
+     --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/hooks-soak.sql)"
    ```
 
 4. On the `otel-parquet` Environment (main only), add the secrets
@@ -955,6 +965,40 @@ The query's columns, one row per day, service and attribution:
 | `credit_usd` | Credits and refunds applied to the same rows, in dollars, to 6 decimals; negative or zero. Kept apart so the gross cost shows what observability uses even while a credit pays for it |
 
 Setup, by a maintainer: [`../aws/README.md`](../aws/README.md#observability-cost-3106).
+
+## Hooks soak
+
+`queries/hooks-soak.sql` (#3131) computes the hook measures that the soak decision
+(#2820) asks for, from the four `run_outcomes` columns #3114 added. Tests:
+`tests/otel_parquet.bats`.
+
+Set the window by editing the two dates in the query (both included, UTC). A ring
+has data only from the day its channel tag got #3114, so start on the first full
+day after that. The query returns one row per ring and one overall row.
+
+| Column | Definition |
+|---|---|
+| `ring` | The release ring that ran the pass; `(all)` for the overall row, `(none)` for records with no ring |
+| `fix_reviews_passes` | Run attempts with `intent = 'fix-reviews'`. A handoff's two records are one |
+| `unknown_block_passes` | Those with a NULL `cc_blocks`: the hook left no heartbeat, so whether it blocked is unknown, not 0 |
+| `blocked_passes` | Those with `cc_blocks >= 1` |
+| `self_corrected_passes` | Blocked passes whose `cc_verdict` is `applied`. `partial`, or no verdict, is not |
+| `self_correction_rate` | `self_corrected_passes` / `blocked_passes`. #2820: go at 0.40 or more, drop below 0.15 |
+| `continuations_per_blocked_pass` | The mean of `cc_blocks` over blocked passes. #2820: below 1.2 |
+| `rate_limited_runs` | Run attempts of any intent with a `rate_limit_source` |
+| `structured_only_runs` | Those the StopFailure hook alone classified (`structured`) |
+| `both_runs` | Those the hook and the output regex both classified (`both`) |
+| `regex_only_runs` | Those the regex alone classified (`regex`) |
+| `structured_share` | (`structured_only_runs` + `both_runs`) / `rate_limited_runs`. #2820: 0.95 or more |
+| `settled` | False while the row's newest partition is inside the 7-day rewrite window. The `(all)` row covers every ring |
+
+The rate, the mean and the share are NULL when their denominator is under 20.
+
+**Hook overhead is not measured.** #2820 also wants p95 hook overhead below 2 s. No
+recorded source has it: Claude Code sends `total_duration_ms` and `hook_event` on
+`claude_code.hook_execution_complete`, but the allowlist in
+[`../collector.yaml`](../collector.yaml) keeps neither, so `session_events` has the
+event without them.
 
 ## Weekly anomaly report
 
