@@ -219,8 +219,8 @@ advisory_reads_with() {
             && cat "$_ADVISORY_READS_LIB_DIR/../../prompts/pr-review/advisory-$block.md"; } > "$composed"; then
     echo "::warning::[advisory] could not compose the advisory-$block prompt — the review goes on without it"
     [[ -z "${composed:-}" ]] || rm -f "$composed"
-    "$run_fn" "$prompt" "$@"
-    return
+    "$run_fn" "$prompt" "$@" || rc=$?
+    return "$rc"
   fi
   if [[ "$block" == "claims" ]]; then
     # Read by the model's process, and by model_sandbox_render_prompt.
