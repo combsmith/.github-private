@@ -119,6 +119,51 @@ pending the pause-vs-degrade decision.
   moves slowly, so a 6-hour-old reading is still meaningful. A stale record still fails open:
   a consumer that finds no fresh record proceeds as if there were no reading.
 
+## Gemini CLI version (#3143)
+
+Four workflows install the Gemini CLI: `pr-review.yml`, `model-ab.yml`, `gh-aw-cross-org.yml` and
+`dev-lead-reusable.yml`. All four take it from one committed lockfile, `requirements/ci/npm/gemini-cli/`,
+with `npm ci --ignore-scripts`. Never install it with `npm install`: Google keys are in reach of that
+code. `tests/test_npm_lockfile_pinning.bats` fails if a workflow does, or if the installing step holds
+a Google key.
+
+**Who moves the version.** Dependabot opens pull requests here for security advisories only. For
+anything else, nothing moves the version by itself. Whoever adds a Gemini model to the fleet's model
+lists checks that the pinned CLI supports it, and moves the version in the same or an earlier pull
+request if it does not. A maintainer can also ask for a newer version in an issue.
+
+**How to move it.**
+
+1. Read the release notes of the new version. Choose a stable release, not a nightly or a preview.
+2. Update both files. Use the exact version, not a range:
+
+   ```bash
+   npm install --package-lock-only --ignore-scripts --save-exact \
+     --prefix requirements/ci/npm/gemini-cli @google/gemini-cli@<version>
+   ```
+
+3. Check that it installs and starts, and run the guard:
+
+   ```bash
+   npm ci --ignore-scripts --prefix requirements/ci/npm/gemini-cli
+   requirements/ci/npm/gemini-cli/node_modules/.bin/gemini --version
+   bats tests/test_npm_lockfile_pinning.bats
+   ```
+
+4. Open a pull request with both files. After the merge, dispatch `model-ab.yml` with
+   `provider: gemini`: it makes real model calls with the new CLI.
+
+`pr-review.yml` and `dev-lead-reusable.yml` read the lockfile from the agent's channel ref, so a
+channel gets the new version only when its tag moves (see [`release-channels.md`](release-channels.md)).
+
+**When the install fails.** A missing lockfile or a failed install gives a warning, and a Claude run
+continues without the Gemini fallback. Two cases stop the job, because Gemini is the engine asked for:
+a failed install in `pr-review.yml` when `REVIEW_ENGINE` is `gemini`, and any failure in a Gemini run
+of `model-ab.yml`.
+
+**The review sandbox.** The model user cannot enter the checkout, so `scripts/model-sandbox-setup.sh`
+copies the installed CLI into the sandbox.
+
 ## Gemini availability per task tier (#2041)
 
 Slice 2 of the metering. It shows what Gemini capacity is **left**, so you can see that a

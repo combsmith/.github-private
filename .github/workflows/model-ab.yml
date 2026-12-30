@@ -255,9 +255,21 @@ jobs:
 
       - name: Install Gemini CLI
         if: inputs.provider == 'gemini'
+        env:
+          # No Google key while the CLI is installed (#3143). This hides the job-level
+          # values from this step only; the steps that call Gemini still get them.
+          GOOGLE_API_KEY: ''
+          GEMINI_API_KEY: ''
+          GOOGLE_API_KEY_2: ''
+          GOOGLE_API_KEY_3: ''
+          GOOGLE_API_KEY_4: ''
+        # From a committed lockfile, without install scripts (#3143). To move the
+        # version: docs/repo-standards/gemini.md. A failure stops the job: only a
+        # Gemini run gets here, and it cannot score anything without the CLI.
         run: |
-          export PATH="$HOME/.npm-global/bin:$PATH"
-          npm install -g "@google/gemini-cli" # NOSONAR(githubactions:S6505) same install as pr-review.yml
+          npm ci --ignore-scripts --no-audit --no-fund --prefix requirements/ci/npm/gemini-cli
+          echo "$GITHUB_WORKSPACE/requirements/ci/npm/gemini-cli/node_modules/.bin" >> "$GITHUB_PATH"
+          export PATH="$GITHUB_WORKSPACE/requirements/ci/npm/gemini-cli/node_modules/.bin:$PATH"
           echo "gemini CLI: $(gemini --version 2>/dev/null || echo unavailable)"
 
       - name: Liveness & effort probe

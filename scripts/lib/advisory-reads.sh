@@ -12,6 +12,9 @@
 #                             must be out of the model user's reach, so never under
 #                             /tmp/cascade; the workflow uses the runner's temp directory.
 #   ADVISORY_AZURE_KEY, ADVISORY_BEDROCK_KEY   given to advise.py and to nothing else.
+#   PR_REVIEW_ADVISORY_DAY_USD   replaces ceiling_usd_per_day of config/advisory-readers.json
+#                             when not empty (#3090).
+#   GITHUB_REPOSITORY         where the run's artifacts are, which hold the day's spend.
 #
 # Sourced by review-one-pr.sh after engine.sh (emit_token_record) and
 # deep-specialist.sh (classify_triage_type). Defines functions only.
@@ -20,12 +23,15 @@ _ADVISORY_READS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # advise.py ends by itself within 25 minutes (WHOLE + GRACE there, 1485 s). This is the
 # stop for one that does not.
 ADVISORY_READS_TIMEOUT_SEC="${ADVISORY_READS_TIMEOUT_SEC:-1560}"
+# The same for day_spend.py, whose requests share 180 s (WHOLE there).
+ADVISORY_DAY_TIMEOUT_SEC="${ADVISORY_DAY_TIMEOUT_SEC:-210}"
 
 # advisory_reads_init — settle the mode, and take this feature's variables out of the
 # environment: no process this shell starts (a model CLI, gh, the posting script) sees
 # them. They stay readable here, where a verdict is checked for a key's value.
 advisory_reads_init() {
-  export -n ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY PR_REVIEW_ADVISORY_READS ADVISORY_READS_DIR
+  export -n ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY PR_REVIEW_ADVISORY_READS ADVISORY_READS_DIR \
+    PR_REVIEW_ADVISORY_DAY_USD
   case "${PR_REVIEW_ADVISORY_READS:-off}" in
     off | shadow | on) ;;
     *)
@@ -44,7 +50,7 @@ advisory_reads_enabled() { [[ "${PR_REVIEW_ADVISORY_READS:-off}" != "off" ]]; }
 #   ignores its status.
 advisory_reads_run() (
   local url="$1" sha="$2" base_ref="$3" triage="$4" diff="$5"
-  local repo number out work ref path=deep effort=elsewhere rc=0
+  local repo number out work ref path=deep effort=elsewhere day=unreadable rc=0
 
   advisory_reads_enabled || exit 0
   if [[ -z "${ADVISORY_READS_DIR:-}" ]]; then
@@ -94,10 +100,17 @@ advisory_reads_run() (
   fi
 
   echo "    [advisory] mode=$PR_REVIEW_ADVISORY_READS path=$path effort=$effort"
+  # What is left of the day's ceiling (#3090), before the keys are exported. With no key
+  # nobody is asked, so the fleet's API budget is not spent on it.
+  if [[ -n "${ADVISORY_AZURE_KEY:-}${ADVISORY_BEDROCK_KEY:-}" ]]; then
+    day="$(timeout --kill-after=10 "$ADVISORY_DAY_TIMEOUT_SEC" \
+      python3 "$_ADVISORY_READS_LIB_DIR/../advisory/day_spend.py" --repo="${GITHUB_REPOSITORY:-}" \
+      --reads="$ADVISORY_READS_DIR" --ceiling="${PR_REVIEW_ADVISORY_DAY_USD:-}" </dev/null)" || day=unreadable
+  fi
   export ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY # this subshell's children only
   timeout --kill-after=10 "$ADVISORY_READS_TIMEOUT_SEC" \
     python3 "$_ADVISORY_READS_LIB_DIR/../advisory/advise.py" --path "$path" --effort "$effort" \
-    --rules "$work/rules" --diff "$diff" --out "$out" </dev/null || rc=$?
+    --rules "$work/rules" --diff "$diff" --out "$out" --day-left="$day" </dev/null || rc=$?
   export -n ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY
   if [[ "$rc" -ne 0 ]]; then
     echo "::warning::[advisory] advise.py exited $rc — the review goes on without the reads"

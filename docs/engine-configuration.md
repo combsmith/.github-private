@@ -555,8 +555,17 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   triage says risk `HIGH` or type `security`, otherwise `elsewhere`.
 - **Public repositories only.** Nothing is sent when the repository is not public or its visibility
   cannot be read.
+- **At most so much a day.** Before anyone is asked, the review adds up every `advisory-reads`
+  artifact created since 00:00 UTC in the repository the workflow runs in, and the reads made
+  earlier in the same job. A read of unknown cost counts at its worst case. If that sum plus this
+  review's worst case is over the ceiling, no reader is asked and each Result says `budget`. If the
+  sum cannot be read in full, no reader is asked and each says `budget_unreadable`.
+- **The day's ceiling** is `ceiling_usd_per_day` in `config/advisory-readers.json`. The repository
+  variable `PR_REVIEW_ADVISORY_DAY_USD` replaces it without a release: a plain number from 0 to 500,
+  such as `20` or `7.50`. With any other value no reader is asked, and the run has a warning. Reviews
+  running at the same time do not see each other's spend, so a day can go over (ADR-0026).
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
-- **It delays the review.** The review model waits for the reads, for at most about 26 minutes a PR.
+- **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 60 minutes, which all PRs in the job share.
 - **What is recorded.** The Results and `cost.json` are in the artifact `advisory-reads` (30 days),
   under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier

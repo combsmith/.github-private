@@ -123,7 +123,10 @@ jobs:
       - name: Install engine CLIs
         env:
           CLAUDE_CODE_VERSION: ${{ steps.claude_code_version.outputs.install || vars.CLAUDE_CODE_VERSION || 'latest' }}
-          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          # No Google key while the CLI is installed (#3143). This hides the job-level
+          # values from this step only; the steps that call Gemini still get them.
+          GOOGLE_API_KEY: ''
+          GEMINI_API_KEY: ''
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
@@ -135,9 +138,29 @@ jobs:
           if ! command -v claude >/dev/null 2>&1; then
             npm install -g "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}"
           fi
-          if ! command -v gemini >/dev/null 2>&1; then
-            npm install -g @google/gemini-cli || true
-          fi
+
+          # The Gemini CLI comes from a committed lockfile, without install scripts
+          # (#3143), and only from this checkout, never the target repository's. It is a
+          # fallback, so a missing lockfile (an older agent ref) or a failed install only
+          # warns. To move the version: docs/repo-standards/gemini.md.
+          install_gemini() {
+            # The shared CLI cache can hold a gemini installed without a version, by a run
+            # from before #3143. Remove it, so it cannot stand in for the pinned one.
+            rm -rf "$HOME/.npm-global/bin/gemini" "$HOME/.npm-global/lib/node_modules/@google/gemini-cli"
+            if [ ! -f dotgithub-private/requirements/ci/npm/gemini-cli/package-lock.json ]; then
+              echo "::warning::Gemini CLI not installed: no dotgithub-private/requirements/ci/npm/gemini-cli lockfile"
+              return 0
+            fi
+            npm ci --ignore-scripts --no-audit --no-fund --prefix dotgithub-private/requirements/ci/npm/gemini-cli || {
+              echo "::warning::Gemini CLI not installed: the install from the lockfile failed"
+              return 0
+            }
+            echo "$GITHUB_WORKSPACE/dotgithub-private/requirements/ci/npm/gemini-cli/node_modules/.bin" >> "$GITHUB_PATH"
+            export PATH="$GITHUB_WORKSPACE/dotgithub-private/requirements/ci/npm/gemini-cli/node_modules/.bin:$PATH"
+            echo "gemini CLI installed: $(gemini --version 2>/dev/null || echo unavailable)"
+          }
+          install_gemini
+
           if ! gh copilot --version >/dev/null 2>&1; then
             gh extension install github/gh-copilot || true
           fi

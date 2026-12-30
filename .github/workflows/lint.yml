@@ -377,6 +377,7 @@ jobs:
             tests/advisory_advise.bats \
             tests/test_advisory_reads.bats \
             tests/advisory_report.bats \
+            tests/test_advisory_day_spend.bats \
             tests/agent_ingress_reference.bats \
             tests/agent_ingress_if_filter.bats \
             tests/test_validate_ingress_if.bats \
