@@ -60,6 +60,15 @@ while IFS= read -r repo; do
     comment=$(gh pr view "$pr_url" --json comments --jq '.comments[] | select(.body | contains("pr-review-agent") and contains("decision=approved")) | .body' 2>/dev/null | tail -1 || true)
     [[ -z "$comment" ]] && continue
 
+    # Never approve a PR that waits for a person: auto-merge would act on it at once.
+    # Unreadable labels count as held (#3158).
+    held=$(gh pr view "$pr_url" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || true)
+    if [[ "$held" != "false" ]]; then
+      echo "  - PR #$pr_num - labelled needs-human-review, or its labels could not be read — skipping"
+      skipped=$((skipped + 1))
+      continue
+    fi
+
     echo "  → PR #$pr_num - posting approval review..."
     if [[ "$DRY_RUN" = "true" ]]; then
       echo "    [DRY RUN] Would post approval review"

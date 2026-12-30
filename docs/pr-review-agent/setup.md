@@ -58,10 +58,11 @@ full design.
 
 ### Approval & Auto-Merge
 When the agent approves a PR:
-1. Posts an approval review via GitHub API
-2. Rebases the branch if behind base (best-effort, retried up to 3×)
-3. Enables auto-merge with squash strategy
-4. Removes the `needs-human-review` label
+1. Stops if the PR carries `needs-human-review`; an `@mention` run first removes
+   the label if automation set it (#3158)
+2. Posts an approval review via GitHub API
+3. Rebases the branch if behind base (best-effort, retried up to 3×)
+4. Enables auto-merge with squash strategy
 5. Dismisses prior agent reviews and collapses prior agent comments
 
 ### Escalation

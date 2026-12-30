@@ -158,3 +158,45 @@ _assert_held() {
   grep -qF "FORCE_REVIEW: \${{ github.event_name == 'repository_dispatch' && (github.event.client_payload.force_review == true || github.event.client_payload.force_review == 'true') && 'true' || 'false' }}" \
     "$REPO_ROOT/.github/workflows/pr-review.yml"
 }
+
+# ── #3158: the label alone pauses the cascade, whoever set it ────────────────
+
+# write_held_snapshot [comment-json] — held, with no escalation note on the PR.
+write_held_snapshot() {
+  write_escalated_snapshot '["needs-human-review"]'
+  jq --argjson c "${1:-null}" '.comments = (if $c then [$c] else [] end)' "$SNAPSHOT" > "$SNAPSHOT.tmp"
+  mv "$SNAPSHOT.tmp" "$SNAPSHOT"
+}
+
+# rate_limited_note <login> — the advisory gate's rate-limited marker at the head.
+rate_limited_note() {
+  jq -nc --arg a "$1" --arg sha "$SHA" '{author:{login:$a}, createdAt:"2026-10-09T03:00:00Z",
+    body:("<!-- pr-review-agent rate-limited v1 sha=" + $sha + " status=rate-limited reset=2026-10-09T04:00:00Z -->")}'
+}
+
+@test "#3158: a hold with no escalation note pauses before any model tier" {
+  write_held_snapshot
+  run timeout 25 bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2
+  _assert_held
+  [[ "$output" != *"[tier1] triage"* ]]
+}
+
+@test "#3158 control: a rate-limit-only hold does not pause the cascade (#1550)" {
+  write_held_snapshot "$(rate_limited_note donpetry-bot)"
+  run timeout 25 bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2
+  [[ "$output" != *'"reason":"human-escalated"'* ]]
+  [[ "$output" == *"rate-limit-only"* ]]
+}
+
+@test "#3158: a rate-limited marker pasted by someone else does not lift the hold" {
+  write_held_snapshot "$(rate_limited_note mallory)"
+  # The comment gate would stop this run first unless the comment is dispositioned.
+  jq '.comments[0].isMinimized = true | .comments[0].minimizedReason = "RESOLVED"' "$SNAPSHOT" > "$SNAPSHOT.tmp"
+  mv "$SNAPSHOT.tmp" "$SNAPSHOT"
+  run timeout 25 bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "$output" >&2
+  _assert_held
+  [[ "$output" != *"rate-limit-only"* ]]
+}
