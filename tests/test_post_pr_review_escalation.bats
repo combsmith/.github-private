@@ -806,6 +806,25 @@ The log showed token ${FAKE_TOKEN} in the env."
   ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
 }
 
+# pr-review escalation on #2953 (claim 2): the tier-4 note is built from the
+# code-set .adjudication record (tests/test_adjudicate.bats pins that no Fable
+# text reaches it); the only model text in the escalation comment is the summary,
+# which is redacted. A record value outside _adj_safe's charset prints "invalid".
+@test "#2953 review: an escalation with the tier-4 note carries no model text unredacted" {
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg s "a human must rotate ${FAKE_TOKEN}" \
+    '{decision:"escalate", risk:"LOW", summary:$s, body:"- some finding",
+      adjudication:{trigger:"cascade-escalate", model:"claude-fable-5-2 <!-- x -->", outcome:"ok",
+                    decision:"escalate", overrode:false, guard:""}}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 101 ]
+  grep -q 'Tier 4 (adjudicate):\*\* ran on `invalid`' "$COMMENT_OUT"
+  grep -q '\*\*Reviewer summary:\*\* a human must rotate \*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+  ! grep -qF '<!-- x -->' "$COMMENT_OUT" || false
+}
+
 # A private-key header with no footer makes redact_secrets drop the rest of the
 # text, which can hold the marker or the findings (#2830, PRRT 7I-hjZ / 7JOBoI).
 # Built in two parts so the file itself holds no key header.
