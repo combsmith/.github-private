@@ -176,8 +176,19 @@ def credit(verdict: dict, results: dict) -> None:
             if isinstance(holder.get(field), str):
                 holder[field] = own(holder[field])
     note = line_of(results, readers)
+
+    def uncredited(done: list) -> str:
+        adopted = [each for each in findings_of(verdict) if "adopted_from" in each]
+        names = [each["adopted_from"] for each in adopted]
+        short = {name for name in names if done.count(name) < names.count(name)}
+        if not short:
+            return ""
+        return "\n\n_First raised by an advisory reader: %s._" % ", ".join(
+            "%s (%s)" % (place_of(each), each["adopted_from"]) for each in adopted if each["adopted_from"] in short)
+
     if verdict.get("decision") == "escalate" and isinstance(verdict.get("summary"), str):
-        verdict["summary"] += "\n\n" + note     # an escalation to a human posts the summary, not the body
+        # an escalation to a human posts the summary, not the body
+        verdict["summary"] += "\n\n" + note + uncredited(credited)
     body = verdict.get("body")
     if not isinstance(body, str) or not body:
         return
@@ -186,12 +197,7 @@ def credit(verdict: dict, results: dict) -> None:
     head = marker.group(0) if marker else ""
     credited.clear()
     text = own(body[len(head):])
-    adopted = [each for each in findings_of(verdict) if "adopted_from" in each]
-    names = [each["adopted_from"] for each in adopted]
-    short = {name for name in names if credited.count(name) < names.count(name)}
-    if short:
-        note += "\n\n_First raised by an advisory reader: %s._" % ", ".join(
-            "%s (%s)" % (place_of(each), each["adopted_from"]) for each in adopted if each["adopted_from"] in short)
+    note += uncredited(credited)
     before, heading, after = text.partition("\n### Findings")
     verdict["body"] = head + (before.rstrip("\n") + "\n\n" + note + "\n" + heading + after if heading
                               else text + "\n\n" + note)
