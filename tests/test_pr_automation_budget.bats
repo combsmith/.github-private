@@ -906,15 +906,22 @@ OUTSIDER="drive-by-user"
 @test "#2786: a missing, null or unrecognised association does not reset" {
   local a j
   for a in missing null '""' '"MANNEQUIN"' '"FIRST_TIMER"' '"owner "' '"OWNERS"' '7' '["OWNER"]' '{"x":"OWNER"}'; do
+    # write_access is true on every event, so only the association can refuse the reset.
     if [ "$a" = missing ]; then
-      j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" "$(ev 2026-11-01T02:00:00Z "$HUMAN")")
+      j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+        "$(jq -n '{when:"2026-11-01T02:00:00Z", login:"alice", write_access:true}')")
     else
       j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" \
-        "$(jq -n --argjson a "$a" '{when:"2026-11-01T02:00:00Z", login:"alice", association:$a}')")
+        "$(jq -n --argjson a "$a" '{when:"2026-11-01T02:00:00Z", login:"alice", association:$a, write_access:true}')")
     fi
     run compute_pr_automation_cycles "$j"
     [ "$output" = "1" ] || { echo "reset by association $a"; return 1; }
   done
+  # Control: the same event with a recognised association does reset.
+  j=$(events "$(ev 2026-11-01T01:00:00Z "$BOT")" \
+    "$(jq -n '{when:"2026-11-01T02:00:00Z", login:"alice", association:"OWNER", write_access:true}')")
+  run compute_pr_automation_cycles "$j"
+  [ "$output" = "0" ]
 }
 
 @test "#2786: OWNER, MEMBER and COLLABORATOR reset, in any letter case" {
