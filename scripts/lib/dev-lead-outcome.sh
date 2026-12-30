@@ -30,6 +30,11 @@
 #   hold applied     HOLD_LABEL_APPLIED_FILE, touched by apply_hold_label
 #                    (scripts/lib/hold-label.sh) when the hold label lands.
 #   conclusion       ${{ job.status }} at the time the step runs.
+#   termination,     ENGINE_STAGE_LOG_FILE, written by engine.sh's
+#   stage_*          run_writer_with_fallback around each engine call (#3151), with
+#                    the job status, start time and timeout-minutes: outcome_stage.
+#                    The conclusion cannot tell a stage that timed out: the handler
+#                    escalates it gracefully, so the job still reports success.
 #
 # Record fields (dev_lead_outcome_record, one JSON object, fixed key order):
 #   run_id, run_attempt, pr_number, issue_number   number or null
@@ -38,12 +43,17 @@
 #   conclusion                                     e.g. "success" or null
 #   engines_used                                   "claude,gemini" or null
 #   fallback_reason                                "claude:rate-limited,..." or null
+#   termination                                    completed, timeout, killed, error,
+#                                                  job_timeout, or null (no stage ran)
+#   stage_tier                                     e.g. "action" or null
+#   stage_budget_sec, stage_elapsed_sec            number or null
 # A missing or malformed input is null. The builder never fails.
 #
 # In OTLP (dev_lead_outcome_otlp) the record is one log record with
 # event.name=dev_lead.run_outcome and the attributes dev_lead.conclusion,
-# dev_lead.hold_applied, dev_lead.engines_used, dev_lead.fallback and
-# dev_lead.fallback_reason. run_id, run_attempt, repository and the PR or issue
+# dev_lead.hold_applied, dev_lead.engines_used, dev_lead.fallback,
+# dev_lead.fallback_reason, dev_lead.termination, dev_lead.stage_tier,
+# dev_lead.stage_budget_sec and dev_lead.stage_elapsed_sec. run_id, run_attempt, repository and the PR or issue
 # number travel as the resource attributes (github.*), the same as the session
 # telemetry. OTLP has no null, so a null field is left out, which the store reads
 # as NULL. Every key must be on the collector allowlist (otel/collector.yaml,
@@ -78,21 +88,65 @@ outcome_fallback_reason() {
     | paste -sd, - || true
 }
 
+# How close to the job's limit a stage must end to count as ended by it. The job
+# clock starts before the first step can note the time, and the runner takes a few
+# seconds to stop a cancelled step.
+OUTCOME_JOB_LIMIT_MARGIN_SEC=120
+
+# outcome_stage <job_status> <now> <job_start> <job_limit_sec>
+#   stdin: the engine.sh stage log (_note_engine_stage). stdout: how the LAST stage
+#   that ran ended, "<termination>\t<tier>\t<budget sec>\t<elapsed sec>"; an
+#   unknown budget is "-". <now>, <job_start> are epoch seconds. The first match:
+#     completed    exit 0
+#     timeout      exit 124, or a SIGKILL (137) once the budget was spent, which is
+#                  `timeout --kill-after` ending a CLI that ignored SIGTERM
+#     job_timeout  the job was cancelled and the stage ended, or was still running,
+#                  at the job's timeout-minutes
+#     killed       any other exit by signal (129 to 192), or no exit at all: its
+#                  shell was killed, for example by a cancelled run
+#     error        any other exit
+#   Malformed lines are ignored. Prints nothing when no stage ran.
+outcome_stage() {
+  awk -F '\t' -v status="${1:-}" -v now="${2:-}" -v job_start="${3:-}" -v limit="${4:-}" \
+    -v margin="$OUTCOME_JOB_LIMIT_MARGIN_SEC" '
+    function num(x) { return x ~ /^[0-9]+$/ }
+    $1 == "start" && NF == 4 && $2 ~ /^[a-z][a-z0-9_-]*$/ && (num($3) || $3 == "-") && num($4) {
+      n++; tier[n] = $2; budget[n] = $3; begin[n] = $4; rc[n] = ""; fin[n] = now
+    }
+    $1 == "end" && NF == 3 && num($2) && num($3) && n && rc[n] == "" { rc[n] = $2; fin[n] = $3 }
+    $1 == "skip" && NF == 1 && n { n-- }
+    END {
+      if (!n) exit
+      elapsed = num(fin[n]) ? fin[n] - begin[n] : 0
+      if (elapsed < 0) elapsed = 0
+      at_limit = status == "cancelled" && num(fin[n]) && num(job_start) && num(limit) \
+        && fin[n] - job_start >= limit - margin
+      if (rc[n] == "0") how = "completed"
+      else if (rc[n] == "124" || (rc[n] == "137" && num(budget[n]) && elapsed >= budget[n] + 0)) how = "timeout"
+      else if (at_limit) how = "job_timeout"
+      else if (rc[n] == "" || (rc[n] + 0 > 128 && rc[n] + 0 <= 192)) how = "killed"
+      else how = "error"
+      printf "%s\t%s\t%s\t%d\n", how, tier[n], budget[n], elapsed
+    }' || true
+}
+
 # dev_lead_outcome_record [key=value ...]
 #   Build the record from key=value arguments. Keys: run_id run_attempt
 #   repository pr_number issue_number conclusion hold_applied engines_used
-#   fallback fallback_reason. An empty, missing or malformed value is null; an
+#   fallback fallback_reason termination stage_tier stage_budget_sec
+#   stage_elapsed_sec. An empty, missing or malformed value is null; an
 #   unknown key is ignored. fallback defaults to true when fallback_reason is
 #   set. Prints one line of JSON and exits 0.
 dev_lead_outcome_record() {
   local arg key value
   local run_id="" run_attempt="" repository="" pr_number="" issue_number=""
   local conclusion="" hold_applied="" engines_used="" fallback="" fallback_reason=""
+  local termination="" stage_tier="" stage_budget_sec="" stage_elapsed_sec=""
   for arg in "$@"; do
     [[ "$arg" == *=* ]] || continue
     key="${arg%%=*}" value="${arg#*=}"
     case "$key" in
-      run_id|run_attempt|pr_number|issue_number)
+      run_id|run_attempt|pr_number|issue_number|stage_budget_sec|stage_elapsed_sec)
         [[ "$value" =~ ^[0-9]{1,15}$ ]] || value="" ;;
       repository)
         [[ "$value" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || value="" ;;
@@ -104,6 +158,10 @@ dev_lead_outcome_record() {
         [[ "$value" =~ ^[a-z][a-z0-9_-]*(,[a-z][a-z0-9_-]*)*$ && ${#value} -le 128 ]] || value="" ;;
       fallback_reason)
         [[ "$value" =~ ^[a-z][a-z0-9_-]*:[a-z][a-z0-9-]*(,[a-z][a-z0-9_-]*:[a-z][a-z0-9-]*)*$ && ${#value} -le 128 ]] || value="" ;;
+      termination)
+        [[ "$value" =~ ^(completed|timeout|killed|error|job_timeout)$ ]] || value="" ;;
+      stage_tier)
+        [[ "$value" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || value="" ;;
       *) continue ;;
     esac
     printf -v "$key" '%s' "$value"
@@ -114,7 +172,9 @@ dev_lead_outcome_record() {
     --arg pr_number "$pr_number" --arg issue_number "$issue_number" \
     --arg hold_applied "$hold_applied" --arg conclusion "$conclusion" \
     --arg engines_used "$engines_used" --arg fallback "$fallback" \
-    --arg fallback_reason "$fallback_reason" '
+    --arg fallback_reason "$fallback_reason" --arg termination "$termination" \
+    --arg stage_tier "$stage_tier" --arg stage_budget_sec "$stage_budget_sec" \
+    --arg stage_elapsed_sec "$stage_elapsed_sec" '
     def num: if . == "" then null else tonumber end;
     def str: if . == "" then null else . end;
     def bool: if . == "" then null else . == "true" end;
@@ -128,7 +188,11 @@ dev_lead_outcome_record() {
       conclusion: ($conclusion | str),
       engines_used: ($engines_used | str),
       fallback: ($fallback | bool),
-      fallback_reason: ($fallback_reason | str)
+      fallback_reason: ($fallback_reason | str),
+      termination: ($termination | str),
+      stage_tier: ($stage_tier | str),
+      stage_budget_sec: ($stage_budget_sec | num),
+      stage_elapsed_sec: ($stage_elapsed_sec | num)
     }'
 }
 
@@ -184,6 +248,7 @@ dev_lead_outcome_otlp() {
   jq -cn --argjson r "$record" --argjson res "$resource" --arg t "$time" '
     def sattr($k; $v): if ($v | type) == "string" then [{key: $k, value: {stringValue: $v}}] else [] end;
     def battr($k; $v): if ($v | type) == "boolean" then [{key: $k, value: {boolValue: $v}}] else [] end;
+    def iattr($k; $v): if ($v | type) == "number" then [{key: $k, value: {intValue: ($v | tostring)}}] else [] end;
     {
       resourceLogs: [{
         resource: {attributes: $res},
@@ -199,6 +264,10 @@ dev_lead_outcome_otlp() {
                 + sattr("dev_lead.engines_used"; $r.engines_used)
                 + battr("dev_lead.fallback"; $r.fallback)
                 + sattr("dev_lead.fallback_reason"; $r.fallback_reason)
+                + sattr("dev_lead.termination"; $r.termination)
+                + sattr("dev_lead.stage_tier"; $r.stage_tier)
+                + iattr("dev_lead.stage_budget_sec"; $r.stage_budget_sec)
+                + iattr("dev_lead.stage_elapsed_sec"; $r.stage_elapsed_sec)
               )
             } + (if $t == "" then {} else {timeUnixNano: $t} end)
           )]

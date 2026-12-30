@@ -12,6 +12,11 @@
 -- Join this table to the sessions on run_id and run_attempt with a LEFT JOIN, or
 -- the fallback runs drop out (ADR-0019, Consequences). Whether the PR was later
 -- merged or reverted is not known at job end and is not recorded.
+--
+-- termination and the stage_* columns (#3151) say how the last engine stage ended:
+-- conclusion alone reads success for a stage that timed out and was escalated. They
+-- are NULL when no stage ran, for other personas, and before #3151. They come last,
+-- where ADD COLUMNS puts them in an existing table.
 CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.run_outcomes (
   source string,
   raw_source string,
@@ -31,7 +36,11 @@ CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.run_outcomes (
   fallback_reason string,
   time_unix_nano bigint,
   event_ts timestamp,
-  raw_dt string
+  raw_dt string,
+  termination string,
+  stage_tier string,
+  stage_budget_sec int,
+  stage_elapsed_sec int
 )
 PARTITIONED BY (event_date string)
 STORED AS PARQUET

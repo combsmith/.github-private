@@ -127,8 +127,8 @@ confirmation on #2710:
      scripts/otel-parquet.sh ddl
    ```
 
-   Run the same command again whenever a DDL file gains a column (last: #3039, seven
-   `session_events` columns). It adds the columns an existing table lacks; rows written
+   Run the same command again whenever a DDL file gains a column (last: #3151, four
+   `run_outcomes` columns). It adds the columns an existing table lacks; rows written
    earlier read NULL. It is safe to run before the change is merged: the older insert
    names its columns. Until it is run, the daily conversion fails for that table without
    dropping any partition, and a dashboard query that uses a new column fails.
@@ -356,6 +356,26 @@ event (a full engine fallback) is not listed. Token and cost sums are NULL, not
 | `fallback` | True when the outcome record says the run fell back to another engine |
 | `unsettled` | True while the run's newest partition (events, or the outcome, assumed the day after the last event if none yet) is inside the 7-day rewrite window (ADR-0019 decision 10); its values can still change |
 | `edit_calls` | `claude_code.tool_result` events of the Edit and Write tools (#3037); an edit made through Bash is not seen |
+| `termination` | How the run's last engine stage ended (#3151), from the outcome record: see [How a run ended](#how-a-run-ended) |
+| `stage_tier` | The tier whose time budget bounded that stage, e.g. `action` |
+| `stage_budget_sec` | That budget, in seconds |
+| `stage_elapsed_sec` | How long that stage ran, in seconds |
+
+### How a run ended
+
+`run_outcomes` and run features carry four columns for the **last** engine stage of a
+dev-lead run (#3151): `termination`, `stage_tier`, `stage_budget_sec` and
+`stage_elapsed_sec`. They are NULL for other personas, for a run that called no engine, and for runs
+from before #3151. Do not use `conclusion` for this: a stage that times out is
+escalated gracefully, and the job reports `success`.
+
+| `termination` | Meaning |
+|---|---|
+| `completed` | The agent exited 0 |
+| `timeout` | The stage ran out of its budget: exit 124, or 137 once the budget was spent (the SIGKILL that follows an ignored SIGTERM) |
+| `killed` | Ended by any other signal (137, 143, ...), or its shell was killed before it could log an exit, for example when the run was cancelled |
+| `error` | Any other non-zero exit, a rate limit included |
+| `job_timeout` | The job reached its `timeout-minutes` before the stage ended |
 
 ## Run outliers (median and MAD)
 
@@ -1186,6 +1206,9 @@ the upstream detector cutoffs (the MAD z threshold and the fixed tool-loop floor
 | `churn`.`within_days` | 7 | ... whose first events are within this many calendar days ... |
 | `churn`.`min_cost_usd` | 5 | ... together costing at least this (list-price estimate). In the #3037 week, the 37 PRs with 10 or more runs averaged 16.5 runs and $4.03, so this keeps the ones above the average cost. |
 | `churn`.`trigger_min_no_edit_share` | 0.8 | With at least this share of runs without an Edit or Write result, the issue lists what triggered the runs: the workflow run's event, and the reason dev-lead logged for it (#3103). Read from GitHub for the 25 newest runs of an item and at most 125 runs a week. |
+| `terminated` | | Terminated runs (#3151). Key `terminated:<persona>:<tier>`: settled runs whose [`termination`](#how-a-run-ended) is `timeout`, `killed` or `job_timeout`, whatever they concluded. The issue gives runs and cost per reason, with the run links. The flag-rate guard does not apply: a wave of these is what it should report. |
+| `terminated`.`min_runs` | 3 | At least this many such runs of one persona and tier ... |
+| `terminated`.`within_days` | 7 | ... within this many calendar days. |
 | `cachettl` | | Prompt-cache TTL (#3040). Key `cachettl:<persona>:<recommended TTL>`: the [recommended TTL](#prompt-cache) is not the configured one ... |
 | `cachettl`.`consecutive_runs` | 2 | ... in this many consecutive weekly runs, counted as for `cpo`. The TTL is in the key, so the weeks must recommend the same TTL: `none` then `1h` is not a streak. |
 | `cachettl`.`min_impact_usd` | 5 | The weekly saving of the recommended TTL over the configured one, list price, below which nothing is flagged: a persona near break-even saves too little to investigate. |
@@ -1211,7 +1234,8 @@ the cost of the runs involved; a tool loop, the cost of the sessions; cost per
 outcome, the excess cost per success times the successes, per week of the
 query's 30 days; no success, the items' spend per week of the 30 days; churn, the
 cost of the item's runs, per week of `within_days`, or 0 for a merged or closed item
-with no run in the 7 dates ending on the build date, which so ranks last (#3103; an unknown state counts in full); a TTL, what the configured one
+with no run in the 7 dates ending on the build date, which so ranks last (#3103; an unknown state counts in full); terminated runs, their
+cost per week of `within_days`; a TTL, what the configured one
 costs over the recommended one; a laptop session or agent type, the week's cost over
 the median.
 

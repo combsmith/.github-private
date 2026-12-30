@@ -90,6 +90,10 @@ outcomes AS (
     max_by(o.conclusion, o.time_unix_nano) AS conclusion,
     bool_or(o.hold_applied) AS hold_applied,
     bool_or(o.fallback) AS fallback,
+    max_by(o.termination, o.time_unix_nano) AS termination,
+    max_by(o.stage_tier, o.time_unix_nano) AS stage_tier,
+    max_by(o.stage_budget_sec, o.time_unix_nano) AS stage_budget_sec,
+    max_by(o.stage_elapsed_sec, o.time_unix_nano) AS stage_elapsed_sec,
     max(o.event_date) AS outcome_date
   FROM otel_agent.run_outcomes o
   WHERE o.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)
@@ -127,7 +131,11 @@ SELECT
   o.fallback,
   greatest(r.last_event_date, coalesce(o.outcome_date, CAST(CAST(r.last_event_date AS date) + INTERVAL '1' DAY AS varchar)))
     >= CAST(current_date - INTERVAL '7' DAY AS varchar) AS unsettled,
-  r.edit_calls
+  r.edit_calls,
+  o.termination,
+  o.stage_tier,
+  o.stage_budget_sec,
+  o.stage_elapsed_sec
 FROM run_events r
 LEFT JOIN outcomes o ON o.repository = r.repository AND o.workflow = r.workflow AND o.run_id = r.run_id AND o.run_attempt = r.run_attempt
 ),

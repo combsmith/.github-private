@@ -105,7 +105,7 @@ stall a run (ADR-0019 decision 6), so the steps use these values:
 The `run` job of `.github/workflows/persona-runner-reusable.yml` (#2711) has the same
 steps, with `persona` set from its `persona` input, plus "Record persona run outcome"
 (`if: always()`), the #2709 outcome record with the dev-lead-only fields
-(`hold_applied`, `fallback`, `fallback_reason`) null. The same test file checks them.
+(`hold_applied`, `fallback`, `fallback_reason`, `termination`, `stage_*`) null. The same test file checks them.
 The central shipper below accepts persona runs under their own provenance rule (#2751):
 this repository only, `repository_dispatch`, default branch, exact caller
 `.github/workflows/persona-runner.yml`, with `persona-runner-reusable.yml` referenced.
@@ -268,6 +268,10 @@ attributes, so it joins the session telemetry on `github.run_id`. Its attributes
 | `dev_lead.engines_used` | e.g. `claude,gemini`: every engine the writer called, including one whose call failed (#2747). A triage or rubber-duck call is listed only when it succeeds. An engine skipped before any call is not listed | `ENGINE_INVOCATION_LOG_FILE` (`scripts/engine.sh`, each engine the writer called and whether it `served` or `failed`), then the token ledger `TOKEN_LOG_FILE` |
 | `dev_lead.fallback` | bool: the writer passed over at least one engine. It does not mean another engine served the run: `dev_lead.engines_used` lists every engine the writer called, failed ones included, and `dev_lead.conclusion` tells whether the run succeeded | `ENGINE_FALLBACK_LOG_FILE` (`scripts/engine.sh`) |
 | `dev_lead.fallback_reason` | e.g. `claude:rate-limited`: each engine passed over, and why | the same file |
+| `dev_lead.termination` | how the last engine stage ended: `completed`, `timeout`, `killed`, `error` or `job_timeout` ([definitions](./athena/README.md#how-a-run-ended)). A stage timeout is escalated gracefully, so `dev_lead.conclusion` can be `success` beside `timeout` (#3151) | `ENGINE_STAGE_LOG_FILE` (`scripts/engine.sh`, each writer call's start, budget and exit code), with the job's status, start and `timeout-minutes` |
+| `dev_lead.stage_tier` | the tier whose budget bounded that stage. Every dev-lead stage runs under `ACTION_TIMEOUT_SEC`, so `action`, whatever model tier it used | the same file |
+| `dev_lead.stage_budget_sec` | int: that budget, in seconds | the same file |
+| `dev_lead.stage_elapsed_sec` | int: how long the stage ran, in seconds | the same file |
 
 `scripts/lib/dev-lead-outcome.sh` builds the record (pure). An input the step
 cannot know (a missing or malformed value, or the hold of a run that handed off to

@@ -11,7 +11,8 @@ INSERT INTO otel_agent.run_outcomes (
   source, raw_source, service_version, persona, ring, repository, workflow,
   run_id, run_attempt, pr_number, issue_number,
   conclusion, hold_applied, engines_used, fallback, fallback_reason,
-  time_unix_nano, event_ts, raw_dt, event_date
+  time_unix_nano, event_ts, raw_dt,
+  termination, stage_tier, stage_budget_sec, stage_elapsed_sec, event_date
 )
 WITH lines AS (
   SELECT r.source AS raw_source, r.dt AS raw_dt, try(json_parse(r.line)) AS doc
@@ -70,6 +71,10 @@ outcomes AS (
     ns AS time_unix_nano,
     CAST(from_unixtime_nanos(ns) AS timestamp(3)) AS event_ts,
     raw_dt AS raw_dt,
+    element_at(att, 'dev_lead.termination') AS termination,
+    element_at(att, 'dev_lead.stage_tier') AS stage_tier,
+    try_cast(element_at(att, 'dev_lead.stage_budget_sec') AS integer) AS stage_budget_sec,
+    try_cast(element_at(att, 'dev_lead.stage_elapsed_sec') AS integer) AS stage_elapsed_sec,
     coalesce(CAST(CAST(from_unixtime_nanos(ns) AS date) AS varchar), raw_dt) AS event_date
   FROM parsed
   WHERE element_at(att, 'event.name') = 'dev_lead.run_outcome'
@@ -78,6 +83,7 @@ SELECT
   o.source, o.raw_source, o.service_version, o.persona, o.ring, o.repository, o.workflow,
   o.run_id, o.run_attempt, o.pr_number, o.issue_number,
   o.conclusion, o.hold_applied, o.engines_used, o.fallback, o.fallback_reason,
-  o.time_unix_nano, o.event_ts, o.raw_dt, o.event_date
+  o.time_unix_nano, o.event_ts, o.raw_dt,
+  o.termination, o.stage_tier, o.stage_budget_sec, o.stage_elapsed_sec, o.event_date
 FROM outcomes o
 WHERE o.event_date BETWEEN '${START_DATE}' AND '${END_DATE}'

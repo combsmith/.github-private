@@ -156,6 +156,11 @@ processors:
       - dev_lead.engines_used
       - dev_lead.fallback
       - dev_lead.fallback_reason
+      # how the last engine stage ended (#3151)
+      - dev_lead.termination
+      - dev_lead.stage_tier
+      - dev_lead.stage_budget_sec
+      - dev_lead.stage_elapsed_sec
     # Defense in depth for the values of allowlisted keys: mask anything shaped
     # like an email, a credential (same token formats as scripts/lib/redact.sh)
     # or a file path. The path pattern masks the WHOLE token holding two or more
@@ -307,16 +312,25 @@ processors:
       - delete_key(log.attributes, "request_status") where log.attributes["request_status"] != nil and not (IsString(log.attributes["request_status"]) and IsMatch(log.attributes["request_status"], "^(cancelled|failed)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
       # others only lowercase identifiers, `:` and `,` (e.g. claude:rate-limited).
+      # The stage keys (#3151) only their documented values, a tier name or seconds.
       - delete_key(resource.attributes, "dev_lead.hold_applied") where resource.attributes["dev_lead.hold_applied"] != nil and not (IsBool(resource.attributes["dev_lead.hold_applied"]) or (IsString(resource.attributes["dev_lead.hold_applied"]) and IsMatch(resource.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(resource.attributes, "dev_lead.fallback") where resource.attributes["dev_lead.fallback"] != nil and not (IsBool(resource.attributes["dev_lead.fallback"]) or (IsString(resource.attributes["dev_lead.fallback"]) and IsMatch(resource.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(resource.attributes, "dev_lead.conclusion") where resource.attributes["dev_lead.conclusion"] != nil and not (IsString(resource.attributes["dev_lead.conclusion"]) and IsMatch(resource.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.engines_used") where resource.attributes["dev_lead.engines_used"] != nil and not (IsString(resource.attributes["dev_lead.engines_used"]) and IsMatch(resource.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.fallback_reason") where resource.attributes["dev_lead.fallback_reason"] != nil and not (IsString(resource.attributes["dev_lead.fallback_reason"]) and IsMatch(resource.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(resource.attributes, "dev_lead.termination") where resource.attributes["dev_lead.termination"] != nil and not (IsString(resource.attributes["dev_lead.termination"]) and IsMatch(resource.attributes["dev_lead.termination"], "^(completed|timeout|killed|error|job_timeout)$"))
+      - delete_key(resource.attributes, "dev_lead.stage_tier") where resource.attributes["dev_lead.stage_tier"] != nil and not (IsString(resource.attributes["dev_lead.stage_tier"]) and IsMatch(resource.attributes["dev_lead.stage_tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(resource.attributes, "dev_lead.stage_budget_sec") where resource.attributes["dev_lead.stage_budget_sec"] != nil and not (IsInt(resource.attributes["dev_lead.stage_budget_sec"]) or (IsString(resource.attributes["dev_lead.stage_budget_sec"]) and IsMatch(resource.attributes["dev_lead.stage_budget_sec"], "^[0-9]+$")))
+      - delete_key(resource.attributes, "dev_lead.stage_elapsed_sec") where resource.attributes["dev_lead.stage_elapsed_sec"] != nil and not (IsInt(resource.attributes["dev_lead.stage_elapsed_sec"]) or (IsString(resource.attributes["dev_lead.stage_elapsed_sec"]) and IsMatch(resource.attributes["dev_lead.stage_elapsed_sec"], "^[0-9]+$")))
       - delete_key(log.attributes, "dev_lead.hold_applied") where log.attributes["dev_lead.hold_applied"] != nil and not (IsBool(log.attributes["dev_lead.hold_applied"]) or (IsString(log.attributes["dev_lead.hold_applied"]) and IsMatch(log.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(log.attributes, "dev_lead.fallback") where log.attributes["dev_lead.fallback"] != nil and not (IsBool(log.attributes["dev_lead.fallback"]) or (IsString(log.attributes["dev_lead.fallback"]) and IsMatch(log.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(log.attributes, "dev_lead.conclusion") where log.attributes["dev_lead.conclusion"] != nil and not (IsString(log.attributes["dev_lead.conclusion"]) and IsMatch(log.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(log.attributes, "dev_lead.engines_used") where log.attributes["dev_lead.engines_used"] != nil and not (IsString(log.attributes["dev_lead.engines_used"]) and IsMatch(log.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(log.attributes, "dev_lead.fallback_reason") where log.attributes["dev_lead.fallback_reason"] != nil and not (IsString(log.attributes["dev_lead.fallback_reason"]) and IsMatch(log.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(log.attributes, "dev_lead.termination") where log.attributes["dev_lead.termination"] != nil and not (IsString(log.attributes["dev_lead.termination"]) and IsMatch(log.attributes["dev_lead.termination"], "^(completed|timeout|killed|error|job_timeout)$"))
+      - delete_key(log.attributes, "dev_lead.stage_tier") where log.attributes["dev_lead.stage_tier"] != nil and not (IsString(log.attributes["dev_lead.stage_tier"]) and IsMatch(log.attributes["dev_lead.stage_tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(log.attributes, "dev_lead.stage_budget_sec") where log.attributes["dev_lead.stage_budget_sec"] != nil and not (IsInt(log.attributes["dev_lead.stage_budget_sec"]) or (IsString(log.attributes["dev_lead.stage_budget_sec"]) and IsMatch(log.attributes["dev_lead.stage_budget_sec"], "^[0-9]+$")))
+      - delete_key(log.attributes, "dev_lead.stage_elapsed_sec") where log.attributes["dev_lead.stage_elapsed_sec"] != nil and not (IsInt(log.attributes["dev_lead.stage_elapsed_sec"]) or (IsString(log.attributes["dev_lead.stage_elapsed_sec"]) and IsMatch(log.attributes["dev_lead.stage_elapsed_sec"], "^[0-9]+$")))
       - set(log.body, "") where not IsString(log.body)
       - set(log.body, "") where not IsMatch(log.body, "^claude_code\\.[a-z_.]+$")
       - delete_matching_keys(scope.attributes, ".*")
@@ -442,16 +456,25 @@ processors:
       - delete_key(datapoint.attributes, "request_status") where datapoint.attributes["request_status"] != nil and not (IsString(datapoint.attributes["request_status"]) and IsMatch(datapoint.attributes["request_status"], "^(cancelled|failed)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
       # others only lowercase identifiers, `:` and `,` (e.g. claude:rate-limited).
+      # The stage keys (#3151) only their documented values, a tier name or seconds.
       - delete_key(resource.attributes, "dev_lead.hold_applied") where resource.attributes["dev_lead.hold_applied"] != nil and not (IsBool(resource.attributes["dev_lead.hold_applied"]) or (IsString(resource.attributes["dev_lead.hold_applied"]) and IsMatch(resource.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(resource.attributes, "dev_lead.fallback") where resource.attributes["dev_lead.fallback"] != nil and not (IsBool(resource.attributes["dev_lead.fallback"]) or (IsString(resource.attributes["dev_lead.fallback"]) and IsMatch(resource.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(resource.attributes, "dev_lead.conclusion") where resource.attributes["dev_lead.conclusion"] != nil and not (IsString(resource.attributes["dev_lead.conclusion"]) and IsMatch(resource.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.engines_used") where resource.attributes["dev_lead.engines_used"] != nil and not (IsString(resource.attributes["dev_lead.engines_used"]) and IsMatch(resource.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.fallback_reason") where resource.attributes["dev_lead.fallback_reason"] != nil and not (IsString(resource.attributes["dev_lead.fallback_reason"]) and IsMatch(resource.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(resource.attributes, "dev_lead.termination") where resource.attributes["dev_lead.termination"] != nil and not (IsString(resource.attributes["dev_lead.termination"]) and IsMatch(resource.attributes["dev_lead.termination"], "^(completed|timeout|killed|error|job_timeout)$"))
+      - delete_key(resource.attributes, "dev_lead.stage_tier") where resource.attributes["dev_lead.stage_tier"] != nil and not (IsString(resource.attributes["dev_lead.stage_tier"]) and IsMatch(resource.attributes["dev_lead.stage_tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(resource.attributes, "dev_lead.stage_budget_sec") where resource.attributes["dev_lead.stage_budget_sec"] != nil and not (IsInt(resource.attributes["dev_lead.stage_budget_sec"]) or (IsString(resource.attributes["dev_lead.stage_budget_sec"]) and IsMatch(resource.attributes["dev_lead.stage_budget_sec"], "^[0-9]+$")))
+      - delete_key(resource.attributes, "dev_lead.stage_elapsed_sec") where resource.attributes["dev_lead.stage_elapsed_sec"] != nil and not (IsInt(resource.attributes["dev_lead.stage_elapsed_sec"]) or (IsString(resource.attributes["dev_lead.stage_elapsed_sec"]) and IsMatch(resource.attributes["dev_lead.stage_elapsed_sec"], "^[0-9]+$")))
       - delete_key(datapoint.attributes, "dev_lead.hold_applied") where datapoint.attributes["dev_lead.hold_applied"] != nil and not (IsBool(datapoint.attributes["dev_lead.hold_applied"]) or (IsString(datapoint.attributes["dev_lead.hold_applied"]) and IsMatch(datapoint.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(datapoint.attributes, "dev_lead.fallback") where datapoint.attributes["dev_lead.fallback"] != nil and not (IsBool(datapoint.attributes["dev_lead.fallback"]) or (IsString(datapoint.attributes["dev_lead.fallback"]) and IsMatch(datapoint.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(datapoint.attributes, "dev_lead.conclusion") where datapoint.attributes["dev_lead.conclusion"] != nil and not (IsString(datapoint.attributes["dev_lead.conclusion"]) and IsMatch(datapoint.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(datapoint.attributes, "dev_lead.engines_used") where datapoint.attributes["dev_lead.engines_used"] != nil and not (IsString(datapoint.attributes["dev_lead.engines_used"]) and IsMatch(datapoint.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(datapoint.attributes, "dev_lead.fallback_reason") where datapoint.attributes["dev_lead.fallback_reason"] != nil and not (IsString(datapoint.attributes["dev_lead.fallback_reason"]) and IsMatch(datapoint.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(datapoint.attributes, "dev_lead.termination") where datapoint.attributes["dev_lead.termination"] != nil and not (IsString(datapoint.attributes["dev_lead.termination"]) and IsMatch(datapoint.attributes["dev_lead.termination"], "^(completed|timeout|killed|error|job_timeout)$"))
+      - delete_key(datapoint.attributes, "dev_lead.stage_tier") where datapoint.attributes["dev_lead.stage_tier"] != nil and not (IsString(datapoint.attributes["dev_lead.stage_tier"]) and IsMatch(datapoint.attributes["dev_lead.stage_tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(datapoint.attributes, "dev_lead.stage_budget_sec") where datapoint.attributes["dev_lead.stage_budget_sec"] != nil and not (IsInt(datapoint.attributes["dev_lead.stage_budget_sec"]) or (IsString(datapoint.attributes["dev_lead.stage_budget_sec"]) and IsMatch(datapoint.attributes["dev_lead.stage_budget_sec"], "^[0-9]+$")))
+      - delete_key(datapoint.attributes, "dev_lead.stage_elapsed_sec") where datapoint.attributes["dev_lead.stage_elapsed_sec"] != nil and not (IsInt(datapoint.attributes["dev_lead.stage_elapsed_sec"]) or (IsString(datapoint.attributes["dev_lead.stage_elapsed_sec"]) and IsMatch(datapoint.attributes["dev_lead.stage_elapsed_sec"], "^[0-9]+$")))
 
   # Exemplars carry their own attribute set (filteredAttributes) that neither the
   # allowlist nor transform/sanitize reaches, and OTTL cannot clear them. Claude

@@ -466,3 +466,34 @@ print("ok")
 PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
+
+@test "the anomalies dashboard lists terminated runs by tier and reason, with their last interaction (#3151)" {
+  sql="$REPO/otel/grafana/sql/anomaly-terminated-runs.sql"
+  grep -q "termination IN ('timeout', 'killed', 'job_timeout')" "$sql"
+  grep -q "FROM otel_agent.run_outcomes" "$sql"
+  # a run with no Claude session (another engine) is still listed
+  grep -Eq "LEFT JOIN sessions" "$sql"
+  grep -q "AS last_interaction" "$sql"
+  grep -q "ORDER BY last_interaction DESC" "$sql"
+  grep -q "event_date BETWEEN \$__rawTimeFrom('yyyy-MM-dd')" "$sql"
+  run python3 - "$REPO/otel/grafana/dashboards/anomalies.json" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1]))
+p = [p for p in d["panels"] if any(t["sqlFile"].endswith("anomaly-terminated-runs.sql") for t in p["targets"])]
+assert len(p) == 1, p
+p = p[0]
+assert "tier" in p["title"].lower() and "reason" in p["title"].lower(), p["title"]
+assert "${persona:regex}" in json.dumps(p["transformations"])
+assert "/d/otel-session?" in json.dumps(p["fieldConfig"])
+ids = [x["id"] for x in d["panels"]]
+assert len(ids) == len(set(ids)), ids
+# no two panels overlap
+seen = set()
+for x in d["panels"]:
+    g = x["gridPos"]
+    for cell in ((i, j) for i in range(g["x"], g["x"] + g["w"]) for j in range(g["y"], g["y"] + g["h"])):
+        assert cell not in seen, x["title"]
+        seen.add(cell)
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}

@@ -20,7 +20,7 @@ COLUMNS = ("persona", "ring", "service_version", "repository", "workflow", "run_
            "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
            "cache_creation_5m_tokens", "cache_creation_1h_tokens", "pr_number", "issue_number", "attributes")
 OUTCOMES = ("repository", "workflow", "run_id", "run_attempt", "conclusion", "hold_applied", "fallback",
-            "event_date", "raw_source", "time_unix_nano")
+            "event_date", "raw_source", "time_unix_nano", "termination", "stage_tier", "stage_budget_sec", "stage_elapsed_sec")
 
 
 def aggregate(func):

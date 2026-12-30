@@ -907,7 +907,7 @@ _engine_child() {
     return
   fi
   env -u TOKEN_LOG_FILE -u GEMINI_LEDGER_FILE -u _ENGINE_USAGE_OUT \
-    -u ENGINE_INVOCATION_LOG_FILE \
+    -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_STAGE_LOG_FILE \
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "$@"
 }
 
@@ -2684,6 +2684,31 @@ _note_engine_invocation() {
   printf '%s\t%s\n' "${1:-}" "${2:-}" 2>/dev/null >> "$ENGINE_INVOCATION_LOG_FILE" || true
 }
 
+# _note_engine_stage <start <tier> <budget_sec> | end <exit code> | skip>
+# Appends one line to ENGINE_STAGE_LOG_FILE when it is set (#3151), around each
+# writer call of run_writer_with_fallback:
+#   start\t<tier>\t<budget seconds>\t<epoch>   before the call
+#   end\t<exit code>\t<epoch>                   when it returned
+#   skip                                        when no engine was reached
+# <tier> is the tier whose *_TIMEOUT_SEC bounds the call; a budget that is not a
+# plain number of seconds is written as "-". A start with no end is a stage that was
+# still running when this shell was killed. The outcome record
+# (scripts/lib/dev-lead-outcome.sh, outcome_stage) reads the last stage. Export only:
+# best-effort and silent, it never changes the chain's control flow or return code.
+_note_engine_stage() {
+  [[ -n "${ENGINE_STAGE_LOG_FILE:-}" ]] || return 0
+  local line="$1" budget
+  case "$1" in
+    start)
+      budget="$3"
+      [[ "$budget" =~ ^[0-9]+$ ]] || budget="-"
+      line="start"$'\t'"$2"$'\t'"$budget"$'\t'"$(date +%s)"
+      ;;
+    end) line="end"$'\t'"$2"$'\t'"$(date +%s)" ;;
+  esac
+  printf '%s\n' "$line" 2>/dev/null >> "$ENGINE_STAGE_LOG_FILE" || true
+}
+
 # run_writer_with_fallback <prompt_file> [intent_type]
 # Tries primary engine, falls back through claude → gemini → copilot on rate-limit.
 # intent_type is passed to model_for_intent() so each engine uses the appropriate
@@ -2833,6 +2858,9 @@ run_writer_with_fallback() {
     local _gcb
     _gcb="$(_gemini_call_boundary_file)"
     [[ -z "$_gcb" ]] || rm -f "$_gcb"
+    # The writer's budget is the action tier's whatever model tier it runs, as in the
+    # timeout sidecars below.
+    [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || _note_engine_stage start action "$ACTION_TIMEOUT_SEC"
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
     _t_end=$(date +%s)
     # Exit 127 (not found) means the engine binary never ran. Exit 126 is
@@ -2855,6 +2883,9 @@ run_writer_with_fallback() {
       else
         _note_engine_invocation "$engine" failed
       fi
+      _note_engine_stage end "$rc"
+    elif [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]]; then
+      _note_engine_stage skip
     fi
     export REVIEW_ENGINE="$saved"
     # Restore original config for subsequent PRs in the same session
