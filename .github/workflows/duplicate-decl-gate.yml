@@ -42,16 +42,5 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # Depth 2 gives the merge-group commit its parent, for the trial hook below.
-          fetch-depth: 2
       - name: Reject duplicate declarations (scripts functions, prompt headings, persona keys)
         run: bash scripts/check-duplicate-decls.sh
-      # TEMPORARY test hook for merge-queue trial T5 (docs/initiatives/merge-queue-trials.md):
-      # fails a merge group whose own commit adds the T5 sentinel file, so the
-      # queue ejects that PR (unmerged under the ruleset's ALLGREEN grouping). Passes
-      # otherwise and fails open. Removed after T5.
-      - name: Merge-queue trial T5 sentinel (merge groups only)
-        if: github.event_name == 'merge_group'
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-        run: bash scripts/check-merge-queue-trial-sentinel.sh "$EVENT_NAME"
