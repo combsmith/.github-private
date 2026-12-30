@@ -1,0 +1,52 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "number": 3056,
+        "state": "OPEN",
+        "headRefOid": "c257d790b64184dffb7e8a5fb4850cab48be0cc7",
+        "baseRefName": "main",
+        "headRefName": "trial/merge-queue-t5-eject",
+        "headRepository": {
+          "nameWithOwner": "combsmith/.github-private"
+        },
+        "mergeQueueEntry": null,
+        "labels": {
+          "nodes": []
+        },
+        "timelineItems": {
+          "pageInfo": {
+            "hasPreviousPage": false
+          },
+          "nodes": [
+            {
+              "__typename": "AddedToMergeQueueEvent",
+              "createdAt": "2026-12-28T03:13:21Z",
+              "actor": {
+                "login": "don-petry"
+              }
+            },
+            {
+              "__typename": "RemovedFromMergeQueueEvent",
+              "createdAt": "2026-12-28T03:14:37Z",
+              "reason": "failed_checks",
+              "actor": {
+                "login": "github-merge-queue"
+              },
+              "beforeCommit": {
+                "oid": "256e26160926a39b994904ab808260924592fd7d"
+              }
+            }
+          ]
+        },
+        "comments": {
+          "totalCount": 0,
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": []
+        }
+      }
+    }
+  }
+}

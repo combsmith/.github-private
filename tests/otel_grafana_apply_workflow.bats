@@ -30,6 +30,7 @@ assert sorted(on) == ["push", "workflow_dispatch"], list(on)
 assert on["push"]["branches"] == ["main"], on["push"]
 assert sorted(on["push"]["paths"]) == sorted([
     "otel/grafana/**", "otel/athena/queries/**", "scripts/otel-grafana-apply.py",
+    "scripts/lib/model-pricing.tsv",
 ]), on["push"]["paths"]
 print("ok")
 PY

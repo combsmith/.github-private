@@ -620,7 +620,7 @@ setup() {
   # review_thread_is_agent_authored, so it is never treated as a human finding (#1735 AC3).
   local comments='[
     {"author":{"login":"donpetry-bot","__typename":"User"},"body":"Refuted. <!-- dev-lead:addressed -->","createdAt":"2026-09-01T10:00:00Z"},
-    {"author":{"login":"don-petry","__typename":"User"},"body":"Follow-up note. <!-- dev-lead -->","createdAt":"2026-09-01T11:00:00Z"}
+    {"author":{"login":"don-petry","__typename":"User"},"authorAssociation":"OWNER","body":"Follow-up note. <!-- dev-lead -->","createdAt":"2026-09-01T11:00:00Z"}
   ]'
   run acv_post_marker_clear "$comments" 0 "donpetry-bot"
   [[ "$status" -eq 0 ]]

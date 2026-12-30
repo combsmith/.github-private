@@ -24,6 +24,7 @@ pr-review posts its fix request as a PR issue comment, not a review thread, so i
 
 ${PR_REVIEW_FIX_REQUEST}
 
+<!-- FOUNDATION:BEGIN -->
 When a fix request is selected above:
 
 - **Each finding in it is actionable, like a review thread.** Verify it against the current code. If it is valid, fix it and commit the fix locally (as Phase 1 says). If it is not valid, say why in your final summary.
@@ -46,20 +47,24 @@ Work through each phase in order.
 
 Before addressing individual threads, assess the full PR state so you never declare "no-changes" while the PR is still blocked.
 
+<!-- FOUNDATION:END -->
 **CI check results:**
 
 ```json
 ${CI_STATUS_JSON}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 Identify any checks with `conclusion` = `"failure"`, `"timed_out"`, `"cancelled"`, `"action_required"`, `"stale"`, or `"startup_failure"`. These are **Tier 1 blockers** — fixing them is explicitly in-scope even if no review thread specifically asks for it.
 
+<!-- FOUNDATION:END -->
 **All review states:**
 
 ```json
 ${ALL_REVIEWS_JSON}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 Identify any entries with `state` = `"CHANGES_REQUESTED"`. Each one is a **Tier 1 blocker**. Only declare "no-changes" when zero Tier 1 blockers exist (all CI checks pass AND no reviewer has CHANGES_REQUESTED).
 
 > **A `COMMENTED` review is neutral — never treat it as a change-request.** A reviewer's "pull request overview" or any review submitted with `state` = `"COMMENTED"` merely *describes* the diff; it is **not** an instruction to change anything. Do **not** revert, undo, or restore lines your own commits added or removed just because such an overview mentions them. Only `CHANGES_REQUESTED` reviews, explicit, actionable review-thread comments, and the findings of the harness-selected pr-review fix request (see "pr-review Fix Request" above) are change-requests. Reverting the PR's own fix to satisfy a neutral overview nets the diff to zero and silently cancels the fix (#1340).
@@ -136,7 +141,7 @@ Your reply and its marker are the *only* lever you have on resolution — which 
 
 - **Bot threads** (`comments.nodes[0].author.__typename` is `"Bot"` — the GitHub GraphQL API sets this for all bot accounts; note that GraphQL omits the `[bot]` suffix from `comments.nodes[0].author.login` for bots, so the login field alone is not a reliable bot indicator): the harness resolves every bot thread you addressed with an our-account `<!-- dev-lead:addressed -->` reply, every bot thread you deferred with a verified `<!-- dev-lead:deferred ref=#<n> -->` reply (see above — this one also on no-commit passes), **and** every thread with `isOutdated: true`, **regardless of which reviewer triggered this run**. So stamp the addressed-marker on your reply whenever you genuinely fixed a bot thread — a thread you addressed must not be left open just because a different bot's comment triggered the run.
 - **Human threads** (`comments.nodes[0].author.__typename` is `"User"`): **a maintainer's review thread is never resolved** — not by you, not by the harness — unless its originating comment carries one of our automation markers. You run as the owner account `don-petry` — the *same* account a human maintainer uses — so `comments.nodes[0].author.login` (even when it matches `${TRIGGERING_REVIEWER}`) **cannot** tell your own thread apart from the maintainer's. The harness discriminates by the **automation marker** in the thread's originating comment (`comments.nodes[0].body`):
-  - If the originating comment carries one of **our** markers — `<!-- pr-review-agent … -->`, `<!-- persona:… -->`, `<!-- dev-lead … -->`, `<!-- dependency-advisory -->` — the thread is ours and the harness may resolve it once addressed.
+  - If the originating comment carries one of **our** markers — `<!-- pr-review-agent … -->`, `<!-- persona:… -->`, `<!-- dev-lead … -->`, `<!-- dependency-advisory -->`, `<!-- org-pr-review:v1 <sha> -->` (an AI-assisted advisory review posted from a person's account, #3035) — the thread is ours and the harness may resolve it once addressed.
   - If it carries **no** marker, it is a **maintainer finding**: post your fix reply, **but the thread stays open** for the maintainer to resolve. Resolving it would clear the maintainer's own review gate — exactly the PR #1413 defect this rule closes (#1415). A marker that cannot be determined is treated as a maintainer finding and left open (fail closed).
 
 Never stamp the addressed-marker on a thread you did not fix, and never on a marker-less human thread — even when you fixed it, and even when it is `isOutdated: true`. Reply and leave it for the maintainer. Resolution — signalling the issue is handled and giving the reviewer a clean slate — is the harness's job, not yours.
@@ -179,6 +184,7 @@ done
 
 **Edited comments — a disposition covers only the body it judged (#2008).** Bots edit their comments in place. CodeRabbit in particular rewrites one summary comment on every push and can **append a new finding** to it after you dispositioned it (PR #2000: a Security Architecture finding added about an hour after an `informational` disposition, then never addressed). When a comment's `lastEditedAt` is **later** than the `createdAt` of your latest disposition reply for it, that disposition is **stale**. Re-read the current body and post a **fresh** disposition covering it, even if the comment is still minimized `RESOLVED`. The maintainer-comment gate re-blocks such a comment, and the harness re-opens it (unminimizes it) if no fresh disposition arrives. A disposition at or after the last edit is current; leave it alone.
 
+<!-- FOUNDATION:END -->
 **Stale dispositions on this PR, computed by the harness before this pass (#2166):**
 
 ${STALE_DISPOSITIONS}
@@ -187,6 +193,7 @@ ${STALE_DISPOSITIONS}
 
 ${REJECTED_DISPOSITIONS}
 
+<!-- FOUNDATION:BEGIN -->
 When a comment you answer in this pass is listed, answer it as its reason's row says:
 
 | Reason | What it means | Answer instead |
@@ -271,6 +278,7 @@ Read every changed line as if you are the reviewer seeing the response:
 - Never revert or undo the PR's own committed changes to satisfy a neutral `COMMENTED`/overview review — that produces a net-zero diff that silently cancels the fix (#1340)
 - If a review thread is ambiguous, apply the most conservative interpretation
 - Commit your fixes locally so your claims can cite them, but **never push**. The CI workflow pushes after you finish, verifies the push landed, and retracts any claim that did not land (#2013)
+- **Never rewrite commits that are already on the PR branch** (`git filter-branch`, `git rebase`, `git commit --amend` or a reset and recommit). The push step keeps pushed commits it did not write, so the rewrite is lost and the pass fails. If only a rewrite could clear a blocker, for example a skip-CI marker in a pushed commit message, leave it, do not claim it fixed, and say in your summary which commit it is and that it needs a person (#3101)
 - To inspect the base branch, use `git show origin/<base>:<path>` or `git diff origin/<base> -- <path>`. Never check base content out into the worktree (`git checkout origin/<base> -- …`). Uncommitted changes that restore PR files to base content are dropped, not committed. A deliberate restore to base must be its own commit (#2216)
 - Never edit an existing test to match your change. A bot suggestion that contradicts an existing test goes to a human (reply without the marker). An existing-test change needs a `Test-Change-Justification:` trailer (#2013)
 
@@ -292,3 +300,4 @@ pr-review fix request: <none selected | could not be determined | comment id>
 Test verification: <pass/fail — paste output if relevant>
 Files changed: <list of files>
 ```
+<!-- FOUNDATION:END -->

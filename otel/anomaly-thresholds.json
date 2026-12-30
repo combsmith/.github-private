@@ -5,17 +5,28 @@
   "precision_weeks": 8,
   "parent_issue": 2882,
   "max_flag_share": 0.05,
+  "daily_surge": {
+    "surge_ratio": 2,
+    "min_cost_usd": 20,
+    "min_baseline_days": 7,
+    "queue": {
+      "max_p90_minutes": 10,
+      "min_jobs": 20
+    }
+  },
   "detections": {
     "changepoint": {
-      "series": ["p90_cost_usd", "hold_rate", "failure_rate"],
+      "series": ["p90_cost_usd", "hold_rate", "failure_rate", "fallback_rate", "cache_write_cost_share", "p50_turn1_write_tokens"],
       "min_relative_increase": 0.25,
+      "min_absolute_increase": {"fallback_rate": 0.05, "cache_write_cost_share": 0.05},
       "min_sustained_days": 5
     },
     "mad": {
       "min_runs": 3,
       "within_days": 7,
       "single_run_metric": "cost_usd",
-      "single_run_min_z": 6
+      "single_run_min_z": 6,
+      "min_impact_usd": 5
     },
     "loop": {
       "min_sessions": 3,
@@ -29,6 +40,25 @@
     },
     "nosuccess": {
       "min_cost_usd": 5
+    },
+    "churn": {
+      "min_runs": 10,
+      "within_days": 7,
+      "min_cost_usd": 5,
+      "trigger_min_no_edit_share": 0.8
+    },
+    "cachettl": {
+      "consecutive_runs": 2,
+      "min_sessions": 20,
+      "min_impact_usd": 5,
+      "configured_ttl": {"default": "1h", "dev-lead": "5m", "qa-lead": "5m"}
+    },
+    "laptop": {
+      "enabled": false,
+      "min_cost_usd": 200,
+      "min_ratio_to_median": 3,
+      "min_baseline_weeks": 3,
+      "min_baseline_sessions": 20
     },
     "iforest": {
       "files_issues": false

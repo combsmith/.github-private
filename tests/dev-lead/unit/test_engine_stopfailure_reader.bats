@@ -260,6 +260,41 @@ _assert_records_removed() {
   grep -q "model=claude-a rc=1 class=rate_limit source=structured$" "$CLAUDE_CHAIN_HOP_LOG"
 }
 
+@test "the source file gets one line per rate-limited hop, passthrough included (#3114)" {
+  export ENGINE_RATE_LIMIT_SOURCE_FILE="$BATS_TEST_TMPDIR/rl-source"
+  unset CLAUDE_CHAIN_HOP_LOG RUNNER_TEMP  # it does not depend on the hop log
+  export ON_HOP=':'
+  run _chain "claude-a"
+  [ ! -e "$ENGINE_RATE_LIMIT_SOURCE_FILE" ]
+  export ON_HOP='printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  [ "$(cat "$ENGINE_RATE_LIMIT_SOURCE_FILE")" = "structured" ]
+  export STUB_ENGINE_RESPONSE_BY_MODEL="claude-a=rate limit exceeded"
+  run _chain "claude-a"
+  export ON_HOP=':'
+  run _chain "claude-a"
+  [ "$(cat "$ENGINE_RATE_LIMIT_SOURCE_FILE")" = "$(printf 'structured\nboth\nregex')" ]
+  : > "$ENGINE_RATE_LIMIT_SOURCE_FILE"
+  export MK_COUNT="$BATS_TEST_TMPDIR/mk"
+  : > "$MK_COUNT"
+  mktemp() {
+    echo x >> "$MK_COUNT"
+    [ "$(wc -l < "$MK_COUNT")" -ge 3 ] || return 1
+    command mktemp "$@"
+  }
+  export ON_HOP='printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  [ "$(cat "$ENGINE_RATE_LIMIT_SOURCE_FILE")" = "structured" ]
+}
+
+@test "an unwritable source file changes nothing and prints nothing (#3114)" {
+  export ENGINE_RATE_LIMIT_SOURCE_FILE="$BATS_TEST_TMPDIR/no-such-dir/f"
+  export ON_HOP='printf "%s\n" "$RECORD" >> "$sf"'
+  run _chain "claude-a"
+  [ "$status" -eq 2 ]
+  [[ "$output" != *"no-such-dir"* ]]
+}
+
 @test "passthrough: a server_error record alone does not count" {
   export MK_COUNT="$BATS_TEST_TMPDIR/mk"
   : > "$MK_COUNT"

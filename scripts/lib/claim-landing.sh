@@ -157,7 +157,9 @@ cl_select_pass_claims() {
 cl_install_reply_recorder() {
   local record="${1:-}" real="${2:-}"
   [[ -z "$record" ]] && return 1
-  [[ -z "$real" ]] && { real=$(command -v gh 2>/dev/null) || real=""; }
+  # type -P: the gh executable's path, never a shell function or alias named gh,
+  # which the shim could not exec.
+  [[ -z "$real" ]] && { real=$(type -P gh 2>/dev/null) || real=""; }
   [[ -z "$real" ]] && return 1
   local dir
   dir=$(mktemp -d "${TMPDIR:-/tmp}/dev-lead-recorder.XXXXXX") || return 1

@@ -130,7 +130,7 @@ case "$*" in
       disagree) envelope '{"escalate":true,"risk":"HIGH","type":"security","signals":["x"],"summary":"ok"}' ;;
       nonjson)  envelope 'Looks good to me.' ;;
       badshape) envelope '{"escalate":"no","risk":"::error::x"}' ;;
-      refusal)  echo '{"type":"result","is_error":true,"stop_reason":"refusal","result":"API Error"}'; exit 1 ;;
+      refusal)  echo '{"type":"result","is_error":true,"stop_reason":"refusal","result":"API Error","usage":{"input_tokens":2468,"output_tokens":6}}'; exit 1 ;;
       ratelimit) echo "Claude AI usage limit reached, resets 11:20pm (UTC)"; exit 1 ;;
       error)    echo "internal failure" >&2; exit 1 ;;
       badkey)   echo "Credit balance is too low"; exit 1 ;;
@@ -304,6 +304,8 @@ deep_record() { jq -c 'select(.kind == "triage_shadow_deep")' "$TOKEN_LOG_FILE";
   shadow_on refusal
   run bash "$REVIEW_SCRIPT" "$PR_URL"
   assert_shadow_failure refusal
+  [ "$(jq -c 'select(.kind == null and .tier == "triage-shadow") | [.model, .outcome, .input_tokens, .output_tokens]' "$TOKEN_LOG_FILE")" = \
+    "[\"$CANDIDATE\",\"refusal\",2468,6]" ]
 }
 
 @test "failure: an engine error is logged as error, with no retry" {
@@ -394,4 +396,40 @@ deep_record() { jq -c 'select(.kind == "triage_shadow_deep")' "$TOKEN_LOG_FILE";
 @test "workflow: pr-review.yml passes both variables, empty by default" {
   grep -qF "TRIAGE_SHADOW_MODEL: \${{ vars.TRIAGE_SHADOW_MODEL || '' }}" .github/workflows/pr-review.yml
   grep -qF "TRIAGE_SHADOW_END_DATE: \${{ vars.TRIAGE_SHADOW_END_DATE || '' }}" .github/workflows/pr-review.yml
+}
+
+# ── the candidate's effort (#2127) ───────────────────────────────────────────
+
+@test "effort: the candidate runs at TRIAGE_SHADOW_EFFORT, the incumbent's call is unchanged, and the row records it" {
+  shadow_on
+  export TRIAGE_SHADOW_EFFORT=low CLAUDE_ARGS="$TEST_DIR/args"
+  sed -i '1a printf "%s\\n" "$*" >> "$CLAUDE_ARGS"' "$TEST_DIR/bin/claude"
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_review_unaffected
+  grep -- "--model $CANDIDATE" "$CLAUDE_ARGS" | grep -q -- "--effort low"
+  ! grep -- "--model $INCUMBENT" "$CLAUDE_ARGS" | grep -- "--disallowed-tools" | grep -q -- "--effort" || false
+  [ "$(shadow_record | jq -r .effort)" = low ]
+}
+
+@test "effort: unset, the candidate runs at the CLI default even when the incumbent has an effort" {
+  shadow_on
+  export CLAUDE_TRIAGE_EFFORT=high CLAUDE_ARGS="$TEST_DIR/args"
+  sed -i '1a printf "%s\\n" "$*" >> "$CLAUDE_ARGS"' "$TEST_DIR/bin/claude"
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  assert_review_unaffected
+  grep -q -- "--model $CANDIDATE" "$CLAUDE_ARGS"
+  ! grep -- "--model $CANDIDATE" "$CLAUDE_ARGS" | grep -q -- "--effort" || false
+  grep -- "--model $INCUMBENT" "$CLAUDE_ARGS" | grep -q -- "--effort high"
+  [ "$(shadow_record | jq -c .effort)" = null ]
+}
+
+@test "effort: an unknown level means no shadow run, not a run at another effort" {
+  load_lib
+  export TRIAGE_SHADOW_MODEL="$CANDIDATE" TRIAGE_SHADOW_END_DATE=2026-12-31
+  TRIAGE_SHADOW_EFFORT=turbo run triage_shadow_gate 2026-12-20
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"TRIAGE_SHADOW_EFFORT must be one of"* ]]
+  TRIAGE_SHADOW_EFFORT=low run triage_shadow_gate 2026-12-20
+  [ "$status" -eq 0 ]
+  grep -qF "TRIAGE_SHADOW_EFFORT: \${{ vars.TRIAGE_SHADOW_EFFORT || '' }}" .github/workflows/pr-review.yml
 }

@@ -15,6 +15,14 @@ issues").
           candidate; a run it flagged that belongs to a candidate is listed in
           that candidate's evidence.
 
+  lookups (the analyse job, before detect and render; #3103)
+          Prints what the shell asks GitHub about the churning work items, one
+          tab-separated line each, public repositories only:
+            item  repository  pr|issue  number    its state is needed
+            run   repository  run_id  attempt     its trigger is needed
+          The answers come back as work-item-states.tsv and run-triggers.tsv
+          (repository, run_id, attempt, event, reason) in the same directory.
+
   plan    (the publish job, with the GitHub state and no raw data)
           Reads the candidates, the `otel-anomaly` issues, the weekly report
           issues and the open PRs (gh JSON), and prints what to do: issues to
@@ -23,6 +31,7 @@ issues").
 
 Usage:
   anomaly_issues.py detect --dir D --start S --end E --week W [--config C]
+  anomaly_issues.py lookups --dir D --start S --end E --week W [--config C]
   anomaly_issues.py precision --issues F --week W [--config C]
   anomaly_issues.py plan --candidates F --issues F --reports F --prs F
                          --week W --today T --repo OWNER/REPO [--config C]
@@ -31,29 +40,42 @@ Exit status: 0 on success; 2 on bad input or a bad config.
 """
 
 import argparse
+import copy
 import datetime
 import json
 import os
 import re
 import sys
+import urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import anomaly_report as ar  # noqa: E402
+import laptop_sessions as ls  # noqa: E402
+import prompt_cache as pc  # noqa: E402
 
 CONFIG = os.path.join(HERE, "..", "..", "otel", "anomaly-thresholds.json")
 
 LABEL = "otel-anomaly"
 OUTCOMES = ["fixed", "wont-fix", "false-positive", "not-seen-again"]
+# The label on an issue closed as a duplicate of another open issue for the same key (#3041).
+# Not an outcome: it says nothing about the anomaly, so precision() does not count it.
+DUPLICATE = "duplicate"
 TITLE_PREFIX = "OTel anomaly: "
 
 CHANGEPOINT, MAD, LOOP, CPO, NOSUCCESS = "changepoint", "mad", "loop", "cpo", "nosuccess"
+CHURN = "churn"
+CACHETTL = "cachettl"
+LAPTOP = "laptop"
 DETECTIONS = [
     (CHANGEPOINT, "Change point", "#2885"),
     (MAD, "Median/MAD outlier", "#2884"),
     (LOOP, "Tool loop", "#2886"),
     (CPO, "Cost per outcome", "#2887"),
     (NOSUCCESS, "Work items with no success", "#2887"),
+    (CHURN, "Work-item churn", "#3037"),
+    (CACHETTL, "Prompt-cache TTL", "#3040"),
+    (LAPTOP, "Laptop sessions", "#3043"),
 ]
 DET_NAME = {k: n for k, n, _ in DETECTIONS}
 DET_ISSUE = {k: i for k, _, i in DETECTIONS}
@@ -64,10 +86,29 @@ LOOP_PATTERN = {
     "longest_failure_streak": "failure-streak",
     "retries_after_failure": "retries",
 }
+# changepoints.py series that are shares, 0 to 1: their impact is the absolute change times the spend.
+RATE_SERIES = {"hold_rate", "failure_rate", "fallback_rate", "cache_write_cost_share"}
+TURN1_SERIES = "p50_turn1_write_tokens"
+# No success: one key per work item, nosuccess:<repository>:<kind>-<number>. It names no
+# week, because the items span 30 days: next week's run must find the same issue, and a
+# closed one's cooldown must hold back only that item, not every other (#3041). Issues
+# from before #3041 carry one roll-up key, nosuccess:<YYYY-Www>; they stand for the work
+# items they link to.
+OLD_NOSUCCESS_RE = re.compile(r"nosuccess:\d{4}-W\d{2}")
+ITEM_LINK_RE = re.compile(r"https://github\.com/([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)/(pull|issues)/(\d+)")
+
+
+def nosuccess_key(repo, kind, num):
+    return f"{NOSUCCESS}:{key_part(repo)}:{'pr' if kind == 'pr' else 'issue'}-{key_part(num)}"
 # cost-per-outcome.sql's window, in days: its figures are 30-day sums.
 CPO_WINDOW_DAYS = 30
 # Rows listed per evidence table before "and N more".
 MAX_ROWS = 10
+# Runs whose trigger is looked up (#3103): the newest of one work item's, and of
+# all items together. A run takes 3 to 7 API calls, and the job token has 1,000
+# an hour.
+MAX_TRIGGER_RUNS_PER_ITEM = 25
+MAX_TRIGGER_RUNS = 125
 # run-outliers-mad.sql's #2882 rule: a group under 20 runs gets no z-score.
 MAD_MIN_GROUP_RUNS = 20
 MAD_METRICS = ["cost_usd", "model_turns", "tool_calls", "tool_failures", "duration_min", "max_context"]
@@ -131,8 +172,14 @@ def load_config(path=CONFIG):
     series = cp.get("series")
     if not isinstance(series, list) or not series or not all(isinstance(x, str) and x for x in series):
         die("config: detections.changepoint.series must be a list of series names")
+    floors = cp.get("min_absolute_increase")
+    if floors is None:
+        floors = {}
+    if not isinstance(floors, dict) or not set(floors) <= set(series):
+        die("config: detections.changepoint.min_absolute_increase must be an object keyed by names in series")
     out[CHANGEPOINT] = {
         "series": series,
+        "min_absolute_increase": {k: _num(v, f"changepoint.min_absolute_increase.{k}") for k, v in floors.items()},
         "min_relative_increase": _num(cp.get("min_relative_increase"), "changepoint.min_relative_increase"),
         "min_sustained_days": _num(cp.get("min_sustained_days"), "changepoint.min_sustained_days", 1, True),
     }
@@ -144,6 +191,7 @@ def load_config(path=CONFIG):
         "within_days": _num(m.get("within_days"), "mad.within_days", 1, True),
         "single_run_metric": m["single_run_metric"],
         "single_run_min_z": _num(m.get("single_run_min_z"), "mad.single_run_min_z"),
+        "min_impact_usd": _num(m.get("min_impact_usd"), "mad.min_impact_usd"),
     }
     lp = sect(LOOP)
     out[LOOP] = {
@@ -159,6 +207,35 @@ def load_config(path=CONFIG):
     }
     ns = sect(NOSUCCESS)
     out[NOSUCCESS] = {"min_cost_usd": _num(ns.get("min_cost_usd"), "nosuccess.min_cost_usd")}
+    ch = sect(CHURN)
+    out[CHURN] = {
+        "min_runs": _num(ch.get("min_runs"), "churn.min_runs", 1, True),
+        "within_days": _num(ch.get("within_days"), "churn.within_days", 1, True),
+        "min_cost_usd": _num(ch.get("min_cost_usd"), "churn.min_cost_usd"),
+        "trigger_min_no_edit_share": _num(ch.get("trigger_min_no_edit_share"), "churn.trigger_min_no_edit_share"),
+    }
+    ct = sect(CACHETTL)
+    ttls = ct.get("configured_ttl")
+    if not isinstance(ttls, dict) or "default" not in ttls or not all(v in pc.TTLS for v in ttls.values()):
+        die("config: detections.cachettl.configured_ttl must map default and personas to none, 5m or 1h")
+    out[CACHETTL] = {
+        "consecutive_runs": _num(ct.get("consecutive_runs"), "cachettl.consecutive_runs", 1, True),
+        "min_sessions": _num(ct.get("min_sessions"), "cachettl.min_sessions", 1, True),
+        "min_impact_usd": _num(ct.get("min_impact_usd"), "cachettl.min_impact_usd"),
+        "configured_ttl": ttls,
+    }
+    lt = sect(LAPTOP)
+    if not isinstance(lt.get("enabled"), bool):
+        die("config: detections.laptop.enabled must be true or false")
+    out[LAPTOP] = {
+        "enabled": lt["enabled"],
+        "min_cost_usd": _num(lt.get("min_cost_usd"), "laptop.min_cost_usd"),
+        "min_ratio_to_median": _num(lt.get("min_ratio_to_median"), "laptop.min_ratio_to_median"),
+        "min_baseline_weeks": _num(lt.get("min_baseline_weeks"), "laptop.min_baseline_weeks", 1, True),
+        "min_baseline_sessions": _num(lt.get("min_baseline_sessions"), "laptop.min_baseline_sessions", 1, True),
+    }
+    if out[LAPTOP]["min_baseline_weeks"] > len(ls.BASELINE_WEEKS):
+        die(f"config: detections.laptop.min_baseline_weeks must be at most {len(ls.BASELINE_WEEKS)}")
     iff = sect("iforest")
     if iff.get("files_issues") is not False:
         die("config: detections.iforest.files_issues must be false (Isolation Forest never files on its own)")
@@ -200,11 +277,6 @@ def persona_of(row):
     return ar.clean(row.get("persona")) or "(no persona)"
 
 
-def iso_week(week):
-    y, w, _ = to_date(week).isocalendar()
-    return f"{y}-W{w:02d}"
-
-
 def densest(items, within_days, ok):
     """items: [(day, payload)]. The window of `within_days` calendar days that
     passes ok(payloads) and holds the most items (then the most recent). None
@@ -222,8 +294,11 @@ def densest(items, within_days, ok):
 class Ctx:
     """The windowed runs and what every detection shares."""
 
-    def __init__(self, d, start, end, week, public):
+    def __init__(self, d, start, end, week, public, today=None):
         self.d, self.start, self.end, self.week, self.public = d, start, end, week, public
+        # The build date. week is the Monday of its ISO week, the report's identifier;
+        # a manual build later in the week anchors "the last 7 days" here (#3103).
+        self.today = today or week
         path = os.path.join(d, "run-features-window.csv")
         if not os.path.exists(path):
             die(f"{path}: no windowed run features (run the window command first)")
@@ -231,12 +306,25 @@ class Ctx:
         for row in ar.read_csv(path):
             if ar.in_window(row, start, end):
                 self.runs[ar.run_key(row)] = row
-        self.flagged = {}  # detection -> set of run keys it flagged, before any threshold
+        # detection -> run keys it flagged on a key worth at least the detection's impact floor,
+        # before any other threshold: what the flag-rate guard counts
+        self.flagged = {}
         self.iforest = self._iforest()
         self.insufficient = set()
         self.insufficient_prefixes = set()
         self.evaluated = set()
         self.cp_err, self.changes = self._changes()
+
+    def with_current_week(self):
+        """This context over run-features-churn.csv: the window's runs and every
+        run since, unsettled ones included (#3103). For churn only, which counts
+        runs: every other measure waits until it has settled. Without the file,
+        the window's runs alone."""
+        out = copy.copy(self)
+        path = os.path.join(self.d, "run-features-churn.csv")
+        if os.path.exists(path):
+            out.runs = {ar.run_key(r): r for r in ar.read_csv(path) if day_of(r) >= self.start}
+        return out
 
     def persona(self, key):
         return persona_of(self.runs[key])
@@ -290,6 +378,13 @@ class Ctx:
         days = (to_date(self.end) - to_date(self.start)).days + 1
         total = sum(fnum(r.get("cost_usd")) or 0 for k, r in self.runs.items() if self.persona(k) == persona)
         return total * 7 / days
+
+    def weekly(self, x):
+        """A figure over the window, per week."""
+        return x * 7 / ((to_date(self.end) - to_date(self.start)).days + 1)
+
+    def cache_rows(self):
+        return ar.read_csv(os.path.join(self.d, "prompt-cache.csv")) if self.ok("prompt-cache.csv") else []
 
     # --- shared evidence blocks ---------------------------------------------
 
@@ -350,9 +445,11 @@ class Ctx:
         return out
 
 
-def candidate(ctx, det, key, title, impact, threshold, numbers, keys, persona, hypothesis, streak=1):
+def candidate(ctx, det, key, title, impact, threshold, numbers, keys, persona, hypothesis, streak=1,
+              window=None):
+    window = window or f"settled CI runs whose first event is in {ctx.start} .. {ctx.end} (UTC)"
     ev = [f"**Detection:** {DET_NAME[det]} ({DET_ISSUE[det]}). **Threshold crossed:** {threshold}", "",
-          f"Window: settled CI runs whose first event is in {ctx.start} .. {ctx.end} (UTC). "
+          f"Window: {window}. "
           f"Estimated weekly cost impact: {usd(impact)} (list-price estimate, not a billed amount).", "",
           "### Numbers", ""] + numbers + [
           "", "### Runs, PRs and sessions", ""] + ctx.run_rows(keys) + [
@@ -373,6 +470,17 @@ def candidate(ctx, det, key, title, impact, threshold, numbers, keys, persona, h
 # the detections
 # ---------------------------------------------------------------------------
 
+def turn1_impact(ctx, cfg, persona, more_tokens):
+    """What `more_tokens` written on each session's first request cost a week, or
+    None without the persona's prompt-cache row (#3040)."""
+    for row in ctx.cache_rows():
+        if (row.get("grain") or "").strip() == "persona" and persona_of(row) == persona:
+            price = pc.WRITE.get(pc.configured(cfg[CACHETTL]["configured_ttl"], persona), 1.0)
+            return ctx.weekly(more_tokens * (fnum(row.get("turn1_sessions")) or 0)
+                              * price * (fnum(row.get("input_usd_per_mtok")) or 0) / 1e6)
+    return None
+
+
 def det_changepoint(ctx, cfg):
     c = cfg[CHANGEPOINT]
     out = []
@@ -385,6 +493,8 @@ def det_changepoint(ctx, cfg):
             continue  # a downward shift never files
         rel = (a - b) / b if b > 0 else float("inf")
         if rel + 1e-9 < c["min_relative_increase"]:
+            continue
+        if a - b + 1e-9 < c["min_absolute_increase"].get(series, 0):
             continue
         later = sorted(d for p, s, d, *_ in ctx.changes if p == persona and s == series and date < d <= ctx.end)
         # changepoints.analyse() reads a persona only through its own last observed day, so the
@@ -402,7 +512,16 @@ def det_changepoint(ctx, cfg):
         keys = [k for k, r in ctx.runs.items() if ctx.persona(k) == persona and day_of(r) >= date]
         keys.sort(key=lambda k: fnum(ctx.runs[k].get("cost_usd")) or 0, reverse=True)
         pct = "new" if rel == float("inf") else f"{rel * 100:.0f}%"
-        impact = min(rel, 10) * ctx.weekly_spend(persona)
+        if series in RATE_SERIES:
+            # A relative change overstates a rate: 1% to 3%, or any rise from 0, is not
+            # several times the persona's spend (#3041).
+            impact = (a - b) * ctx.weekly_spend(persona)
+            pct = f"{(a - b) * 100:g} points ({'from 0' if b == 0 else pct})"
+        else:
+            impact = min(rel, 10) * ctx.weekly_spend(persona)
+            if series == TURN1_SERIES:
+                priced = turn1_impact(ctx, cfg, persona, a - b)
+                impact = impact if priced is None else priced
         numbers = [
             "| Persona | Series | First day of the new level | Level before | Level after | Change | Days sustained |",
             "|---|---|---|---|---|---|---|",
@@ -413,7 +532,10 @@ def det_changepoint(ctx, cfg):
         ]
         what = {"p90_cost_usd": "the costliest tenth of runs got costlier",
                 "hold_rate": "more runs end held for a human",
-                "failure_rate": "more runs fail"}.get(series, f"{series} rose")
+                "failure_rate": "more runs fail",
+                "fallback_rate": "more runs pass over an engine",
+                "cache_write_cost_share": "prompt-cache writes took a larger share of the spend",
+                TURN1_SERIES: "sessions wrote more to the prompt cache on their first request"}.get(series, f"{series} rose")
         hyp = (f"From {date}, {what} for {persona} and stayed there for {sustained} days. "
                + (f"It lines up with {nearby}: compare a run from each side of that change. " if nearby else
                   "No Claude Code version or ring change lines up with it, so look for a change to this "
@@ -423,6 +545,8 @@ def det_changepoint(ctx, cfg):
             ctx, CHANGEPOINT, f"changepoint:{key_part(persona)}:{key_part(series)}",
             f"{persona} {series} up {pct} from {date}", impact,
             f"upward shift of at least {c['min_relative_increase'] * 100:g}% in {series}, "
+            + (f"and of at least {c['min_absolute_increase'][series] * 100:g} points, "
+               if series in RATE_SERIES and series in c["min_absolute_increase"] else "") +
             f"sustained at least {c['min_sustained_days']} days (here +{pct} over {sustained} days)",
             numbers, keys[:MAX_ROWS * 2], persona, hyp))
     return out
@@ -479,7 +603,19 @@ def det_mad(ctx, cfg):
                 ctx.evaluated.add(full_key)
             else:
                 ctx.insufficient.add(full_key)
-    ctx.flagged[MAD] = {k for g in groups.values() for k in g}
+
+    def weekly_impact(g, metric, keys):
+        if metric == "cost_usd":
+            total = sum(max(0.0, (g[k]["value"] or 0) - (g[k]["median"] or 0)) for k in keys)
+        else:
+            total = sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
+        # the runs span the whole window: report a weekly figure, like the other detections
+        return total * 7 / ((to_date(ctx.end) - to_date(ctx.start)).days + 1)
+
+    # All of a key's flags are weighed here, a superset of the runs it would file on, so a key
+    # that files is always counted.
+    ctx.flagged[MAD] = {k for (_, metric), g in groups.items()
+                        if weekly_impact(g, metric, g) + 1e-9 >= c["min_impact_usd"] for k in g}
     out = []
     for (persona, metric), g in sorted(groups.items()):
         span = densest([(day_of(ctx.runs[k]), k) for k in g], c["within_days"],
@@ -488,12 +624,12 @@ def det_mad(ctx, cfg):
         if not span and not big:
             continue
         keys = sorted(set(span) | set(big), key=lambda k: g[k]["z"], reverse=True)
-        if metric == "cost_usd":
-            impact = sum(max(0.0, (g[k]["value"] or 0) - (g[k]["median"] or 0)) for k in keys)
-        else:
-            impact = sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
-        # the runs span the whole window: report a weekly figure, like the other detections
-        impact *= 7 / ((to_date(ctx.end) - to_date(ctx.start)).days + 1)
+        impact = weekly_impact(g, metric, keys)
+        # Outliers that cost little are not worth an investigation (#3026): a
+        # dev-lead run that waits 10 minutes for CI at $0.24 is a duration
+        # outlier, not a problem.
+        if impact + 1e-9 < c["min_impact_usd"]:
+            continue
         crossed = []
         if span:
             crossed.append(f"{len(span)} runs of {persona} flagged on {metric} within {c['within_days']} days "
@@ -549,7 +685,8 @@ def det_loop(ctx, cfg):
                 if session not in g or value > g[session]["value"]:
                     g[session] = {"key": key, "value": value, "threshold": threshold, "measure": measure,
                                   "cost": cost, "day": day_of(ctx.runs[key])}
-    ctx.flagged[LOOP] = {v["key"] for g in groups.values() for v in g.values()}
+    ctx.flagged[LOOP] = {v["key"] for g in groups.values()
+                         if sum(x["cost"] for x in g.values()) + 1e-9 >= c["min_cost_usd"] for v in g.values()}
     out = []
     for (persona, tool, pattern), g in sorted(groups.items()):
         def ok(sessions):
@@ -674,39 +811,278 @@ def det_nosuccess(ctx, cfg, rows):
     if not items:
         return []
     items.sort(key=lambda x: (-x[0], x[1], x[2], x[3]))
-    total = sum(x[0] for x in items)
-    numbers = ["| Work item | Attempts | Failed | Held | Spend (list-price estimate) |", "|---|---|---|---|---|"]
-    for cost, repo, kind, num, row in items[:MAX_ROWS * 2]:
+    hyp = ("Spend that never turned into a successful attempt: the item was attempted, failed or was held, "
+           "and was not completed. Look for the cause (an issue too large for one run, a check that cannot "
+           "pass, a hold that is never cleared) and whether other items share it.")
+    out = []
+    for cost, repo, kind, num, row in items:
         path = "pull" if kind == "pr" else "issues"
         label = f"{'PR' if kind == 'pr' else 'issue'} #{num}"
         link = f"[{repo} {label}](https://github.com/{repo}/{path}/{num})" if num.isdigit() else f"{repo} {label}"
-        numbers.append(f"| {link} | {ar.clean(row.get('attempts'))} | {ar.clean(row.get('failed_attempts'))} | "
-                       f"{ar.clean(row.get('held_attempts'))} | {usd(cost)} |")
-    if len(items) > MAX_ROWS * 2:
-        numbers.append(f"\nand {len(items) - MAX_ROWS * 2} more work items.")
-    numbers += ["", f"Together: {len(items)} work items, {usd(total)} over cost-per-outcome.sql's "
-                f"{CPO_WINDOW_DAYS} days (list-price estimate). Private work items are folded into one "
-                "aggregate by the query and are not evaluated."]
-    wanted = {(repo, kind, num) for _, repo, kind, num, _ in items}
-    keys = []
-    for k, r in ctx.runs.items():
-        pr, issue = ar.clean(r.get("pr_number")), ar.clean(r.get("issue_number"))
-        item = (k[0], "pr", pr) if pr else (k[0], "issue", issue) if issue else None
-        if item in wanted:
-            keys.append(k)
-    personas = sorted({ctx.persona(k) for k in keys}) or ["(no run in the window)"]
-    hyp = ("Spend that never turned into a successful attempt: each item was attempted, failed or was held, "
-           "and was not completed. Look for a shared cause across the items (an issue too large for one run, "
-           "a check that cannot pass, a hold that is never cleared) before treating them one by one.")
-    week = iso_week(ctx.week)
-    return [candidate(ctx, NOSUCCESS, f"nosuccess:{week}",
-                      f"{len(items)} work items with no success, {week}", total * 7 / CPO_WINDOW_DAYS,
-                      f"work item spend at least {usd(c['min_cost_usd'])} with no successful attempt "
-                      f"({len(items)} items)", numbers, keys, personas[0], hyp)]
+        numbers = ["| Work item | Attempts | Failed | Held | Spend (list-price estimate) |", "|---|---|---|---|---|",
+                   f"| {link} | {ar.clean(row.get('attempts'))} | {ar.clean(row.get('failed_attempts'))} | "
+                   f"{ar.clean(row.get('held_attempts'))} | {usd(cost)} |",
+                   "", f"Spend over cost-per-outcome.sql's {CPO_WINDOW_DAYS} days (list-price estimate)."]
+        want = (repo, "pr" if kind == "pr" else "issue", num)
+        keys = []
+        for k, r in ctx.runs.items():
+            pr, issue = ar.clean(r.get("pr_number")), ar.clean(r.get("issue_number"))
+            item = (k[0], "pr", pr) if pr else (k[0], "issue", issue) if issue else None
+            if item == want:
+                keys.append(k)
+        personas = sorted({ctx.persona(k) for k in keys}) or ["(no run in the window)"]
+        out.append(candidate(ctx, NOSUCCESS, nosuccess_key(repo, kind, num),
+                             f"{repo} {label}: no successful attempt", cost * 7 / CPO_WINDOW_DAYS,
+                             f"work item spend at least {usd(c['min_cost_usd'])} with no successful attempt",
+                             numbers, keys, personas[0], hyp))
+    return out
 
 
-def detect(d, start, end, week, cfg, public):
-    ctx = Ctx(d, start, end, week, public)
+def churn_spans(ctx, cfg):
+    """[(item, all its run keys, the run keys of its churning days)] of the public
+    work items over the churn thresholds."""
+    c = cfg[CHURN]
+    out = []
+    for item, keys in sorted(ar.runs_by_item(ctx.runs).items()):
+        if not ar.is_public(item[0], ctx.public):
+            continue  # a key per work item would name it; the report counts them
+
+        def ok(ks):
+            return len(ks) >= c["min_runs"] and ar.churn_stats(ks, ctx.runs)[0] + 1e-9 >= c["min_cost_usd"]
+        span = densest([(day_of(ctx.runs[k]), k) for k in keys], c["within_days"], ok)
+        if span:
+            out.append((item, keys, span))
+    return out
+
+
+def wants_triggers(ctx, cfg, span):
+    share = ar.no_edit_share(span, ctx.runs)
+    return share is not None and share + 1e-9 >= cfg[CHURN]["trigger_min_no_edit_share"]
+
+
+def lookups(d, start, end, week, cfg, public):
+    """The lines of the `lookups` command."""
+    settled = Ctx(d, start, end, week, public)
+    ctx = settled.with_current_week()
+    spans = churn_spans(ctx, cfg)
+    table = [x[0] for x in ar.churn_ranked(settled.runs) if ar.is_public(x[0][0], public)][:ar.CHURN_TOP]
+    items = [x[0] for x in spans]
+    items += [i for i in table if i not in items]
+    out = [("item",) + i for i in items if i[2].isdigit()]
+    runs = []
+    # the items with the most runs first, so that the overall cap drops the least
+    for _, _, span in sorted(spans, key=lambda x: -len(x[2])):
+        if wants_triggers(ctx, cfg, span):
+            newest = sorted(span, key=lambda k: (ctx.runs[k].get("first_event_ts") or "", k), reverse=True)
+            runs += [k for k in newest if k[1].isdigit() and k[2].isdigit()][:MAX_TRIGGER_RUNS_PER_ITEM]
+    return ["\t".join(x) for x in out + [("run",) + k for k in runs[:MAX_TRIGGER_RUNS]]]
+
+
+def load_triggers(d):
+    """{run key: (event, reason)} from run-triggers.tsv. A reason can carry a
+    label's name, so only plain characters of it reach the issue."""
+    path = os.path.join(d, "run-triggers.tsv")
+    out = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                cols = line.rstrip("\n").split("\t")
+                if len(cols) == 5 and re.fullmatch(r"[a-z_]+", cols[3]):
+                    reason = " ".join(re.sub(r"[^A-Za-z0-9 _.:-]", " ", cols[4]).split())[:80]
+                    out[tuple(cols[:3])] = (cols[3], reason)
+    return out
+
+
+def trigger_block(ctx, span):
+    """The Triggers part of a churn issue whose runs mostly change nothing."""
+    triggers = load_triggers(ctx.d)
+    groups = {}
+    for k in span:
+        if k in triggers:
+            groups.setdefault(triggers[k], []).append(k)
+    out = ["", "### Triggers", ""]
+    if not groups:
+        return out + ["Most of these runs changed nothing, but what triggered them could not be read from GitHub. "
+                      "Open the runs below to see it."]
+    out += [f"Most of these runs changed nothing, so start from what fired. Read from GitHub for "
+            f"{sum(len(ks) for ks in groups.values())} of the {len(span)} runs. Event: the workflow run's event. "
+            "Reason: the one dev-lead logged when it classified the event; other personas log none.", "",
+            "| Event | Reason | Runs | Of them, no edit |", "|---|---|---|---|"]
+    for (event, reason), ks in sorted(groups.items(), key=lambda x: (-len(x[1]), x[0])):
+        no_edit = sum(ar.number(ctx.runs[k], "edit_calls") == 0 for k in ks)
+        out.append(f"| `{event}` | {reason or 'not recorded'} | {len(ks)} | {no_edit} |")
+    return out
+
+
+def det_churn(settled, cfg):
+    """Work items that took many runs, however each run concluded (#3037). It
+    reads run features alone: the window's and, because a run counts from its
+    first event on, the current unsettled week's (#3103). ctx.flagged is not
+    set: the runs of churning items are a large share of all runs by nature, so
+    max_flag_share, which is for detections that call a single run unusual,
+    would always suppress it; min_runs, min_cost_usd and the weekly cap bound it
+    instead."""
+    c = cfg[CHURN]
+    ctx = settled.with_current_week()
+    states = ar.load_states(ctx.d)
+    out = []
+    for item, item_keys, span in churn_spans(ctx, cfg):
+        repo, kind, num = item
+        cost, no_edit, short = ar.churn_stats(span, ctx.runs)
+        days = sorted(day_of(ctx.runs[k]) for k in span)
+        personas = {}
+        for k in span:
+            personas[ctx.persona(k)] = personas.get(ctx.persona(k), 0) + 1
+        ranked = sorted(personas.items(), key=lambda x: (-x[1], x[0]))
+        # The last 7 days are the 7 dates ending on the build date (ctx.today), inclusive.
+        recent_from = (to_date(ctx.today) - datetime.timedelta(days=6)).isoformat()
+        recent = sum(day_of(ctx.runs[k]) >= recent_from for k in item_keys)
+        recent_text = f"{recent or 'no'} run{'s' if recent != 1 else ''} in the last 7 days"
+        state = states.get(item, ar.UNKNOWN)
+        impact = cost * 7 / c["within_days"]
+        if state == ar.UNKNOWN:
+            status = f"The work item's state could not be read, so its impact is counted in full; it had {recent_text}."
+        elif state == "open":
+            status = f"The work item is **open**, with {recent_text}."
+        elif recent:
+            status = f"The work item is **{state}**, but it had {recent_text}, so its impact is counted in full."
+        else:
+            status = (f"The work item is **{state}** and had {recent_text}: the spend has stopped, so its impact is "
+                      f"counted as {usd(0)}. The cause can still hit the next one.")
+            impact = 0.0
+        numbers = [
+            f"| Work item | First run | Last run | Runs | Cost | No edit | {ar.SHORT_RUN_TURNS} turns or fewer | State |",
+            "|---|---|---|---|---|---|---|---|",
+            f"| {ar.item_link(item)} | {days[0]} | {days[-1]} | {len(span)} | {usd(cost)} | {no_edit} | {short} | {state} |",
+            "",
+            status,
+            "",
+        ]
+        unsettled = sum(ar.is_unsettled(ctx.runs[k]) for k in span)
+        if unsettled:
+            numbers += [f"**The current week is not settled**: {unsettled} of these runs "
+                        f"{'is' if unsettled == 1 else 'are'} inside the 7-day rewrite window. The run count does not "
+                        "go down later; the cost and the shares can still change.", ""]
+        numbers.append(
+            "Runs by persona: " + ", ".join(f"{p} ({n})" for p, n in ranked) + ". Cost is a list-price estimate. "
+            "No edit: runs with no Edit or Write tool result; a run can still edit through Bash, which the "
+            "telemetry cannot see.")
+        if wants_triggers(ctx, cfg, span):
+            numbers += trigger_block(ctx, span)
+        hyp = (f"{ar.item_label(item)} was picked up {len(span)} times in {c['within_days']} days, so each run left "
+               "something that started the next. Read the runs in order and name what triggered each one: a check "
+               "that keeps failing, a review thread that is answered but not resolved, two agents reacting to each "
+               "other, or a trigger that fires with nothing to do. A high no-edit or short-run share points to the "
+               "last two: the trigger should not have started an agent.")
+        cand = candidate(
+            ctx, CHURN, f"{CHURN}:{key_part(repo)}:{kind}-{key_part(num)}",
+            f"{len(span)} runs on {ar.item_label(item)} in {c['within_days']} days", impact,
+            f"{len(span)} runs on one work item within {c['within_days']} days (at least {c['min_runs']}), "
+            f"together {usd(cost)} (at least {usd(c['min_cost_usd'])})",
+            numbers, span, ranked[0][0], hyp,
+            window=f"CI runs whose first event is on or after {ctx.start} (UTC), the current unsettled week included")
+        # plan() counts the runs since the key's last issue closed
+        cand["run_days"] = sorted(day_of(ctx.runs[k]) for k in item_keys)
+        out.append(cand)
+    return out
+
+
+def det_cachettl(ctx, cfg):
+    """A persona whose recommended prompt-cache TTL is not the configured one (#3040).
+    The key, cachettl:<persona>:<recommended TTL>, names the recommendation, so a streak
+    counts only weeks that recommend the same TTL: none then 1h is not one."""
+    c = cfg[CACHETTL]
+    out = []
+    for rec in pc.recommendations(ctx.cache_rows(), c["min_sessions"]):
+        persona, ttl = rec["persona"], rec["ttl"]
+        keys = {t: f"{CACHETTL}:{key_part(persona)}:{t}" for t in pc.TTLS}
+        if ttl is None:
+            ctx.insufficient.update(keys.values())
+            continue
+        # every TTL was judged for the persona: an issue for another one is quiet this week
+        ctx.evaluated.update(keys.values())
+        now = pc.configured(c["configured_ttl"], persona)
+        if ttl == now:
+            continue
+        impact = ctx.weekly((rec["costs"][now] - rec["costs"][ttl]) * rec["usd_per_mtok"] / 1e6)
+        # a persona near break-even saves little by switching: not worth an investigation
+        if impact + 1e-9 < c["min_impact_usd"]:
+            continue
+        key = keys[ttl]
+        numbers = [
+            "| Persona | Configured | Recommended | Sessions | Cacheable tokens | Re-read within 5 min | Re-read after 5 to 60 min |",
+            "|---|---|---|---|---|---|---|",
+            f"| {persona} | {now} | {ttl} | {rec['sessions']} | {rec['total']:,.0f} | {rec['under5']:,.0f} | {rec['under60']:,.0f} |",
+            "",
+            "Estimated cost of these prompts, in million input-token equivalents: "
+            + ", ".join(f"{t} {rec['costs'][t] / 1e6:,.1f}" for t in ("none", "5m", "1h")) + ".",
+            "",
+            f"{pc.gap_text(rec)}. {pc.read_text(rec)} Main thread only. A session's first request is measured from "
+            "the persona's previous request in the same repository, and credited the median turn-1 cache read, at "
+            "most what it read itself.",
+        ]
+        switch = ("set `DISABLE_PROMPT_CACHING=1` where the persona runs Claude Code" if ttl == "none" else
+                  f"set `CLAUDE_CODE_PROMPT_CACHE_TTL={ttl}` where the persona runs Claude Code")
+        hyp = (f"By the break-even rule in `docs/prompt-cache-ttl.md`, {persona}'s request gaps favour {ttl} over the "
+               f"configured {now}. If nothing unusual explains the gaps, {switch}, and update the policy table in that "
+               "page and `configured_ttl` in `otel/anomaly-thresholds.json` in the same pull request.")
+        out.append(candidate(
+            ctx, CACHETTL, key, f"{persona} prompt-cache TTL: {ttl} recommended, {now} configured", impact,
+            f"the same TTL, not the configured one, is recommended in {c['consecutive_runs']} consecutive weekly runs "
+            f"(at least {c['min_sessions']} sessions, {usd(c['min_impact_usd'])} a week)", numbers, [], persona, hyp, streak=c["consecutive_runs"]))
+    return out
+
+
+def det_laptop(ctx, cfg):
+    """A laptop session or agent type whose newest settled week cost at least the
+    floor and N times its 4-week median (#3043). It names no run, so it builds its
+    own evidence instead of candidate()'s, which is about CI runs."""
+    c = cfg[LAPTOP]
+    rows = ls.load(ar.read_csv(os.path.join(ctx.d, "laptop-sessions.csv")))
+    flags, short = ls.judge(rows, c)
+    ctx.insufficient_prefixes.update(f"{LAPTOP}:{kind}:" for kind in short)
+    first = (to_date(ctx.end) - datetime.timedelta(days=6)).isoformat()
+    out = []
+    for f in flags:
+        agent = f["kind"] == ls.AGENT
+        what = f"{'agent type' if agent else 'session'} {f['name']}"
+        base = ("the type's median weekly cost over the 4 weeks before" if agent else
+                "the median cost of one laptop session in one week, over the 4 weeks before")
+        main, sub, ratio = ls.fan_out(f["rows"])
+        numbers = [f"| {'Agent type' if agent else 'Session'} | Cost | 4-week median | Ratio | Requests |", "|---|---|---|---|---|",
+                   f"| `{f['name']}` | {usd(f['cost'])} | {usd(f['median'])} | {ls.times(f)} | {main + sub:,} |", ""]
+        if agent:
+            sessions = {r["session"] for r in f["rows"]}
+            numbers += ["The sessions that used it, with everything they ran that week:", ""] + ls.session_table(
+                [r for r in rows if r["week"] == 0 and r["session"] in sessions])
+        else:
+            numbers += [f"{main:,} main and {sub:,} subagent requests (fan-out {ls.ratio_text(ratio)}). By agent type:", "",
+                        "| Agent type | Requests | Cost |", "|---|---|---|"]
+            by_agent = sorted(ls.groups(f["rows"], "agent").items(), key=lambda x: (-ls.total(x[1]), x[0]))
+            numbers += [f"| {a} | {ls.total(g, 'requests'):,} | {usd(ls.total(g))} |" for a, g in by_agent[:ls.MAX_AGENTS]]
+        impact = f["cost"] - f["median"]
+        ev = [f"**Detection:** {DET_NAME[LAPTOP]} ({DET_ISSUE[LAPTOP]}). **Threshold crossed:** at least "
+              f"{usd(c['min_cost_usd'])} in a week and at least {c['min_ratio_to_median']:g}x {base}", "",
+              f"Window: laptop sessions' API requests in {first} .. {ctx.end} (UTC), the newest settled week. "
+              f"Estimated weekly cost impact: {usd(impact)} over the median (list-price estimate, not a billed amount).", "",
+              "### Numbers", ""] + numbers + [
+              "", "A session is a short hash of its ID: `substr(lower(to_hex(sha256(to_utf8(session_id)))), 1, 10)` in "
+              "`otel_agent.session_events` finds it. No machine, person or repository is named here, and none may be added.",
+              "", "### Hypothesis", "",
+              "Subagents were started in far larger numbers, or ran far longer, than usual: look at how the skill or "
+              "agent definition that starts them bounds its fan-out, its turns and its model. A session with a low "
+              "fan-out is instead one long main conversation. If the definition is not in this repository, or the work "
+              "was a planned one-off, write that down and close the issue."]
+        # Percent-encoded, not key_part(): that maps `pkg:worker` and `pkg_worker` to one key.
+        name_key = urllib.parse.quote(ar.scrub(f["name"]), safe="")
+        out.append({"key": f"{LAPTOP}:{f['kind']}:{name_key}", "detection": LAPTOP,
+                    "title": ar.scrub(f"{TITLE_PREFIX}laptop {what} cost {usd(f['cost'])} in a week ({ls.times(f)})"),
+                    "impact_usd": round(impact, 2), "streak_required": 1, "evidence": ar.scrub("\n".join(ev))})
+    return out
+
+
+def detect(d, start, end, week, cfg, public, today=None):
+    ctx = Ctx(d, start, end, week, public, today)
     cands, ran = [], {}
     ran[CHANGEPOINT] = ctx.cp_err is None
     if ran[CHANGEPOINT]:
@@ -722,8 +1098,19 @@ def detect(d, start, end, week, cfg, public):
         rows = _cpo_rows(ctx)
         cands += det_cpo(ctx, cfg, rows)
         cands += det_nosuccess(ctx, cfg, rows)
+    ran[CHURN] = True  # needs only the run features, which Ctx requires
+    cands += det_churn(ctx, cfg)
+    ran[CACHETTL] = ctx.ok("prompt-cache.csv")
+    if ran[CACHETTL]:
+        cands += det_cachettl(ctx, cfg)
+    # Off, it judges nothing: like an analysis that did not run, its open issues do not go quiet.
+    off = [] if cfg[LAPTOP]["enabled"] else [LAPTOP]
+    ran[LAPTOP] = not off and ctx.ok("laptop-sessions.csv")
+    if ran[LAPTOP]:
+        cands += det_laptop(ctx, cfg)
     # Flag-rate guard (#2910 AC12): a detection that flags more than
-    # max_flag_share of the window's settled runs is noise, so it files nothing.
+    # max_flag_share of the window's settled runs is noise, so it files nothing. Flags
+    # under the impact floor would not file anyway, so they do not count (#3041).
     tuning = []
     for det, flagged in sorted(ctx.flagged.items()):
         share = len(flagged) / len(ctx.runs) if ctx.runs else 0.0
@@ -732,7 +1119,7 @@ def detect(d, start, end, week, cfg, public):
     over = {t["detection"] for t in tuning}
     cands = [c for c in cands if c.get("detection") not in over]
     cands.sort(key=lambda c: (-c["impact_usd"], c["key"]))
-    return {"week": week, "start": start, "end": end, "ran": ran, "candidates": cands, "needs_tuning": tuning,
+    return {"week": week, "start": start, "end": end, "ran": ran, "off": off, "candidates": cands, "needs_tuning": tuning,
             "unevaluated_keys": sorted(ctx.insufficient),
             "unevaluated_prefixes": sorted(ctx.insufficient_prefixes), "evaluated_keys": sorted(ctx.evaluated)}
 
@@ -743,7 +1130,23 @@ def detect(d, start, end, week, cfg, public):
 
 def key_of(body):
     m = KEY_RE.search(body or "")
-    return m.group(1) if m else None
+    if not m:
+        return None
+    return m.group(1)
+
+
+def keys_for(body):
+    """The candidate keys an issue stands for: its own key, or for a pre-#3041 weekly
+    no-success roll-up, the per-item key of every work item it links to."""
+    k = key_of(body)
+    if not k or not OLD_NOSUCCESS_RE.fullmatch(k):
+        return [k] if k else []
+    out = []
+    for repo, path, num in ITEM_LINK_RE.findall(body or ""):
+        nk = nosuccess_key(repo, "pr" if path == "pull" else "issue", num)
+        if nk not in out:
+            out.append(nk)
+    return out
 
 
 def labels_of(issue):
@@ -812,6 +1215,9 @@ def updated_body(body, c, week, repo):
     if EV_START not in body or EV_END not in body or HI_START not in body or HI_END not in body:
         # hand-edited past recognition: rebuild, keeping the key
         return new_body(c, week, None, repo)
+    old = KEY_RE.search(body)
+    if old and OLD_NOSUCCESS_RE.fullmatch(old.group(1)):
+        body = body.replace(old.group(0), f"<!-- otel-anomaly key={c['key']} -->", 1)
     head, rest = body.split(EV_START, 1)
     _, tail = rest.split(EV_END, 1)
     body = head + EV_START + f"\n## Evidence (week of {week})\n\n" + c["evidence"] + "\n" + EV_END + tail
@@ -875,12 +1281,12 @@ def prev_streaks(reports, week):
 def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     by_key = {}
     for i in issues:
-        k = key_of(i.get("body"))
-        if k and LABEL in labels_of(i):
-            by_key.setdefault(k, []).append(i)
+        if LABEL in labels_of(i):
+            for k in keys_for(i.get("body")):
+                by_key.setdefault(k, []).append(i)
     prev = prev_streaks(reports, week)
     today_d = to_date(today)
-    creates, updates, rows, streaks = [], [], [], {}
+    creates, updates, rows, streaks, closes = [], [], [], {}, []
     flagged = set()
     for c in doc.get("candidates", []):
         k = c["key"]
@@ -890,12 +1296,27 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         if need > 1:
             streaks[k] = n
         mine = by_key.get(k, [])
-        open_ = sorted((i for i in mine if (i.get("state") or "").upper() == "OPEN"), key=lambda i: i["number"])
+        # A pre-#3041 roll-up that links several flagged items is taken over by the first of them:
+        # its body is rewritten to that item's key and evidence. The others no longer have it as
+        # their issue and are filed on their own below, like any item with no open issue.
+        taken = {u["number"] for u in updates}
+        open_ = sorted((i for i in mine if (i.get("state") or "").upper() == "OPEN"
+                        and i["number"] not in taken), key=lambda i: i["number"])
         if open_:
             target = open_[0]
             updates.append({"number": target["number"], "key": k,
                             "body": updated_body(target.get("body") or "", c, week, repo)})
             rows.append((k, f"evidence updated in #{target['number']}", c["impact_usd"]))
+            # Another open issue for the same work item (pre-#3041 weekly roll-ups that linked only
+            # this item) is a duplicate: keep the oldest, close the rest. A roll-up that also links
+            # other items stays open for them.
+            for extra in open_[1:]:
+                if keys_for(extra.get("body")) == [k] and not any(x["number"] == extra["number"] for x in closes):
+                    # not an outcome of the investigation: kept out of precision()
+                    closes.append({"number": extra["number"], "key": k, "outcome": DUPLICATE,
+                                   "reason": f"Closed by the weekly OTel anomaly report: duplicate of "
+                                             f"#{target['number']}, the open issue for `{k}`."})
+                    rows.append((k, f"closed duplicate #{extra['number']} (kept #{target['number']})", None))
             continue
         if n < need:
             rows.append((k, f"waiting: crossed in {n} of {need} consecutive weekly runs", c["impact_usd"]))
@@ -906,6 +1327,14 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             rows.append((k, f"none: #{last['number']} closed on {last['closedAt'][:10]}, under "
                             f"{cfg['closed_cooldown_days']} days ago", c["impact_usd"]))
             continue
+        # Churn sees a run from the day it starts until it leaves the window three weeks later
+        # (#3103), longer than the cooldown: the runs an issue was closed on must not file the next.
+        if last and "run_days" in c:
+            since = sum(d > last["closedAt"][:10] for d in c["run_days"])
+            if since < cfg[CHURN]["min_runs"]:
+                rows.append((k, f"none: {since} run{'s' if since != 1 else ''} since #{last['number']} closed on "
+                                f"{last['closedAt'][:10]}, under {cfg[CHURN]['min_runs']}", c["impact_usd"]))
+                continue
         creates.append({"key": k, "title": c["title"], "impact_usd": c["impact_usd"],
                         "previous": last["number"] if last else None,
                         "body": new_body(c, week, last, repo)})
@@ -920,7 +1349,6 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     for x in filed:
         rows.append((x["key"], "new issue" + (f" (earlier: #{x['previous']})" if x["previous"] else ""), x["impact_usd"]))
 
-    closes = []
     quiet_counts = {}
     quiet_known, prev_quiet = _prev_marker(reports, week, QUIET_RE)
     reported = reported_weeks(reports)
@@ -933,6 +1361,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
     unevaluated_prefixes = tuple(doc.get("unevaluated_prefixes") or [])
     evaluated = set(doc["evaluated_keys"]) if "evaluated_keys" in doc else None
     quiet_n = cfg["auto_close_after_quiet_weeks"]
+    updated = {u["number"] for u in updates}
+    # issue number -> (issue, {key: quiet weeks}) for the keys that would close it
+    votes = {}
     for k, mine in sorted(by_key.items()):
         if k in flagged:
             continue
@@ -944,8 +1375,9 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
         # a MAD key (persona, metric) is evaluated only when the detector says so
         if evaluated is not None and det == MAD and k not in evaluated:
             missing = True
-        # a CPO key with no persona_repository row had no attempts in the window: nothing was judged
-        if evaluated is not None and det == CPO and k not in evaluated:
+        # a CPO key with no persona_repository row had no attempts in the window: nothing was judged;
+        # nor was a TTL key whose persona made no request
+        if evaluated is not None and det in (CPO, CACHETTL) and k not in evaluated:
             missing = True
         if (not ran.get(det, False) or k in unevaluated or missing
                 or (unevaluated_prefixes and k.startswith(unevaluated_prefixes))):
@@ -974,10 +1406,27 @@ def plan(doc, issues, reports, prs, week, today, cfg, repo, max_chars=None):
             if linked_open_pr(i["number"], prs, repo):
                 rows.append((k, f"quiet {quiet} weeks; #{i['number']} kept open: an open PR references it", None))
                 continue
-            closes.append({"number": i["number"], "key": k,
-                           "reason": f"Closed by the weekly OTel anomaly report: `{k}` was not flagged again "
-                                     f"for {quiet} weekly runs (threshold {quiet_n}) and no open PR references it."})
-            rows.append((k, f"closed #{i['number']} (otel-anomaly:not-seen-again)", None))
+            if i["number"] in updated:
+                # a roll-up another of its items took over this run: it is that item's issue now
+                continue
+            votes.setdefault(i["number"], (i, {}))[1][k] = quiet
+    # An issue closes only when every key it stands for is quiet: a pre-#3041 roll-up stays open
+    # while any item it links is still flagged, unevaluated or not yet quiet long enough.
+    for num, (i, quiet_keys) in sorted(votes.items()):
+        if any(x["number"] == num for x in closes):
+            continue
+        rest = [x for x in keys_for(i.get("body")) if x not in quiet_keys]
+        k = sorted(quiet_keys)[0]
+        if rest:
+            rows.append((k, f"quiet {quiet_keys[k]} weeks; #{num} kept open: it also stands for `{rest[0]}`", None))
+            continue
+        closes.append({"number": num, "key": k, "outcome": "not-seen-again",
+                       "reason": f"Closed by the weekly OTel anomaly report: `{k}` was not flagged again "
+                                 f"for {quiet_keys[k]} weekly runs (threshold {quiet_n}) and no open PR references it."
+                                 if len(quiet_keys) == 1 else
+                                 f"Closed by the weekly OTel anomaly report: none of the {len(quiet_keys)} work items "
+                                 f"it links was flagged again for {quiet_n} weekly runs, and no open PR references it."})
+        rows.append((k, f"closed #{num} (otel-anomaly:not-seen-again)", None))
 
     section = report_section(doc, rows, over, streaks, issues, week, cfg, max_chars, quiet_counts)
     return {"parent_issue": cfg["parent_issue"], "create": filed, "update": updates, "close": closes,
@@ -1035,9 +1484,12 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
     out = ["", "## Investigation issues (#2910)", "", marker, qmarker, "",
            "A detection over its threshold in `otel/anomaly-thresholds.json` opens one `OTel anomaly:` issue "
            "per key, routed to dev-lead. Estimated weekly impacts are list-price estimates."]
-    not_run = [DET_NAME[d] for d, _, _ in DETECTIONS if not doc.get("ran", {}).get(d, False)]
+    off = doc.get("off") or []
+    not_run = [DET_NAME[d] for d, _, _ in DETECTIONS if d not in off and not doc.get("ran", {}).get(d, False)]
     if not_run:
         out += ["", f"Not evaluated this week (analysis not run): {', '.join(not_run)}."]
+    if off:
+        out += ["", f"Off in the config, so it files nothing: {', '.join(DET_NAME[d] for d in off)}."]
     out.append("")
     if rows:
         out += ["| Key | Action | Estimated weekly impact |", "|---|---|---|"]
@@ -1051,7 +1503,8 @@ def _section(doc, rows, over, streaks, issues, week, cfg, limit, quiet_counts=No
     tuning = doc.get("needs_tuning") or []
     if tuning:
         out.append(f"These detections flagged more than {cfg['max_flag_share']:.1%} of the window's settled runs "
-                   "(`max_flag_share`), so they filed no issues this week:")
+                   "(`max_flag_share`), counting only flags that reach the detection's impact floor, so they "
+                   "filed no issues this week:")
         out.append("")
         for t in tuning:
             out.append(f"- {DET_NAME[t['detection']]}: {t['share']:.1%} ({t['flagged']} of {t['runs']} runs)")
@@ -1099,12 +1552,15 @@ def read_json(path, what):
 def main(argv):
     p = argparse.ArgumentParser(description="OTel anomaly investigation issues (#2910).")
     sub = p.add_subparsers(dest="cmd", required=True)
-    d = sub.add_parser("detect")
-    d.add_argument("--dir", required=True)
-    d.add_argument("--start", type=ar.valid_date, required=True)
-    d.add_argument("--end", type=ar.valid_date, required=True)
-    d.add_argument("--week", type=ar.valid_date, required=True)
-    d.add_argument("--config", default=CONFIG)
+    for name in ("detect", "lookups"):
+        d = sub.add_parser(name)
+        d.add_argument("--dir", required=True)
+        d.add_argument("--start", type=ar.valid_date, required=True)
+        d.add_argument("--end", type=ar.valid_date, required=True)
+        d.add_argument("--week", type=ar.valid_date, required=True)
+        d.add_argument("--today", type=ar.valid_date, default=None,
+                       help="the build date; defaults to --week (#3103)")
+        d.add_argument("--config", default=CONFIG)
     pl = sub.add_parser("plan")
     pl.add_argument("--candidates", required=True)
     pl.add_argument("--issues", required=True)
@@ -1128,8 +1584,11 @@ def main(argv):
             die("gh JSON must be a list")
         sys.stdout.write(ar.scrub("\n".join(precision_block(issues, a.week, cfg))) + "\n")
         return 0
+    if a.cmd == "lookups":
+        sys.stdout.write("".join(f"{x}\n" for x in lookups(a.dir, a.start, a.end, a.week, cfg, ar.load_public())))
+        return 0
     if a.cmd == "detect":
-        doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public())
+        doc = detect(a.dir, a.start, a.end, a.week, cfg, ar.load_public(), a.today)
         sys.stdout.write(ar.scrub(json.dumps(doc, indent=1, sort_keys=True)) + "\n")
         return 0
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", a.repo):

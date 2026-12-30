@@ -102,6 +102,25 @@ _runs_range() {
   echo ok
 }
 
+# _collect_runs_hour <repo> <day> <hour> <file>: an hour with over 1000 runs (a run storm)
+# is read in 10-minute slices, and a slice still over 1000 in single minutes. Only a
+# minute with over 1000 runs stops the run. The slices do not overlap, so no run is
+# read twice.
+_collect_runs_hour() {
+  local repo="$1" d="$2" h="$3" f="$4" t m r
+  for t in 0 1 2 3 4 5; do
+    r="$(_runs_range "$repo" "${d}T${h}:${t}0:00Z..${d}T${h}:${t}9:59Z" "$f")"
+    if [[ "$r" == split ]]; then
+      for m in 0 1 2 3 4 5 6 7 8 9; do
+        r="$(_runs_range "$repo" "${d}T${h}:${t}${m}:00Z..${d}T${h}:${t}${m}:59Z" "$f")"
+        [[ "$r" == split ]] && die "${repo}: over 1000 runs in minute ${d}T${h}:${t}${m}"
+        sleep "$PACE_SEC"
+      done
+    fi
+    sleep "$PACE_SEC"
+  done
+}
+
 _collect_runs() { # <repo> <since> <until> <file>
   local repo="$1" since="$2" until="$3" f="$4" d end_day r h
   : > "$f"
@@ -113,7 +132,7 @@ _collect_runs() { # <repo> <since> <until> <file>
     if [[ "$r" == split ]]; then
       for h in $(seq -w 0 23); do
         r="$(_runs_range "$repo" "${d}T${h}:00:00Z..${d}T${h}:59:59Z" "$f")"
-        [[ "$r" == split ]] && die "${repo}: over 1000 runs in hour ${d}T${h}"
+        [[ "$r" == split ]] && _collect_runs_hour "$repo" "$d" "$h" "$f"
         sleep "$PACE_SEC"
       done
     fi

@@ -5,7 +5,9 @@
 #   - a task names a model missing from `models`, or marked `retired`;
 #   - a model sits in another provider's chain;
 #   - an enabled provider's model has no price row in scripts/lib/model-pricing.tsv;
-#   - `duck`, `fable` or a Copilot chain lists more than one model.
+#   - `duck`, `fable` or a Copilot chain lists more than one model;
+#   - any other chain is not [current, fallback], or its two models are not in two
+#     different known rate-limit groups (#2948, ADR-0023).
 #
 # Each failing case starts from the committed file and changes one thing, and
 # asserts the message for that rule, so a case cannot pass on an unrelated error.
@@ -105,12 +107,12 @@ _validate() {
 }
 
 @test "a task naming a retired model fails" {
-  _mutate '.models["claude-opus-4-7"].status = "retired"'
+  # The frozen file: a model promotion (#2128) changes the real one.
+  CONFIG="$ROOT/tests/dev-lead/fixtures/ai-engines.json" _mutate '.models["claude-opus-4-8"].status = "retired"'
   _validate
   [ "$status" -ne 0 ]
   [[ "$output" == *"tasks.audit.claude"* ]]
-  [[ "$output" == *"claude-opus-4-7"* ]]
-  [[ "$output" == *"retired"* ]]
+  [[ "$output" == *"claude-opus-4-8 is retired"* ]]
 }
 
 @test "a retired model that no task names passes" {
@@ -208,6 +210,69 @@ _validate() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"tasks.deep.copilot"* ]]
   [[ "$output" == *"one model"* ]]
+}
+
+# ── Two-model chains (#2948, ADR-0023) ────────────────────────────────────────
+
+@test "a chain of three models fails" {
+  _mutate '.tasks.deep.claude = ["claude-opus-5-6", "claude-opus-4-8", "claude-sonnet-5-5"]'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"schema: tasks.deep.claude: "*"is too long"* ]]
+}
+
+@test "a chain of one model fails when it is not an exception" {
+  _mutate '.tasks.deep.claude = ["claude-opus-5-6"] | .tasks.audit.gemini = ["gemini-3.1-pro-preview"]'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"tasks.deep.claude: needs a current and a fallback model, got only claude-opus-5-6"* ]]
+  [[ "$output" == *"tasks.audit.gemini: needs a current and a fallback model"* ]]
+  # The exceptions (duck, fable, Copilot) hold one model in the same file.
+  [[ "$output" != *"tasks.duck"* ]]
+  [[ "$output" != *"tasks.fable"* ]]
+  [[ "$output" != *"copilot"* ]]
+}
+
+@test "two models of one rate-limit group fail" {
+  _mutate '.tasks.deep.claude = ["claude-opus-5-6", "claude-opus-5-5"]'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"tasks.deep.claude: claude-opus-5-6 and claude-opus-5-5 share the rate-limit group"* ]]
+}
+
+@test "a chain model with no rate-limit group fails" {
+  CONFIG="$ROOT/tests/dev-lead/fixtures/ai-engines.json" _mutate 'del(.models["claude-opus-4-8"].rate_limit_group)'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"tasks.deep.claude: claude-opus-4-8 has no rate_limit_group"* ]]
+  [[ "$output" != *"share the rate-limit group"* ]]
+}
+
+@test "two chain models with no rate-limit group fail as unknown, not as shared" {
+  # The frozen file: a model promotion (#2128) changes the real one.
+  CONFIG="$ROOT/tests/dev-lead/fixtures/ai-engines.json" _mutate 'del(.models[].rate_limit_group)'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"tasks.deep.claude: claude-opus-5-6 has no rate_limit_group"* ]]
+  [[ "$output" != *"share the rate-limit group"* ]]
+}
+
+@test "schema: an empty rate-limit group and a malformed retirement date fail" {
+  _mutate '.models["claude-opus-4-8"].rate_limit_group = ""'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"schema: models.claude-opus-4-8.rate_limit_group"* ]]
+  _mutate '.models["claude-opus-4-8"].retirement_date = "soon"'
+  _validate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"schema: models.claude-opus-4-8.retirement_date"* ]]
+}
+
+@test "claude-opus-4-7 is retired and still priced, so old records can be costed" {
+  [ "$(jq -r '.models["claude-opus-4-7"].status' "$CONFIG")" = "retired" ]
+  # shellcheck source=../scripts/lib/model-pricing.sh
+  source "$ROOT/scripts/lib/model-pricing.sh"
+  [ -n "$(price_for claude-opus-4-7 2026-12-01)" ]
 }
 
 @test "every failure is reported, not just the first" {

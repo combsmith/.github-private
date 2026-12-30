@@ -214,7 +214,12 @@ readonly _MAINTAINER_GATE_CI_ANALYST_JQ_DEFS='
 #                    either never ran (every field null) or completed the same way
 #                    for that same commit. Any other state (failed, in progress,
 #                    findings, a null, partial or other-commit security review,
-#                    unparseable) is not cleared.
+#                    unparseable) is not cleared. has_any_findings stays true for the
+#                    life of the PR once Codex has raised anything, so `true` also
+#                    clears when has_unresolved_findings is `false` AND the harness
+#                    recorded codexThreadsClear: no Codex review thread is open
+#                    (maintainer_gate_mark_codex_threads, #3100). Without that
+#                    field it blocks (fail closed).
 #   coderabbit_no_finding — the body opens with CodeRabbit's summary marker (after
 #                    its optional `coderabbit-ai-generated:v1` marker) and
 #                    carries exactly one `final_review_risk_label` field reading
@@ -232,14 +237,19 @@ readonly _MAINTAINER_GATE_NO_FINDING_JQ_DEFS='
   def nf_json($re):
     (first(capture($re) | .j) // null)
     | if . == null then null else (try fromjson catch null) end;
-  def codex_no_finding:
+  def codex_state:
     ((.body // "") | tostring) as $b
-    | ([$b | scan("codex-review-state")] | length) == 1
-      and (($b | nf_json("\\A<!-- codex-pull-request-review-summary -->\\s*<!-- codex-review-state:v1 (?<j>\\{[^\\n]*\\}) -->")) as $s
-        | ($s | type) == "object"
-          and (($s.code_review // null) | type) == "object"
+    | if ([$b | scan("codex-review-state")] | length) == 1
+      then ($b | nf_json("\\A<!-- codex-pull-request-review-summary -->\\s*<!-- codex-review-state:v1 (?<j>\\{[^\\n]*\\}) -->"))
+      else null end
+    | if type == "object" and ((.code_review // null) | type) == "object" then . else null end;
+  def codex_no_finding:
+    (.codexThreadsClear == true) as $threads_clear
+    | (codex_state as $s
+        | $s != null
           and $s.code_review.status == "completed"
-          and $s.code_review.has_any_findings == false
+          and ($s.code_review.has_any_findings == false
+               or ($s.code_review.has_any_findings == true and $threads_clear))
           and $s.code_review.has_unresolved_findings == false
           and ($s.code_review.commit_sha | nf_sha)
           and ($s.code_review.commit_sha as $sha
@@ -448,6 +458,73 @@ log_warn() {
   echo "[maintainer-gate] WARNING: $*" >&2
 }
 
+# maintainer_gate_mark_codex_threads <owner/repo> <pr_number> <comments_array_json>
+#   Echo the comments with `codexThreadsClear: true` on each Codex summary whose
+#   completed review has findings but none unresolved, when no Codex review thread
+#   is open on the PR (#3100). codex_no_finding needs that field to clear such a
+#   summary. Every caller that evaluates comments applies this to the nodes it
+#   fetched, so the gate, the retry sweep and the resolver agree.
+#   Reads the threads only when a comment is in that state. FAILS CLOSED: when the
+#   threads cannot be read, or an open thread is Codex's or has no readable author,
+#   the comments are echoed unchanged and the summary still blocks. Always returns 0.
+maintainer_gate_mark_codex_threads() {
+  local repo="${1:-}" pr="${2:-}" comments="${3:-}" threads marked
+  local codex_resolved='
+    def codex_resolved:
+      ((.author?.__typename // "") == "Bot")
+      and ((.author?.login // "" | tostring | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+      and (codex_state | . != null and .code_review.status == "completed"
+           and .code_review.has_any_findings == true
+           and .code_review.has_unresolved_findings == false);'
+  if ! printf '%s' "$comments" | jq -e "$_MAINTAINER_GATE_NO_FINDING_JQ_DEFS$codex_resolved"'
+         any(.[] | objects; codex_resolved)' >/dev/null 2>&1; then
+    printf '%s' "$comments"
+    return 0
+  fi
+  # Sourced in a subshell so the fetch helper never leaks into the gate's caller.
+  if ! threads="$(
+         # shellcheck source=open-review-threads.sh
+         source "${_MAINTAINER_GATE_LIB_DIR:-.}/open-review-threads.sh" 2>/dev/null \
+           && ort_fetch_open_threads "$repo" "$pr" 2>/dev/null
+       )"; then
+    log_warn "could not read review threads for ${repo}#${pr} — the Codex summary stays open (#3100)"
+    printf '%s' "$comments"
+    return 0
+  fi
+  if printf '%s' "$threads" | jq -e '
+       type == "array"
+       and all(.[]; (.comments?.nodes?[0]?.author?.login? // "") as $l
+               | $l != "" and ($l | sub("\\[bot\\]$"; "")) != "chatgpt-codex-connector")' >/dev/null 2>&1 \
+     && marked=$(printf '%s' "$comments" | jq -c "$_MAINTAINER_GATE_NO_FINDING_JQ_DEFS$codex_resolved"'
+          map(if type == "object" and codex_resolved then . + {codexThreadsClear: true} else . end)' 2>/dev/null); then
+    printf '%s' "$marked"
+  else
+    printf '%s' "$comments"
+  fi
+}
+
+# maintainer_gate_codex_running_ids <comments_array_json> <now_epoch> <max_age_sec>
+#   Echo a JSON array of the node ids of every Codex summary whose code review is
+#   still `running` and which was last edited under <max_age_sec> ago (#3100).
+#   Codex edits the summary again when the review ends, so a disposition written
+#   now would be stale within minutes. Past the limit the review counts as stuck
+#   and is not listed. The gate does not use this: a running review still blocks.
+#   Unreadable input echoes nothing and returns non-zero.
+maintainer_gate_codex_running_ids() {
+  local comments="${1:-}" now_epoch="${2:-}" max_age="${3:-}"
+  [[ -n "$comments" && "$now_epoch" =~ ^[0-9]+$ && "$max_age" =~ ^[0-9]+$ ]] || return 1
+  printf '%s' "$comments" | jq -c --argjson now "$now_epoch" --argjson max "$max_age" \
+    "$_MAINTAINER_GATE_NO_FINDING_JQ_DEFS"'
+    [ .[] | objects
+      | select((.author?.__typename // "") == "Bot")
+      | select((.author?.login // "" | tostring | sub("\\[bot\\]$"; "")) == "chatgpt-codex-connector")
+      | select(codex_state | . != null and .code_review.status == "running")
+      | select((.lastEditedAt // .createdAt // "") as $e
+               | (try ($e | fromdateiso8601) catch null) as $t
+               | $t != null and ($now - $t) < $max)
+      | .id ]' 2>/dev/null
+}
+
 # maintainer_gate_merge_edit_times <pr_url> <pr_snapshot_json>
 #   Echo <pr_snapshot_json> with each comment's lastEditedAt merged in by node id
 #   (#2008). `gh pr view --json comments` exposes no edit timestamp, only the
@@ -459,6 +536,7 @@ log_warn() {
 #   The same read also merges each comment's author.__typename, which `gh pr view`
 #   does not expose either. info_status_clear needs it ("Bot"); a comment without it
 #   is never cleared as info-status, so a failed lookup fails closed there too.
+#   Last, maintainer_gate_mark_codex_threads runs on the merged comments (#3100).
 maintainer_gate_merge_edit_times() {
   local pr_url="${1:-}" snapshot="${2:-}"
   [[ -n "$snapshot" ]] || return 0
@@ -507,7 +585,8 @@ maintainer_gate_merge_edit_times() {
     [[ -n "$cursor" ]] || has_next="false"
     cursor_args=(-f "cursor=${cursor}")
   done
-  printf '%s' "$snapshot" | jq -c --argjson edits "$edits" '
+  local merged comments marked
+  merged=$(printf '%s' "$snapshot" | jq -c --argjson edits "$edits" '
     ([ $edits[] | objects | select(.id != null) | {key: .id, value: .lastEditedAt} ] | from_entries) as $m
     | ([ $edits[] | objects | select(.id != null)
          | select(((.author?.__typename // null) | type) == "string")
@@ -522,7 +601,23 @@ maintainer_gate_merge_edit_times() {
                              else . end
                          else . end)
       else . end
-  ' 2>/dev/null || printf '%s' "$snapshot"
+  ' 2>/dev/null) || {
+    printf '%s' "$snapshot"
+    return 0
+  }
+  if [[ "$pr_url" =~ ^https://github\.com/([^/]+/[^/]+)/pull/([0-9]+)/?$ ]] \
+     && comments=$(printf '%s' "$merged" | jq -ce '.comments | arrays' 2>/dev/null); then
+    marked=$(maintainer_gate_mark_codex_threads "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "$comments")
+    if [[ "$marked" != "$comments" ]]; then
+      # Both documents go in on stdin, never as a jq argument: one argument is
+      # capped near 128 KB on Linux. On failure keep the merged edit times.
+      local with_marks
+      if with_marks=$(printf '%s\n%s' "$merged" "$marked" | jq -cs '.[0] + {comments: .[1]}' 2>/dev/null); then
+        merged="$with_marks"
+      fi
+    fi
+  fi
+  printf '%s' "$merged"
 }
 
 # maintainer_gate_reopen_candidates <comments_array_json> [bot_user]

@@ -18,7 +18,8 @@
 #   AI_MODELS_GEMINI   (the same keys)
 #   AI_MODELS_COPILOT  (the same keys)
 #
-# Each entry is <key>=<model>[,<fallback>,…]. Entries are separated by ';' or
+# Each entry is <key>=<model>[,<fallback>,…], of any length: the file's
+# [current, fallback] rule (#2948) does not limit an override. Entries are separated by ';' or
 # newlines; spaces are ignored; keys are case-insensitive. A key that is left out
 # keeps the file's chain (ai_models_default). Chains are walked left to right on
 # a rate limit, before any cross-provider fallback (AI_ENGINES).
@@ -433,7 +434,7 @@ ai_models_fable_deprecation() {
     *,claude-fable-5-1"["*"]",*|*,claude-fable-5-1-$d8"["*"]",*) found=1 ;;
   esac
   [[ -n "$found" ]] || return 0
-  printf '%s' "claude-fable-5 and claude-fable-5-1 are deprecated (#1901): audit/single default to claude-opus-5-6 (chain claude-opus-5-6,claude-opus-4-8,claude-opus-4-7), and claude-fable-5-2 is the preferred Fable. The configured model is still honoured as a stop-gap — repoint it to claude-opus-5-6, or to claude-fable-5-2 where Fable is wanted."
+  printf '%s' "claude-fable-5 and claude-fable-5-1 are deprecated (#1901): audit/single default to claude-opus-5-6 (chain claude-opus-5-6,claude-opus-4-8), and claude-fable-5-2 is the preferred Fable. The configured model is still honoured as a stop-gap — repoint it to claude-opus-5-6, or to claude-fable-5-2 where Fable is wanted."
 }
 
 # ai_model_for_family <family> — the current concrete model id for a Claude model

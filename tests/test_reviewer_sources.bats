@@ -314,6 +314,29 @@ _codeant_promo_body() {
   [ "$status" -eq 0 ]
 }
 
+# #3117: CodeAnt leaves the finish of some completed runs as —. One such row made
+# the whole table count as an unanswered comment. The table is the one from PR 3076.
+_codeant_rerun_table() { # [finish of the third row]
+  printf '## %s&nbsp; CodeAnt Review Status\n\n**✅&nbsp; Review completed**\n\n| Status | Commit | Started (UTC) | Finished (UTC) |\n| --- | --- | --- | --- |\n| ✅&nbsp; `#a338c` Incremental review completed | `d270520` | Dec 28, 2026 · 19:38 | 19:49 |\n| ✅&nbsp; `#22411` Incremental review completed | `caa2b1c` | Dec 28, 2026 · 17:39 | 17:50 |\n| ✅&nbsp; `#8fc95` Incremental review completed | `fd12f38` | Dec 28, 2026 · 15:35 | %s |\n\n<!-- codeant-review-status:[{"run_id":"8fc95cf764c8","finished":null,"done":true}] -->' \
+    "$_codeant_icon" "${1-—}"
+}
+
+@test "info-status: codeant-ai matches a completed row without a finish time (#3117)" {
+  local pat
+  pat="$(_info_pattern_for codeant-ai)"
+  [ -n "$pat" ]
+  run _body_matches_pattern "$pat" "$(_codeant_rerun_table)"
+  [ "$status" -eq 0 ]
+  # Only the dash or a time: an empty cell or finding text never clears.
+  run _body_matches_pattern "$pat" "$(_codeant_rerun_table '')"
+  [ "$status" -eq 1 ]
+  run _body_matches_pattern "$pat" "$(_codeant_rerun_table '— the token is logged at scripts/foo.sh:42')"
+  [ "$status" -eq 1 ]
+  # Text after the table still never clears.
+  run _body_matches_pattern "$pat" "$(_codeant_rerun_table)"$'\n\nPossible bug: scripts/foo.sh:42 drops the exit status.'
+  [ "$status" -eq 1 ]
+}
+
 @test "info-status: codeant-ai's pattern never matches a nitpick, a PR Risk overview or an extended notice" {
   local pat
   pat="$(_info_pattern_for codeant-ai)"

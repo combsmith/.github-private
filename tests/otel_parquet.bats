@@ -48,6 +48,7 @@ setup() {
   T="$BATS_TEST_TMPDIR"
 
   export AWS_LOG="${T}/aws.log"
+  export ATHENA_DDL="${ATHENA}/ddl"
   export AWS_Q="${T}/queries"
   mkdir -p "$AWS_Q" "${T}/bin"
   : > "$AWS_LOG"
@@ -87,6 +88,15 @@ case "$1 $2" in
     printf '{"QueryExecution":{"QueryExecutionId":"%s","Status":{"State":"%s","StateChangeReason":"%s"},"Statistics":{"DataScannedInBytes":1048576}}}\n' \
       "$id" "$state" "$reason" ;;
   "athena stop-query-execution") : ;;
+  # The live table has its DDL's columns, less those named in $GLUE_MISSING.
+  "glue get-table")
+    [[ -z "${GLUE_FAIL:-}" ]] || { echo "AccessDenied for arn:aws:iam::x" >&2; exit 254; }
+    name=""
+    for ((i = 0; i < ${#args[@]}; i++)); do
+      [[ "${args[$i]}" == --name ]] && name="${args[$((i + 1))]}"
+    done
+    cat "$ATHENA_DDL"/*.sql | sed -n "/ otel_agent\.${name} (/,/^)/p" | sed -nE 's/^  `?([a-z0-9_]+)`? .*/\1/p' \
+      | grep -vxE "${GLUE_MISSING:-none}" | paste -sd'\t' - ;;
   "s3 rm") : ;;
   *) exit 2 ;;
 esac
@@ -95,7 +105,8 @@ EOF
   export PATH="${T}/bin:${PATH}"
   export ATHENA_POLL_SECONDS=0
   unset OTEL_S3_BUCKET PARQUET_DRY_RUN PARQUET_EVENT_DATE PARQUET_TODAY \
-    PARQUET_LOOKBACK_DAYS PARQUET_LATE_DAYS AWS_FAIL_MATCH AWS_HANG_MATCH ATHENA_MAX_POLLS
+    PARQUET_LOOKBACK_DAYS PARQUET_LATE_DAYS AWS_FAIL_MATCH AWS_HANG_MATCH ATHENA_MAX_POLLS \
+    GLUE_MISSING GLUE_FAIL
 }
 
 PARQUET_TABLES=(session_events metrics run_outcomes)
@@ -172,6 +183,35 @@ PY
   # outcome records go to run_outcomes only; session_events leaves them out
   grep -q "'dev_lead.run_outcome'" "${ATHENA}/convert/run_outcomes.sql"
   grep -q "IS DISTINCT FROM 'dev_lead.run_outcome'" "${ATHENA}/convert/session_events.sql"
+}
+
+@test "run_outcomes: the intent and hook fields are typed columns, NULL when absent (#3114)" {
+  local ddl c col
+  ddl="$(_ddl_for run_outcomes)"
+  c="${ATHENA}/convert/run_outcomes.sql"
+  grep -Eq '^  cc_blocks int,?$' "$ddl"
+  grep -Fq "try_cast(element_at(att, 'dev_lead.cc_blocks') AS integer) AS cc_blocks," "$c"
+  for col in intent cc_verdict rate_limit_source; do
+    grep -Eq "^  ${col} string,?$" "$ddl" || { echo "no $col string"; false; }
+    grep -Fq "    element_at(att, 'dev_lead.${col}') AS ${col}," "$c" || { echo "no $col"; false; }
+  done
+}
+
+@test "session_events: the api_request cache and latency fields are typed columns, NULL when absent (#3039)" {
+  local ddl c col
+  ddl="$(_ddl_for session_events)"
+  c="${ATHENA}/convert/session_events.sql"
+  for col in cache_creation_5m_tokens cache_creation_1h_tokens ttft_ms; do
+    grep -Eq "^  ${col} bigint,?$" "$ddl" || { echo "no $col bigint"; false; }
+    # element_at and try_cast give NULL for a missing key or a bad value, never an error
+    grep -Fq "try_cast(try_cast(element_at(att, '${col}') AS double) AS bigint) AS ${col}," "$c" || { echo "no $col"; false; }
+  done
+  for col in query_source effort speed request_status; do
+    grep -Eq "^  ${col} string,?$" "$ddl" || { echo "no $col string"; false; }
+    grep -Fq "    element_at(att, '${col}') AS ${col}," "$c" || { echo "no $col"; false; }
+  done
+  # New columns go last: ALTER TABLE ADD COLUMNS appends, so a new and an upgraded table match.
+  [ "$(sed -n '/^  raw_dt string,$/,/^)/p' "$ddl" | grep -c '^  ')" -eq 8 ]
 }
 
 @test "convert: session_events takes skill_name from skill.name or skill_name and prefixes the event name (#2790)" {
@@ -294,7 +334,8 @@ PY
 RUN_FEATURES_COLS=(persona ring service_version repository workflow run_id run_attempt
   pr_number issue_number cost_usd model_turns tool_calls tool_failures distinct_tools
   bash_share subagent_runs compactions sessions max_context input_tokens output_tokens
-  cache_read_tokens duration_min first_event_ts conclusion hold_applied fallback unsettled)
+  cache_read_tokens duration_min first_event_ts conclusion hold_applied fallback unsettled
+  edit_calls)
 
 @test "run-features: one row per CI run attempt with exactly the issue's columns, in order (#2883)" {
   q="${ATHENA}/queries/run-features.sql"
@@ -317,6 +358,8 @@ PY
   grep -q "count_if(e.event_name = 'claude_code.tool_result' AND e.success = false) AS tool_failures" "$q"
   grep -q "count_if(e.event_name = 'claude_code.subagent_completed') AS subagent_runs" "$q"
   grep -q "count_if(e.event_name = 'claude_code.compaction') AS compactions" "$q"
+  # Edit and Write tool results, for the churn detection (#3037)
+  grep -Fq "count_if(e.event_name = 'claude_code.tool_result' AND e.tool_name IN ('Edit', 'Write')) AS edit_calls" "$q"
   # max_context as in otel/grafana/sql/prompt-outliers.sql
   grep -Fq "coalesce(e.input_tokens, 0) + coalesce(e.cache_read_tokens, 0) + coalesce(e.cache_creation_tokens, 0) END) AS max_context" "$q"
   # a share of no tool calls is NULL, not a division by zero; cost in cents
@@ -751,8 +794,11 @@ PY
   for m in longest_same_tool_run longest_failure_streak retries_after_failure; do
     # the persona's p99 of the measure over every session in the window
     grep -Fq "approx_percentile(x.${m}, 0.99) AS ${m}_p99" "$q" || { echo "no p99: $m"; false; }
-    # NULL, so floor only, for a persona under min_persona_sessions sessions
-    grep -Fq "CASE WHEN b.persona_sessions >= p.min_persona_sessions THEN b.${m}_p99 END AS ${m}_p99" "$q" \
+    # the run kind's p99, else the persona's, else NULL (floor only) under
+    # min_persona_sessions substantive sessions (#3026)
+    grep -Fq "CASE WHEN k.kind_sessions >= p.min_persona_sessions THEN k.${m}_p99" "$q" \
+      || { echo "no kind baseline: $m"; false; }
+    grep -Fq "WHEN b.persona_sessions >= p.min_persona_sessions THEN b.${m}_p99 END AS ${m}_p99" "$q" \
       || { echo "no 20-session rule: $m"; false; }
     # flagged at or above both the floor and the persona p99
     grep -Fq "(x.${m} >= p.min_${m#longest_}" "$q" || { echo "no floor: $m"; false; }
@@ -760,6 +806,10 @@ PY
   done
   # the baseline is per persona and ingest source, joined null-safe (a laptop session can have no persona)
   grep -Fq "GROUP BY x.raw_source, x.persona" "$q"
+  grep -Fq "GROUP BY x.raw_source, x.persona, x.run_kind" "$q"
+  grep -Fq "k.raw_source IS NOT DISTINCT FROM x.raw_source" "$q"
+  # only substantive sessions make the baseline: both groupings filter on it (#3026)
+  [ "$(grep -Fc "WHERE x.tool_results >= p.min_same_tool_run" "$q")" -eq 2 ]
   grep -Fq "b.raw_source IS NOT DISTINCT FROM x.raw_source" "$q"
   grep -Fq "b.persona IS NOT DISTINCT FROM x.persona" "$q"
   # each p99 is output next to its measure, then the persona's session count
@@ -772,6 +822,7 @@ for m in ("longest_same_tool_run", "longest_failure_streak", "retries_after_fail
     i = cols.index(m)
     assert cols[i + 1] == m + "_p99", (m, cols)
 assert "persona_sessions" in cols, cols
+assert "run_kind" in cols and "tool_results" in cols, cols
 PY2
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run bash "$SCRIPT" render "$q"
@@ -785,7 +836,54 @@ PY2
   grep -q "p99" <<< "$section"
   grep -q "20 sessions" <<< "$section"
   for c in longest_same_tool_run longest_same_tool_run_p99 longest_failure_streak longest_failure_streak_p99 \
-    retries_after_failure retries_after_failure_p99 persona_sessions; do
+    retries_after_failure retries_after_failure_p99 persona_sessions run_kind tool_results; do
+    grep -Eq "^\| \`${c}\` \| .+ \|$" <<< "$section" || { echo "no definition: $c"; false; }
+  done
+}
+
+# The work-item-churn columns (#3037), in the order the query returns them.
+WORK_ITEM_CHURN_COLS=(week_start repository work_item_kind work_item_number runs cost_usd
+  no_edit_runs no_edit_share short_runs short_run_share unsettled)
+
+@test "work-item-churn: per work item and 7-day week, runs, cost and the two shares, in order (#3037)" {
+  q="${ATHENA}/queries/work-item-churn.sql"
+  [ -f "$q" ]
+  run python3 - "$q" "${WORK_ITEM_CHURN_COLS[@]}" <<'PY'
+import re, sys
+sql = "\n".join(l for l in open(sys.argv[1]) if not l.lstrip().startswith("--"))
+final = sql.rsplit("\nSELECT", 1)[1].split("\nFROM", 1)[0]
+cols = re.findall(r"(?:AS |\.)(\w+),?\s*$", final, re.M)
+assert cols == sys.argv[2:], (cols, sys.argv[2:])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # a run is a run-features row: the same keys and the same measures
+  run python3 - "$q" "${ATHENA}/queries/run-features.sql" <<'PY'
+import sys
+churn, rf = (open(p).read().splitlines() for p in sys.argv[1:3])
+for want in ("AS pr_number", "AS issue_number", "AS cost_usd", "AS model_turns", "AS edit_calls",
+             "GROUP BY e.repository, e.workflow, e.run_id, e.run_attempt"):
+    line = [l for l in churn if want in l][0]
+    assert line in rf, line
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # a 7-day week from Monday, by the run's first event
+  grep -Fq "date_trunc('week', r.first_event_ts)" "$q"
+  grep -Fq "count_if(w.edit_calls = 0)" "$q"
+  grep -Fq "count_if(w.model_turns <= 2)" "$q"
+  # the PR the run carries, else its issue; a run with neither is no work item
+  grep -Fq "coalesce(r.pr_number, r.issue_number) IS NOT NULL" "$q"
+  grep -Eq "round\(.*cost_usd.*, 2\) AS cost_usd" "$q"
+  grep -q "raw_source = 'ci'" "$q"
+  grep -q "e.event_date >= CAST(" "$q"
+  run bash "$SCRIPT" render "$q"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "work-item-churn: the README defines every column (#3037)" {
+  local c section
+  section="$(awk '/^## /{p=0} /^## Work-item churn/{p=1} p' "${ATHENA}/README.md")"
+  [ -n "$section" ]
+  for c in "${WORK_ITEM_CHURN_COLS[@]}"; do
     grep -Eq "^\| \`${c}\` \| .+ \|$" <<< "$section" || { echo "no definition: $c"; false; }
   done
 }
@@ -1034,6 +1132,33 @@ _broken_copy() {
   grep -q 'CREATE DATABASE IF NOT EXISTS otel_agent' "${AWS_Q}/1.sql"
   run ! grep -rEq '\$\{[A-Z_]+\}' "$AWS_Q"
   grep -rq "s3://example-bucket/parquet/" "$AWS_Q"
+}
+
+@test "script: ddl adds the columns an existing table lacks, with their types, and nothing else (#3039)" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false
+  GLUE_MISSING='ttft_ms|effort' run bash "$SCRIPT" ddl
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run grep -rhF 'ALTER TABLE' "$AWS_Q"
+  [ "$output" = 'ALTER TABLE otel_agent.session_events ADD COLUMNS (ttft_ms bigint, effort string)' ]
+  # a failed look-up is a failure, not "nothing missing"
+  GLUE_FAIL=1 run bash "$SCRIPT" ddl
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"FAILED"* && "$output" != *"arn:aws"* ]]
+}
+
+@test "script: convert touches no partition of a table that lacks a column, and says how to add it (#3039)" {
+  export OTEL_S3_BUCKET=example-bucket PARQUET_DRY_RUN=false PARQUET_TODAY=2026-12-10
+  GLUE_MISSING='ttft_ms' run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"session_events: FAILED"*"ttft_ms"*"otel-parquet.sh ddl"* ]]
+  run ! grep -rq 'otel_agent.session_events' "$AWS_Q"
+  run ! grep -q 'parquet/session_events/' "$AWS_LOG"
+  # the other tables are still converted
+  grep -rq 'INSERT INTO otel_agent.metrics' "$AWS_Q"
+  : > "$AWS_LOG"
+  GLUE_FAIL=1 run bash "$SCRIPT" convert
+  [ "$status" -eq 1 ]
+  run ! grep -q '^s3 rm' "$AWS_LOG"
 }
 
 # ===========================================================================

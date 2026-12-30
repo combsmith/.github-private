@@ -39,9 +39,10 @@ setup() {
   mkdir -p "$IN" "$OUT" "${T}/bin" "${T}/bodies"
   cp "$FIX"/* "$IN/"
   # The fixtures are 13 runs, so nearly any flag is over the committed
-  # max_flag_share; the guard has its own tests below.
+  # max_flag_share, and their MAD outliers cost cents, under the committed
+  # mad.min_impact_usd; the guard and the gate have their own tests below.
   CONFIG="${T}/config-no-guard.json"
-  jq '.max_flag_share = 1' "$REAL_CONFIG" > "$CONFIG"
+  jq '.max_flag_share = 1 | .detections.mad.min_impact_usd = 0' "$REAL_CONFIG" > "$CONFIG"
 
   export ANOMALY_TODAY=2026-12-21
   export GITHUB_REPOSITORY=combsmith/.github-private
@@ -93,7 +94,7 @@ EOF
 # detect [dir] [config]: candidates over the fixtures.
 detect() {
   run python3 "$PY" detect --dir "${1:-$IN}" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
-    --config "${2:-$CONFIG}"
+    ${DETECT_TODAY:+--today "$DETECT_TODAY"} --config "${2:-$CONFIG}"
   [ "$status" -eq 0 ] || { echo "$output"; return 1; }
   KEYS="$(jq -r '.candidates[].key' <<< "$output")"
 }
@@ -197,11 +198,13 @@ OLD EVIDENCE
   [ "$(jq '.closed_cooldown_days' "$CONFIG")" -eq 14 ]
   [ "$(jq '.precision_weeks' "$CONFIG")" -eq 8 ]
   [ "$(jq '.parent_issue' "$CONFIG")" -eq 2882 ]
-  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate"],"min_relative_increase":0.25,"min_sustained_days":5}' ]
-  [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6}' ]
+  [ "$(jq -c '.detections.changepoint' "$CONFIG")" = '{"series":["p90_cost_usd","hold_rate","failure_rate","fallback_rate","cache_write_cost_share","p50_turn1_write_tokens"],"min_relative_increase":0.25,"min_absolute_increase":{"fallback_rate":0.05,"cache_write_cost_share":0.05},"min_sustained_days":5}' ]
+  [ "$(jq -c '.detections.mad' "$CONFIG")" = '{"min_runs":3,"within_days":7,"single_run_metric":"cost_usd","single_run_min_z":6,"min_impact_usd":5}' ]
   [ "$(jq -c '.detections.loop' "$CONFIG")" = '{"min_sessions":3,"within_days":7,"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
+  [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5,"trigger_min_no_edit_share":0.8}' ]
+  [ "$(jq -c '.detections.laptop' "$CONFIG")" = '{"enabled":false,"min_cost_usd":200,"min_ratio_to_median":3,"min_baseline_weeks":3,"min_baseline_sessions":20}' ]
   [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
 }
 
@@ -230,7 +233,7 @@ OLD EVIDENCE
 }
 
 @test "flag-rate guard: a detection over max_flag_share files nothing and is listed under Needs tuning" {
-  # 13 runs; MAD flags 3 of them (23%), over 5%
+  # 13 runs; MAD flags 1 of them (8%) above mad.min_impact_usd, over 5%
   built "$REAL_CONFIG"
   run ! has_key 'mad:dev-lead:tool_failures'
   [ "$(jq -r '.needs_tuning[] | select(.detection == "mad") | .flagged' "${OUT}/candidates.json")" -gt 0 ]
@@ -244,6 +247,24 @@ OLD EVIDENCE
   [ "$(jq '.needs_tuning | length' <<< "$output")" -eq 0 ]
 }
 
+@test "flag-rate guard: flags under the impact floor do not count towards the share (#3041)" {
+  # MAD flags 5 of the 13 runs (38%), but only cost_usd's one run (8%) is on a key worth \$5 a week
+  detect "$IN" "$(config_with '.max_flag_share = 0.1 | .detections.mad.min_impact_usd = 5')"
+  [ "$(jq '[.needs_tuning[] | select(.detection == "mad")] | length' <<< "$output")" -eq 0 ]
+  has_key 'mad:dev-lead:cost_usd'
+  # with no floor every flag counts, and the same share silences it
+  detect "$IN" "$(config_with '.max_flag_share = 0.1')"
+  [ "$(jq '.needs_tuning[] | select(.detection == "mad") | .flagged' <<< "$output")" -eq 5 ]
+  run ! has_key 'mad:dev-lead:cost_usd'
+}
+
+@test "flag-rate guard: loop sessions under loop.min_cost_usd do not count towards the share (#3041)" {
+  detect "$IN" "$(config_with '.max_flag_share = 0.1')"
+  jq -e '.needs_tuning | any(.detection == "loop")' <<< "$output"
+  detect "$IN" "$(config_with '.max_flag_share = 0.1 | .detections.loop.min_cost_usd = 1000')"
+  jq -e '.needs_tuning | any(.detection == "loop") | not' <<< "$output"
+}
+
 # ---------------------------------------------------------------------------
 # detections: at the threshold and just below it
 # ---------------------------------------------------------------------------
@@ -255,7 +276,7 @@ loop:dev-lead:Bash:failure-streak
 changepoint:dev-lead:p90_cost_usd
 cpo:dev-lead:combsmith/markets
 mad:dev-lead:tool_failures
-nosuccess:2026-W52" ]
+nosuccess:combsmith/broodly:pr-51" ]
   jq -e '.candidates | all(.title | startswith("OTel anomaly: "))' <<< "$output"
 }
 
@@ -271,6 +292,44 @@ nosuccess:2026-W52" ]
   sed -i 's/p90_cost_usd\t2026-12-09/p90_cost_usd\t2026-12-10/' "${IN}/changepoints.tsv"
   detect
   run ! has_key 'changepoint:dev-lead:p90_cost_usd'
+}
+
+# cp_impact <key>: the candidate's impact, from the last detect.
+cp_impact() { jq --arg k "$1" '.candidates[] | select(.key == $k) | .impact_usd' <<< "$output"; }
+
+@test "change point: a rate series' impact is its absolute change times the weekly spend (#3041)" {
+  # dev-lead spends \$21.83 over the two weeks: \$10.915 a week
+  printf 'change\tdev-lead\tfailure_rate\t2026-12-05\t0.010\t0.030\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  [ "$(cp_impact changepoint:dev-lead:failure_rate)" = 0.22 ]   # not +200% = \$21.83
+  # a cost series keeps the relative change: +25%
+  [ "$(cp_impact changepoint:dev-lead:p90_cost_usd)" = 2.73 ]
+}
+
+@test "change point: a rate rising from 0 has a finite impact, its absolute change (#3041)" {
+  printf 'change\tdev-lead\tfailure_rate\t2026-12-05\t0.000\t0.100\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  [ "$(cp_impact changepoint:dev-lead:failure_rate)" = 1.09 ]   # not 10x = \$109.15
+  jq -e '.candidates[] | select(.key == "changepoint:dev-lead:failure_rate") | .title | contains("up new") | not' <<< "$output"
+}
+
+@test "change point: fallback_rate files at its minimum absolute change, not below it (#3041)" {
+  printf 'change\tdev-lead\tfallback_rate\t2026-12-05\t0.010\t0.060\t\n' >> "${IN}/changepoints.tsv"
+  detect
+  has_key 'changepoint:dev-lead:fallback_rate'
+  sed -i 's/\t0\.010\t0\.060\t/\t0.010\t0.059\t/' "${IN}/changepoints.tsv"
+  detect
+  run ! has_key 'changepoint:dev-lead:fallback_rate'
+  # the minimum is per series: the same change on failure_rate files
+  sed -i 's/fallback_rate/failure_rate/' "${IN}/changepoints.tsv"
+  detect
+  has_key 'changepoint:dev-lead:failure_rate'
+}
+
+@test "config: a minimum absolute change for a series that cannot file exits 2 (#3041)" {
+  run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "$(config_with '.detections.changepoint.min_absolute_increase = {"fallbck_rate": 0.05}')"
+  [ "$status" -eq 2 ]
 }
 
 @test "change point: a later change point ends the new level" {
@@ -350,25 +409,154 @@ PY
   run ! has_key 'cpo:dev-lead:combsmith/markets'
 }
 
-@test "no success: \$5 with no successful attempt makes the weekly roll-up; \$4.99 does not" {
+@test "no success: \$5 with no successful attempt files for that work item; \$4.99 does not (#3041)" {
   detect
-  has_key 'nosuccess:2026-W52'
-  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:2026-W52") | .evidence' <<< "$output")"
+  has_key 'nosuccess:combsmith/broodly:pr-51'
+  ev="$(jq -r '.candidates[] | select(.key == "nosuccess:combsmith/broodly:pr-51") | .evidence' <<< "$output")"
   [[ "$ev" == *"https://github.com/combsmith/broodly/pull/51"* ]]
   [[ "$ev" != *"pull/61"* ]]   # $1.00
+  # one candidate per work item: the $1.00 item has none of its own
+  run ! has_key 'nosuccess:combsmith/markets:pr-61'
+  [ "$(grep -c '^nosuccess:' <<< "$KEYS")" -eq 1 ]
   set_cell "${IN}/cost-per-outcome.csv" cost_usd 5.00 cost_usd 4.99
   detect
-  run ! has_key 'nosuccess:2026-W52'
+  run ! has_key 'nosuccess:combsmith/broodly:pr-51'
 }
 
 @test "no success: held-only attempts file; zero failed and zero held does not" {
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 failed_attempts 0
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 2
   detect
-  has_key 'nosuccess:2026-W52'
+  has_key 'nosuccess:combsmith/broodly:pr-51'
   set_cell "${IN}/cost-per-outcome.csv" work_item_number 51 held_attempts 0
   detect
-  run ! has_key 'nosuccess:2026-W52'
+  run ! has_key 'nosuccess:combsmith/broodly:pr-51'
+}
+
+@test "no success: next week's run updates the work item's open issue instead of filing again (#3041)" {
+  issue_json 40 'nosuccess:combsmith/broodly:pr-51' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'broodly/pull/51' "${GH_BODIES}/edit-40.md"
+  grep -q '^- 2026-12-21: re-flagged' "${GH_BODIES}/edit-40.md"
+  run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: a closed item's cooldown holds back only that item, not another (#3041)" {
+  # a second item over the floor
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 61 cost_usd 6.00
+  issue_json 40 'nosuccess:combsmith/broodly:pr-51' 2026-12-14 CLOSED 2026-12-15T10:00:00Z | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # PR 51 is in its cooldown: no new issue for it; PR 61 files its own
+  run ! grep -q 'key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}"/create-*.md
+  grep -q 'key=nosuccess:combsmith/markets:pr-61 -->' "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: an issue filed under an old weekly roll-up key stands for the items it links (#3041)" {
+  old_issue() {
+    issue_json 40 'nosuccess:2026-W51' 2026-12-14 "$@" \
+      | jq '.body |= sub("OLD EVIDENCE"; "| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |")' \
+      | jq -s .
+  }
+  old_issue > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/edit-40.md"
+  run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
+  # closed under 14 days ago: the cooldown holds for the item it linked
+  old_issue CLOSED 2026-12-15T10:00:00Z > "$GH_ANOMALY"
+  rm -f "${GH_BODIES}"/*
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -q 'key=nosuccess:' "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: duplicate open legacy weekly issues for one item collapse to one, the extras are closed (#3041)" {
+  link='| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |'
+  other='| [combsmith/markets PR #61](https://github.com/combsmith/markets/pull/61) | 1 |'
+  { issue_json 40 'nosuccess:2026-W50' 2026-12-07 | jq --arg l "$link" '.body |= sub("OLD EVIDENCE"; $l)'
+    issue_json 41 'nosuccess:2026-W51' 2026-12-14 | jq --arg l "$link" '.body |= sub("OLD EVIDENCE"; $l)'
+    issue_json 42 'nosuccess:2026-W51' 2026-12-14 | jq --arg l "$link"$'\n'"$other" '.body |= sub("OLD EVIDENCE"; $l)'
+  } | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/edit-40.md"
+  run ! grep -q "key=nosuccess:" "${GH_BODIES}"/create-*.md
+  # 41 linked only this item: a duplicate, closed. 42 also links PR 61: kept open.
+  grep -q 'issue close 41' "$GH_LOG"
+  # a duplicate is not an outcome: labelled duplicate, never not-seen-again
+  grep -q 'issue edit 41 -R combsmith/.github-private --add-label otel-anomaly:duplicate' "$GH_LOG"
+  ! grep -q 'issue edit 41 .*otel-anomaly:not-seen-again' "$GH_LOG" || false
+  run ! grep -q 'issue close 42' "$GH_LOG"
+}
+
+@test "no success: a legacy roll-up linking two flagged items is taken over by one; the other files its own (#3041)" {
+  set_cell "${IN}/cost-per-outcome.csv" work_item_number 61 cost_usd 6.00
+  link=$'| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |\n| [combsmith/markets PR #61](https://github.com/combsmith/markets/pull/61) | 1 |'
+  issue_json 40 'nosuccess:2026-W51' 2026-12-14 | jq --arg l "$link" '.body |= sub("OLD EVIDENCE"; $l)' | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  # one item takes #40 over; the other lost it to that rewrite and is filed now, not a week later
+  taker="$(sed -n 's/^<!-- otel-anomaly key=\(nosuccess:[^ ]*\) -->$/\1/p' "${GH_BODIES}/edit-40.md")"
+  case "$taker" in
+    nosuccess:combsmith/broodly:pr-51) other=nosuccess:combsmith/markets:pr-61 ;;
+    nosuccess:combsmith/markets:pr-61) other=nosuccess:combsmith/broodly:pr-51 ;;
+    *) echo "edit-40 key: '$taker'"; false ;;
+  esac
+  grep -q "key=${other} -->" "${GH_BODIES}"/create-*.md
+}
+
+@test "no success: a legacy roll-up stays open while one of its items is flagged, and closes once when all are quiet (#3041)" {
+  reports_between
+  rollup() {
+    issue_json 40 'nosuccess:2026-W48' 2026-11-30 | jq --arg l "$1" '.body |= sub("OLD EVIDENCE"; $l)' | jq -s . > "$GH_ANOMALY"
+  }
+  # PR 51 is flagged this week, PR 52 has been quiet since 2026-11-30
+  rollup $'| [combsmith/broodly PR #51](https://github.com/combsmith/broodly/pull/51) | 2 |\n| [combsmith/broodly PR #52](https://github.com/combsmith/broodly/pull/52) | 1 |'
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qx '<!-- otel-anomaly key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/edit-40.md"
+  run ! grep -q 'issue close 40' "$GH_LOG"
+  # PRs 52 and 53, both quiet for three weeks: closed, once
+  : > "$GH_LOG"
+  rollup $'| [combsmith/broodly PR #52](https://github.com/combsmith/broodly/pull/52) | 2 |\n| [combsmith/broodly PR #53](https://github.com/combsmith/broodly/pull/53) | 1 |'
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$(grep -c 'issue close 40' "$GH_LOG")" -eq 1 ]
+}
+
+@test "precision: an issue closed as a duplicate is filed but not decided (#3041)" {
+  issue_json 50 'nosuccess:2026-W51' 2026-12-14 CLOSED "" '[{"name":"otel-anomaly"},{"name":"otel-anomaly:duplicate"}]' | jq -s . > "$GH_ANOMALY"
+  run python3 "$PY" precision --issues "$GH_ANOMALY" --week 2026-12-21
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [[ "$output" == *'| Work items with no success | 1 | 0 | 0 | 0 | 0 | 0 | n/a |'* ]] || { echo "$output"; false; }
+}
+
+@test "MAD: a key under mad.min_impact_usd a week files nothing; at it, it files (#3026)" {
+  detect
+  impact="$(jq '.candidates[] | select(.key == "mad:dev-lead:tool_failures") | .impact_usd' <<< "$output")"
+  [ -n "$impact" ]
+  jq --argjson m "$impact" '.detections.mad.min_impact_usd = $m' "$CONFIG" > "${T}/at.json"
+  detect "$IN" "${T}/at.json"
+  has_key 'mad:dev-lead:tool_failures'
+  jq --argjson m "$impact" '.detections.mad.min_impact_usd = ($m + 0.01)' "$CONFIG" > "${T}/over.json"
+  detect "$IN" "${T}/over.json"
+  run ! has_key 'mad:dev-lead:tool_failures'
+  # the gate is per key: the costlier cost_usd key still files
+  has_key 'mad:dev-lead:cost_usd'
+}
+
+@test "MAD: the committed min_impact_usd drops the fixtures' cent-sized outliers (#3026)" {
+  detect "$IN" <(jq '.max_flag_share = 1' "$REAL_CONFIG")
+  run ! has_key 'mad:dev-lead:tool_failures'
+  has_key 'mad:dev-lead:cost_usd'   # $5.50 a week
 }
 
 @test "mad: the impact is a weekly figure (the window is two weeks)" {
@@ -469,7 +657,7 @@ PY
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -q 'key=mad:dev-lead:cost_usd -->' "${GH_BODIES}/create-101.md"
   grep -q 'key=loop:dev-lead:Bash:failure-streak -->' "${GH_BODIES}/create-102.md"
-  grep -q 'key=nosuccess:2026-W52 -->' "${GH_BODIES}/create-105.md"
+  grep -q 'key=nosuccess:combsmith/broodly:pr-51 -->' "${GH_BODIES}/create-105.md"
   r="${GH_BODIES}/edit-17.md"
   [ ! -e "$r" ]
   grep -q '^## Investigation issues (#2910)' "${OUT}/report-full.md"
@@ -527,6 +715,15 @@ PY
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q $'issue edit 40 .*--add-label dev-lead' "$GH_LOG"
+}
+
+@test "publish: a daily surge issue shares the label but is left alone (#3042)" {
+  jq -n '[{number: 60, title: "OTel surge: x", state: "OPEN", closedAt: null, createdAt: "2026-12-21T09:00:00Z",
+    body: "<!-- otel-surge key=surge:2026-12-21:dev-lead -->", labels: [{name: "otel-anomaly"}]}]' > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -Eq 'issue (edit|close) 60 |issues/60' "$GH_LOG"
 }
 
 @test "publish: a failed sub-issue link leaves the issue unlabelled and the next run retries the link" {
@@ -597,11 +794,11 @@ PY
     --prs "$GH_PRS" --week 2026-12-21 --today 2026-12-21 --repo combsmith/.github-private --config "${T}/cap.json"
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   [ "$(jq -r '[.create[].key] | join(" ")' <<< "$output")" = "mad:dev-lead:cost_usd loop:dev-lead:Bash:failure-streak" ]
-  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:2026-W52" ]
+  [ "$(jq -r '[.over_cap[].key] | join(" ")' <<< "$output")" = "changepoint:dev-lead:p90_cost_usd mad:dev-lead:tool_failures nosuccess:combsmith/broodly:pr-51" ]
   sec="$(jq -r '.report_section' <<< "$output")"
   over="$(awk '/^### Over the cap/{p=1; next} /^### /{p=0} p' <<< "$sec")"
   [[ "$over" == *'- `mad:dev-lead:tool_failures` ($1.90 a week)'* ]]
-  [[ "$over" == *'- `nosuccess:2026-W52`'* ]]
+  [[ "$over" == *'- `nosuccess:combsmith/broodly:pr-51`'* ]]
   [[ "$over" != *'mad:dev-lead:cost_usd'* ]]
 }
 
@@ -834,6 +1031,9 @@ assert on["workflow_dispatch"]["inputs"]["issues_dry_run"]["type"] == "boolean"
 a, p = wf["jobs"]["analyse"], wf["jobs"]["publish"]
 up = [s for s in a["steps"] if "upload-artifact" in s.get("uses", "")][0]
 assert "candidates.json" in up["with"]["path"], up
+# the churn lookups (#3103) read public repositories with the job's own token
+build = [s for s in a["steps"] if "otel-anomaly-report.sh build" in s.get("run", "")][0]
+assert build["env"]["GH_TOKEN"] == "${{ github.token }}", build["env"]
 assert p["permissions"] == {"contents": "read", "issues": "write", "pull-requests": "read", "actions": "read"}, p["permissions"]
 assert p["timeout-minutes"] >= 25, p["timeout-minutes"]
 step = [s for s in p["steps"] if "publish" in s.get("run", "")][0]
@@ -1053,4 +1253,346 @@ PY
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   run ! grep -q $'\tissue close 51' "$GH_LOG" || false
+}
+
+# ---------------------------------------------------------------------------
+# churn (#3037)
+# ---------------------------------------------------------------------------
+
+# churn_runs <n> <repository> <pr> <issue> <cost each> [first day]: n settled
+# dev-lead runs on one work item, spread over 7 days from <first day> (default
+# 2026-12-02). Every fourth run made an edit; every other one took 2 turns.
+churn_runs() {
+  python3 - "${IN}/run-features-window.csv" "$@" <<'PY'
+import csv, datetime, sys
+path, n, repo, pr, issue, cost = sys.argv[1:7]
+day = datetime.date.fromisoformat(sys.argv[7] if len(sys.argv) > 7 else "2026-12-02")
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys())
+if "edit_calls" not in fields:
+    fields.append("edit_calls")
+    for r in rows:
+        r["edit_calls"] = "0"
+base = 50000 + len(rows)
+for i in range(int(n)):
+    r = dict(rows[0])
+    r.update(persona="dev-lead", repository=repo, run_id=str(base + i), run_attempt="1", pr_number=pr,
+             issue_number=issue, cost_usd=cost, unsettled="false",
+             model_turns="2" if i % 2 == 0 else "3", edit_calls="1" if i % 4 == 0 else "0",
+             first_event_ts=f"{day + datetime.timedelta(days=i % 7)} 09:00:00.000")
+    rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+@test "churn: 10 runs on one PR within 7 days costing \$5 files; 9 runs or \$4.90 does not (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 0.50
+  churn_runs 9 combsmith/broodly 78 "" 5.00
+  churn_runs 10 combsmith/broodly 79 "" 0.49
+  detect
+  has_key 'churn:combsmith/broodly:pr-77'
+  [ "$(grep -c '^churn:' <<< "$KEYS")" -eq 1 ]
+}
+
+@test "churn: runs count only inside within_days (#3037)" {
+  # 5 runs in the first week and 5 in the second, never 10 in 7 days
+  churn_runs 5 combsmith/broodly 77 "" 2.00 2026-11-30
+  churn_runs 5 combsmith/broodly 77 "" 2.00 2026-12-07
+  detect
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  detect "$IN" "$(config_with '.detections.churn.within_days = 14')"
+  has_key 'churn:combsmith/broodly:pr-77'
+}
+
+@test "churn: the thresholds come from the config, and a missing one exits 2 (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 0.50
+  detect "$IN" "$(config_with '.detections.churn.min_runs = 11')"
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  detect "$IN" "$(config_with '.detections.churn.min_cost_usd = 5.01')"
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  run python3 "$PY" detect --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 \
+    --config "$(config_with 'del(.detections.churn)')"
+  [ "$status" -eq 2 ]
+}
+
+@test "churn: an issue is a work item of its own; the evidence gives runs, cost and both shares (#3037)" {
+  churn_runs 12 combsmith/broodly "" 77 1.00
+  detect
+  has_key 'churn:combsmith/broodly:issue-77'
+  c="$(jq '.candidates[] | select(.key == "churn:combsmith/broodly:issue-77")' <<< "$output")"
+  [ "$(jq '.impact_usd' <<< "$c")" = 12.0 ]
+  ev="$(jq -r '.evidence' <<< "$c")"
+  [[ "$ev" == *"https://github.com/combsmith/broodly/issues/77"* ]]
+  # 3 of 12 runs edited, 6 of 12 took 2 turns
+  [[ "$ev" == *"| 12 | \$12.00 | 75% | 50% |"* ]] || { echo "$ev"; false; }
+  [[ "$ev" == *"list-price estimate"* ]]
+}
+
+@test "churn: features from before edit_calls give no no-edit share, not 100% (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  python3 - "${IN}/run-features-window.csv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+fields = [c for c in rows[0] if c != "edit_calls"]
+with open(sys.argv[1], "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore"); w.writeheader(); w.writerows(rows)
+PY
+  detect
+  ev="$(jq -r '.candidates[] | select(.key == "churn:combsmith/broodly:pr-77") | .evidence' <<< "$output")"
+  [[ "$ev" == *"| 10 | \$10.00 | n/a | 50% |"* ]] || { echo "$ev"; false; }
+}
+
+@test "churn: a private work item never files and is never named (#3037)" {
+  churn_runs 20 combsmith/secret-app 9 "" 2.00
+  detect
+  run ! grep -q '^churn:' <<< "$KEYS"
+  run ! grep -q 'secret-app' <<< "$(jq -r '.candidates[] | select(.detection == "churn")' <<< "$output")"
+}
+
+@test "churn: not held back by the flag-rate guard, which churning items would always trip (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  detect "$IN" "$REAL_CONFIG"
+  has_key 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '[.needs_tuning[] | select(.detection == "churn")] | length' <<< "$output")" -eq 0 ]
+}
+
+@test "churn: a later week updates the same issue instead of opening another (#3037)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  issue_json 40 'churn:combsmith/broodly:pr-77' 2026-12-14 | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '^- 2026-12-21: re-flagged' "${GH_BODIES}/edit-40.md"
+  run ! grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
+}
+
+@test "churn: an open issue whose work item went quiet for 3 weeks is closed (#3037)" {
+  issue_json 40 'churn:combsmith/broodly:pr-77' 2026-11-30 | jq -s . > "$GH_ANOMALY"
+  reports_between
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q 'issue close 40 ' "$GH_LOG"
+}
+
+# ---------------------------------------------------------------------------
+# churn: the current week, the item's state, the triggers (#3103)
+# ---------------------------------------------------------------------------
+
+# current_runs <n> <repository> <pr> <cost each> <first day> <edits>: the runs
+# of the window plus n unsettled ones on one PR, over 7 days from <first day>,
+# in run-features-churn.csv, as `window --include-unsettled` writes it. The
+# first <edits> runs made an edit. Run IDs are 60000 and up. A second call adds
+# to the first's rows.
+current_runs() {
+  [[ -f "${IN}/run-features-churn.csv" ]] || cp "${IN}/run-features-window.csv" "${IN}/run-features-churn.csv"
+  python3 - "${IN}/run-features-churn.csv" "$@" <<'PY'
+import csv, datetime, sys
+path, n, repo, pr, cost, day, edits = sys.argv[1:8]
+day = datetime.date.fromisoformat(day)
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys())
+if "edit_calls" not in fields:
+    fields.append("edit_calls")
+base = 60000 + sum(r["run_id"].startswith("6") for r in rows)
+for i in range(int(n)):
+    r = dict(rows[0])
+    r.update(persona="dev-lead", repository=repo, run_id=str(base + i), run_attempt="1", pr_number=pr, issue_number="",
+             cost_usd=cost, unsettled="true", model_turns="3", edit_calls="1" if i < int(edits) else "0",
+             first_event_ts=f"{day + datetime.timedelta(days=i % 7)} 09:00:00.000")
+    rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+# item_state <repository> <kind> <number> <state>: the state the build looked up
+item_state() { printf '%s\t%s\t%s\t%s\n' "$@" >> "${IN}/work-item-states.tsv"; }
+
+# churn_of <key>: that candidate; its evidence in $EV
+churn_of() {
+  C="$(jq --arg k "$1" '.candidates[] | select(.key == $k)' <<< "$output")"
+  [ -n "$C" ] || { echo "no candidate $1 in: $KEYS"; return 1; }
+  EV="$(jq -r '.evidence' <<< "$C")"
+}
+
+@test "churn: an open item churning in the current week files, and the issue says the week is not settled (#3103)" {
+  current_runs 12 combsmith/broodly 77 1.00 2026-12-14 6
+  item_state combsmith/broodly pr 77 open
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 12.0 ]
+  [[ "$EV" == *"The current week is not settled"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"12 of these runs"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"The work item is **open**"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"| 12 | \$12.00 | 50% | 0% | open |"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"actions/runs/60006/attempts/1"* ]]
+  [[ "$EV" != *"Window: settled CI runs"* ]]
+}
+
+@test "churn: the current week joins the settled window's runs, and only for churn (#3103)" {
+  detect
+  before="$(jq -c '[.candidates[] | select(.detection != "churn")]' <<< "$output")"
+  churn_runs 5 combsmith/broodly 77 "" 1.00 2026-12-10
+  # 5 settled runs on 2026-12-10..14 and 5 unsettled from 2026-12-14: no 10 without both
+  detect
+  run ! has_key 'churn:combsmith/broodly:pr-77'
+  current_runs 5 combsmith/broodly 77 1.00 2026-12-12 0
+  cp "$FIX/run-features-window.csv" "${IN}/run-features-window.csv"
+  detect
+  has_key 'churn:combsmith/broodly:pr-77'
+  [ "$(jq -c '[.candidates[] | select(.detection != "churn")]' <<< "$output")" = "$before" ]
+}
+
+@test "churn: settled runs alone do not call the week unsettled (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  current_runs 1 combsmith/broodly 78 1.00 2026-12-14 0
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" != *"not settled"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a merged item with no run in the last 7 days still files, with no impact and ranked last (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 9.00
+  churn_runs 10 combsmith/broodly 78 "" 0.50
+  churn_runs 10 combsmith/broodly "" 79 9.00
+  item_state combsmith/broodly pr 77 merged
+  item_state combsmith/broodly pr 78 open
+  item_state combsmith/broodly issue 79 closed
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+  [[ "$EV" == *"The work item is **merged**"* && "$EV" == *"no runs in the last 7 days"* ]] || { echo "$EV"; false; }
+  [[ "$EV" == *"| 10 | \$90.00 |"*"| merged |"* ]] || { echo "$EV"; false; }
+  churn_of 'churn:combsmith/broodly:issue-79'
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+  [[ "$EV" == *"The work item is **closed**"* ]]
+  churn_of 'churn:combsmith/broodly:pr-78'
+  [ "$(jq '.impact_usd' <<< "$C")" = 5.0 ]
+  [ "$(grep '^churn:' <<< "$KEYS" | head -n 1)" = 'churn:combsmith/broodly:pr-78' ]
+  # it still gets an issue (the churn candidates alone, so the weekly cap has room)
+  built
+  jq '.candidates |= map(select(.detection == "churn"))' "${OUT}/candidates.json" > "${T}/c.json"
+  mv "${T}/c.json" "${OUT}/candidates.json"
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -lq 'otel-anomaly key=churn:combsmith/broodly:pr-77 ' "${GH_BODIES}"/create-*.md
+}
+
+@test "churn: a merged item with a run in the last 7 days keeps its impact (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  # one later run, outside the 7 days that hold the ten
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-16 0
+  item_state combsmith/broodly pr 77 merged
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 10.0 ]
+  [[ "$EV" == *"The work item is **merged**"* && "$EV" == *"1 run in the last 7 days"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: the last 7 days are the 7 dates ending on the report date (boundaries)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  # 2026-12-14 is the eighth date back from the 2026-12-21 report: not recent
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-14 0
+  item_state combsmith/broodly pr 77 merged
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"no runs in the last 7 days"* ]] || { echo "$EV"; false; }
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+}
+
+@test "churn: a run on the first of the 7 dates counts as recent" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-15 0
+  item_state combsmith/broodly pr 77 merged
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"1 run in the last 7 days"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a build later in the week counts the 7 dates ending on the build date, not the Monday (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  # 2026-12-16 is within 7 days of the 2026-12-21 Monday, but not of a 2026-12-27 build
+  current_runs 1 combsmith/broodly 77 1.00 2026-12-16 0
+  item_state combsmith/broodly pr 77 merged
+  DETECT_TODAY=2026-12-27 detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"no runs in the last 7 days"* ]] || { echo "$EV"; false; }
+  [ "$(jq '.impact_usd' <<< "$C")" = 0.0 ]
+}
+
+@test "churn: a state that could not be read is unknown and counts in full (#3103)" {
+  churn_runs 10 combsmith/broodly 77 "" 1.00
+  item_state combsmith/broodly pr 77 'merged) @someone'
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [ "$(jq '.impact_usd' <<< "$C")" = 10.0 ]
+  [[ "$EV" == *"could not be read"* && "$EV" == *"| unknown |"* && "$EV" != *"@someone"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn: a no-edit share of 0.8 lists the triggers by event and reason; under it, none (#3103)" {
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 2
+  current_runs 10 combsmith/broodly 78 1.00 2026-12-14 3
+  for i in 0 1 2 3 4 5; do
+    printf 'combsmith/broodly\t6000%s\t1\tpull_request_review\tbot-review-commented\n' "$i"
+  done > "${IN}/run-triggers.tsv"
+  {
+    printf 'combsmith/broodly\t60006\t1\tcheck_run\t\n'
+    printf 'combsmith/broodly\t60007\t1\tissue_comment\t@don-petry [x](http://evil.example) `rm`\n'
+    printf 'combsmith/broodly\t60010\t1\tpush\tnot-this-item\n'
+  } >> "${IN}/run-triggers.tsv"
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"### Triggers"* ]] || { echo "$EV"; false; }
+  grep -qxF '| `pull_request_review` | bot-review-commented | 6 | 4 |' <<< "$EV" || { echo "$EV"; false; }
+  grep -qxF '| `check_run` | not recorded | 1 | 1 |' <<< "$EV" || { echo "$EV"; false; }
+  # 8 of the 10 runs were read
+  [[ "$EV" == *"8 of the 10 runs"* ]] || { echo "$EV"; false; }
+  [[ "$EV" != *"@don-petry"* && "$EV" != *"http://evil"* && "$EV" != *"not-this-item"* ]]
+  churn_of 'churn:combsmith/broodly:pr-78'
+  [[ "$EV" != *"### Triggers"* ]]
+  # the cut is the config's
+  detect "$IN" "$(config_with '.detections.churn.trigger_min_no_edit_share = 0.7')"
+  churn_of 'churn:combsmith/broodly:pr-78'
+  [[ "$EV" == *"### Triggers"* ]]
+}
+
+@test "churn: triggers that could not be read are said to be missing, not left out (#3103)" {
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 0
+  detect
+  churn_of 'churn:combsmith/broodly:pr-77'
+  [[ "$EV" == *"### Triggers"*"could not be read"* ]] || { echo "$EV"; false; }
+}
+
+@test "churn lookups: public items and the runs of the no-edit ones, never a private repository (#3103)" {
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 2
+  current_runs 10 combsmith/broodly 78 1.00 2026-12-14 5
+  current_runs 20 combsmith/secret-app 9 2.00 2026-12-14 0
+  run python3 "$PY" lookups --dir "$IN" --start 2026-11-30 --end 2026-12-13 --week 2026-12-21 --config "$CONFIG"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qxF $'item\tcombsmith/broodly\tpr\t77' <<< "$output"
+  grep -qxF $'item\tcombsmith/broodly\tpr\t78' <<< "$output"
+  [ "$(grep -c $'^run\t' <<< "$output")" -eq 10 ]
+  grep -qxF $'run\tcombsmith/broodly\t60000\t1' <<< "$output"
+  run ! grep -q 'secret-app' <<< "$output"
+}
+
+@test "churn: a closed issue's key is not filed again on the runs it was closed on (#3103)" {
+  # closed the day it was filed, 14 days ago: the cooldown is over, the runs are still in the window
+  churn_runs 10 combsmith/broodly 77 "" 1.00 2026-12-01
+  issue_json 40 'churn:combsmith/broodly:pr-77' 2026-12-07 CLOSED 2026-12-07T12:00:00Z | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  run ! grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
+  grep -qF 'none: 0 runs since #40 closed on 2026-12-07, under 10' "${OUT}/report-full.md"
+  # with later runs it does file
+  current_runs 10 combsmith/broodly 77 1.00 2026-12-14 0
+  built
+  publish
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
 }

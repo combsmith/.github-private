@@ -634,6 +634,87 @@
         }
       ],
       "description": "claude_code.active_time.total: time Claude was actually working, not wall clock."
+    },
+    {
+      "id": 13,
+      "type": "table",
+      "title": "Work items by runs (churn)",
+      "gridPos": {
+        "x": 0,
+        "y": 31,
+        "w": 24,
+        "h": 10
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_per_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "runs"
+            },
+            "properties": [
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-background",
+                  "mode": "gradient"
+                }
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "continuous-YlRd"
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/_share$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm"
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/work-item-churn.sql"
+        }
+      ],
+      "description": "PRs and issues ranked by CI agent runs in range, every one counted whatever its conclusion: many successful passes on one PR are churn. no_edit_share: runs with no Edit or Write tool call (a run can still edit through Bash, which the telemetry cannot see). short_run_share: runs with 2 model turns or fewer. cost is a list-price estimate."
     }
   ]
 }

@@ -69,7 +69,14 @@ We will narrow #1813's "every PR issue comment" scope to every PR issue comment
    whose body carries no finding-bearing section. Codex: exactly one
    `codex-review-state:v1` JSON with a `completed` code review,
    `has_any_findings` and `has_unresolved_findings` both `false`, and a security
-   review that never ran or completed the same way. CodeRabbit: exactly one
+   review that never ran or completed the same way. `has_any_findings` stays
+   `true` for the life of the PR once Codex has raised anything, so `true` is also
+   accepted for the code review when `has_unresolved_findings` is `false` and the
+   harness has read the PR's review threads and found none of Codex's open
+   ([#3100](https://github.com/combsmith/.github-private/issues/3100), as
+   suggested in [#2998](https://github.com/combsmith/.github-private/issues/2998)).
+   Unreadable threads, or an open thread with no readable author, still block.
+   CodeRabbit: exactly one
    `final_review_risk_label` field reading Merge Risk `⚪ Minimal`, exactly one
    `final_review_risk_coverage` JSON with kind `reviewed`, and only `passed`
    pre-merge check badges. The author must be that GitHub App (`Bot`). The match

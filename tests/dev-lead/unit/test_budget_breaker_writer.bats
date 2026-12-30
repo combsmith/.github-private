@@ -1388,10 +1388,23 @@ listed_workflows() {
   while IFS= read -r f; do
     case "$f" in
       scripts/lib/budget-breaker-writer.sh) ;;
+      # Model onboarding switches shadow triage on and off (#2127). Checked below: it
+      # can write no other variable, so AGENTS_PAUSED still has one writer.
+      scripts/model-gates.sh) ;;
       *) offenders="${offenders}${f}"$'\n' ;;
     esac
   done < <(grep -rlE 'actions/variables|gh[[:space:]]+variable[[:space:]]+(set|delete)' scripts .github/workflows || true)
   [ -z "$offenders" ] || { echo "the variables API is used outside the writer library:"; echo "$offenders"; false; }
+
+  # model-gates.sh: exactly two writes, one per wrapper, each behind the name check.
+  local gates=scripts/model-gates.sh
+  [ "$(grep -cE 'actions/variables' "$gates")" = "0" ]
+  [ "$(grep -cE 'gh[[:space:]]+variable[[:space:]]+(set|delete)' "$gates")" = "2" ]
+  for f in set delete; do
+    sed -n "/^${f}_variable() {/,/^}/p" "$gates" > "$BATS_TEST_TMPDIR/fn"
+    [ "$(sed -n 2p "$BATS_TEST_TMPDIR/fn")" = '  shadow_variable "$1" || return 1' ]
+    grep -qE "gh variable $f \"\\\$1\" -R" "$BATS_TEST_TMPDIR/fn"
+  done
 
   # Every write method in the writer library is a call made with the write
   # credential, and the three write calls are all there is.

@@ -1,0 +1,136 @@
+{
+  "$schema": "./ai-engines.schema.json",
+  "version": 1,
+  "models": {
+    "claude-haiku-4-5-20251001": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "haiku-4.5",
+      "notes": ["Current model of triage; the dated id is the published one."]
+    },
+    "claude-sonnet-5-5": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "sonnet-5.5-5.6",
+      "notes": [
+        "Current model of action and duck, fallback of triage (#1978)."
+      ]
+    },
+    "claude-sonnet-5": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "sonnet-5",
+      "notes": [
+        "Fallback of action, behind claude-sonnet-5-5.",
+        "The id is bare claude-sonnet-5: the claude-sonnet-5-0 spelling shipped by #1100 returns 404, so every hop to it fell through (#1957)."
+      ]
+    },
+    "claude-opus-5-6": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "opus-5.5-5.6",
+      "notes": [
+        "Current model of deep, audit and single.",
+        "Its default reasoning effort is medium; engine.sh pins --effort high for deep, audit and single."
+      ]
+    },
+    "claude-opus-5-5": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "opus-5.5-5.6",
+      "notes": [
+        "In no chain. It stays active because it is the default incumbent of the model A/B (model-ab.yml).",
+        "Not a fallback behind claude-opus-5-6: the two share a rate limit, so the fallback there is claude-opus-4-8."
+      ]
+    },
+    "claude-opus-4-8": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "opus-4.x",
+      "notes": ["Fallback of deep, audit and single, behind claude-opus-5-6 (#1957). Min cacheable prefix 4096 tokens."]
+    },
+    "claude-opus-4-7": {
+      "provider": "claude",
+      "status": "retired",
+      "rate_limit_group": "opus-4.x",
+      "notes": ["Retired here, not by the provider (#2948): no chain uses it, and it shares its rate limit with claude-opus-4-8. Its price row stays for historical token records."]
+    },
+    "claude-fable-5-2": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "fable-5.2",
+      "notes": [
+        "The preferred Fable: the fable family key (ai_model_for_family fable) returns it, and a chain naming it does not warn.",
+        "No engine tier defaults to Fable; it runs only where a caller asks for it."
+      ]
+    },
+    "claude-fable-5-1": {
+      "provider": "claude",
+      "status": "retired",
+      "rate_limit_group": "fable-5-5.1",
+      "notes": ["Deprecated (#1901). A configured chain naming it is still honoured as a stop-gap and warns once per run (ai_models_fable_deprecation). Its price row stays for historical token records."]
+    },
+    "claude-fable-5": {
+      "provider": "claude",
+      "status": "retired",
+      "rate_limit_group": "fable-5-5.1",
+      "notes": ["Deprecated (#1901). A configured chain naming it is still honoured as a stop-gap and warns once per run (ai_models_fable_deprecation). Its price row stays for historical token records."]
+    },
+    "gemini-3.8-flash": {
+      "provider": "gemini",
+      "status": "active",
+      "rate_limit_group": "gemini-3.8-flash",
+      "notes": ["Current model of triage and action; fallback of deep, audit and single."]
+    },
+    "gemini-3.1-pro-preview": {
+      "provider": "gemini",
+      "status": "preview",
+      "rate_limit_group": "gemini-3.1-pro-preview",
+      "notes": ["Quality tier: current model of deep, audit and single; fallback of triage and action. Replaces gemini-2.5-pro, which is withdrawn for new keys (#1960)."]
+    },
+    "openai/o4-mini": {
+      "provider": "copilot",
+      "status": "active",
+      "notes": ["GitHub Models id. No rate_limit_group: a Copilot chain holds one model. Token records and the price table key on it without the vendor prefix (o4-mini)."]
+    }
+  },
+  "providers": {
+    "fallback_order": ["claude", "gemini", "copilot"],
+    "claude": { "enabled": true },
+    "gemini": { "enabled": true },
+    "copilot": { "enabled": true }
+  },
+  "tasks": {
+    "triage": {
+      "claude": ["claude-haiku-4-5-20251001", "claude-sonnet-5-5"],
+      "gemini": ["gemini-3.8-flash", "gemini-3.1-pro-preview"],
+      "copilot": ["openai/o4-mini"]
+    },
+    "deep": {
+      "claude": ["claude-opus-5-6", "claude-opus-4-8"],
+      "gemini": ["gemini-3.1-pro-preview", "gemini-3.8-flash"],
+      "copilot": ["openai/o4-mini"]
+    },
+    "audit": {
+      "claude": ["claude-opus-5-6", "claude-opus-4-8"],
+      "gemini": ["gemini-3.1-pro-preview", "gemini-3.8-flash"],
+      "copilot": ["openai/o4-mini"]
+    },
+    "action": {
+      "claude": ["claude-sonnet-5-5", "claude-sonnet-5"],
+      "gemini": ["gemini-3.8-flash", "gemini-3.1-pro-preview"],
+      "copilot": ["openai/o4-mini"]
+    },
+    "single": {
+      "claude": ["claude-opus-5-6", "claude-opus-4-8"],
+      "gemini": ["gemini-3.1-pro-preview", "gemini-3.8-flash"],
+      "copilot": ["openai/o4-mini"]
+    },
+    "duck": {
+      "claude": ["claude-sonnet-5-5"]
+    },
+    "fable": {
+      "claude": ["claude-fable-5-2"]
+    }
+  }
+}

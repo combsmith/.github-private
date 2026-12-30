@@ -546,6 +546,28 @@ The value is bounded by the caller.' 2026-10-02T00:10:00Z)")"
   [[ "$stderr" == *"did not advance"* ]]
 }
 
+# #3100: the read shared by the retry, the intent check and the fix-reviews prompt
+# records "no open Codex thread", so none of them chases a table the gate clears.
+@test "bcr_fetch_pr_comments: a Codex table with resolved findings is a candidate only while a Codex thread is open" {
+  local NODES THREADS='[]' cx
+  cx="$(sed 's/"has_any_findings":false,"has_unresolved_findings":false,"status":"completed"},"security/"has_any_findings":true,"has_unresolved_findings":false,"status":"completed"},"security/' \
+    "$_NF_FIX/codex/pr2467-review-summary-no-findings.md")"
+  [[ "$cx" == *'"has_any_findings":true'* ]]
+  NODES="[$(_bot IC_cx chatgpt-codex-connector "$cx" 2026-10-01T22:00:00Z)]"
+  gh() {
+    if [[ "$*" == *reviewThreads* ]]; then
+      jq -cn --argjson n "$THREADS" '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+    else
+      jq -cn --argjson n "$NODES" '{data:{repository:{pullRequest:{comments:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+    fi
+  }
+  out="$(_decide "$(bcr_fetch_pr_comments o/r 1 | jq -c '.[0]')")"
+  [ "$(_dispatches "$out")" = "0" ]
+  THREADS='[{"id":"T","isResolved":false,"comments":{"nodes":[{"body":"x","author":{"login":"chatgpt-codex-connector","__typename":"Bot"}}]}}]'
+  out="$(_decide "$(bcr_fetch_pr_comments o/r 1 | jq -c '.[0]')")"
+  [ "$(_dispatches "$out")" = "1" ]
+}
+
 # The temp file holds fetched comment bodies; it is removed on success and failure.
 @test "bcr_fetch_pr_comments: leaves no temp file behind" {
   export TMPDIR="$BATS_TEST_TMPDIR/tmp"
@@ -664,6 +686,28 @@ _graphql_page() {
   marker_line=$(grep -n 'dev-lead-bot-comment-retry' "$GH_LOG" | head -1 | cut -d: -f1)
   dispatch_line=$(grep -n '/dispatches' "$GH_LOG" | head -1 | cut -d: -f1)
   [ "$marker_line" -lt "$dispatch_line" ]
+}
+
+@test "sweep(#3100): a Codex summary still running is left out of the bot-comment retry, other comments still dispatch" {
+  _setup_sweep
+  export TRUSTED_BOTS="$TRUSTED"
+  export GRAPHQL_RESPONSE
+  local st cx
+  st='{"code_review":{"commit_sha":"c2862e90460fcf4375e40565a956921a1c61561c","has_any_findings":null,"has_unresolved_findings":null,"status":"running"},"security_review":{"commit_sha":null,"has_any_findings":null,"has_unresolved_findings":null,"status":null}}'
+  cx=$'<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 '"$st"$' -->\n\nCodex Review Summary'
+  # Edited 960s before NOW_ISO (past the 900s grace, inside CODEX_RUNNING_MAX_SEC).
+  GRAPHQL_RESPONSE="$(_graphql_page "$(_bot IC_cx chatgpt-codex-connector "$cx" 2026-10-01T22:00:00Z 2026-10-02T00:44:00Z)")"
+  run scan_pr_for_undispositioned_bot_comments "combsmith/.github-private" 2009
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "0" ]
+  if grep -q '/dispatches' "$GH_LOG"; then cat "$GH_LOG"; return 1; fi
+
+  GRAPHQL_RESPONSE="$(_graphql_page \
+    "$(_bot IC_cx chatgpt-codex-connector "$cx" 2026-10-01T22:00:00Z 2026-10-02T00:44:00Z)" \
+    "$(_bot IC_cr coderabbitai 'Walkthrough' 2026-10-01T23:05:43Z)")"
+  run scan_pr_for_undispositioned_bot_comments "combsmith/.github-private" 2009
+  [ "${lines[-1]}" = "1" ]
+  [ "$(jq -r '.client_payload.comment_node_id' "$GH_LOG.payload")" = "IC_cr" ]
 }
 
 @test "sweep(#2086): a target whose pinned parser drops comment_node_id gets no retry marker and no dispatch" {

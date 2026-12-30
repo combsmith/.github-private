@@ -19,6 +19,9 @@ set -euo pipefail
 # raw/ is the source of truth. Between steps 1 and 3 the window reads empty. If
 # step 3 fails, it stays empty or partly written until the next run or a manual re-run. When step 1
 # or 2 fails, the table's insert is skipped, so a partition is never doubled.
+# Before step 1 the table's columns are compared with its DDL. When one is
+# missing (the `ddl` command below was not run after a schema change) the insert
+# could only fail, so the table is left untouched.
 # A failure in one table does not stop the others. The run exits 1 at the end.
 #
 # The window (ADR-0019 decision 10, "Partitions and late data"):
@@ -39,7 +42,10 @@ set -euo pipefail
 #   otel-parquet.sh ddl         create the database and the tables
 #                               (otel/athena/ddl/*.sql, in name order). Run once
 #                               by a maintainer, whose credentials can create
-#                               Glue tables. The conversion role cannot.
+#                               Glue tables. The conversion role cannot. Run it
+#                               again when a DDL file gains a column: it adds the
+#                               columns an existing table lacks, and is otherwise
+#                               a no-op.
 #   otel-parquet.sh render <f>  print otel/athena/<f> with the comments removed
 #                               and the placeholders filled in, for the Athena
 #                               console or create-named-query
@@ -139,11 +145,12 @@ done
 
 # render_sql <file>: the file without its full-line -- comments (Athena can
 # misread a DDL statement that starts with one), with ${OTEL_S3_BUCKET},
-# ${START_DATE}, ${END_DATE}, ${RAW_START} and ${RAW_END} filled in. Lower-case
+# ${START_DATE}, ${END_DATE}, ${RAW_START} and ${RAW_END} filled in, and
+# ${claude_prices} with the Claude rows of model-pricing.tsv (#3040). Any other lower-case
 # ${...} (the partition-projection template) is left alone. Fails when an
 # upper-case placeholder is left, for example the bucket when it is unset.
 render_sql() {
-  local file="$1" sql rc=0
+  local file="$1" sql prices rc=0
   # grep exits 1 when every line was filtered out (not an error here) and 2 on a
   # read error: a missing or unreadable template must fail, not render empty.
   sql="$(grep -vE '^[[:space:]]*--' "$file")" || rc=$?
@@ -157,6 +164,10 @@ render_sql() {
   sql="${sql//"\${RAW_END}"/"$RAW_END"}"
   if [[ -n "$BUCKET" ]]; then
     sql="${sql//"\${OTEL_S3_BUCKET}"/"$BUCKET"}"
+  fi
+  if [[ "$sql" == *"\${claude_prices}"* ]]; then
+    prices="$(python3 "${SCRIPT_DIR}/otel-grafana-apply.py" --claude-prices)" || return 1
+    sql="${sql//"\${claude_prices}"/"$prices"}"
   fi
   if grep -Eq '\$\{[A-Z_]+\}' <<< "$sql"; then
     printf 'otel-parquet: %s: unfilled placeholder %s\n' "${file#"${ATHENA_DIR}/"}" \
@@ -279,6 +290,45 @@ scan_rate() {
 }
 
 # ---------------------------------------------------------------------------
+# table columns
+# ---------------------------------------------------------------------------
+
+# ddl_columns <table>: "name<TAB>type" for each column in the table's DDL file,
+# without the partition column.
+ddl_columns() {
+  awk -v head="CREATE EXTERNAL TABLE IF NOT EXISTS ${DATABASE}.$1 (" '
+    $0 == head { on = 1; next }
+    on && /^\)/ { exit }
+    on && !/^[ ]*--/ && NF {
+      gsub(/`/, ""); sub(/^ +/, ""); sub(/,$/, "")
+      name = $1; sub(/^[^ ]+ +/, ""); print name "\t" $0
+    }' "${ATHENA_DIR}"/ddl/*.sql
+}
+
+# missing_columns <table>: sets MISSING to the ddl_columns lines the live table
+# has no column for. Returns 1, with MISSING_ERR set, when either list cannot be
+# read: that is never taken as "nothing is missing".
+MISSING=""
+MISSING_ERR=""
+missing_columns() {
+  local want have
+  MISSING=""
+  MISSING_ERR=""
+  want="$(ddl_columns "$1")"
+  if [[ -z "$want" ]]; then
+    MISSING_ERR="no columns found in the DDL"
+    return 1
+  fi
+  if ! have="$(aws glue get-table --database-name "$DATABASE" --name "$1" \
+      --query 'Table.StorageDescriptor.Columns[].Name' --output text 2>&1)"; then
+    MISSING_ERR="could not read the table's columns: $(scrub_aws "${have:0:300}")"
+    return 1
+  fi
+  MISSING="$(awk -F'\t' 'NR == FNR { for (i = 1; i <= NF; i++) seen[$i] = 1; next } !($1 in seen)' \
+    <(printf '%s\n' "$have") <(printf '%s\n' "$want"))"
+}
+
+# ---------------------------------------------------------------------------
 # commands
 # ---------------------------------------------------------------------------
 
@@ -314,6 +364,22 @@ cmd_ddl() {
       return 1
     fi
   done
+  [[ "$LIVE" == true ]] || return 0
+  # CREATE ... IF NOT EXISTS leaves an existing table as it is: add new columns.
+  local t cols
+  for t in "${TABLES[@]}"; do
+    if ! missing_columns "$t"; then
+      printf -- '- %s: FAILED: %s\n' "$t" "$MISSING_ERR"
+      return 1
+    fi
+    [[ -n "$MISSING" ]] || continue
+    cols="$(awk -F'\t' '{ printf "%s%s %s", (NR > 1 ? ", " : ""), $1, $2 }' <<< "$MISSING")"
+    if ! run_query "ALTER TABLE ${DATABASE}.${t} ADD COLUMNS (${cols})"; then
+      printf -- '- %s: FAILED (add columns): %s\n' "$t" "$Q_ERR"
+      return 1
+    fi
+    printf -- '- %s: added columns %s\n' "$t" "$cols"
+  done
 }
 
 cmd_convert() {
@@ -336,6 +402,17 @@ cmd_convert() {
     if [[ "$LIVE" != true ]]; then
       printf -- '- %s: would run `%s`, delete parquet/%s/event_date=<each date>/, then INSERT INTO from convert/%s.sql\n' \
         "$t" "$(drop_sql "$t")" "$t" "$t"
+      continue
+    fi
+    if ! missing_columns "$t"; then
+      printf -- '- %s: FAILED: %s. Nothing dropped\n' "$t" "$MISSING_ERR"
+      failed=1
+      continue
+    fi
+    if [[ -n "$MISSING" ]]; then
+      printf -- '- %s: FAILED: the table lacks columns (%s). Nothing dropped. A maintainer adds them with `scripts/otel-parquet.sh ddl`\n' \
+        "$t" "$(cut -f1 <<< "$MISSING" | paste -sd' ' -)"
+      failed=1
       continue
     fi
     if ! run_query "$(drop_sql "$t")"; then

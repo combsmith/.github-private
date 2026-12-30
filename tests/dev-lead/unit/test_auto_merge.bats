@@ -25,6 +25,9 @@ setup() {
 #!/usr/bin/env bash
 echo "gh $*" >> "${GH_CALLS:-/dev/null}"
 case "$*" in
+  # The bare PR read restore_auto_merge's default-branch gate makes (#3012).
+  "api repos/owner/repo/pulls/77")
+    printf '{"base":{"ref":"%s","repo":{"default_branch":"main"}}}' "${PR_BASE:-main}" ;;
   *"pr merge"*)            exit "${GH_MERGE_RC:-0}" ;;
   *"commit_title"*)        printf '%s' "${AM_COMMIT_TITLE:-}" ;;
   *"commit_message"*)      printf '%s' "${AM_COMMIT_MESSAGE:-}" ;;

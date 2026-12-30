@@ -12,9 +12,9 @@ set -euo pipefail
 #
 # Rate-limit fallback (two layers, applied in order):
 #   1. In-Claude model fallback — per-tier CLAUDE_*_MODEL_CHAIN walks alternate
-#      Claude models (e.g. sonnet → opus) before declaring the provider
-#      rate-limited. Each Claude model has its own TPM/RPM bucket, so swapping
-#      models often recovers without leaving the provider. Does NOT help when
+#      Claude models (e.g. opus 5.6 → opus 4.8) before declaring the provider
+#      rate-limited. The two models of a chain have separate TPM/RPM buckets
+#      (#2948), so swapping often recovers without leaving the provider. Does NOT help when
 #      the daily subscription cap is exhausted (cap is shared across all Claude
 #      models — see issue #206 for the proactive headroom guard).
 #   2. Cross-provider fallback — run_writer_with_fallback / review-batch.sh
@@ -24,7 +24,7 @@ set -euo pipefail
 # Sonnet 5 rate-limit equalization (#1099): equalization makes each model's
 # RPM/TPM bucket the same SIZE across tiers, but does NOT merge them into one
 # shared bucket — layer-1 recovery above depends on the buckets being SEPARATE,
-# not on differing sizes, so the sonnet → opus hop stays useful and is retained.
+# not on differing sizes, so the hop to the fallback model stays useful.
 # It changes only per-model rate LIMITS, so it has no bearing on the shared
 # daily subscription cap (#206), which layer-2 alone covers via the exit-2 path.
 #
@@ -490,12 +490,35 @@ tier_for_intent() {
   esac
 }
 
+# prompt_cache_ttl_for_intent <intent_type> — the prompt-cache TTL of the main
+# conversation for a dev-lead run (docs/prompt-cache-ttl.md, #3140), or nothing for
+# an intent with no policy. Issue runs wait longer than 5 minutes on test suites, and
+# under 5m each such turn writes its whole context again; PR passes almost never do.
+prompt_cache_ttl_for_intent() {
+  case "${1:-}" in
+    fix-issue|fix-issue-resume) echo 1h ;;
+    fix-reviews|review-changes|fix-bot-comment|fix-ci|rebase|on-mention|human-pr) echo 5m ;;
+  esac
+}
+
 # _usage_threshold — DEV_LEAD_USAGE_THRESHOLD (default: 75%), the usage percent at
 # or above which an engine (or a Gemini key) counts as out of headroom.
 _usage_threshold() {
   local t="${DEV_LEAD_USAGE_THRESHOLD:-75}"
   [[ "$t" =~ ^[0-9]+$ ]] || t=75
   printf '%s' "$t"
+}
+
+# _claude_headroom_request <model> [body file]
+# The 1-token Messages request behind the claude headroom probe. Prints the response
+# headers; the response body goes to [body file] when one is given.
+# scripts/model-preflight.sh sends it to a candidate model (#2119).
+_claude_headroom_request() {
+  curl -s -D - -o "${2:-/dev/null}" -X POST https://api.anthropic.com/v1/messages \
+    -H "x-api-key: ${ANTHROPIC_API_KEY:-}" \
+    -H "anthropic-version: 2023-06-01" \
+    -H "content-type: application/json" \
+    --data-raw "{\"model\":\"${1}\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\".\"}]}"
 }
 
 # check_provider_headroom <engine>
@@ -520,12 +543,7 @@ check_provider_headroom() {
       _hmodel="$(_engine_chain_first "${CLAUDE_TRIAGE_MODEL_CHAIN:-$(ai_models_chain claude triage)}")"
       # Last-resort probe id when the configured triage chain is malformed — a known-good literal.
       [[ "$_hmodel" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || _hmodel="claude-haiku-4-5-20251001" # model-pin-ok: last-resort fallback
-      _resp=$(curl -s -D - -o /dev/null -X POST https://api.anthropic.com/v1/messages \
-        -H "x-api-key: ${ANTHROPIC_API_KEY:-}" \
-        -H "anthropic-version: 2023-06-01" \
-        -H "content-type: application/json" \
-        --data-raw "{\"model\":\"${_hmodel}\",\"max_tokens\":1,\"messages\":[{\"role\":\"user\",\"content\":\".\"}]}" \
-        2>/dev/null || true)
+      _resp=$(_claude_headroom_request "$_hmodel" 2>/dev/null || true)
       remaining_tokens=$(printf '%s' "$_resp" | grep -i 'x-ratelimit-remaining-tokens:' \
         | cut -d: -f2 | tr -d '[:space:]' || true)
       limit_tokens=$(printf '%s' "$_resp" | grep -i 'x-ratelimit-limit-tokens:' \
@@ -889,7 +907,7 @@ _engine_child() {
     return
   fi
   env -u TOKEN_LOG_FILE -u GEMINI_LEDGER_FILE -u _ENGINE_USAGE_OUT \
-    -u ENGINE_INVOCATION_LOG_FILE \
+    -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_RATE_LIMIT_SOURCE_FILE \
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "$@"
 }
 
@@ -1363,6 +1381,17 @@ _claude_hop_credential_unusable() {
   [[ -n "$err" ]] && [[ -f "$err" ]] && grep -qiE "$pat" "$err"
 }
 
+# _note_rate_limit_source <source>
+# Appends the source that classified a hop as rate-limited (structured, regex or
+# both, as in _claude_log_hop's source=) to ENGINE_RATE_LIMIT_SOURCE_FILE when it is
+# set (#3114). An empty source (the hop was not rate-limited) writes nothing. The
+# job-end outcome record (scripts/lib/dev-lead-outcome.sh) reads the first line.
+# Export only: best-effort and silent, like _note_engine_fallback.
+_note_rate_limit_source() {
+  [[ -n "${1:-}" ]] && [[ -n "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]] || return 0
+  printf '%s\n' "$1" 2>/dev/null >> "$ENGINE_RATE_LIMIT_SOURCE_FILE" || true
+}
+
 # _claude_log_hop <model> <rc> <class> <stdout_file> <stderr_file> [source]
 # Appends a failed hop's error to the hop log so an earlier hop's real error
 # survives — only the final hop's output reaches the caller (#1957). The log is
@@ -1464,6 +1493,11 @@ _claude_hooks_settings_file() {
 # inherit). Sets _CLAUDE_CHAIN_REFUSED to 1 when that output is a refusal
 # (claude_result_refused; JSON-usage mode only, else 0): a refusal ends the chain
 # and its raw envelope is emitted, whatever the hop's exit code (#2117).
+# The deep tier differs (#3000, ADR-0024): its caller sets _ENGINE_REFUSAL_HOP_TIER
+# (dynamic scope), and then a refused hop is recorded under that tier, the verdict
+# file it may have written is removed, and the next model is tried. Only a refusal by
+# the last model tried leaves _CLAUDE_CHAIN_REFUSED at 1. _CLAUDE_CHAIN_CALL_START is
+# then when the last attempt began, and is empty on every other tier.
 # Each hop holds one credential; a hop the API key could not pay for is
 # retried on the OAuth token before the chain moves on (_claude_credentials).
 # Every hop runs with --setting-sources user: the working directory is often a PR
@@ -1480,10 +1514,15 @@ _claude_hooks_settings_file() {
 # rules (an explicit non-529 5xx and a timeout keep their class) (#2934). With no
 # hooks loaded nothing writes the file. The model sandbox resets the environment, so
 # hooks there do not see it.
+# The caller names its task tier in _ENGINE_OTEL_TIER (dynamic scope). With telemetry
+# on, every hop's records then carry it as the `tier` resource attribute (#3044).
 _claude_chain_invoke() {
   local chain_csv="$1" prompt_file="$2" timeout_sec="$3"
   shift 3
   local extra_args=("$@")
+  if [[ -n "${OTEL_RESOURCE_ATTRIBUTES:-}" ]] && [[ "${_ENGINE_OTEL_TIER:-}" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+    local -x OTEL_RESOURCE_ATTRIBUTES="${OTEL_RESOURCE_ATTRIBUTES},tier=${_ENGINE_OTEL_TIER}"
+  fi
 
   if [[ -z "$chain_csv" ]]; then
     echo "::error::_claude_chain_invoke called with empty chain" >&2
@@ -1496,9 +1535,10 @@ _claude_chain_invoke() {
   # change. Falls back to raw output if extraction yields nothing.
   declare -f reset_engine_usage >/dev/null 2>&1 && reset_engine_usage
   local _usage_json=0 fmt_args=()
-  # CLAUDE_DETECT_REFUSAL=1 (set by run_triage, #2117) also needs the envelope so a
-  # refusal is detectable when token logging is off.
-  if { [[ -n "${TOKEN_LOG_FILE:-}" ]] || [[ "${CLAUDE_DETECT_REFUSAL:-0}" = "1" ]]; } \
+  # CLAUDE_DETECT_REFUSAL=1 (set by run_triage, #2117) and the deep tier (#3000) also
+  # need the envelope so a refusal is detectable when token logging is off.
+  local _refusal_tier="${_ENGINE_REFUSAL_HOP_TIER:-}"
+  if { [[ -n "${TOKEN_LOG_FILE:-}" ]] || [[ "${CLAUDE_DETECT_REFUSAL:-0}" = "1" ]] || [[ -n "$_refusal_tier" ]]; } \
      && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
      && declare -f parse_engine_usage >/dev/null 2>&1; then
     _usage_json=1
@@ -1521,7 +1561,10 @@ _claude_chain_invoke() {
   # Exported for this function's children only; the caller's value is untouched.
   local -x ENGINE_STOPFAILURE_LOG=""
   local sf_err="" rl_source=""
+  local _call_start="" _call_end
+  # Globals the caller reads after this returns:
   _CLAUDE_CHAIN_REFUSED=0
+  _CLAUDE_CHAIN_CALL_START=""
 
   for model in "${models[@]}"; do
     # Trim whitespace
@@ -1544,6 +1587,11 @@ _claude_chain_invoke() {
       ENGINE_STOPFAILURE_LOG="$(mktemp 2>/dev/null)" || ENGINE_STOPFAILURE_LOG=""
       sf_err=""
       rc=0
+      if [[ -n "$_refusal_tier" ]]; then
+        # Per attempt: a throttled or failed one must not count as the next one's time.
+        _call_start="$(_now_ms)"
+        _CLAUDE_CHAIN_CALL_START="$_call_start"
+      fi
 
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
         _ENGINE_CLAUDE_CREDENTIAL="$cred"
@@ -1570,6 +1618,7 @@ _claude_chain_invoke() {
         if [[ "$rc" -ne 0 ]] \
            && _stopfailure_counts "$(_stopfailure_record_error "$ENGINE_STOPFAILURE_LOG")" "$rc" ""; then
           _claude_log_hop "$model" "$rc" "rate_limit" "" "" "structured"
+          _note_rate_limit_source "structured"
           rc=2
         fi
         rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
@@ -1608,6 +1657,7 @@ _claude_chain_invoke() {
     final_stderr="$stderr_tmp"
     final_model="$model"
 
+    _CLAUDE_CHAIN_REFUSED=0
     if [[ "$_usage_json" -eq 1 ]] && claude_result_refused < "$stdout_tmp"; then
       _CLAUDE_CHAIN_REFUSED=1
       # A refusal is a failure whatever the exit code: never hand a non-triage
@@ -1636,11 +1686,26 @@ _claude_chain_invoke() {
       fi
     fi
     _claude_log_hop "$model" "$rc" "$last_cls" "$stdout_tmp" "$stderr_tmp" "$rl_source"
+    _note_rate_limit_source "$rl_source"
     # Warning phrasing intentionally avoids "rate-limit"/"429"/"quota" etc. —
     # those tokens match is_rate_limited()/_rate_limit_pattern, and downstream
     # callers (e.g. review-one-pr.sh) that scan our stderr would then
     # misclassify a successful chain fallback as a provider rate-limit.
     case "$last_cls" in
+      refusal)
+        # Triage, and every tier but deep: the refusal ends the chain.
+        if [[ -z "$_refusal_tier" ]]; then
+          break
+        fi
+        _call_end="$(_now_ms)"
+        # The chain parses usage on exit 0 only; a refused call is billed too. No
+        # output file: the capture holds the envelope, not text the model wrote.
+        parse_engine_usage claude "$stdout_tmp" || true
+        _record_engine_tokens "$_refusal_tier" claude "$model" "$prompt_file" "" \
+          "$(_elapsed_ms "$_call_start" "$_call_end")" "refusal"
+        reset_engine_usage
+        [[ -z "${OUTPUT_FILE:-}" ]] || rm -f "$OUTPUT_FILE"
+        echo "::warning::[claude] model $model refused the request (stop_reason: refusal) — trying next in chain" >&2 ;;
       rate_limit)
         echo "::warning::[claude] model $model throttled (rc=$rc) — trying next in chain" >&2 ;;
       model_unavailable)
@@ -1650,8 +1715,7 @@ _claude_chain_invoke() {
       server_error)
         echo "::warning::[claude] model $model hit an API server error (HTTP 5xx) — trying next in chain" >&2 ;;
       *)
-        # Any other failure, a refusal included — propagate immediately, do not
-        # try the next model.
+        # Any other failure — propagate immediately, do not try the next model.
         break ;;
     esac
   done
@@ -1678,7 +1742,14 @@ _claude_chain_invoke() {
   # final_rc — the review proceeds to its normal verdict on the model's base
   # capabilities rather than fatal-exiting or faking an "all clear". Inert when
   # the MCP knob is unset. Scans the captured files while they still exist.
-  _emit_mcp_failure_warning "$final_stdout" "$final_stderr"
+  # In JSON-usage mode the envelope escapes the quotes around a server's name, so
+  # the decoded text is scanned too.
+  local _mcp_text=""
+  if [[ "$_usage_json" -eq 1 ]] && [[ -n "${REVIEW_MCP_CONFIG:-}" ]] && _mcp_text="$(mktemp 2>/dev/null)"; then
+    extract_engine_text claude "$final_stdout" > "$_mcp_text" || true
+  fi
+  _emit_mcp_failure_warning "$final_stdout" "$final_stderr" "$_mcp_text"
+  [[ -z "$_mcp_text" ]] || rm -f "$_mcp_text"
 
   # Emit the final attempt's captured output to the caller. In JSON-usage mode,
   # parse the usage block and emit the extracted .result text (so consumers still
@@ -1755,7 +1826,7 @@ _elapsed_ms() {
 # Always succeeds (non-fatal): token logging must never abort a real workflow.
 # duration_ms (#1949) is the caller-measured wall-clock latency of the engine
 # call; when empty it is forwarded as such so emit_token_record writes null.
-# outcome (#2117) is "ok" or "refusal"; only the triage tier passes it.
+# outcome is "ok" or "refusal"; only the triage (#2117) and deep (#3000) tiers pass it.
 _record_engine_tokens() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
   declare -f emit_token_record >/dev/null 2>&1 || return 0
@@ -1875,6 +1946,7 @@ _mcp_review_flags() {
 # any other value is ignored with a warning (#2118).
 run_triage() {
   local prompt_file="$1"
+  local _ENGINE_OTEL_TIER=triage
   local attempt=1 rc=0
   # Copilot has no way to ignore repository configuration (#2966): no call at all.
   if [[ "$REVIEW_ENGINE" = "copilot" ]] && _copilot_project_config_skip triage; then
@@ -2051,6 +2123,10 @@ run_triage() {
 # breaker — that's the intended trade-off for the long, expensive tier.
 # Per-tier timeout from DEEP_TIMEOUT_SEC (also applies to action/audit calls;
 # they're all the same agentic shape and similarly priced).
+#
+# On the deep tier a claude refusal tries the next model of the chain (#3000). When no
+# model is left it returns 1 with the last refusal's raw envelope on stdout, so the
+# caller can recognise it with claude_result_refused.
 run_agentic() {
   if model_sandbox_enabled; then
     model_sandbox_call _run_agentic_direct "$1" "$2" "${3:-deep}" "$MODEL_SANDBOX_TOOLS"
@@ -2063,6 +2139,7 @@ _run_agentic_direct() {
   local prompt_file="$1"
   local model="$2"
   local tier="${3:-deep}"
+  local _ENGINE_OTEL_TIER="$tier"
   local _allowed_tools="${4:-Bash,Read,Grep,Glob}"
   local _skip_mcp="${5:-}"
   local _tok_tmp="" rc=0
@@ -2120,17 +2197,27 @@ _run_agentic_direct() {
       # triage alone can opt in to a level via CLAUDE_TRIAGE_EFFORT (run_triage).
       local _effort_args=()
       case "$tier" in deep|audit|single) _effort_args=(--effort high) ;; esac
+      # Read by _claude_chain_invoke: a deep refusal tries the next model (#3000).
+      local _ENGINE_REFUSAL_HOP_TIER=""
+      [[ "$tier" != "deep" ]] || _ENGINE_REFUSAL_HOP_TIER="deep"
       # _ENGINE_PERMISSION_MODE (dynamic scope) is set only by
       # model_sandbox_call_file: `dontAsk` denies every tool use the allow list does
       # not name, so the one writable file stays the only one (#2522).
       if [[ -n "$_tok_tmp" ]]; then
+        # Redirect and `cat`, not `| tee`: in a pipe's subshell the model that
+        # answered (_CLAUDE_CHAIN_MODEL_USED) is lost and the record names the chain
+        # head (see run_triage). The chain buffers its output either way.
+        _CLAUDE_CHAIN_MODEL_USED=""
         _claude_chain_invoke "$_agentic_chain" "$prompt_file" "$DEEP_TIMEOUT_SEC" \
           --permission-mode "${_ENGINE_PERMISSION_MODE:-acceptEdits}" \
           --allowed-tools "$_MCP_ALLOWED_TOOLS" \
           ${_ENGINE_TOOL_ARGS[@]+"${_ENGINE_TOOL_ARGS[@]}"} \
           ${_effort_args[@]+"${_effort_args[@]}"} \
           ${_MCP_FLAGS[@]+"${_MCP_FLAGS[@]}"} \
-          | tee "$_tok_tmp" || rc=${PIPESTATUS[0]}
+          > "$_tok_tmp" || rc=$?
+        cat "$_tok_tmp"
+        # Deep: one record per call, so time only the attempt that answered.
+        _t_start="${_CLAUDE_CHAIN_CALL_START:-$_t_start}"
       else
         _claude_chain_invoke "$_agentic_chain" "$prompt_file" "$DEEP_TIMEOUT_SEC" \
           --permission-mode "${_ENGINE_PERMISSION_MODE:-acceptEdits}" \
@@ -2139,6 +2226,8 @@ _run_agentic_direct() {
           ${_effort_args[@]+"${_effort_args[@]}"} \
           ${_MCP_FLAGS[@]+"${_MCP_FLAGS[@]}"} \
           || rc=$?
+        # Deep: one record per call, so time only the attempt that answered.
+        _t_start="${_CLAUDE_CHAIN_CALL_START:-$_t_start}"
       fi
       ;;
     gemini)
@@ -2196,7 +2285,10 @@ _run_agentic_direct() {
     elif [[ "$REVIEW_ENGINE" = "gemini" ]] && [[ -n "${_GEMINI_CHAIN_MODEL_USED:-}" ]]; then
       _agentic_used="$_GEMINI_CHAIN_MODEL_USED"
     fi
-    _record_engine_tokens "$tier" "$REVIEW_ENGINE" "$_agentic_used" "$prompt_file" "$_tok_tmp" "$_dur"
+    # Refusals are detected on Claude only: another engine's call has no outcome.
+    local _agentic_outcome=""
+    if [[ "$tier" = "deep" ]] && [[ "$REVIEW_ENGINE" = "claude" ]]; then _agentic_outcome="ok"; fi
+    _record_engine_tokens "$tier" "$REVIEW_ENGINE" "$_agentic_used" "$prompt_file" "$_tok_tmp" "$_dur" "$_agentic_outcome"
     _record_model_used "$_agentic_used"
   fi
   [[ -n "$_tok_tmp" ]] && rm -f "$_tok_tmp"
@@ -2273,6 +2365,7 @@ run_writer() {
     "${ENGINE_AUDIT_MODEL:-}")  _writer_tier=audit ;;
     "${ENGINE_SINGLE_MODEL:-}") _writer_tier=single ;;
   esac
+  local _ENGINE_OTEL_TIER="$_writer_tier"
 
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]]; then
     echo "  [dry-run] run_writer: would invoke $REVIEW_ENGINE with prompt $(wc -l < "$prompt_file") lines"
@@ -2302,13 +2395,28 @@ run_writer() {
         _writer_chain_var="CLAUDE_$(printf '%s' "$_writer_tier" | tr '[:lower:]' '[:upper:]')_MODEL_CHAIN"
         _writer_chain="${!_writer_chain_var:-$model}"
       fi
+      # Same cached foundation for every session (#3038, docs/prompt-foundation-prefix.md):
+      # per-checkout text leaves the system prompt, the git snapshot and built-in git
+      # instructions are off (the dev-lead prompts carry their own), and a prompt that
+      # foundation-prompt.sh split goes in as stable system text plus a run message.
+      # Append, never --system-prompt-file: that turns the first flag off. The other
+      # engines, and a prompt with no split, use the complete <prompt_file>.
+      local -x CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS=1
+      local _claude_prompt="$prompt_file"
+      local -a _foundation_args=(--exclude-dynamic-system-prompt-sections)
+      if [[ -s "$prompt_file.system" ]] && [[ -s "$prompt_file.run" ]]; then
+        _claude_prompt="$prompt_file.run"
+        _foundation_args+=(--append-system-prompt-file "$prompt_file.system")
+      fi
       if [[ -n "$_tmp" ]]; then
-        _claude_chain_invoke "$_writer_chain" "$prompt_file" "$ACTION_TIMEOUT_SEC" \
+        _claude_chain_invoke "$_writer_chain" "$_claude_prompt" "$ACTION_TIMEOUT_SEC" \
+          "${_foundation_args[@]}" \
           --permission-mode acceptEdits --strict-mcp-config \
           --allowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch" \
           2>&1 | tee "$_tmp" || rc=${PIPESTATUS[0]}
       else
-        _claude_chain_invoke "$_writer_chain" "$prompt_file" "$ACTION_TIMEOUT_SEC" \
+        _claude_chain_invoke "$_writer_chain" "$_claude_prompt" "$ACTION_TIMEOUT_SEC" \
+          "${_foundation_args[@]}" \
           --permission-mode acceptEdits --strict-mcp-config \
           --allowed-tools "Bash,Read,Write,Edit,Grep,Glob,WebFetch" \
           || rc=$?
@@ -2590,6 +2698,13 @@ _note_engine_invocation() {
 run_writer_with_fallback() {
   local prompt_file="$1"
   local intent="${2:-}"
+
+  # Exported for this call only. An intent with no policy keeps what it inherited.
+  local _cache_ttl
+  _cache_ttl="$(prompt_cache_ttl_for_intent "$intent")"
+  if [[ -n "$_cache_ttl" ]]; then
+    local -x CLAUDE_CODE_PROMPT_CACHE_TTL="$_cache_ttl"
+  fi
 
   # Clear any stale failure-reason sidecar from a prior invocation in the same
   # process. Before each terminal failure return below we write a one-line
@@ -2968,6 +3083,7 @@ run_duck() {
 _run_duck_direct() {
   local prompt_file="$1"
   local model="$2"
+  local _ENGINE_OTEL_TIER=duck
   local _tok_tmp="" rc=0
   local _t_start _t_end _dur=""
   if [[ -n "${TOKEN_LOG_FILE:-}" ]]; then

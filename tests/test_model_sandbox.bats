@@ -83,6 +83,7 @@ STUB
   export CLAUDE_CODE_OAUTH_TOKEN="oauth_secretvalue_model"
   export GEMINI_API_KEY="gemini_secretvalue_key"
   export GOOGLE_API_KEY_2="gemini_secretvalue_rotation"
+  export ADVISORY_AZURE_KEY="azure_secretvalue_reader" ADVISORY_BEDROCK_KEY="bedrock_secretvalue_reader"
   export REVIEW_ENGINE=claude
   export ENGINE_DEEP_MODEL=deep-model ENGINE_KILL_AFTER=5 DEEP_TIMEOUT_SEC=60 DUCK_TIMEOUT_SEC=60
   unset TOKEN_LOG_FILE REVIEW_MCP_CONFIG
@@ -104,6 +105,29 @@ verdict() { printf '%s' "$1" > "$TEST_DIR/v.json"; echo "$TEST_DIR/v.json"; }
   grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$CLI_ENV"
   run grep -E 'GH_TOKEN|COPILOT_GITHUB_TOKEN|GEMINI_API_KEY|GOOGLE_API_KEY' "$CLI_ENV"
   [ "$status" -eq 1 ]
+}
+
+@test "#3089: no advisory reader's key reaches a sandboxed model, and both are known secrets" {
+  local cli name
+  export MODEL_SANDBOX_ALLOW_GEMINI=true
+  for cli in claude gemini; do
+    rm -f "$CLI_ENV"
+    _engine_child timeout --kill-after=5 60 "$cli" < "$TEST_DIR/prompt.md"
+    [ -s "$CLI_ENV" ]
+    run grep -E 'ADVISORY_|secretvalue_reader' "$CLI_ENV"
+    [ "$status" -eq 1 ]
+  done
+  for name in ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY; do
+    export PROBE_SUCCEEDS="printenv $name"
+    run model_sandbox_selftest
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"$name reached"* ]]
+    unset PROBE_SUCCEEDS
+    run model_sandbox_validate_verdict "$(verdict "{\"decision\":\"approve\",\"risk\":\"LOW\",\"body\":\"see ${!name}\"}")" "$SHA"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"value of a credential"* ]]
+    [[ "$output" != *"secretvalue"* ]]
+  done
 }
 
 @test "no credential value appears on the sudo command line" {
@@ -157,6 +181,38 @@ verdict() { printf '%s' "$1" > "$TEST_DIR/v.json"; echo "$TEST_DIR/v.json"; }
   run _engine_child timeout --kill-after=5 60 gemini --prompt "" < "$TEST_DIR/prompt.md"
   [ "$status" -eq 1 ]
   [[ "$output" == *"Gemini is not enabled"* ]]
+}
+
+@test "#3143: setup gives the model user the Gemini CLI installed from the lockfile" {
+  # The runner's home, and so the checkout, is closed to the model user: a CLI left only
+  # there fails the self-test and stops every review.
+  local repo="$TEST_DIR/repo"
+  local pkg="$repo/requirements/ci/npm/gemini-cli/node_modules"
+  mkdir -p "$repo/docs" "$repo/prompts" "$pkg/.bin" "$pkg/@google/gemini-cli" "$TEST_DIR/home/.npm-global/bin" "$TEST_DIR/sbin"
+  cp -R "$REPO_ROOT/scripts" "$repo/scripts"
+  cp -R "$REPO_ROOT/docs/repo-standards" "$repo/docs/repo-standards"
+  touch "$repo/CLAUDE.md" "$repo/AGENTS.md"
+  printf '#!/bin/sh\necho pinned\n' > "$pkg/@google/gemini-cli/gemini.js"
+  chmod +x "$pkg/@google/gemini-cli/gemini.js"
+  ln -s ../@google/gemini-cli/gemini.js "$pkg/.bin/gemini"
+  # Run the file commands for real, without root; everything else goes to the usual stub.
+  cat > "$TEST_DIR/sbin/sudo" <<'STUB'
+#!/usr/bin/env bash
+case "$2" in
+  chown) exit 0 ;;
+  rm | mkdir | cp | chmod | ln | tee) shift; exec "$@" ;;
+esac
+exec "$(dirname "$0")/../bin/sudo" "$@"
+STUB
+  chmod +x "$TEST_DIR/sbin/sudo"
+  unset GITHUB_ENV GITHUB_WORKSPACE
+  export MODEL_SANDBOX_HOME="$TEST_DIR/home"
+  PATH="$TEST_DIR/sbin:$PATH" HOME="$TEST_DIR/home" run bash "$repo/scripts/model-sandbox-setup.sh"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  # The copy must stand alone, not point back into the checkout.
+  rm -rf "$pkg"
+  [ "$("$MODEL_SANDBOX_ROOT/cli/bin/gemini")" = pinned ]
 }
 
 @test "Gemini is told to trust the sandbox working directory, or it refuses to start" {
@@ -223,6 +279,17 @@ verdict() { printf '%s' "$1" > "$TEST_DIR/v.json"; echo "$TEST_DIR/v.json"; }
   export CLI_OUTPUT="I could not finish."
   run run_agentic "$TEST_DIR/prompt.md" deep-model deep
   [ ! -e "$OUTPUT_FILE" ]
+}
+
+@test "#3000: a deep refusal with exit code 0 is a failure, and its envelope is no verdict" {
+  export OUTPUT_FILE="$TEST_DIR/out.json" CLAUDE_DEEP_MODEL_CHAIN="deep-model"
+  # The refused text holds an approval: it must not become the verdict either.
+  export CLI_OUTPUT='{"type":"result","is_error":true,"stop_reason":"refusal","duration_ms":429,"result":"{\"decision\":\"approve\",\"risk\":\"LOW\"}"}'
+  run run_agentic "$TEST_DIR/prompt.md" deep-model deep
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [ ! -e "$OUTPUT_FILE" ]
+  grep -q -- '-u pr-review-model' "$SUDO_LOG"
 }
 
 @test "the rendered prompt has the rules and values, and no secret" {
@@ -700,4 +767,14 @@ STUB
   local vf; vf=$(verdict '{"decision":"escalate","risk":"LOW","body":"x","ci_pending_only":true}')
   model_sandbox_validate_verdict "$vf" "$SHA"
   [ "$(jq -c .ci_pending_only "$vf")" = "true" ]
+}
+
+@test "#3093: the claims file's path is a runtime value, and only when it is set" {
+  unset ADVISORY_READS_FILE
+  model_sandbox_render_prompt "$TEST_DIR/prompt.md" "$TEST_DIR/without"
+  run grep ADVISORY_READS_FILE "$TEST_DIR/without"
+  [ "$status" -eq 1 ]
+  ADVISORY_READS_FILE="$TEST_DIR/reads.json"
+  model_sandbox_render_prompt "$TEST_DIR/prompt.md" "$TEST_DIR/with"
+  grep -qxF -- "- \`\$ADVISORY_READS_FILE\`: $TEST_DIR/reads.json" "$TEST_DIR/with"
 }

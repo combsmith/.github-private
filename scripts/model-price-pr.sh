@@ -60,13 +60,16 @@ source_url() {
 # URL. The page is fetched once per provider.
 read_tiers() {
   local code rates="$DIR/rates-$1.json"
-  [[ "$1" = claude ]] || { error "there is no price source for the provider of $2"; return 1; }
+  mv_known "$1" || { error "there is no price source for the provider of $2"; return 1; }
   URL="$(source_url "$1")" || { error "$POLICY names no usable price source for $1"; return 1; }
   if [[ ! -e "$rates" ]]; then
     code="$(curl -sSL --proto '=https' --max-time 60 --retry 3 -o "$DIR/page" -w '%{http_code}' "$URL")" \
       || { error "the price source $URL could not be read"; return 1; }
     [[ "$code" = 200 ]] || { error "the price source $URL answered HTTP $code"; return 1; }
-    mpp_rates_anthropic < "$DIR/page" > "$DIR/rates.new" \
+    case "$1" in
+      claude) mpp_rates_anthropic ;;
+      gemini) mv_rates_gemini "$TODAY" ;;
+    esac < "$DIR/page" > "$DIR/rates.new" \
       || { error "the price source $URL could not be understood"; return 1; }
     mv "$DIR/rates.new" "$rates"
   fi

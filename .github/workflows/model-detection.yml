@@ -8,24 +8,56 @@
 #     scripts/model-detection.sh (tests: tests/test_model_detection.bats).
 #   • The `price` job (#2126) opens the pricing pull request of each started rollout:
 #     scripts/model-price-pr.sh (tests: tests/test_model_price_pr.bats).
-#   • No model call: it lists models, opens issues and reads a price page. Keep it that way; it is
+#   • The `gate` job (#2127) takes each started rollout through the held-out A/B and the
+#     shadow window: scripts/model-gates.sh (tests: tests/test_model_gates.bats). It is off
+#     unless the variable MODEL_ONBOARDING_GATES is `true`. It calls no model itself; it
+#     dispatches model-ab.yml, which honours the fleet pause.
+#   • The `promote` job (#2128) opens the pull request that makes a model that passed the
+#     current one, watches the channel tags, closes finished records and starts queued ones:
+#     scripts/model-promote.sh (tests: tests/test_model_promote.bats). It is off unless the
+#     variable MODEL_ONBOARDING_PROMOTION is `true`. It never moves a tag and never approves.
+#   • The `watch` job (#2129) compares a promoted model's real traffic with the previous one's
+#     records. On a regression it pauses, opens the pull request that restores the previous
+#     chains, and dispatches the channel rollback in combsmith/.github: scripts/model-watch.sh
+#     (tests: tests/test_model_watch.bats). It is off unless the variable
+#     MODEL_ONBOARDING_WATCH is `true`. Its pace is post_promotion_watch.interval_hours in the
+#     policy; the cron below only has to run at least that often.
+#   • The retirement watcher (#2130) is part of `detect`; its decisions are in
+#     scripts/lib/model-retirement.sh. The `fallback` job opens the pull request that
+#     replaces a retiring fallback: scripts/model-fallback-pr.sh (tests of both:
+#     tests/test_model_retirement.bats).
+#   • Providers (#2131): every script takes the provider as an argument, or reads it from the
+#     record. `detect` and `fallback` have one step per provider, so each step holds one key
+#     and a failure of one provider does not stop the other. What differs between providers
+#     is in scripts/lib/model-provider.sh (tests: tests/test_model_provider.bats). Copilot is
+#     off; the policy file says why, and its step prints that.
+#   • No model call: it lists models, opens issues and pull requests, and reads a price page. Keep it that way; it is
 #     exempt from the fleet pause for that reason.
 #   • The kill switch's name comes from config/model-rollout-policy.yml. Do not
 #     write it here.
 # ─────────────────────────────────────────────────────────────────────────────
 name: Model Detection
-# readme-report: Daily model detection — opens one onboarding issue per line, for the newest model newer than the one that line runs here (#2125), and a pull request with its prices (#2126)
+# readme-report: Daily model detection — one onboarding issue per line for a newer model (#2125), prices (#2126), A/B and shadow gates (#2127), promotion (#2128), the watch and rollback after it (#2129), and retiring models (#2130)
 
 on:
   schedule:
     # Daily at 08:11 UTC — off-peak, non-zero staggered minute (schedule standard).
     - cron: '11 8 * * *'
+    # Every 4 hours, only the `promote` and `watch` jobs: they follow a merged promotion
+    # through the rings and after. 18 minutes after the Release Manager's own sweep in combsmith/.github.
+    - cron: '51 */4 * * *'
   workflow_dispatch:
     inputs:
       model_id:
         description: "Onboard this model even if it is not new"
         required: false
         type: string
+      provider:
+        description: "With model_id: whose model it is"
+        required: false
+        default: claude
+        type: choice
+        options: [claude, gemini]
       incumbent:
         description: "With model_id: the model to compare it with (default: the current model of its line)"
         required: false
@@ -42,11 +74,15 @@ concurrency:
 
 jobs:
   detect:
+    if: ${{ github.event.schedule != '51 */4 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
       issues: write
+    outputs:
+      retiring: ${{ steps.detect.outputs.retiring }}
+      retiring_gemini: ${{ steps.gemini.outputs.retiring }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -57,7 +93,10 @@ jobs:
         id: policy
         run: bash scripts/model-detection.sh policy >> "$GITHUB_OUTPUT"
 
-      - name: Detect new models
+      - name: Detect new and retiring models
+        id: detect
+        # A forced onboarding is for one provider.
+        if: ${{ !inputs.model_id || inputs.provider != 'gemini' }}
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GH_TOKEN: ${{ github.token }}
@@ -67,10 +106,29 @@ jobs:
           INCUMBENT: ${{ inputs.incumbent }}
         run: bash scripts/model-detection.sh
 
+      - name: Detect new and retiring Gemini models
+        id: gemini
+        # Also when the Claude step failed.
+        if: ${{ !cancelled() && steps.policy.outcome == 'success' && (!inputs.model_id || inputs.provider == 'gemini') }}
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          AI_MODELS_GEMINI: ${{ vars.AI_MODELS_GEMINI }}
+          MODEL_ID: ${{ inputs.model_id }}
+          INCUMBENT: ${{ inputs.incumbent }}
+        run: bash scripts/model-detection.sh detect gemini
+
+      - name: Say that Copilot models are not detected or watched
+        if: ${{ !cancelled() && steps.policy.outcome == 'success' && !inputs.model_id }}
+        env:
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+        run: bash scripts/model-detection.sh detect copilot
+
   price:
     needs: detect
     # Also after a failed detection: records opened earlier still need their price.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && github.event.schedule != '51 */4 * * *' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -93,3 +151,154 @@ jobs:
           GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
           KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
         run: bash scripts/model-price-pr.sh open
+
+  fallback:
+    needs: detect
+    # Also after a failed detection: the list of retiring models may have been made.
+    if: ${{ !cancelled() && github.event.schedule != '51 */4 * * *' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read  # every write uses the PAT below
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-fallback-pr.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Replace the retiring Gemini fallbacks
+        env:
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          RETIRING: ${{ needs.detect.outputs.retiring_gemini }}
+        run: bash scripts/model-fallback-pr.sh open gemini
+
+      - name: Replace the retiring fallbacks
+        # Also when the Gemini step failed.
+        if: ${{ !cancelled() && steps.policy.outcome == 'success' }}
+        env:
+          # A PAT: checks do not run on a pull request opened with github.token.
+          GH_TOKEN: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          RETIRING: ${{ needs.detect.outputs.retiring }}
+        run: bash scripts/model-fallback-pr.sh open
+
+  gate:
+    needs: price
+    # Also after a failed earlier job: rollouts already under way still need their results read.
+    if: ${{ !cancelled() && github.event.schedule != '51 */4 * * *' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write   # the results and the pause label
+      actions: write  # dispatches model-ab.yml and reads its evidence
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-gates.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Run the quality gates
+        env:
+          # The Actions token on purpose: only its comments are read back as state.
+          GH_TOKEN: ${{ github.token }}
+          # The Actions token cannot write repository variables (shadow triage).
+          MODEL_GATES_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          GATES_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_GATES }}
+          SHADOW_MODEL_VALUE: ${{ vars.TRIAGE_SHADOW_MODEL }}
+          SHADOW_OWNER_VALUE: ${{ vars.TRIAGE_SHADOW_OWNER }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          AGENTS_PAUSED: ${{ vars.AGENTS_PAUSED }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/model-gates.sh
+
+  promote:
+    needs: gate
+    # Also after a failed or skipped gate: a merged promotion is watched all the same.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: write  # the steps, the pause label, closing and starting records
+      actions: read  # the preflight report of the A/B runs
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install Python jsonschema (validates the new chains)
+        run: pip install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-promote.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Promote, watch, close and start rollouts
+        env:
+          # The Actions token on purpose: only its comments are read back as state.
+          GH_TOKEN: ${{ github.token }}
+          # A PAT: checks do not run on a pull request opened with github.token, and the
+          # token records and channel registry are in other repositories.
+          MODEL_PROMOTE_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          # List the models when a queued record is rechecked. No model call.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
+          PROMOTION_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_PROMOTION }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          FULL_RUN: ${{ github.event.schedule != '51 */4 * * *' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/model-promote.sh
+
+  watch:
+    # Two of these never overlap: the workflow's own `concurrency` group above covers every job.
+    needs: promote
+    # Also after a failed promote job: a rollback must not wait for it.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    # A rollback waits for each channel to move, one after the other.
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      issues: write  # the evaluations, the pause label, reopening
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The pull request is built on this commit, so never on a dispatched branch.
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - name: Install Python jsonschema (validates the restored chains)
+        run: pip install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt
+
+      - name: Read the rollout policy
+        id: policy
+        run: bash scripts/model-watch.sh policy >> "$GITHUB_OUTPUT"
+
+      - name: Watch promoted models and roll back a regression
+        env:
+          # The Actions token on purpose: only its comments are read back as state.
+          GH_TOKEN: ${{ github.token }}
+          # A PAT: checks do not run on a pull request opened with github.token, and the
+          # token records, the channel registry and the Release Manager are in other repositories.
+          MODEL_PROMOTE_PAT: ${{ secrets.GH_PAT_DON_PETRY || secrets.GH_PAT_WORKFLOWS }}
+          WATCH_SWITCH_VALUE: ${{ vars.MODEL_ONBOARDING_WATCH }}
+          KILL_SWITCH_VALUE: ${{ vars[steps.policy.outputs.kill_switch] }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: bash scripts/model-watch.sh

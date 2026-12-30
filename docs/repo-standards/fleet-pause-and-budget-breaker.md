@@ -213,11 +213,12 @@ gated (with the one upstream exception above), and a test keeps it that way.
 | `release-notes.yml` | Job condition | `release-notes` |  |
 | `stale-manager.yml` | Job condition | `stale` |  |
 | `skill-eval-report.yml` | Job condition | `eval-report` | The discover job makes no model call and still runs. |
-| `model-ab.yml` | Job condition | `model-ab` | Manual dispatch only; paused like the rest, so resume the fleet to run an A/B. |
+| `model-ab.yml` | Job condition | `model-ab` | Dispatched by hand or by the model onboarding pipeline (#2127); paused like the rest, so resume the fleet to run an A/B. |
 | `hooks-probe.yml` | Job condition | `probe` | Manual dispatch only; paused like the rest, so resume the fleet to run the probe. |
 | `daily-pr-review-health.yml` | Step condition | `health-check:Run health check\|Assert MCP connectivity` | A monitor: the runaway, stall and merge-ready scans make no model call and keep running. The three CLI setup steps are skipped too. |
 | `dev-lead-retry.yml` | Job condition | `retry` | No model call. Gated because a sweep records a retry attempt before it dispatches, and a paused dev-lead skips the run, so attempts would be spent on nothing. |
 | `pr-review-sweep.yml` | Job condition | `sweep` | No model call. Gated because it would re-dispatch up to 20 reviews every 15 minutes into a paused pr-review. |
+| `otel-daily-surge.yml` | Job condition | `analyse` | No model call. Gated because it looks for surges in agent runs, and a paused fleet cannot surge (#3042). The publish job needs analyse, so it is skipped with it. |
 | `dev-lead.yml` | Through its reusable | `dev-lead-reusable.yml` |  |
 | `pr-review-trigger.yml` | Through its reusable | `pr-review.yml` |  |
 | `persona-runner.yml` | Through its reusable | `persona-runner-reusable.yml` |  |
@@ -227,7 +228,7 @@ gated (with the one upstream exception above), and a test keeps it that way.
 | `budget-poller.yml` | Exempt, holds a credential | `poll` | Control plane. Holds the Claude credential only to read the usage windows (a dry run), and names the CLI package only to look up its version. No model call. |
 | `actions-fleet-monitor.yml` | Exempt |  | Monitor. No model call. |
 | `engine-token-liveness.yml` | Exempt |  | Monitor. No model call; it reads AGENTS_PAUSED itself to stay silent during a pause. |
-| `model-detection.yml` | Exempt, holds a credential | `detect` | Holds the Claude API key only to list the published models (#2125). No model call; its own switch is MODEL_ROLLOUT_PAUSED. |
+| `model-detection.yml` | Exempt, holds a credential | `detect,promote` | Holds the Claude and Gemini API keys only to list the published models (#2125, #2131). No model call; its own switch is MODEL_ROLLOUT_PAUSED. Its gate job dispatches model-ab.yml, which is gated, and starts nothing during a pause (#2127). Its promote job only opens, watches and closes (#2128). Its watch job reads token records and rolls back (#2129). |
 | `persona-mention.yml` | Exempt, holds a credential | `persona-mention` | Mention router: hands its secrets to a reusable in combsmith/.github that makes no model call (checked at persona-mention/v1-next, 2026-10-10). It dispatches persona-runner.yml, which is gated. |
 | `auto-rebase.yml` | Exempt, holds a credential | `auto-rebase` | Hands its secrets to a reusable in combsmith/.github that makes no model call (checked at auto-rebase/v2-next, 2026-10-10); a conflict goes to dev-lead, which is gated. |
 | `dependabot-automerge.yml` | Exempt, holds a credential | `dependabot-automerge` | Hands its secrets to a reusable in combsmith/.github that makes no model call (checked at dependabot-automerge/v2-next, 2026-10-10). |

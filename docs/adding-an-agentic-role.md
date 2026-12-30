@@ -219,6 +219,13 @@ Not every role folds into the ingress. Keep a **separate per-role stub** for:
 **Non-agentic CI and gate workflows** (`ci.yml`, `lint.yml`, `holdout-guard.yml`, …) are **out
 of scope** — they are required checks, not agentic roles, and never belong in the ingress.
 
+## Step 6 — Give the persona a stable prompt foundation
+
+If the role starts Claude sessions, put the instructions that never change in the
+system prompt and this run's context in the user message, so its sessions share one
+prompt cache. The rule and the helper that splits a template are in
+[Prompt foundation prefix](./prompt-foundation-prefix.md).
+
 ## Enforcement
 
 The per-role contracts are **CI-validated today** by `validate-interaction-contracts` (the

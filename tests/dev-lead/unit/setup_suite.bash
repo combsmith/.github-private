@@ -9,6 +9,8 @@
 source "$(dirname "${BASH_SOURCE[0]}")/git_identity_guard.bash"
 # shellcheck source=tests/dev-lead/unit/toolchain_preflight.bash
 source "$(dirname "${BASH_SOURCE[0]}")/toolchain_preflight.bash"
+# shellcheck source=tests/dev-lead/unit/mq_gh_shim.bash
+source "$(dirname "${BASH_SOURCE[0]}")/mq_gh_shim.bash"
 
 setup_suite() {
   # On macOS, fail the run up front when the GNU toolchain the scripts assume is
@@ -21,7 +23,20 @@ setup_suite() {
   # this shell, so the unset reaches them all; a test that needs a ledger sets
   # its own. tests/setup_suite.bash and the integration one load this file.
   unset TOKEN_LOG_FILE GEMINI_LEDGER_FILE _ENGINE_USAGE_OUT
+
+  # Nor to the dev-lead run it was started from (#3059). The dispatch job exports
+  # these, and its agent session runs these suites: a test that reached
+  # dlh_hand_off wrote its PR #54 fixture as that run's handoff, and the push job
+  # acted on it. A test that needs a phase, a handoff directory or a workflow
+  # command file sets its own.
+  unset DEV_LEAD_HANDOFF_DIR DEV_LEAD_PHASE GITHUB_OUTPUT GITHUB_ENV
   git_identity_guard_install suite
+
+  # Every test file gets the merge-queue read shim (mq_gh_shim.bash): a gh stub
+  # that does not know the queue reads would otherwise end each dev-lead pass at
+  # the fail-closed queue gate, and a test asserting "nothing happened" would pass
+  # without testing anything. test_merge_queue_state.bats removes it.
+  mq_gh_shim_install
 }
 
 teardown_suite() {

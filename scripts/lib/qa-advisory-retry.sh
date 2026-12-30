@@ -70,6 +70,11 @@
 #
 # This file is meant to be SOURCED, not executed.
 
+# This library's own directory, resolved ONCE at source time: dev-lead-fix-reviews.sh
+# sources it by a relative path and later cds into the PR worktree, where a path
+# resolved at call time no longer exists (#3121, as #2152 and #2208).
+_QA_ADVISORY_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)"
+
 QA_ADVISORY_PERSONA_MARKER='<!-- persona:qa-lead -->'
 QA_ADVISORY_RETRY_MARKER_NAME='dev-lead-qa-advisory-retry'
 QA_ADVISORY_DISPOSITION_PREFIX='<!-- dev-lead:advisory-disposition id='
@@ -217,10 +222,8 @@ export_qa_advisories() {
   else
     dl_user="${DEV_LEAD_USER:-}"
     if [[ -z "$dl_user" ]]; then
-      local qa_lib_dir
-      qa_lib_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-      dl_user=$(bash "${qa_lib_dir}/resolve-persona-identity.sh" dev-lead \
-        "${qa_lib_dir}/../../personas" account 2>/dev/null || true)
+      dl_user=$(bash "${_QA_ADVISORY_LIB_DIR}/resolve-persona-identity.sh" dev-lead \
+        "${_QA_ADVISORY_LIB_DIR}/../../personas" account 2>/dev/null || true)
     fi
   fi
   if [[ -z "$dl_user" ]]; then

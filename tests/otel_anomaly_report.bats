@@ -18,7 +18,7 @@
 #   - privacy: no private repository by name, PR or run link, and no account
 #     ID, ARN, s3:// URI or bucket name in the report;
 #   - a week with no flags is one line;
-#   - live mode against an aws stub: the five queries in the report workgroup,
+#   - live mode against an aws stub: the nine queries in the report workgroup,
 #     the MAD window widened to 21 days, a failed query reported as not run;
 #   - publish: edits the week's existing issue, else creates one with the label;
 #   - the workflow's shape and the report role's scope.
@@ -75,6 +75,10 @@ csv_for() {
   local q; q="$(cat "${AWS_Q}/${1}.sql")"
   case "$q" in
     *longest_same_tool_run*) echo tool-loops ;;
+    *rebuilds_over_ttl*) echo prompt-cache ;;
+    *persona_median_run_cost_usd*) echo model-mix ;;
+    *session_hash*) echo laptop-sessions ;;
+    *otel_agent.aws_cost*) echo observability-cost ;;
     *public_repositories*) echo cost-per-outcome ;;
     *too_few_runs*) echo run-outliers-mad ;;
     *outcome_runs*) echo persona-daily-series ;;
@@ -174,7 +178,7 @@ build_fixture() {
   [ "$status" -eq 0 ]
   [[ "$output" == *"DRY-RUN"* ]]
   [[ "$output" == *"2026-11-30 .. 2026-12-13"* ]]
-  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome; do
+  for q in run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix laptop-sessions observability-cost; do
     [[ "$output" == *"${q}.sql"* ]] || { echo "missing $q"; false; }
   done
   [ ! -s "$AWS_LOG" ]
@@ -322,7 +326,7 @@ PY
 
 @test "no flags: the report body is one line" {
   mkdir -p "${T}/empty"
-  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series; do
+  for f in run-features run-outliers-mad tool-loops cost-per-outcome persona-daily-series prompt-cache model-mix laptop-sessions observability-cost; do
     head -n 1 "${FIX}/${f}.csv" > "${T}/empty/${f}.csv"
   done
   # settled runs that nothing flagged
@@ -350,18 +354,18 @@ PY
 # live, against the aws stub
 # ---------------------------------------------------------------------------
 
-@test "live: runs the five queries in the report workgroup and builds the report" {
+@test "live: runs the nine queries in the report workgroup and builds the report" {
   export AWS_FIXTURES="$FIX"
   ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
   [ "$status" -eq 0 ] || { echo "$output"; cat "$AWS_LOG"; false; }
-  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 5 ]
+  [ "$(grep -c '^athena start-query-execution --work-group otel-report ' "$AWS_LOG")" -eq 9 ]
   run ! grep -q 'work-group otel ' "$AWS_LOG"
   # the MAD window is widened to cover the settled window, then filtered
   grep -l 'too_few_runs' "$AWS_Q"/*.sql | xargs grep -q 'SELECT 21 AS window_days'
   run ! grep -l 'SELECT 14 AS window_days' "$AWS_Q"/*.sql
   # results are fetched only from the report's own prefix
   grep '^s3 cp s3://' "$AWS_LOG" | grep -q 'athena-results/anomaly-report/'
-  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 5 ]
+  [ "$(grep -c '^s3 cp s3://' "$AWS_LOG")" -eq 9 ]
   [ -s "${OUT}/report.md" ]
   grep -Eq '^\| Runs analysed .*\| 9 \|$' "${OUT}/report.md"
 }
@@ -514,7 +518,8 @@ for s in stmts:
     for r in res:
         assert "/raw/" not in r and "/state/" not in r, (s["Sid"], r)
     if "s3:GetObject" in acts:
-        assert all("/parquet/" in r or "/athena-results/anomaly-report/" in r for r in res), (s["Sid"], res)
+        # cost/: the AWS cost export (#3106)
+        assert all("/parquet/" in r or "/cost/" in r or "/athena-results/anomaly-report/" in r for r in res), (s["Sid"], res)
     if "glue:GetTable" in acts:
         assert any("GlueDatabase" in r for r in res), res
 PY
@@ -646,7 +651,7 @@ results_csv() { printf '%s' "${OUT}/anomaly-results.csv"; }
   # "no change" series are not results
   run ! grep -q 'no change' "$f"
   # one row per insufficient-data series, the reason in note
-  [ "$(grep -c '^changepoint,insufficient data,docs-writer,' "$f")" -eq 3 ]
+  [ "$(grep -c '^changepoint,insufficient data,docs-writer,' "$f")" -eq 5 ]
   grep -q '^changepoint,insufficient data,docs-writer,p50_cost_usd,.*,2026-12-01..2026-12-03: 3 days\\, fewer than 14,2026-11-30,2026-12-13$' "$f"
   # the Isolation Forest: flagged window runs with their three features, and the skipped persona
   grep -Eq '^isolation_forest,flagged,dev-lead,,,,,,combsmith/broodly,Dev Lead,7001,1,1,0.712,4.20,tool_failures z=\+6.1; cost_usd z=\+3.0; model_turns z=\+2.2,,2026-11-30,2026-12-13$' "$f"
@@ -828,4 +833,159 @@ PY
   grep -q 'parquet/anomaly_results/' "$AWS_README"
   grep -q 'WriteAnomalyResults' "$AWS_README"
   grep -q 'anomaly-iforest-runs' "${REPO_ROOT}/otel/grafana/README.md"
+}
+
+# ---------------------------------------------------------------------------
+# churn (#3037)
+# ---------------------------------------------------------------------------
+
+# churn_input <n public runs> <n private runs>: the fixtures in ${T}/churn, plus
+# settled runs on combsmith/markets PR #500 and on a private PR #9. One in four
+# made an edit, one in two took 2 turns.
+churn_input() {
+  mkdir -p "${T}/churn"
+  cp "${FIX}"/*.csv "${FIX}"/*.tsv "${T}/churn/"
+  python3 - "${T}/churn/run-features.csv" "$1" "$2" <<'PY'
+import csv, sys
+path, pub, priv = sys.argv[1], int(sys.argv[2]), int(sys.argv[3])
+rows = list(csv.DictReader(open(path, newline="")))
+fields = list(rows[0].keys()) + ["edit_calls"]
+for r in rows:
+    r["edit_calls"] = "1"
+for repo, pr, n, base in (("combsmith/markets", "500", pub, 80000), ("combsmith/secret-app", "9", priv, 81000)):
+    for i in range(n):
+        r = dict(rows[0])
+        r.update(repository=repo, pr_number=pr, issue_number="", run_id=str(base + i), run_attempt="1",
+                 cost_usd="0.25", unsettled="false", first_event_ts="2026-12-05 09:00:00.000",
+                 model_turns="2" if i % 2 == 0 else "3", edit_calls="1" if i % 4 == 0 else "0")
+        rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+@test "report: the Churn section ranks work items by runs, private ones as counts (#3037)" {
+  churn_input 8 12
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  r="${OUT}/report.md"
+  section="$(awk '/^## /{p=0} /^## Churn/{p=1} p' "$r")"
+  [ -n "$section" ] || { cat "$r"; false; }
+  first="$(grep '^| \[' <<< "$section" | head -n 1)"
+  [ "$first" = "| [combsmith/markets PR #500](https://github.com/combsmith/markets/pull/500) | 8 | \$2.00 | 75% | 50% | unknown |" ] || { echo "$section"; false; }
+  # the fixture's private PR #9 run joins the 12
+  [[ "$section" == *"Plus 1 work item in private repositories (13 runs), not named."* ]] || { echo "$section"; false; }
+  [[ "$section" == *"list-price estimate"* ]]
+  run ! grep -q 'secret-app' "$r"
+  # the checklist still ends the report
+  [ "$(tail -n 1 "$r" | cut -c1-6)" = "- [ ] " ]
+}
+
+@test "report: the Churn section lists at most 10 work items (#3037)" {
+  churn_input 2 0
+  python3 - "${T}/churn/run-features.csv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+for i in range(24):
+    r = dict(rows[-1]); r.update(run_id=str(90000 + i), pr_number=str(600 + i // 2)); rows.append(r)
+with open(sys.argv[1], "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(rows)
+PY
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  section="$(awk '/^## /{p=0} /^## Churn/{p=1} p' "${OUT}/report.md")"
+  [ "$(grep -c '^| \[' <<< "$section")" -eq 10 ]
+  [[ "$section" == *"and 3 more work items with 2 or more runs."* ]] || { echo "$section"; false; }
+}
+
+@test "report: with no other flag, churn is still reported (#3037)" {
+  churn_input 8 0
+  rm "${T}/churn/iforest.tsv"
+  for f in run-outliers-mad tool-loops cost-per-outcome persona-daily-series; do
+    head -n 1 "${FIX}/${f}.csv" > "${T}/churn/${f}.csv"
+  done
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '^No flags for 2026-11-30 .. 2026-12-13' "${OUT}/report.md"
+  grep -q '^## Churn' "${OUT}/report.md"
+  grep -q 'pull/500) | 8 |' "${OUT}/report.md"
+}
+
+@test "report: the Churn table has a State column (#3103)" {
+  churn_input 8 0
+  printf 'combsmith/markets\tpr\t500\tmerged\n' > "${T}/churn/work-item-states.tsv"
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qxF '| Work item | Runs | Cost | No edit | 2 turns or fewer | State |' "${OUT}/report.md"
+  grep -qF 'pull/500) | 8 | $2.00 | 75% | 50% | merged |' "${OUT}/report.md"
+}
+
+@test "build: an unsettled run reaches the churn cut and no other analysis (#3103)" {
+  build_fixture
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -q '"7006"' "${OUT}/run-features-churn.csv"
+  run ! grep -q '"7006"' "${OUT}/run-features-window.csv"
+  # before the window: in neither
+  run ! grep -q '"7008"' "${OUT}/run-features-churn.csv"
+}
+
+@test "live: the churn lookups read the state and the triggers of public items only (#3103)" {
+  churn_input 12 12
+  # nearly every run changes nothing
+  python3 - "${T}/churn/run-features.csv" <<'PY'
+import csv, sys
+rows = list(csv.DictReader(open(sys.argv[1], newline="")))
+for r in rows:
+    r["edit_calls"] = "0"
+    if r["repository"] in ("combsmith/markets", "combsmith/secret-app"):
+        r["cost_usd"] = "1.00"
+with open(sys.argv[1], "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=list(rows[0]), quoting=csv.QUOTE_ALL); w.writeheader(); w.writerows(rows)
+PY
+  # a gh that applies --jq to a canned response, as the real one does
+  cat > "${T}/bin/gh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "${GH_LOG:?}"
+[[ "$1" == api ]] || exit 0
+q=.
+for ((i = 1; i <= $#; i++)); do [[ "${!i}" != --jq ]] || { j=$((i + 1)); q="${!j}"; }; done
+case "$2" in
+  */issues/500) echo '{"state":"closed","pull_request":{"merged_at":"2026-12-06T00:00:00Z"}}' ;;
+  */issues/*) echo '{"state":"open"}' ;;
+  */runs/80000/attempts/1) exit 1 ;;
+  */attempts/1) echo '{"event":"issue_comment","display_title":"a PR title"}' ;;
+  */attempts/1/jobs*) echo '{"jobs":[{"id":1,"name":"dev-lead / resume","conclusion":"success"},{"id":2,"name":"dev-lead / dispatch","conclusion":"success"},{"id":3,"name":"x","conclusion":"skipped"}]}' ;;
+  */check-runs/2/annotations*) echo '[{"message":"other"},{"message":"intent=rebase reason=rebase-conflict-sentinel"}]' ;;
+  *) echo '[]' ;;
+esac | jq -r "$q"
+EOF
+  export AWS_FIXTURES="${T}/churn"
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qF 'pull/500) | 12 | $12.00 | 100% | 50% | merged |' "${OUT}/report.md" || { cat "${OUT}/report.md"; false; }
+  ev="$(jq -r '.candidates[] | select(.key == "churn:combsmith/markets:pr-500") | .evidence' "${OUT}/candidates.json")"
+  grep -qxF '| `issue_comment` | rebase-conflict-sentinel | 11 | 11 |' <<< "$ev" || { echo "$ev"; false; }
+  [[ "$ev" == *"11 of the 12 runs"* ]]
+  run ! grep -q 'secret-app' "$GH_LOG"
+  # reads only
+  run ! grep -Eq -- '-X|--method|-f |-F ' "$GH_LOG"
+}
+
+@test "live: with every GitHub lookup failing, the report and the candidates still stand (#3103)" {
+  churn_input 12 0
+  printf '#!/usr/bin/env bash\nexit 1\n' > "${T}/bin/gh"
+  export AWS_FIXTURES="${T}/churn"
+  ANOMALY_DRY_RUN=false run bash "$SCRIPT" build "$OUT"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  grep -qF 'pull/500) | 12 | $3.00 | 75% | 50% | unknown |' "${OUT}/report.md"
+  [ -s "${OUT}/candidates.json" ]
+  [[ "$output" == *"GitHub lookups"*"failed"* ]] || { echo "$output"; false; }
+}
+
+@test "offline: the build makes no GitHub call (#3103)" {
+  churn_input 12 0
+  build_fixture "${T}/churn"
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ ! -s "$GH_LOG" ] || { cat "$GH_LOG"; false; }
 }
