@@ -38,6 +38,7 @@ CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "advisory-read
 FIELDS = ("severity", "category", "file", "line", "title", "message")
 CREDIT = re.compile(r"[ \t]*\{\{first-raised-by:([^{}]*)\}\}")
 MARKER = re.compile(r"\s*<!-- pr-review-agent v1 [^>]*-->")
+MENTION = re.compile(r"(?<![\w/.@-])@[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:/[\w.-]+)?")
 REMOVED = "(an advisory reader's words, removed)"
 # Shorter texts are also what a reviewer would write unprompted. One with an @ may name a person: it always counts.
 LEAST_TEXT, LEAST_SENTENCE = 20, 40
@@ -137,10 +138,10 @@ def copied(readers: dict) -> re.Pattern | None:
                 if not isinstance(text, str):
                     continue
                 whole = " ".join(text.split())
-                if len(whole) >= LEAST_TEXT or "@" in whole:
+                if len(whole) >= LEAST_TEXT or MENTION.search(whole):
                     texts.add(whole)
                 for part in re.split(r"(?<=[.!?])\s+", whole):
-                    if len(part) >= LEAST_SENTENCE or "@" in part:
+                    if len(part) >= LEAST_SENTENCE or MENTION.search(part):
                         texts.add(part)
     texts.discard("")
     if not texts:
@@ -161,16 +162,24 @@ def credit(verdict: dict, results: dict) -> None:
     settle(verdict, readers)
     words = copied(readers)
     credited: list = []
+    skip: set = set()
 
     def named(found) -> str:
         name = found.group(1).strip()
-        if name not in readers:
+        if name not in readers or name in skip:
             return ""
         credited.append(name)
         return " _(first raised by the advisory reader %s)_" % name
 
     def own(text: str) -> str:
         return CREDIT.sub(named, words.sub(REMOVED, text) if words else text)
+
+    def guarded(text: str) -> str:
+        # The review's own marker is not a reader's to remove, wherever it stands: without it an approval is refused.
+        marker = MARKER.search(text)
+        if not marker:
+            return own(text)
+        return own(text[:marker.start()]) + marker.group(0) + own(text[marker.end():])
 
     # Only .body (or .summary, for an escalation) is posted, never a finding's fields: a marker
     # in a finding credits nobody the reader can see, so it must not count.
@@ -179,34 +188,46 @@ def credit(verdict: dict, results: dict) -> None:
             if isinstance(each.get(field), str):
                 each[field] = own(each[field])
     credited.clear()
-    if isinstance(verdict.get("summary"), str):
-        verdict["summary"] = own(verdict["summary"])
     note = line_of(results, readers)
 
-    def uncredited(done: list) -> str:
-        adopted = [each for each in findings_of(verdict) if "adopted_from" in each]
-        names = [each["adopted_from"] for each in adopted]
-        short = {name for name in names if done.count(name) < names.count(name)}
+    def render(text: str, step) -> tuple:
+        """The text, and the readers with an adopted finding it does not credit one by one."""
+        skip.clear()
+        credited.clear()
+        out = step(text)
+        adopted = [each["adopted_from"] for each in findings_of(verdict) if "adopted_from" in each]
+        short = {name for name in adopted if credited.count(name) < adopted.count(name)}
+        if short:
+            # a count cannot say which finding lacks its credit: list that reader's findings in one place only
+            skip.update(short)
+            credited.clear()
+            out = step(text)
+        skip.clear()
+        return out, short
+
+    def uncredited(short: set) -> str:
         if not short:
             return ""
         return "\n\n_First raised by an advisory reader: %s._" % ", ".join(
-            "%s (%s)" % (place_of(each), each["adopted_from"]) for each in adopted if each["adopted_from"] in short)
+            "%s (%s)" % (place_of(each), each["adopted_from"]) for each in findings_of(verdict)
+            if each.get("adopted_from") in short)
 
-    if verdict.get("decision") == "escalate" and isinstance(verdict.get("summary"), str):
-        # an escalation to a human posts the summary, not the body
-        verdict["summary"] += "\n\n" + note + uncredited(credited)
-    credited.clear()
+    summary = verdict.get("summary")
+    if isinstance(summary, str):
+        if verdict.get("decision") == "escalate":
+            # an escalation to a human posts the summary, not the body
+            out, short = render(summary, own)
+            verdict["summary"] = out + "\n\n" + note + uncredited(short)
+        else:
+            verdict["summary"] = own(summary)
     body = verdict.get("body")
     if not isinstance(body, str) or not body:
         return
-    # The review's own marker is not a reader's to remove: without it an approval is refused.
-    marker = MARKER.match(body)
-    head = marker.group(0) if marker else ""
-    text = own(body[len(head):])
-    note += uncredited(credited)
+    text, short = render(body, guarded)
+    note += uncredited(short)
     before, heading, after = text.partition("\n### Findings")
-    verdict["body"] = head + (before.rstrip("\n") + "\n\n" + note + "\n" + heading + after if heading
-                              else text + "\n\n" + note)
+    verdict["body"] = (before.rstrip("\n") + "\n\n" + note + "\n" + heading + after if heading
+                       else text + "\n\n" + note)
 
 
 # ── The command ──────────────────────────────────────────────────────────────
