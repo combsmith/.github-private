@@ -983,7 +983,7 @@ assert s["structured_share"] == 0.76, s
 PY
 }
 
-@test "hooks-soak.sql: only dev-lead records in the window count, both dates included; settled follows the newest partition" {
+@test "hooks-soak.sql: only dev-lead records in the window count, both dates included; settled follows the window end for every row" {
   _hooks_soak <<'PY'
 add(1, day(START, -1))
 add(2, START)
@@ -993,8 +993,8 @@ add(5, persona="pr-review")
 q.TODAY = datetime.date.fromisoformat(day(END, 7))
 by = rows()
 assert (by["(all)"]["fix_reviews_passes"], by["stable"]["fix_reviews_passes"], by["next"]["fix_reviews_passes"]) == (2, 1, 1), by
-# END is still the oldest day the daily conversion rewrites
-assert [bool(by[r]["settled"]) for r in ("(all)", "stable", "next")] == [False, True, False], by
+# every row waits for the window end; END is still the oldest day the daily conversion rewrites
+assert [bool(by[r]["settled"]) for r in ("(all)", "stable", "next")] == [False, False, False], by
 q.TODAY = datetime.date.fromisoformat(day(END, 8))
 assert all(r["settled"] for r in rows().values())
 PY
@@ -1006,9 +1006,9 @@ PY
   [ "$status" -eq 0 ]
   [ "$(grep -c "FROM otel_agent\." <<< "$output")" -eq 1 ]
   grep -Eq "WHERE o\.event_date BETWEEN '[0-9-]{10}' AND '[0-9-]{10}'" <<< "$output"
-  # three date literals: start, end, and the same end in the '(all)' settled test
+  # three date literals: start, end, and the same end in the settled test
   [ "$(grep -Eo "'[0-9]{4}-[0-9]{2}-[0-9]{2}'" <<< "$(grep -v '^--' "$q")" | wc -l)" -eq 3 ]
-  [ "$(grep -Eo "AND '[0-9-]{10}'" <<< "$output" | grep -Eo "[0-9-]{10}")" = "$(grep -Eo "THEN '[0-9-]{10}'" <<< "$output" | grep -Eo "[0-9-]{10}")" ]
+  [ "$(grep -Eo "AND '[0-9-]{10}'" <<< "$output" | grep -Eo "[0-9-]{10}")" = "$(grep -Eo "'[0-9-]{10}' < CAST" <<< "$output" | grep -Eo "[0-9-]{10}")" ]
   # In Trino 1.0 * a / b on bigints is a decimal with ONE digit: 0.95 would read 0.9 or 1.0
   run ! grep -Eq "1\.0 \*" <<< "$output"
   header="$(grep '^--' "$q")"

@@ -3,7 +3,7 @@
 -- records (#3114).
 --
 -- THE WINDOW: set the two dates in the event_date BETWEEN below, both included (UTC event
--- dates). They stay literals so Athena prunes partitions; the '(all)' settled test near the
+-- dates). They stay literals so Athena prunes partitions; the settled test near the
 -- end repeats the end date, so change it there too (a test fails if they differ). They are the first 14 full days after #3114 merged. A ring has data only
 -- from the day its channel tag got #3114, so start on the first full day after
 -- that. Rows from before it have no intent and count in no measure.
@@ -25,15 +25,16 @@
 -- broken). It is counted in unknown_block_passes, never as 0 blocks. A blocked
 -- pass that ended with no verdict counts as not self-corrected.
 -- rate_limit_source is the first source that classified a rate limit in the run, so
--- the coverage counts runs, not rate-limited calls. It covers every intent.
+-- the coverage counts runs, not rate-limited calls. It covers every intent. The bias
+-- is upward: a run whose first rate limit was structured counts as covered even if a
+-- later one was regex only, so structured_share reads high against the 95% threshold.
 --
 -- The two shares and the mean are NULL when their denominator (blocked_passes, or
 -- rate_limited_runs) is under 20. The counts are always shown.
 --
--- settled is false while the row's newest partition is inside the 7-day rewrite
--- window (ADR-0019 decision 10): it can still change. A ring's row uses its newest
--- present partition; '(all)' uses the window's last date, so it is settled only when
--- the whole window has settled, even if its last days have no records yet.
+-- settled is false until the window's last date is outside the 7-day rewrite window
+-- (ADR-0019 decision 10), the same for every row: later window days can still add or
+-- rewrite a quiet ring's records, even if its own newest partition is old.
 --
 -- HOOK OVERHEAD has no recorded source. Claude Code reports it, as
 -- total_duration_ms on the claude_code.hook_execution_complete event, with
@@ -105,6 +106,6 @@ SELECT
   c.both_runs,
   c.regex_only_runs,
   CASE WHEN c.rate_limited_runs >= 20 THEN round(CAST(c.structured_only_runs + c.both_runs AS double) / c.rate_limited_runs, 4) END AS structured_share,
-  CASE WHEN c.ring = '(all)' THEN '2027-01-13' ELSE c.last_outcome_date END < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
+  '2027-01-13' < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
 FROM counts c
 ORDER BY CASE WHEN c.ring = '(all)' THEN 0 ELSE 1 END, c.ring

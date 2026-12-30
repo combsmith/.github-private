@@ -972,7 +972,7 @@ Setup, by a maintainer: [`../aws/README.md`](../aws/README.md#observability-cost
 (#2820) asks for, from the four `run_outcomes` columns #3114 added. Tests:
 `tests/otel_parquet.bats`.
 
-Set the window by editing the two dates in the query's `event_date BETWEEN` (both included, UTC), and the same end date in the `'(all)'` settled test (a test fails if they differ). They are literals so Athena prunes partitions. A ring
+Set the window by editing the two dates in the query's `event_date BETWEEN` (both included, UTC), and the same end date in the settled test (a test fails if they differ). They are literals so Athena prunes partitions. A ring
 has data only from the day its channel tag got #3114, so start on the first full
 day after that. The query returns one row per ring and one overall row.
 
@@ -990,7 +990,7 @@ day after that. The query returns one row per ring and one overall row.
 | `both_runs` | Those the hook and the output regex both classified (`both`) |
 | `regex_only_runs` | Those the regex alone classified (`regex`) |
 | `structured_share` | (`structured_only_runs` + `both_runs`) / `rate_limited_runs`. #2820: 0.95 or more |
-| `settled` | False while the row's newest partition is inside the 7-day rewrite window. The `(all)` row covers every ring, and is settled only once the window's last date is outside the rewrite window |
+| `settled` | False until the window's last date is outside the 7-day rewrite window; the same for every row, since later window days can still add or rewrite a quiet ring's records |
 
 The rate, the mean and the share are NULL when their denominator is under 20.
 
