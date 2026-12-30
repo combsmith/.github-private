@@ -195,7 +195,6 @@ def credit(verdict: dict, results: dict) -> None:
     # The review's own marker is not a reader's to remove: without it an approval is refused.
     marker = MARKER.match(body)
     head = marker.group(0) if marker else ""
-    credited.clear()
     text = own(body[len(head):])
     note += uncredited(credited)
     before, heading, after = text.partition("\n### Findings")
