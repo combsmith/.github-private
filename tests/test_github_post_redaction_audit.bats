@@ -54,6 +54,10 @@ OTHER_ROUTE_REDACTS=(
   scripts/lib/rebase-integrity-gate.sh
 )
 
+# Added from main after #2830's audit (checked 2026-12-30): templated bot text
+# only. auto-merge.sh and merge-queue-state.sh post fixed dev-lead notices; the
+# model-*.sh scripts call no model and post texts built from policy, scores and
+# provider model lists (scripts/lib/model-*.sh).
 EXEMPT=(
   scripts/decision-brief/open-pr.sh
   scripts/dev-lead-fix-ci.sh
@@ -61,14 +65,20 @@ EXEMPT=(
   scripts/evals/notify-eval-health.sh
   scripts/initiative-driver.sh
   scripts/lib/advisory-review-gate.sh
+  scripts/lib/auto-merge.sh
   scripts/lib/channel-pin-guard.sh
   scripts/lib/hold-label.sh
   scripts/lib/maintainer-comment-gate.sh
   scripts/lib/merge-queue-dequeue.sh
+  scripts/lib/merge-queue-state.sh
   scripts/lib/partial-evidence-marker.sh
   scripts/lib/pr-automation-budget.sh
   scripts/lib/verify-approval-review.sh
+  scripts/model-detection.sh
+  scripts/model-gates.sh
   scripts/model-price-pr.sh
+  scripts/model-promote.sh
+  scripts/model-watch.sh
   scripts/premature-closure-audit.sh
   scripts/review-batch.sh
   scripts/review-one-pr.sh
