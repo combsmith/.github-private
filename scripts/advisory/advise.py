@@ -12,27 +12,44 @@ It asks the readers `config/advisory-readers.json` gives the path, and writes in
   advice.<reader>.json   each reader's Result, as scripts/advisory/advice.py shapes it, asked or not
   cost.json              {path, effort, final, asks, cost_usd, readers: {name: {family, asks, cost_usd}}}
 
-`cost.json` is written before the first request with every ask at its worst case and `final` false, and replaced at the
-end, so a step killed in between never reads as free. At the end an ask of unknown cost counts at its worst case, and
+`cost.json` is written before the first request with every reader's first ask at its worst case and `final` false, again
+before each ask about a later part, with that ask's worst case in it, and replaced at the end: a step killed in between
+never shows less than may have been spent. At the end an ask of unknown cost counts at its worst case, and
 one that cannot have been billed (never sent, or a rate limit that counted no token) counts nothing.
 
 It exits 0 whatever a reader does: a reader not asked, or that did not answer, has a Result with the reason. Only a
 command line it cannot read exits 2.
 
-Skipped, before anything is sent: `no_key`; `too_large`, a prompt of more than `prompt_characters` UTF-8 bytes (a token
-is a byte at least, so this is what makes the worst case one); `budget`, a worst case over what the readers before it
-in the config left of `ceiling_usd_per_review`; `not_called`, a fallback that was not needed.
+Parts (#3175). A prompt holds at the most `prompt_characters` UTF-8 bytes (a token is a byte at least, so this is what
+makes the worst case one). A longer diff is split by advice.py, source and workflows first, and a reader is asked about
+each part in turn. Its one Result holds the findings of the parts it read, the sums of their usage, and
+
+  parts   {count, read, not_read}: how many parts there were, how many it read, and the paths it did not read whole,
+          those no part could show included. Paths are the PR author's text.
+
+A sum with a count or a cost not known in it is null. A Result with a part not read, or a path no part could show, is
+`incomplete`, with the reason of the first such part or `too_large`, and keeps its findings. A part that fails loses only
+itself; but after a key or an account that was refused, no more is asked.
+
+Money. A part after the first is asked only where what is spent, the worst case of every ask in flight and its own are
+together within the review's ceiling and what is left of the day's. Where only an ask in flight stands in the way, it is
+waited for. An ask that has ended counts what it cost.
+
+Skipped, before anything is sent: `no_key`; `too_large`, a diff that no split can fit; `budget`, a worst case over what
+the readers before it in the config left of `ceiling_usd_per_review`; `not_called`, a fallback that was not needed.
 
 The day (#3090). --day-left is what scripts/advisory/day_spend.py found left of the day's ceiling. Where the worst case
 of all the readers to be asked is more than that, none is asked and every Result says `budget`; where it is no amount,
 every Result says `budget_unreadable`. Left out, as in a run by hand, the day has no ceiling.
 
 Fallback. A reader with `fallback_of` is asked only where that reader was not reached, ran out of time or was rate
-limited at its second ask, and none of its asks can have been billed (record 2304).
+limited at its second ask, and none of its asks can have been billed (record 2304). This is held for each part by
+itself, once that reader has done with all of them.
 
 Time. Each host family's readers are a lane, and the lanes run at once. A reader's turn ends where only the `share` of
 each reader after it, its fallback too, is left of WHOLE, less CANCEL_WAIT for a background response's cancel and, where
-a reader follows, DELETE_WAIT for its delete: each has a limit of its own, so slow polls cannot squeeze it. GRACE seconds
+a reader follows, DELETE_WAIT for its delete: each has a limit of its own, so slow polls cannot squeeze it. A part after
+the first is asked only while as long as the reader's longest part took, and a LEAST-th of its `share`, is left. GRACE seconds
 later the command stops waiting for any lane. A lane still running then is in a request that hung past its own limit,
 such as a look-up of its host's name, and a cancel or delete to that host would most likely hang the same way: none is
 sent. Its response is counted in `undeleted`, and priced at its worst case.
@@ -65,6 +82,8 @@ POLL = 10               # seconds between two reads of a response still running
 LONGEST_WAIT = 90       # the longest wait a rate limit may name and be waited for
 DELETE_WAIT = 10        # the limit on a stored response's delete, kept from the turn before a later reader's
 CANCEL_WAIT = 10        # the limit on a running response's cancel, kept from every background reader's turn
+LEAST = 3               # a part after the first needs this fraction of the reader's share, one third, left of its turn
+REFUSED = ("no_key", "no_credit")                               # the reasons that hold for every later ask too
 ASKS = ("create", "chat")                                       # the acts that may be billed
 RUNNING = ("queued", "in_progress")
 ENDED = ("completed", "incomplete", "failed", "cancelled")      # a response in any other state may still run
@@ -73,6 +92,28 @@ MILLIONTH = Decimal("0.000001")
 
 class Closed(Exception):
     """The command has stopped waiting: nothing more is sent."""
+
+
+class Part:
+    """One reader's read of one part of the diff."""
+
+    def __init__(self, prompt: tuple, paths: set):
+        self.prompt, self.paths = prompt, paths
+        self.size = len("".join(prompt).encode("utf-8", "replace"))
+        self.asks = self.unbilled = self.unreached = 0
+        self.result = None      # once it has ended, asked or not
+
+    def bought_nothing(self) -> bool:
+        return self.asks == self.unbilled + self.unreached
+
+    def calls_fallback(self) -> bool:
+        reason = self.result["reason"] if self.result else None
+        return self.bought_nothing() and (reason == "timed_out" or (reason == "transport" and self.unreached > 0)
+                                          or (reason == "rate_limited" and self.asks > 1))
+
+    def cost(self, worst: Decimal) -> Decimal:
+        known = self.result["usage"]["cost_usd"] if self.result else None
+        return Decimal(str(known)) if known is not None else Decimal(0) if self.bought_nothing() else worst
 
 
 class Read:
@@ -84,25 +125,57 @@ class Read:
         self.key = env.get(KEYS.get(self.family, "")) or ""
         self.first = reader.get("fallback_of")      # the reader this one stands in for
         self.skip = None                            # why it is not asked, once known
-        self.worst = Decimal(0)                     # the most its ask may cost, in USD
-        self.asks = self.unbilled = self.unreached = 0
+        self.worst = Decimal(0)                     # the most one ask may cost, in USD
+        self.held = Decimal(0)                      # what is kept for its ask in flight, or for its first one
+        self.parts, self.left_out = [], {}          # what it is asked about, and the paths no part can show
+        self.now = None                             # the part it is being asked about
         self.created = self.unstored = 0            # responses asked for, and those known not to be stored
         self.began = None                           # when its read began, on the command's clock
         self.last = self.http = self.raised = None  # for the log: the last ask or poll, its status, what raised
         self.result = None
         self.done = threading.Event()
 
-    def bought_nothing(self) -> bool:
-        return self.asks == self.unbilled + self.unreached
-
-    def calls_fallback(self) -> bool:
-        reason = self.result["reason"] if self.result else None
-        return self.bought_nothing() and (reason == "timed_out" or (reason == "transport" and self.unreached > 0)
-                                          or (reason == "rate_limited" and self.asks > 1))
+    @property
+    def asks(self) -> int:
+        return sum(part.asks for part in self.parts)
 
     def cost(self) -> Decimal:
-        known = self.result["usage"]["cost_usd"] if self.result else None
-        return Decimal(str(known)) if known is not None else Decimal(0) if self.bought_nothing() else self.worst
+        return sum((part.cost(self.worst) for part in self.parts), Decimal(0))
+
+    def committed(self) -> Decimal:
+        """What its ended asks cost, and what is held for the next."""
+        return self.held + sum((part.cost(self.worst) for part in self.parts if part.result), Decimal(0))
+
+    def unasked(self, reason: str, asks: int = 0) -> dict:
+        return advice.unasked(self.name, dict({"model": None}, **self.reader), reason, asks)
+
+    def joined(self, reason: str, changed: set, seconds: float) -> dict:
+        """The one Result of all its parts. `reason` is why one that has not ended has none."""
+        for part in self.parts:
+            part.result = part.result or self.unasked(reason, part.asks)
+        results = [part.result for part in self.parts] or [self.unasked(self.skip or reason)]
+        unread = [part for part in self.parts if part.result["reason"] is not None]
+        read = [part for part in self.parts if part.result["reason"] is None]
+        # A fallback's part that was not its to read says less than one it was asked about.
+        lost = [part.result for part in unread if part.result["reason"] != "not_called"] or [part.result for part in unread]
+        result = dict((lost or results)[0])
+        if read and (unread or self.left_out):
+            result.update(status="incomplete", reason=result["reason"] or "too_large")
+
+        def total(name: str):
+            counts = [part.result["usage"][name] for part in self.parts if not part.bought_nothing()]
+            return None if not counts or None in counts else sum(Decimal(str(count)) for count in counts)
+        tokens, cost = [total(name) for name in ("input_tokens", "output_tokens")], total("cost_usd")
+        malformed = {rule: sum(each["malformed"].get(rule, 0) for each in results) for rule in advice.RULES}
+        missed = set(self.left_out).union(changed.difference(*(part.paths for part in read)), *(part.paths for part in unread))
+        result.update(findings=[finding for each in results for finding in each["findings"]],
+                      malformed={rule: count for rule, count in malformed.items() if count},
+                      off_change=sum(each["off_change"] for each in results),
+                      usage={"input_tokens": None if tokens[0] is None else int(tokens[0]),
+                             "output_tokens": None if tokens[1] is None else int(tokens[1]),
+                             "cost_usd": None if cost is None else float(cost), "seconds": seconds, "asks": self.asks},
+                      parts={"count": len(self.parts), "read": len(read), "not_read": sorted(missed)})
+        return result
 
 
 # ── Before anything is sent ──────────────────────────────────────────────────
@@ -113,25 +186,55 @@ def worst_case(reader: dict) -> Decimal:
     return (reader["prompt_characters"] * price["input"] + reader["output_tokens"] * price["output"]) / 1000000
 
 
-def refusal(read: Read, prompt: tuple | None, left: Decimal) -> str | None:
-    """Why a reader is not asked, or None. `left` is what is left of the review's ceiling."""
+class Change:
+    """The change the readers are asked about: `text`, its diff, or None where there is none to ask about."""
+
+    def __init__(self, rules: str, diff: str):
+        self.text, self.rules, self.paths, self.splits = None, None, set(), {}
+        try:
+            text = pathlib.Path(diff).read_bytes().decode("utf-8", "replace")
+            try:
+                self.rules = pathlib.Path(rules).read_bytes().decode("utf-8", "replace")
+            except FileNotFoundError:       # rules may be absent
+                pass
+            advice.build_prompt(self.rules, "")     # raises where the instruction cannot be read
+            self.paths, self.text = advice.changed_paths(text), text
+        except Exception:
+            pass
+
+    def split(self, limit: int) -> tuple:
+        """`(parts, left_out)` for a reader of this limit: a diff that fits as it is, a longer one in reading order."""
+        if limit not in self.splits:
+            _, parts, left_out = advice.split_prompt(self.rules, self.text, limit)
+            if len(parts) != 1 or left_out:
+                _, parts, left_out = advice.split_prompt(self.rules, advice.ordered(self.text), limit)
+            self.splits[limit] = parts, left_out
+        return self.splits[limit]
+
+
+def refusal(read: Read, change: Change, first: Read, left: Decimal) -> str | None:
+    """Why a reader is not asked, or None. `first` is the reader whose parts it is asked about, itself or the one it
+    stands in for, and `left` what is left of the review's ceiling."""
+    if change.text is not None:
+        parts, read.left_out = change.split(first.reader["prompt_characters"])
+        read.parts = [Part(*part) for part in parts]
     if not read.key or not read.key.isascii() or any(not c.isprintable() or c == " " for c in read.key):
         return "no_key"         # none, or one the transport would refuse
-    if prompt is None:
+    if change.text is None:
         return "transport"
-    if len("".join(prompt).encode("utf-8", "replace")) > read.reader["prompt_characters"]:
-        return "too_large"
+    if all(part.size > read.reader["prompt_characters"] for part in read.parts):
+        return "too_large"      # also where there is no part
     read.worst = worst_case(read.reader)
     return None if read.worst <= left else "budget"
 
 
-def choose(reads: dict, prompt: tuple | None, ceiling: Decimal) -> None:
+def choose(reads: dict, change: Change, ceiling: Decimal) -> None:
     """Gives each reader that is not to be asked its reason, in the config's order."""
     left = ceiling
     seen = set()
     for read in reads.values():
         try:
-            read.skip = refusal(read, prompt, left)
+            read.skip = refusal(read, change, reads.get(read.first, read), left)
         except Exception:       # an entry that cannot be read is that reader's loss alone
             read.skip = "transport"
         if read.skip is None and read.first is not None and (read.first not in reads or (read.first in seen and reads[read.first].skip)):
@@ -144,11 +247,13 @@ def choose(reads: dict, prompt: tuple | None, ceiling: Decimal) -> None:
             read.skip = "not_called"
 
 
-def stop_for_the_day(reads: dict, said: str | None) -> None:
-    """Gives every reader the day's reason, where the day stops the reads. `said` is --day-left."""
+def stop_for_the_day(reads: dict, said: str | None) -> Decimal | None:
+    """What is left of the day's ceiling, or None for no such limit. `said` is --day-left. Where the day stops the reads,
+    every reader is given its reason."""
     asked = [read for read in reads.values() if read.skip is None]
     if said is None or not asked:
-        return
+        return None
+    limit = None
     try:
         limit = Decimal(said)
         if limit.is_nan():      # a NaN compares with nothing and raises nothing: refuse it here
@@ -160,19 +265,7 @@ def stop_for_the_day(reads: dict, said: str | None) -> None:
     if reason is not None:
         for read in reads.values():
             read.skip = reason
-
-
-def prompt_of(rules: str, diff: str) -> tuple:
-    """`(prompt, changed paths)`, or `(None, empty)` where there is no diff to ask about. Rules may be absent."""
-    try:
-        said = pathlib.Path(diff).read_bytes().decode("utf-8", "replace")
-        try:
-            base = pathlib.Path(rules).read_bytes().decode("utf-8", "replace")
-        except FileNotFoundError:
-            base = None
-        return advice.build_prompt(base, said), advice.changed_paths(said)
-    except Exception:
-        return None, set()
+    return limit
 
 
 # ── One reader ───────────────────────────────────────────────────────────────
@@ -209,45 +302,84 @@ def wait_of(read: Read, answer: dict, left: float) -> int | None:
 
 
 class Asker:
-    """What the readers' lanes share: the prompt, the clock, the transport, and the one gate that closes them."""
+    """What the readers' lanes share: the money, the clock, the transport, and the one gate that closes them."""
 
-    def __init__(self, effort: str, prompt, changed: set, live, clock, sleep):
-        self.effort, self.prompt, self.changed = effort, prompt, changed
+    def __init__(self, effort: str, changed: set, reads: dict, limit: Decimal, record, live, clock, sleep):
+        self.effort, self.changed, self.reads = effort, changed, reads
+        self.limit, self.record = limit, record     # the most all asks may cost together, and what writes cost.json
         self.live, self.clock, self.sleep = live, clock, sleep
-        self.gate, self.closed = threading.Lock(), False
+        self.gate, self.closed = threading.Condition(), False       # notified where an ask ends
+
+    def reserve(self, read: Read, part: Part, late: float) -> str | None:
+        """Holds the worst case of a reader's next ask, in cost.json before it is sent, or says why it is not asked.
+        `late` is when it is too late to ask."""
+        with self.gate:
+            while True:
+                if self.closed:
+                    raise Closed
+                if late - self.clock() < 0:
+                    return "timed_out"
+                if read.held:           # its first ask, held for since before the first request
+                    break
+                if sum((each.committed() for each in self.reads.values()), read.worst) <= self.limit:
+                    read.held = read.worst
+                    try:
+                        self.record()
+                    except OSError:     # a spend that cannot be recorded is not made
+                        read.held = Decimal(0)
+                        return "transport"
+                    break
+                if all(each.now is None for each in self.reads.values()):
+                    return "budget"
+                self.gate.wait(late - self.clock())
+            read.now = part
+        return None
+
+    def end(self, read: Read, part: Part, result: dict) -> None:
+        """Gives a part its result, and what was held for its ask back."""
+        with self.gate:
+            if self.closed:
+                raise Closed
+            part.result = result
+            if read.now is part:
+                read.now, read.held = None, Decimal(0)
+                for each in self.reads.values():    # and what a fallback was promised, where no part calls it yet
+                    if each.first == read.name and not any(its.calls_fallback() for its in read.parts):
+                        each.held = Decimal(0)
+                self.gate.notify_all()
 
     def send(self, read: Read, request: dict, seconds: int) -> dict:
         """Sends one request, and counts it before it goes, since one not answered may still be billed."""
-        act, asked = request["act"], request["act"] in ASKS
+        act, asked, part = request["act"], request["act"] in ASKS, read.now
         client = self.live(read.reader["host"], read.key, seconds)
         with self.gate:
             if self.closed:
                 raise Closed
-            read.asks += asked
+            part.asks += asked
             read.created += act == "create"
             if asked or act == "read":
                 read.last, read.http = act, None
         try:
             answer = client.send(request)
         except transport.Unreached:
-            read.unreached += asked
+            part.unreached += asked
             read.unstored += act == "create"
             raise
         status = answer.get("status")
         if asked or act == "read":
             read.http = status if type(status) is int else None
         if asked and billed_nothing(answer):
-            read.unbilled += 1
+            part.unbilled += 1
         if act == "create" and type(status) is int and 400 <= status < 500:     # a 5xx may have stored it
             read.unstored += 1
         return answer
 
     def ask(self, read: Read, turn: float) -> dict:
-        """The last answer of one reader: asked once, and once more after the wait a rate limit names; a background
-        response is read until it has ended, cancelled if it has not, and deleted."""
+        """The last answer of one reader about one part: asked once, and once more after the wait a rate limit names; a
+        background response is read until it has ended, cancelled if it has not, and deleted."""
         def limit() -> int:
             return min(read.reader["seconds"], max(1, int(turn - self.clock())))
-        request = request_of(read.reader, self.effort, self.prompt)
+        request = request_of(read.reader, self.effort, read.now.prompt)
         answer = self.send(read, request, limit())
         wait = wait_of(read, answer, turn - self.clock())
         if wait is not None:
@@ -286,27 +418,39 @@ class Asker:
         except Exception:
             return {}
 
-    def read(self, read: Read, first: Read | None, turn: float) -> dict:
-        """One reader's Result. `first` is the reader it stands in for, waited for until its turn ends."""
-        began = read.began = self.clock()
-
-        def unasked(reason: str) -> dict:
-            return advice.unasked(read.name, read.reader, reason, read.asks, round(self.clock() - began, 1))
-        try:
-            if read.skip is not None:
-                return unasked(read.skip)
-            if first is not None:
-                if not first.done.wait(max(0.0, turn - self.clock())):
-                    return unasked("timed_out")
-                if not first.calls_fallback():
-                    return unasked("not_called")
-            if turn - self.clock() < 1:
-                return unasked("timed_out")     # its turn is spent: an ask would run past it
-            answer = self.ask(read, turn)
-            return advice.read(read.name, read.reader, answer, self.changed, read.asks, round(self.clock() - began, 1))
-        except Exception as err:    # whatever one reader's read raises is that reader's Result, and no other's
-            read.raised = err
-            return unasked("transport")
+    def read(self, read: Read, first: Read | None, turn: float) -> None:
+        """Gives each part of one reader its result. `first` is the reader it stands in for, waited for until its turn
+        ends."""
+        read.began = self.clock()
+        reason, longest = read.skip, None
+        if reason is None and first is not None:
+            if first.done.wait(max(0.0, turn - self.clock())):
+                for part, its in zip(read.parts, first.parts):
+                    if not its.calls_fallback():
+                        self.end(read, part, read.unasked("not_called"))
+            else:
+                reason = "timed_out"
+        for part in read.parts:
+            if part.result is not None:
+                continue
+            if reason is None and part.size > read.reader["prompt_characters"]:
+                self.end(read, part, read.unasked("too_large"))
+                continue
+            if reason is None:      # with less than a second left, a first ask would run past the turn
+                enough = 1 if longest is None else max(longest, read.reader["share"] / LEAST)
+                reason = self.reserve(read, part, turn - enough)
+            if reason is not None:
+                self.end(read, part, read.unasked(reason))
+                continue
+            began = self.clock()
+            try:
+                result = advice.read(read.name, read.reader, self.ask(read, turn), self.changed, part.asks, 0)
+            except Exception as err:    # whatever one part's read raises is that part's result, and no other's
+                read.raised, result = err, read.unasked("transport", part.asks)
+            self.end(read, part, result)
+            longest = max(longest or 0, self.clock() - began)
+            if result["reason"] in REFUSED:
+                reason = result["reason"]
 
 
 # ── All of them ──────────────────────────────────────────────────────────────
@@ -320,23 +464,26 @@ def _lane(asker: Asker, members: list, reads: dict, until: float, out: pathlib.P
             turn = until - sum(each.reader["share"] for each in later)
             if read.reader["api"] == "responses":
                 turn -= CANCEL_WAIT + (DELETE_WAIT if later else 0)
-            result = asker.read(read, reads.get(read.first), turn)
-        except Exception as err:
-            read.raised, result = err, None
+            asker.read(read, reads.get(read.first), turn)
+        except Exception as err:    # whatever one reader's read raises is that reader's loss, and no other's
+            read.raised = err
         with asker.gate:
             if asker.closed:
                 return
-            finish(read, result, out)
+            finish(asker, read, "transport", out)
+            asker.gate.notify_all()
 
 
-def finish(read: Read, result: dict | None, out: pathlib.Path, reason: str = "transport", seconds: float = 0) -> None:
-    """Writes a reader's Result and its line in the log, and lets its fallback go on."""
+def finish(asker: Asker, read: Read, reason: str, out: pathlib.Path) -> None:
+    """Writes a reader's Result and its line in the log, and lets its fallback go on. `reason` is why a part that has not
+    ended has no answer. The caller holds the gate."""
     try:
-        read.result = result or advice.unasked(read.name, dict({"model": None}, **read.reader), reason, read.asks, seconds)
+        read.result = read.joined(reason, asker.changed, 0 if read.began is None else round(asker.clock() - read.began, 1))
         write(out / ("advice.%s.json" % read.name), read.result)
     except Exception as err:        # one not written is that reader's loss alone
         read.raised = read.raised or err
     finally:
+        read.now, read.held = None, Decimal(0)
         read.done.set()
         log(line_of(read))
 
@@ -349,6 +496,9 @@ def line_of(read: Read) -> str:
              "findings=%d" % len(result["findings"]), "off_change=%d" % result["off_change"], "asks=%d" % read.asks]
     if result.get("fault"):
         words.insert(3, "fault=" + result["fault"])
+    parts = result.get("parts", {"count": 0, "read": 0, "not_read": []})
+    if parts["count"] > 1 or (parts["read"] and parts["not_read"]):
+        words += ["parts=%d" % parts["count"], "parts_read=%d" % parts["read"], "files_not_read=%d" % len(parts["not_read"])]
     words += ["malformed_%s=%d" % counted for counted in result.get("malformed", {}).items()]
     words += ["%s=%d" % (name, usage[name]) for name in ("input_tokens", "output_tokens") if usage.get(name) is not None]
     words += ["seconds=%.1f" % usage.get("seconds", 0), "cost=$%.2f" % read.cost()]
@@ -383,10 +533,10 @@ def write(path: pathlib.Path, document: dict) -> None:
 
 
 def cost_of(args, reads: dict, final: bool) -> dict:
-    """`cost.json`: before the first request each reader to be asked at its worst case, at the end what each cost."""
+    """`cost.json`: what each reader's ended asks cost and the worst case of those held for, and at the end what each cost."""
     def usd(value: Decimal) -> float:
         return float(value.quantize(MILLIONTH, ROUND_CEILING))      # up, so that a billed read is never 0
-    costs = {name: read.cost() if final else read.worst if read.skip is None else Decimal(0) for name, read in reads.items()}
+    costs = {name: read.cost() if final else read.committed() for name, read in reads.items()}
     return {"path": args.path, "effort": args.effort, "final": final, "asks": sum(read.asks for read in reads.values()),
             "cost_usd": usd(sum(costs.values(), Decimal(0))),
             "readers": {name: {"family": read.family, "asks": read.asks, "cost_usd": usd(costs[name])}
@@ -397,21 +547,25 @@ def job(args, env: dict, live, clock, sleep) -> None:
     until, ends = clock() + WHOLE, time.monotonic() + WHOLE + GRACE
     config = json.loads(pathlib.Path(args.config).read_text(encoding="utf-8"))
     reads = {name: Read(name, reader, env) for name, reader in config["readers"].items() if args.path in reader["paths"]}
-    prompt, changed = prompt_of(args.rules, args.diff)
-    if prompt is None:
+    change = Change(args.rules, args.diff)
+    if change.text is None:
         log("advise: the diff, the rules or the instruction could not be read; no reader is asked")
-    choose(reads, prompt, Decimal(str(config["ceiling_usd_per_review"])))
-    stop_for_the_day(reads, args.day_left)
+    ceiling = Decimal(str(config["ceiling_usd_per_review"]))
+    choose(reads, change, ceiling)
+    day = stop_for_the_day(reads, args.day_left)
+    for read in reads.values():
+        read.held = read.worst if read.skip is None else Decimal(0)
     out = pathlib.Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     try:
         write(out / "cost.json", cost_of(args, reads, False))
     except OSError:         # a spend that cannot be recorded is not made
         for read in reads.values():
-            read.skip = "transport"
+            read.skip, read.held = "transport", Decimal(0)
         log("advise: cost.json could not be written; no reader is asked")
 
-    asker = Asker(args.effort, prompt, changed, live, clock, sleep)
+    asker = Asker(args.effort, change.paths, reads, ceiling if day is None else min(ceiling, day),
+                  lambda: write(out / "cost.json", cost_of(args, reads, False)), live, clock, sleep)
     lanes = {}
     for read in sorted(reads.values(), key=lambda each: each.first is not None):    # a fallback after its lane's own
         lanes.setdefault(read.family, []).append(read)
@@ -426,8 +580,7 @@ def job(args, env: dict, live, clock, sleep) -> None:
         asker.closed = True     # from here a lane left behind sends, writes and logs nothing
         for read in reads.values():
             if read.result is None:
-                finish(read, None, out, read.skip or "timed_out",
-                       0 if read.began is None else round(clock() - read.began, 1))
+                finish(asker, read, read.skip or "timed_out", out)
         write(out / "cost.json", cost_of(args, reads, True))
 
 

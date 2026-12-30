@@ -448,6 +448,27 @@ class Split(Case):
         self.assertEqual(start, 801)
 
 
+class Ordered(Case):
+    def test_source_and_workflows_come_before_tests_docs_and_what_a_tool_wrote(self):
+        ranks = ((".github/workflows/test.yml", "scripts/one.sh", "src/latest.py", "src/contest/a.go", "prompts/a.md",
+                  "requirements.txt", "docs.py"),
+                 ("tests/one.sh", "src/one_test.go", "a/test_one.py", "web/a.spec.ts", "b.bats", "src/__tests__/a.js"),
+                 ("README.md", "docs/a.py", "guide/a.rst"),
+                 ("package-lock.json", "a/yarn.lock", "go.sum", "pnpm-lock.yaml", "dist/a.js", "a.min.js", "a_pb2.py",
+                  ".github/workflows/a.lock.yml", "tests/__snapshots__/a.snap", "node_modules/a/README.md"))
+        files = {name: file_of(name, hunk_of(1, 1)) for names in ranks for name in names}
+        backwards = [name for names in reversed(ranks) for name in names]
+        self.assertEqual(advice.ordered("".join(files[name] for name in backwards)),
+                         "".join(files[name] for names in ranks for name in names))
+
+    def test_nothing_is_lost_and_a_note_before_the_first_file_stays_first(self):
+        doc, source = file_of("a.md", hunk_of(1, 1)), file_of("a.py", hunk_of(1, 1))
+        self.assertEqual(advice.ordered("a note\n" + doc + source), "a note\n" + source + doc)
+        # A last line with no line break must not run into the header of the file put after it.
+        self.assertEqual(advice.ordered(doc + source[:-1]), source + doc)
+        self.assertEqual(advice.ordered(""), "")
+
+
 class CutShort(Case):
     def test_a_whole_object_in_an_answer_cut_short_is_no_read(self):
         cut = {"status": "incomplete", "incomplete_details": {"reason": "max_output_tokens"}}

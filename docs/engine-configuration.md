@@ -564,6 +564,17 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   variable `PR_REVIEW_ADVISORY_DAY_USD` replaces it without a release: a plain number from 0 to 500,
   such as `20` or `7.50`. With any other value no reader is asked, and the run has a warning. Reviews
   running at the same time do not see each other's spend, so a day can go over (ADR-0026).
+- **A diff too long for one prompt is read in parts** (#3175). Over a reader's `prompt_characters` the diff is
+  split, source and workflow files first, then tests, docs, and lock and generated files, and the reader is
+  asked about each part in turn. One Result holds the findings and the summed usage of all of them. A part
+  after the first is asked only if what is spent, the worst case of every ask in flight and its own fit
+  the review's ceiling and what is left of the day's, and only while the reader has enough time left: as
+  long as its longest part took, and a third of its `share`. Kimi on Azure takes over only the parts for
+  which no ask of Kimi's can have been billed.
+- **A partial read** is `incomplete`, with the reason of the first part not read, or `too_large` where a file
+  cannot be split to fit. It keeps the findings of the parts that were read. The Result's `parts` holds how many
+  parts there were (`count`), how many were read (`read`) and the paths not read whole (`not_read`). The review
+  model is not given a partial read yet: it gets completed Results only.
 - **What `on` gives the review model.** The completed Results go into one file, whose path is
   `ADVISORY_READS_FILE`, without control, bidirectional and zero-width characters. The single and
   deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` appended; synthesis,

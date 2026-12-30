@@ -6,6 +6,7 @@ touches no network and no clock: `scripts/advisory/transport.py` sends, and its 
 
   build_prompt(rules, diff)     (instruction, data): what a reader is sent, as two parts
   split_prompt(rules, diff, limit)  the prompts a reader is sent for a diff too long for one, in order (#3174)
+  ordered(diff)                 the diff with the files most likely to matter first (#3175)
   changed_paths(diff)           the files a unified git diff changes
   read(...)                     the Result of an answer the transport returned, `{status, headers, body}`
   unasked(...)                  the Result of a reader with no answer in hand
@@ -50,10 +51,21 @@ LONGEST_LIST = 10000        # the most bytes of a part its list of files takes, 
 UNSPLIT = ("rules_too_long", "header_too_long", "line_too_long", "hunk_unreadable")
 HUNK = re.compile(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@(.*)", re.S)
 
+# Where a file is read among those of a long diff, by its path: the first group that matches, and with none it is source,
+# read before them all. A workflow, a prompt or an agent's profile is source, whatever its name.
+WRITTEN = re.compile(r"(?:^|/)(?:node_modules|vendor|dist|generated|__generated__|__snapshots__)/"
+                     r"|(?:^|/)(?:go\.sum|npm-shrinkwrap\.json|bun\.lockb)$"
+                     r"|[.-]lock(?:\.(?:json|ya?ml|hcl)|file)?$"
+                     r"|\.min\.(?:js|css)$|\.(?:map|snap)$|_pb2\.py$|\.pb\.go$|\.generated\.[a-z]+$")
+SOURCE = re.compile(r"^(?:\.github/(?:workflows|actions)|prompts|agents)/")
+TESTS = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|testdata|fixtures)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.[a-z]+$|\.bats$")
+DOCS = re.compile(r"(?:^|/)docs/|\.(?:md|mdx|rst|adoc)$")
+GROUPS = ((WRITTEN, 4), (SOURCE, 1), (TESTS, 2), (DOCS, 3))
+
 # Every reason a Result may give. A read is `failed` by the first and `incomplete` by any other.
 FAILED = ("unparsed", "not_the_model", "no_key", "no_credit", "transport")
 # The reasons a caller may give with no answer in hand.
-UNASKED = ("no_key", "too_large", "budget", "budget_unreadable", "not_called", "timed_out", "rate_limited", "transport")
+UNASKED = ("no_key", "no_credit", "too_large", "budget", "budget_unreadable", "not_called", "timed_out", "rate_limited", "transport")
 REASONS = tuple(dict.fromkeys(FAILED + UNASKED + ("cut_short", "refused")))
 # The hosts' error codes that have a reason of their own.
 FAULTS = {"content_filter": "refused", "context_length_exceeded": "too_large", "insufficient_quota": "no_credit",
@@ -263,6 +275,17 @@ def _path(header: list):
     """The path of a file's header lines, or None where they name none."""
     found = changed_paths("".join(header))
     return next(iter(found)) if len(found) == 1 else None
+
+
+def ordered(diff: str) -> str:
+    """The diff with its files in the order they are best read, for one that may not be read to its end: source and
+    workflows, then tests, docs, and what a tool wrote. Text before the first file stays first."""
+    def group(file: tuple) -> int:
+        path = _path(file[0])
+        return 0 if path is None else next((group for form, group in GROUPS if form.search(path)), 1)
+    whole = diff if diff.endswith("\n") or not diff else diff + "\n"      # the last file may not stay the last
+    return "".join("".join(header + [line for hunk in hunks for line in hunk])
+                   for header, hunks in sorted(_files(whole), key=group))
 
 
 def split_prompt(rules: str | None, diff: str, limit: int) -> tuple:
