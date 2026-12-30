@@ -30,8 +30,9 @@
 -- rate_limited_runs) is under 20. The counts are always shown.
 --
 -- settled is false while the row's newest partition is inside the 7-day rewrite
--- window (ADR-0019 decision 10): it can still change. Decide on settled rows, and
--- read '(all)' to know that the whole window has settled.
+-- window (ADR-0019 decision 10): it can still change. A ring's row uses its newest
+-- present partition; '(all)' uses the window's last date, so it is settled only when
+-- the whole window has settled, even if its last days have no records yet.
 --
 -- HOOK OVERHEAD has no recorded source. Claude Code reports it, as
 -- total_duration_ms on the claude_code.hook_execution_complete event, with
@@ -103,6 +104,6 @@ SELECT
   c.both_runs,
   c.regex_only_runs,
   CASE WHEN c.rate_limited_runs >= 20 THEN round(CAST(c.structured_only_runs + c.both_runs AS double) / c.rate_limited_runs, 4) END AS structured_share,
-  c.last_outcome_date < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
+  CASE WHEN c.ring = '(all)' THEN '2027-01-13' ELSE c.last_outcome_date END < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
 FROM counts c
 ORDER BY CASE WHEN c.ring = '(all)' THEN 0 ELSE 1 END, c.ring
