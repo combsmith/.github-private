@@ -789,6 +789,18 @@ text after"; do
   [ "$(grep -ci 'first raised' <<< "$body")" -eq 1 ]
 }
 
+@test "claims: a Result with fault and malformed, and one from before them, are both read (#3159)" {
+  local more
+  mkdir -p "$TEST_DIR/results"
+  for more in '{}' '{fault: null, malformed: {line: 1}}'; do
+    jq -n "{reader: \"kimi\", status: \"completed\", reason: null, findings: [{file: \"a.sh\", title: \"t\"}]} + $more" \
+      > "$TEST_DIR/results/advice.kimi.json"
+    python3 "$REPO_ROOT/scripts/advisory/handover.py" claims --results "$TEST_DIR/results" --out "$TEST_DIR/claims.json"
+    [ "$(jq -c . "$TEST_DIR/claims.json")" = '{"reads":[{"reader":"kimi","findings":[{"file":"a.sh","title":"t"}]}]}' ]
+    rm "$TEST_DIR/claims.json"
+  done
+}
+
 @test "credit: a marker for a reader no finding was adopted from is removed" {
   out="$(credit '[]' '{"decision":"escalate","findings":[{"file":"a.sh","line":1}],
     "summary":"mine {{first-raised-by:kimi}}","body":"- mine {{first-raised-by:kimi}}"}')"

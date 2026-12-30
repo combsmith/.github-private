@@ -20,6 +20,9 @@
 #     cost.json holds the worst case. A reader with no usable Result is `no_result`.
 #   - A cost is the one in cost.json. Where the vendor gave none that is the worst case,
 #     and "At worst case" counts such reads. Averages are over the reads asked.
+#   - "Badly formed answers" gives each reader's faults (why an answer was `unparsed`) and how
+#     many findings broke each rule, repaired or dropped: the codes of scripts/advisory/advice.py.
+#     A Result from before #3159 has neither, and its fault is `not_recorded`.
 #   - A day is the UTC day its artifact was created on, as the day's ceiling counts it.
 #   - "Also raised" is a text match. pr-review's findings exist only in the text it posts,
 #     so a finding counts as raised when a review or comment by BOT_USER with the marker of
@@ -73,6 +76,9 @@ READ_JQ='
     and (.title | type == "string" and . != "");
   def result_ok: .reader == $reader and (.status | IN("completed", "incomplete", "failed"))
     and (if .status == "completed" then .reason == null else .reason | str("\\A[a-z_]{1,40}\\z") end)
+    and (.fault | . == null or str("\\A[a-z_]{1,40}\\z"))
+    and (.malformed | . == null or (type == "object" and (to_entries
+         | all((.key | str("\\A[a-z_]{1,40}\\z")) and (.value | amount and . == floor)))))
     and (.findings | type) == "array" and (.findings | all(finding_ok))
     and (.usage | type) == "object" and (.usage.asks | amount) and (.usage.seconds | amount)
     and (.usage.cost_usd | . == null or amount);
@@ -82,7 +88,8 @@ READ_JQ='
          and (.value | (.family | IN("azure", "bedrock")) or .cost_usd == 0)));
   select(length == 1) | .[0] | select(type == "object")
   | if $reader == "" then select(cost_ok) | {kind: "cost", path, final, readers}
-    else select(result_ok) | {kind: "result", reader, status, reason, usage,
+    else select(result_ok) | {kind: "result", reader, status, reason, usage, malformed: (.malformed // {}),
+                              fault: (if .reason == "unparsed" then .fault // "not_recorded" else null end),
                               findings: [.findings[] | {severity, file, line, title}]} end
   | . + {artifact: $artifact, day: $day, repo: $repo, number: $number, sha: $sha}'
 
@@ -149,7 +156,8 @@ SUMMARY_JQ='
                  asked: (if $said then $said.usage.asks > 0 else $paid.asks > 0 or $paid.cost_usd > 0 end),
                  cost: $paid.cost_usd,
                  worst: ($paid != null and $paid.cost_usd > 0 and ($c.final != true or $said.usage.cost_usd == null)),
-                 seconds: $said.usage.seconds, findings: ($said.findings // [])}]})) as $reviews
+                 seconds: $said.usage.seconds, fault: $said.fault, malformed: ($said.malformed // {}),
+                 findings: ($said.findings // [])}]})) as $reviews
   | {
       ignored: (map(select(.kind == "ignored")) | length),
       bad: (map(select(.kind == "bad")) | {files: (map(.count) | add // 0), artifacts: map(.artifact | tonumber) | sort}),
@@ -161,6 +169,9 @@ SUMMARY_JQ='
            reasons: ([$asked[].reason | strings] | tally), unasked: ([.[] | select(.asked | not) | .reason // "none"] | tally),
            average_cost: ($costs | mean), highest_cost: ($costs | max), worst: ($asked | map(select(.worst)) | length),
            average_time: ($times | mean), longest_time: ($times | max),
+           faults: ([.[].fault | strings] | tally),
+           malformed: ([.[].malformed | to_entries[]] | group_by(.key) | map("`\(.[0].key)` \(map(.value) | add)")
+                       | if . == [] then "–" else join(", ") end),
            found: [("blocking", "major", "minor", "info") as $s | $found | count($s)]})),
       days: ($reviews | group_by(.day) | map(
         [.[].cost.readers // {} | .[]] as $paid | [.[].cost.path] as $paths
@@ -215,7 +226,7 @@ _rows() { jq -r --arg sep "$SEP" "$1 | map(. // \"\" | tostring) | join(\$sep)" 
 render_advisory_report() {
   local summary="$1" rows="$2" days="$3" read_count="$4" unread="$5"
   local ignored bad bad_in unpaid name asked done_ reasons unasked avg high worst avg_s long_s
-  local day azure bedrock single deep unknown blocking major minor info severity url sha place title mark
+  local day azure bedrock single deep unknown blocking major minor info faults malformed severity url sha place title mark
   IFS="$SEP" read -r ignored bad bad_in unpaid < <(
     _rows '[.ignored, .bad.files, (.bad.artifacts | map(tostring) | join(", ")), .unpaid]' "$summary")
 
@@ -253,6 +264,11 @@ render_advisory_report() {
   while IFS="$SEP" read -r name blocking major minor info; do
     printf '| `%s` | %s | %s | %s | %s |\n' "$name" "$blocking" "$major" "$minor" "$info"
   done < <(_rows '.readers[] | [.reader] + .found' "$summary")
+
+  printf '\n### Badly formed answers\n\n| Reader | Why an answer was `unparsed` | Findings repaired or dropped, by rule |\n|---|---|---|\n'
+  while IFS="$SEP" read -r name faults malformed; do
+    printf '| `%s` | %s | %s |\n' "$name" "$faults" "$malformed"
+  done < <(_rows '.readers[] | [.reader, .faults, .malformed]' "$summary")
 
   printf '\n## Per day (UTC)\n\n| Day | Azure | Bedrock | Total | Single path | Deep path | Path not known |\n'
   printf '|---|---:|---:|---:|---:|---:|---:|\n'
