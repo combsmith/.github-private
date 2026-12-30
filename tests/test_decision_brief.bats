@@ -550,6 +550,28 @@ exit 0'
   ! grep -qF '.github-private' "$GH_LOG" || false
 }
 
+@test "open-pr (#2830, #2953 review): a secret in a package file is redacted before the file is committed" {
+  # The fake token is the shape redact_secrets matches; it is not a credential.
+  # The PEM block is assembled from pieces so no literal key header is committed.
+  pkg="$(copy_good)"
+  local dashes="-----"
+  printf '\nThe scraper log printed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 once.\n' >>"$pkg/brief.md"
+  printf '\n%sBEGIN RSA PRIVATE KEY%s\nFAKEKEYBODYLINE01\n%sEND RSA PRIVATE KEY%s\nafter the key\n' \
+    "$dashes" "$dashes" "$dashes" "$dashes" >>"$pkg/market-research.md"
+  mock_gh_live
+  REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 \
+    IDEA_TITLE="WidgetLint" GIT_USER_NAME="don-petry" run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'git/blobs -X POST' "$GH_LOG")" -eq 3 ]
+  jq -se 'map(.content) | join("\n") | contains("The scraper log printed ***REDACTED-GH-TOKEN*** once.")' "$GH_LOG.blobs" >/dev/null
+  jq -se 'map(.content) | join("\n") | contains("***REDACTED-PRIVATE-KEY***\nafter the key")' "$GH_LOG.blobs" >/dev/null
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$GH_LOG.blobs" || false
+  ! grep -qF 'FAKEKEYBODYLINE01' "$GH_LOG.blobs" || false
+  ! grep -qF 'PRIVATE KEY-----' "$GH_LOG.blobs" || false
+  # The package itself is left as it was.
+  grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$pkg/brief.md"
+}
+
 @test "open-pr (live, branch + PR exist): appends to the branch, comments on the PR, opens no second PR" {
   pkg="$(copy_good)"
   mock_gh_live

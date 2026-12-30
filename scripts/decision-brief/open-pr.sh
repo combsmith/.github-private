@@ -56,8 +56,9 @@ BRANCH_PREFIX="${BRANCH_PREFIX:-incubate}"
 PR_LABEL="${PR_LABEL:-decision-brief}"
 IDEA_TITLE="${IDEA_TITLE:-discussion #${DISCUSSION_NUMBER}}"
 APPROVED="${APPROVED:-0}"
-# redact_secrets (#2830): the status summary below is model-written and lands in
-# a public PR body (and the DRY_RUN log), so it is scrubbed first.
+# redact_secrets (#2830): the status summary and the package files are
+# model-written and land in a public PR body (and the DRY_RUN log) and in the
+# target repo, so they are scrubbed first.
 # shellcheck source=../lib/redact.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
 [[ "$APPROVED" == "1" || "${APPROVED,,}" == "true" ]] && APPROVED=1 || APPROVED=0
@@ -216,9 +217,19 @@ fi
 base_tree="$(gh api "repos/${REPO}/git/commits/${parent_sha}" --jq '.tree.sha')"
 
 # ── one commit: blobs → tree → commit → ref ───────────────────────────────────
+# The package files are model-written (Mary) and land in the target repo, so each
+# is redacted before it is committed (#2830, #2953 review). land-approved.sh
+# rebuilds them from comments post-discussion.sh redacted, but a brief posted
+# before that redaction, or another caller, would otherwise commit them raw.
+red_dir="$(mktemp -d)"
+trap 'rm -rf "$red_dir"' EXIT
 tree_entries='[]'
+i=0
 for f in "${files[@]}"; do
-  blob_sha="$(jq -n --rawfile c "$PACKAGE_DIR/$f" '{content:$c, encoding:"utf-8"}' \
+  i=$((i + 1))
+  redact_secrets <"$PACKAGE_DIR/$f" >"$red_dir/$i" || { echo "::error::could not redact ${f}; not landing" >&2; exit 1; }
+  cmp -s "$PACKAGE_DIR/$f" "$red_dir/$i" || echo "::warning::${f}: credential-shaped text was redacted before the commit (#2830)"
+  blob_sha="$(jq -n --rawfile c "$red_dir/$i" '{content:$c, encoding:"utf-8"}' \
     | gh api "repos/${REPO}/git/blobs" -X POST --input - --jq '.sha')"
   tree_entries="$(jq -c --arg p "${dest_prefix}/${f}" --arg s "$blob_sha" \
     '. + [{path:$p, mode:"100644", type:"blob", sha:$s}]' <<<"$tree_entries")"
