@@ -194,9 +194,17 @@ jobs:
             tests/test_validate_engines.bats \
             tests/test_ai_engines_parity.bats \
             tests/test_validate_ai_engines.bats \
+            tests/test_validate_advisory_readers.bats \
             tests/test_validate_model_rollout_policy.bats \
             tests/test_model_detection.bats \
+            tests/test_model_provider.bats \
+            tests/test_model_chain.bats \
             tests/test_model_price_pr.bats \
+            tests/test_model_retirement.bats \
+            tests/test_model_gates.bats \
+            tests/test_model_promote.bats \
+            tests/test_model_watch.bats \
+            tests/test_model_preflight.bats \
             tests/test_review_cycle.bats \
             tests/test_pr_automation_budget.bats \
             tests/test_pr_runaway_regression.bats \
@@ -307,6 +315,7 @@ jobs:
             tests/test_adjudicate.bats \
             tests/test_review_one_pr_adjudicate.bats \
             tests/test_merge_queue_dequeue.bats \
+            tests/test_approved_branch_update.bats \
             tests/test_post_pr_review_gate4.bats \
             tests/test_release_registry.bats \
             tests/test_readme_refresh_helpers.bats \
@@ -325,6 +334,7 @@ jobs:
             tests/test_validate_workflow_schedules.bats \
             tests/test_lint_main_push_trigger.bats \
             tests/test_merge_group_required_checks.bats \
+            tests/test_required_check_inventory.bats \
             tests/caller_stub_freeze.bats \
             tests/test_sc2_self_review_channel.bats \
             tests/test_channel_pin_consistency.bats \
@@ -366,6 +376,13 @@ jobs:
             tests/test_persona_pr_pregate.bats \
             tests/test_qa_lead_holdout_calibration.bats \
             tests/test_advisory_offline_mode.bats \
+            tests/advisory_transport.bats \
+            tests/advisory_advice.bats \
+            tests/advisory_advise.bats \
+            tests/test_advisory_reads.bats \
+            tests/test_batch_advisory_keys.bats \
+            tests/advisory_report.bats \
+            tests/test_advisory_day_spend.bats \
             tests/agent_ingress_reference.bats \
             tests/agent_ingress_if_filter.bats \
             tests/test_validate_ingress_if.bats \
@@ -420,20 +437,26 @@ jobs:
         run: |
           scripts/run-bats.sh \
             tests/otel_anomaly_issues.bats \
+            tests/advisory_keys.bats \
             tests/otel_anomaly_report.bats \
             tests/otel_attrs.bats \
             tests/otel_aws_grafana.bats \
             tests/otel_changepoints.bats \
             tests/otel_collector.bats \
+            tests/otel_daily_surge.bats \
             tests/otel_dev_lead_wiring.bats \
             tests/otel_factory_results.bats \
             tests/otel_grafana.bats \
             tests/otel_grafana_apply_workflow.bats \
             tests/otel_grafana_smoke.bats \
             tests/otel_laptop.bats \
+            tests/otel_model_mix.bats \
+            tests/otel_laptop_sessions.bats \
+            tests/otel_observability_cost.bats \
             tests/alert_adapters.bats \
             tests/maintainer_guard.bats \
             tests/otel_parquet.bats \
+            tests/otel_prompt_cache.bats \
             tests/otel_run_anomalies.bats \
             tests/otel_shipper.bats \
             tests/dev_lead_outcome.bats
@@ -685,7 +708,8 @@ jobs:
     # 2020-12, the jsonschema setup validate-cases.py uses) and fails on a task
     # naming a missing or retired model, a model in another provider's chain, an
     # enabled provider's model with no price row in scripts/lib/model-pricing.tsv,
-    # or a duck, fable or Copilot chain with more than one model. The engine
+    # a duck, fable or Copilot chain with more than one model, or any other chain
+    # that is not [current, fallback] in two rate-limit groups (#2948). The engine
     # libs read the file (#2630); `bats` covers the reader
     # (test_ai_engines_config) and that every chain is one the lib asks for
     # (test_ai_engines_parity).
@@ -702,6 +726,28 @@ jobs:
 
       - name: Validate config/ai-engines.json
         run: python3 scripts/validate-ai-engines.py
+
+  validate-advisory-readers:
+    # The advisory readers' gate (#3086, epic #3083). Validates
+    # config/advisory-readers.json against config/advisory-readers.schema.json and
+    # refuses a host the transport (scripts/advisory/transport.py) does not know, a
+    # Bedrock reader whose api is not chat, a fallback in the host family of the
+    # reader it stands in for, for a reader that is itself a fallback or not on all
+    # of its reader's paths, and readers whose worst cases add up to more than the
+    # per-review ceiling.
+    # Fully HERMETIC (in-repo files only, no network).
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Python deps
+        run: pip3 install --quiet --require-hashes --only-binary ":all:" -r requirements/ci/jsonschema.txt
+
+      - name: Validate config/advisory-readers.json
+        run: python3 scripts/validate-advisory-readers.py
 
   validate-interaction-contracts:
     # Interaction-contract well-formedness gate (Story 2 / #1404, AC #5). Parses

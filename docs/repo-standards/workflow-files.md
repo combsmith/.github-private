@@ -99,6 +99,18 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   separate `dev-lead` label call made with dev-lead's credential `GH_PAT_DON_PETRY` (a PAT bridge, §5 of the
   agentic interaction model); it holds `actions: read` to check a dev-lead run started (logic:
   `scripts/otel/anomaly_issues.py`; tests: `tests/otel_anomaly_issues.bats`). It must not be removed by template syncs.
+- **Exception:** `otel-daily-surge.yml` (#3042, part of #2882) is a documented repo-specific workflow with no org
+  template. Daily, when a scheduled `otel-parquet.yml` run succeeds on the default branch (`workflow_run`), with a late
+  cron fallback (`37 15 * * *`) whose rerun writes nothing new, and on dispatch, it compares each persona's runs and
+  list-price cost on the newest UTC day the conversion has written
+  with the trailing 14-day median, from one Athena query over unsettled data, and samples how long this repository's jobs
+  waited for a runner. Over a threshold (`daily_surge` in `otel/anomaly-thresholds.json`) it opens or updates one
+  `OTel surge:` issue per persona, or for the queue, per week, labelled `otel-surge` (a sub-issue of the OTel anomaly
+  parent) and not `dev-lead`. Its `analyse`
+  job declares the weekly report's `otel-anomaly-report` Environment and assumes the same read-only role, so it adds no
+  OIDC principal; the separate `publish` job holds `issues: write` and no AWS identity. It makes no model call and is
+  paused with the fleet (logic: `scripts/otel-daily-surge.sh`, `scripts/otel/daily_surge.py`; tests:
+  `tests/otel_daily_surge.bats`). It must not be removed by template syncs.
 - **Exception:** `test-deletion-guard.yml` (#823) is a documented repo-specific workflow with no org template.
   It is one half of the #655 **stale-base / semantic-revert** guard: it fails a PR that deletes any file under
   `tests/` unless a maintainer adds the `ack-test-deletion` label, so a silent test removal becomes a deliberate,
@@ -165,6 +177,11 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   the engine libs read the file (`ai_models_default`, tests: `tests/dev-lead/unit/test_ai_engines_config.bats`). For the same reason the
   `pull_request`/`push` `paths:` filters include `config/**`. Template syncs must not remove the job or the
   path. If the org template gains an equivalent, remove this exception and defer to the template instead.
+- **Exception:** The `validate-advisory-readers` job in `lint.yml` (#3086, epic #3083) is a repo-specific
+  gate with no org template equivalent. It validates `config/advisory-readers.json` with
+  `scripts/validate-advisory-readers.py` (tests: `tests/test_validate_advisory_readers.bats`). Template syncs
+  must not remove it. If the org template gains an equivalent, remove this exception and defer to the
+  template instead.
 - **Exception:** `holdout-guard.yml` (#692, epic #581) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is the hard CI enforcement behind the advisory
   `.github/CODEOWNERS` rule over `evals/`: it fails any PR authored by the automated skill-proposer identity
@@ -177,7 +194,8 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   corresponding org template in `standards/workflows/`. It is a `workflow_dispatch`-ONLY (no schedule, no
   `pull_request`) maintainer action that runs the Opus 5.6-vs-5.5 (default inputs) held-out non-regression A/B
   (`scripts/evals/model-ab.sh` via the testable wrapper `scripts/evals/model-ab-dispatch.sh`, tests in
-  `tests/test_model_ab_dispatch.bats`) plus a candidate liveness/effort probe. It is in the same
+  `tests/test_model_ab_dispatch.bats`) plus a candidate preflight (compatibility, liveness, headroom, effort levels, triage parse;
+  `scripts/model-preflight.sh`, tests in `tests/test_model_preflight.bats`). It is in the same
   org-private-automation class as `skill-eval-report.yml` (runs eval scripts against a frozen held-out
   corpus with a fixed judge), not a thin caller stub. It is dispatched only from `main` (a ref guard fails
   any other ref) so the A/B always scores the merged tree, and its inputs are validated offline before any
@@ -275,7 +293,7 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   exception and defer to the template instead.
 - **Exception:** `model-detection.yml` (#2125, epic #2113) is a documented repo-specific workflow with no
   corresponding org template in `standards/workflows/`. It is a daily (`11 8 * * *`) + `workflow_dispatch`
-  job that compares Anthropic's `GET /v1/models` with the chains in `config/ai-engines.json` and opens
+  job that compares Anthropic's `GET /v1/models` and Google's `GET /v1beta/models` with the chains in `config/ai-engines.json` and opens
   one `model-onboarding` issue per line, for the newest model newer than the current one of that line. It makes no model
   call. A refused or incomplete comparison fails the run; it never reports "no new models". The kill
   switch and the one-in-flight limit come from `config/model-rollout-policy.yml` (ADR-0022). Pure logic is
@@ -284,7 +302,32 @@ Heading anchors are unchanged; headings sit one level higher than they did there
   for each started rollout without a price, reports agreement when the merged price matches the price
   source, and pauses the rollout when it differs or the source has no price
   (`scripts/model-price-pr.sh`, tests in `tests/test_model_price_pr.bats`; see
-  [`docs/token-report.md`](../token-report.md#pricing-a-new-model)). It must not be removed by template syncs.
+  [`docs/token-report.md`](../token-report.md#pricing-a-new-model)). Its `gate` job (#2127) then takes each
+  priced rollout through the held-out A/B and, for triage, a shadow window, against the policy's spend cap
+  (checked before each A/B and once a day in shadow, so one run or one day can overshoot it). It is
+  off unless the repository variable `MODEL_ONBOARDING_GATES` is `true` (pure logic in `scripts/lib/model-gates.sh`,
+  I/O in `scripts/model-gates.sh`, tests in `tests/test_model_gates.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-onboarding-pipeline-runs-both-gates)).
+  Its `promote` job (#2128) opens the pull request that makes a model that passed every gate the current one,
+  watches it through the rings, closes the finished record and starts the next queued one. It also runs alone
+  every 4 hours (`51 */4 * * *`). It is off unless the repository variable `MODEL_ONBOARDING_PROMOTION` is
+  `true`, and it never moves a channel tag (pure logic in `scripts/lib/model-promote.sh` and
+  `scripts/lib/model-queue.sh`, I/O in `scripts/model-promote.sh`, tests in `tests/test_model_promote.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-promotes-a-model-that-passed)).
+  Its `watch` job (#2129) runs after `promote` on both schedules. It compares a promoted model's real calls with the
+  previous model's, and on a regression pauses, opens the pull request that restores the previous chains and
+  dispatches the channel rollback in `combsmith/.github`. It is off unless the repository variable
+  `MODEL_ONBOARDING_WATCH` is `true` (pure logic in `scripts/lib/model-watch.sh`, I/O in `scripts/model-watch.sh`,
+  tests in `tests/test_model_watch.bats`; see
+  [`docs/evals/model-ab-regression.md`](../evals/model-ab-regression.md#the-pipeline-watches-a-promoted-model)).
+  The same daily run also watches for
+  retiring models (#2130): a retiring current model starts or links its successor's onboarding with the
+  deadline, and the `fallback` job opens a pull request that replaces a retiring fallback (see
+  [`docs/engine-configuration.md`](../engine-configuration.md#when-a-configured-model-is-retiring)).
+  Every stage takes the provider as an argument or reads it from the record (#2131). What differs between Claude
+  and Gemini is in `scripts/lib/model-provider.sh` (tests in `tests/test_model_provider.bats`). Copilot is off; the
+  policy file records why.
+  It must not be removed by template syncs.
 - **Exception:** `initiative-driver-canary.yml` (#885, epic #882) is a documented repo-specific workflow
   with no corresponding org template in `standards/workflows/`. It is a daily (≤1/day) +
   `workflow_dispatch` post-merge canary that fires a **dry-run** dispatch of `initiative-driver.yml`
@@ -331,21 +374,56 @@ this. Adding `merge_group` is trigger-only: **never rename the job whose name is
 context**, because the ruleset matches by context string and a rename silently un-requires the check,
 leaving the old context name unsatisfied and the merge queue permanently blocked.
 
-- The locally-owned required checks are `SonarCloud` (`sonarcloud.yml`), `duplicate-decl-gate`
-  (`duplicate-decl-gate.yml`), and `CodeQL` (`codeql.yml`, advanced setup). CodeQL must use **advanced
-  setup**, not GitHub default setup — default setup analyzes `push`/`pull_request` only and cannot post
-  to the `merge_group` ref (github/codeql-action#1537).
-- CI enforcement: `tests/test_merge_group_required_checks.bats` pins the `merge_group` trigger and
-  asserts that required-check context names are unchanged on the three locally-owned workflows above
-  (`SonarCloud`, `duplicate-decl-gate`, `CodeQL`). For `SonarCloud` and `duplicate-decl-gate`, the
-  assertions pin the explicit job name; for `CodeQL`, the guard pins the aggregation job ID (which
-  resolves to the job name `CodeQL` if set) to catch any rename. This coverage is **not automatic** —
-  the guard only knows about workflows it explicitly names. When you add a new locally-owned required
-  check, you **must** extend this test with its workflow, or a required check missing the `merge_group`
-  trigger will slip through and reintroduce the merge-queue wall.
-- The two thin caller stubs `agent-shield.yml` and `dependency-audit.yml` also front required checks but
-  carry "You MUST NOT change: trigger events"; their `merge_group` wiring is owned upstream and tracked in
-  `combsmith/.github#1157`, not here.
+- **The inventory (2026-12-27).** The live required set on `main`, read from
+  `GET repos/combsmith/.github-private/rules/branches/main`, is six contexts. Every providing workflow
+  has a bare top-level `merge_group:` trigger:
+
+  | Required context | Workflow | Owner |
+  |---|---|---|
+  | `SonarCloud` | `sonarcloud.yml` | this repo |
+  | `CodeQL` | `codeql.yml` (advanced setup; aggregation job `CodeQL`) | this repo |
+  | `duplicate-decl-gate` | `duplicate-decl-gate.yml` | this repo |
+  | `agent-shield / AgentShield` | `agent-shield.yml` | caller stub; reusable in `combsmith/.github` |
+  | `dependency-audit / Audit gate` | `dependency-audit.yml` | caller stub; reusable in `combsmith/.github` |
+  | `nosonar-marker-gate / nosonar-marker-gate` | `nosonar-marker-gate.yml` | caller stub; source of truth in `combsmith/.github` |
+
+  This repo declares no further checks (no `.github/required-checks.json`). CodeQL must use **advanced
+  setup**, not GitHub default setup: default setup analyzes `push`/`pull_request` only and cannot post to
+  the `merge_group` ref (github/codeql-action#1537).
+- **CI enforcement.** `tests/test_required_check_inventory.bats` (in `lint.yml`'s bats list) holds the
+  table above. It fails when a listed workflow loses its bare `merge_group:` trigger, or could cancel a
+  merge-group run. It also fails when the workflow's job stops resolving to the context string: for a
+  locally owned check that is the job's name; for a caller stub, only the caller's effective name (its `name:`, else its job id) as the context
+  prefix and the `uses:` call (the reusable's job name is checked upstream). It fails on any `push` trigger that can
+  fire on the `gh-readonly-queue/*` branches the queue creates: no `branches` filter (paths or
+  `branches-ignore` alone), or a `branches` list with a pattern that can match any name starting
+  `gh-readonly-queue/` under GitHub's glob rules (`**`, `*`, `?`, `+`, `[...]`, `\` escapes, and `!` negation in
+  order). The check reads the patterns, not sample names; a `!` negation excludes only when it matches every
+  such name (as `!gh-readonly-queue/**` does). A `[...]` class other than plain letters, digits and ascending
+  ranges of them is read as "anything" in a pattern and "nothing" in a `!` pattern, so it fails closed. `tests/test_merge_group_required_checks.bats` keeps its detailed pins on the three workflows
+  this repo owns. The coverage is **not automatic**: when a ruleset adds a required context here, add
+  its row to the inventory test, or a check missing the `merge_group` trigger slips through and wedges
+  the queue. Nor can it see a `concurrency` block inside the reusable workflows the caller stubs call
+  (`agent-shield`, `dependency-audit`, `nosonar-marker-gate` in `combsmith/.github`): the rule holds
+  there only if the upstream reusables follow it.
+- **Never cancel a merge-group run.** A required workflow's concurrency may let a newer push cancel a
+  PR's or `main`'s run, but never a merge group's (Factory decision 0206; merge-queue ruling 2026-12-27).
+  Key the group per ref (`github.ref`, which is unique per merge group; the test accepts `github.ref`,
+  `github.ref_name`, `github.sha` or `github.run_id` when a `${{ }}` expression is exactly that key, or
+  that key after a `||` chain of fallbacks that are empty on `merge_group` (`github.head_ref`,
+  `github.event.pull_request.number`), written in lowercase dot form. Any other expression fails closed,
+  since `a && 'shared' || github.ref` is the constant `'shared'` whenever `a` holds, and so does a group
+  whose `${{ }}` pieces have unbalanced quotes): a shared group cancels a pending
+  run even with `cancel-in-progress: false`. A per-ref key is enough only because no `push` trigger fires
+  on `gh-readonly-queue/*`, which the push check below enforces. Set `cancel-in-progress:
+  ${{ github.event_name != 'merge_group' }}`. `nosonar-marker-gate.yml` still has
+  `cancel-in-progress: true`; its group is keyed on `github.ref`, so it cannot cancel another group's run
+  today. The file is template-managed, so the fix belongs in its source of truth in `combsmith/.github`
+  (not yet tracked there). The test names it as an exception to the `cancel-in-progress` rule only (its
+  group must still be keyed per ref), and fails once the exception is no longer needed.
+- **Unfiltered `push` triggers.** Only `copilot-setup-steps.yml`, which is template-managed,
+  paths-filtered to its own file and not a required check. Every other `push` trigger is limited to
+  `main`, which never matches `gh-readonly-queue/main/...`.
 
 **Cutover + verification before the queue is enabled (#1864 gate).** Enabling the merge queue is out of
 scope of #1871 and must not be switched on until this is confirmed:
@@ -353,9 +431,7 @@ scope of #1871 and must not be switched on until this is confirmed:
 1. **Manual cutover (repository setting, not a file change):** disable code-scanning **default setup** in
    Settings → Code security → Code scanning at the moment `codeql.yml` merges, so default and advanced
    setup do not both run.
-2. **Verify all five required contexts report on a `merge_group` run** — `SonarCloud`,
-   `duplicate-decl-gate`, `CodeQL`, `agent-shield / AgentShield`, and
-   `dependency-audit / Detect ecosystems` — by inspecting an actual `gh-readonly-queue/*` run (e.g. a
+2. **Verify all six required contexts in the inventory above report on a `merge_group` run** by inspecting an actual `gh-readonly-queue/*` run (e.g. a
    throwaway PR routed through a test queue). Do **not** enable the queue on the assumption that it works;
    a required check missing from the queue ref wedges every merge.
 

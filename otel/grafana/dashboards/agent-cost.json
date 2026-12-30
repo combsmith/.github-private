@@ -1,7 +1,7 @@
 {
   "uid": "otel-agent-cost",
   "title": "Agent cost (OTel)",
-  "description": "Claude cost of CI agent runs, factory Runs and laptop sessions, from the otel_agent Athena tables (#2714, epic #2703). List-price estimates, not billed amounts. Shares are NULL for a group of fewer than 20.",
+  "description": "Claude cost of CI agent runs, factory Runs and laptop sessions, and the AWS cost of the pipeline itself, from the otel_agent Athena tables (#2714, epic #2703). Claude costs are list-price estimates, not billed amounts; the AWS costs are billed amounts before credits. Shares are NULL for a group of fewer than 20.",
   "tags": [
     "otel",
     "agents"
@@ -240,6 +240,170 @@
           "options": {
             "regex": "(.*)_usd$",
             "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "type": "row",
+      "title": "What observability itself costs (AWS)",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 37,
+        "w": 24,
+        "h": 1
+      },
+      "targets": [],
+      "panels": []
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "AWS cost per day by service",
+      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106). Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. Runner time and the agent runs on telemetry issues are in the weekly report.",
+      "gridPos": {
+        "x": 0,
+        "y": 38,
+        "w": 14,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "custom": {
+            "drawStyle": "bars",
+            "stacking": {
+              "mode": "normal"
+            },
+            "fillOpacity": 80
+          },
+          "displayName": "${__field.labels.service}"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/observability-cost.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "day": {
+                "aggregations": [],
+                "operation": "groupby"
+              },
+              "service": {
+                "aggregations": [],
+                "operation": "groupby"
+              },
+              "cost_usd": {
+                "aggregations": [
+                  "sum"
+                ],
+                "operation": "aggregate"
+              }
+            }
+          }
+        },
+        {
+          "id": "convertFieldType",
+          "options": {
+            "conversions": [
+              {
+                "targetField": "day",
+                "destinationType": "time",
+                "dateFormat": "YYYY-MM-DD"
+              }
+            ]
+          }
+        },
+        {
+          "id": "prepareTimeSeries",
+          "options": {
+            "format": "multi"
+          }
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "type": "table",
+      "title": "AWS cost by service (saved query observability-cost)",
+      "description": "Billed AWS cost before credits, refunds and tax, last 35 whole days (#3106); credit is the credits and refunds against it. Line items with the cost allocation tag workload=agent-observability, plus the account's Glue (which cannot be tagged) and Managed Grafana. attribution: tag = by the tag; account = untagged, all of the account's use of that service.",
+      "gridPos": {
+        "x": 14,
+        "y": 38,
+        "w": 10,
+        "h": 9
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/athena/queries/observability-cost.sql"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|credit)/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        },
+        {
+          "id": "groupBy",
+          "options": {
+            "fields": {
+              "service": {
+                "aggregations": [],
+                "operation": "groupby"
+              },
+              "attribution": {
+                "aggregations": [],
+                "operation": "groupby"
+              },
+              "cost": {
+                "aggregations": [
+                  "sum"
+                ],
+                "operation": "aggregate"
+              },
+              "credit": {
+                "aggregations": [
+                  "sum"
+                ],
+                "operation": "aggregate"
+              }
+            }
           }
         }
       ]

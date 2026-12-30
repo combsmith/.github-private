@@ -23,6 +23,7 @@ The following threads from human reviewers require your attention. Each thread i
 ${OPEN_THREADS_JSON}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 ## Task
 
 > **Guardrail — never SHA-pin a first-party channel ref.** A `uses:` reference to one of this org's own reusable workflows on a **moving channel tag** — `combsmith/.github(-private)/.github/workflows/*.yml@(dev-lead|pr-review)/(stable|next|ring<N>)` — is an intentional mutable ref (the release/rollback mechanism; see AGENTS.md "Release channel tags & the mutable-ref exception"). If a reviewer, scanner, or instruction asks to pin it to a commit SHA, **do not** — skip that item with a one-line note ("first-party channel tag — intentional mutable ref per AGENTS.md") and leave the ref on its `@<agent>/<channel>` tag.
@@ -33,6 +34,7 @@ ${OPEN_THREADS_JSON}
 
 Work through each phase in order. Human reviewer feedback is high-priority — implement exactly what is asked.
 
+<!-- FOUNDATION:END -->
 ### Phase 0 — Holistic Assessment (do this first)
 
 Before addressing review threads, assess the full PR state so you never declare "no-changes" while the PR is still blocked.
@@ -43,8 +45,10 @@ Before addressing review threads, assess the full PR state so you never declare 
 ${CI_STATUS_JSON}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 Identify any checks with `conclusion` = `"failure"`, `"timed_out"`, `"cancelled"`, `"action_required"`, `"stale"`, or `"startup_failure"`. These are **Tier 1 blockers** — fix them before anything else.
 
+<!-- FOUNDATION:END -->
 **All review states:**
 
 ```json
@@ -53,6 +57,7 @@ ${ALL_REVIEWS_JSON}
 
 Identify any entries with `state` = `"CHANGES_REQUESTED"`. Each is a **Tier 1 blocker**. Only declare "no-changes" when zero Tier 1 blockers exist (all CI checks pass AND no reviewer has CHANGES_REQUESTED).
 
+<!-- FOUNDATION:BEGIN -->
 #### Reporting a failing-check fix — state the check's intent, not just its status (#1468)
 
 When you fix a failing check (a Tier 1 CI blocker), your posted fix comment must state, in one line, **what the failing check verifies** and **why this diff makes that true** — **not just that the check now passes**. A red check exists to protect something (an invariant, a contract, a behavior); the fix must make *that thing* true, not merely flip the check green by changing what the check measures. Stating the intent gives a reviewer (or `pr-review`) a concrete claim to spot-check instead of a bare before/after CI status, and guards against the "agent optimizes the check, not the intent" failure mode (`docs/agentic-interaction-model.md` §13).
@@ -116,6 +121,7 @@ The harness resolves the thread on its own, on commit and no-commit passes alike
 
 The harness never resolves a marker-less human (maintainer) thread — it leaves those open for the maintainer to resolve (#1415) — so a fix reply is the correct and complete action on a human review thread. Signalling that the issue is handled, and giving the reviewer a chance to re-review, is the harness's job once your reply lands.
 
+<!-- FOUNDATION:END -->
 ### Phase 1b — QA Lead Advisories (optional suggestions, #2487)
 
 The QA Lead posts one test-risk advisory on a PR when it opens. On this PR, these advisories have no dev-lead disposition yet:
@@ -155,6 +161,7 @@ Rules for the reply:
 - **One reply per advisory, posted once.** The disposition marker is what stops dev-lead from being sent back to the advisory, so do not post it until every item has an outcome.
 - Do not minimize, edit or reply inside the advisory itself.
 
+<!-- FOUNDATION:BEGIN -->
 ### Phase 2 — Test Verification
 
 After addressing all threads:
@@ -188,10 +195,12 @@ Read all your changes from the reviewer's perspective:
 - If multiple threads conflict, prioritize: security > correctness > style
 - Maintain the existing code style and patterns
 - Commit your fixes locally so your claims can cite them, but **never push**. The CI workflow pushes after you finish, verifies the push landed, and retracts any claim that did not land (#2013)
+- **Never rewrite commits that are already on the PR branch** (`git filter-branch`, `git rebase`, `git commit --amend` or a reset and recommit). The push step keeps pushed commits it did not write, so the rewrite is lost and the pass fails. If only a rewrite could clear a blocker, for example a skip-CI marker in a pushed commit message, leave it, do not claim it fixed, and say in your summary which commit it is and that it needs a person (#3101)
 - To inspect the base branch, use `git show origin/<base>:<path>` or `git diff origin/<base> -- <path>`. Never check base content out into the worktree (`git checkout origin/<base> -- …`). Uncommitted changes that restore PR files to base content are dropped, not committed. A deliberate restore to base must be its own commit (#2216)
 - Never edit an existing test to match your change; an existing-test change needs a `Test-Change-Justification:` trailer (#2013)
 - Give every QA Lead advisory item an outcome, applied (committed, with a claim) or declined (with a reason), and post one `dev-lead:advisory-disposition` reply per advisory. Advisories are optional and never block merge (#2487)
 
+<!-- FOUNDATION:END -->
 ## Output Format
 
 After applying fixes, output a summary:

@@ -86,6 +86,12 @@ source "$SCRIPT_DIR/lib/pr-context-prefetch.sh"
 # date; it never changes the review.
 # shellcheck source=lib/triage-shadow.sh
 source "$SCRIPT_DIR/lib/triage-shadow.sh"
+# Advisory reads (#3089, ADR-0026): advisory_reads_run asks two other model families
+# about the PR and records the answer. Off unless PR_REVIEW_ADVISORY_READS says so. Only
+# `on` tells the review of them: its model gets them as claims to check (#3093).
+# shellcheck source=lib/advisory-reads.sh
+source "$SCRIPT_DIR/lib/advisory-reads.sh"
+advisory_reads_init
 
 # A sandboxed model has no `gh`, so the pre-fed context is its only view of the PR.
 model_sandbox_require || exit 1
@@ -101,6 +107,8 @@ post_verdict() {
     model_sandbox_reap
     model_sandbox_validate_verdict "$1" "$PR_HEAD_SHA" || return 1
   fi
+  # Last, so that no model's text replaces it. Tests load this function by itself.
+  if declare -F advisory_reads_credit >/dev/null; then advisory_reads_credit "$1"; fi
   bash "$REVIEW_OUTPUT_CHANNEL" "$PR_URL" "$1" "$DRY_RUN"
 }
 
@@ -382,11 +390,12 @@ emit_verdict() {
   fi
 }
 
-# review_one_pr_cleanup — EXIT-trap cleanup: remove fewshot directory if created,
-# then fail the run if a hold label failed (#2142).
+# review_one_pr_cleanup — EXIT-trap cleanup: remove the fewshot directory and the
+# advisory readers' copy of the diff if created, then fail the run if a hold label failed (#2142).
 review_one_pr_cleanup() {
   local rc=$?
   [[ -z "${_fewshot_dir:-}" ]] || rm -rf "$_fewshot_dir"
+  [[ -z "${_advisory_diff:-}" ]] || rm -f "$_advisory_diff"
   hold_label_exit_guard "$rc"
 }
 
@@ -1078,6 +1087,8 @@ fi
 # falls through to the normal cascade below. Scoped to prior==approved: an
 # escalation or fix-request is not a standing verdict to re-issue, and forced
 # re-reviews (human @mention or the orphan-rescue sweep) always run the cascade.
+# A PR carrying needs-human-review is waiting for a person, whoever set the label,
+# so a carry that would otherwise apply pauses there instead (#3060).
 if [[ -n "${EXISTING_MARKER_SHA:-}" ]] \
    && [[ "$EXISTING_MARKER_SHA" != "$PR_HEAD_SHA" ]] \
    && [[ "${FORCE_REVIEW:-false}" != "true" ]] \
@@ -1091,7 +1102,18 @@ if [[ -n "${EXISTING_MARKER_SHA:-}" ]] \
   # (or can't be re-confirmed), decline and let the next trigger re-evaluate the new head.
   CF_HEAD_NOW=""
   [[ "$CF_RESULT" = "carry" ]] && CF_HEAD_NOW=$(gh pr view "$PR_URL" --json headRefOid --jq '.headRefOid' 2>/dev/null || echo "")
-  if [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HEAD_NOW" != "$PR_HEAD_SHA" ]]; then
+  # Read the hold live too: another run can set it after this run's snapshot (#3060).
+  CF_HELD=""
+  [[ "$CF_RESULT" = "carry" ]] && CF_HELD=$(gh pr view "$PR_URL" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || echo "")
+  if [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" = "true" ]]; then
+    echo "    noop: needs-human-review label present — not re-issuing the approval of $EXISTING_MARKER_SHA; remove the label or mention the bot to re-engage (#3060)"
+    emit_verdict noop human-escalated "a human removes the needs-human-review label, or @mentions the bot to re-engage the cascade"
+    exit 100
+  elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HELD" != "false" ]]; then
+    echo "    noop: the PR's labels could not be read, so a needs-human-review hold cannot be ruled out — failing closed, not carrying or running the cascade; the next trigger retries (#3060)"
+    emit_verdict noop labels-unreadable "the PR's labels become readable so the needs-human-review hold can be checked"
+    exit 100
+  elif [[ "$CF_RESULT" = "carry" ]] && [[ "$CF_HEAD_NOW" != "$PR_HEAD_SHA" ]]; then
     echo "    carry-forward: declined (head is now '${CF_HEAD_NOW:-unknown}', evaluated '$PR_HEAD_SHA' — a commit landed mid-evaluation or the head could not be re-confirmed; running the full review cascade so no approval is stamped for unreviewed content) (#1870)"
   elif [[ "$CF_RESULT" = "carry" ]]; then
     echo "    carry-forward: every commit since $EXISTING_MARKER_SHA is a conflict-free base merge with a byte-identical diff-vs-merge-base — re-issuing the prior approval at $PR_HEAD_SHA without running any model tier (#1865)"
@@ -1107,7 +1129,7 @@ Re-issuing the prior approval from \`$EXISTING_MARKER_SHA\` unchanged. Every com
 
 _Carried forward automatically by the PR-review cascade (issue #1865)._"
     jq -n --arg risk "$CF_RISK" --arg body "$CF_BODY" \
-      '{decision:"approve", risk:$risk, summary:"carried forward", findings:[], body:$body, metadata_only:false}' \
+      '{decision:"approve", risk:$risk, summary:"carried forward", findings:[], body:$body, metadata_only:false, carried_forward:true}' \
       > "$CF_VERDICT_JSON"
     bash "$REVIEW_OUTPUT_CHANNEL" "$PR_URL" "$CF_VERDICT_JSON" "${DRY_RUN:-false}"
     # emit_verdict LAST so review-batch's reason parser reads carried-forward as
@@ -1476,6 +1498,12 @@ if model_sandbox_enabled; then
   prefetch_review_extras "$PR_URL" "$PR_HEAD_SHA" "${PRIOR_REVIEW_SHA:-}" "/tmp/cascade"
 fi
 
+# The advisory readers get the full diff too; keep a private copy until they are asked.
+_advisory_diff=""
+if advisory_reads_enabled && _advisory_diff="$(mktemp 2>/dev/null)"; then
+  cp "$_prefetch_full_diff_file" "$_advisory_diff" 2>/dev/null || { rm -f "$_advisory_diff"; _advisory_diff=""; }
+fi
+
 rm -f "$_gh_meta_err" "$_gh_diff_err" "$_gh_diff_tmp" "${_fallback_tmp:-}"
 unset _gh_meta_err _gh_diff_err _gh_diff_tmp _gh_meta_err_content _gh_diff_err_content _fallback_tmp _prefetch_full_diff_file
 
@@ -1729,6 +1757,15 @@ if [[ "$TRIAGE_REFUSED" = "true" ]]; then _shadow_incumbent=""; fi
 ( triage_shadow_run "$TRIAGE_PROMPT_FILE" "$_shadow_incumbent" ) || true
 unset _shadow_incumbent
 
+# Advisory reads (#3089): other model families read the PR here, before the review model.
+# Whatever happens in there, the review goes on as it would have. It can take minutes, so
+# it runs before the head check below, which then covers the wait.
+if advisory_reads_enabled; then
+  advisory_reads_run "$PR_URL" "$PR_HEAD_SHA" "$PR_BASE_REF" "$TRIAGE_RESULT" "$_advisory_diff" || true
+  [[ -z "$_advisory_diff" ]] || rm -f "$_advisory_diff"
+  advisory_reads_hand_over "$PR_URL" "$PR_HEAD_SHA" /tmp/cascade/advisory-reads.json
+fi
+
 # HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Just before the
 # agentic tiers (single / deep / audit) consume the Story 2 pre-fed context,
 # cheaply re-check the PR's CURRENT head SHA against the SHA that prefetch
@@ -1768,7 +1805,7 @@ if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
     SINGLE_LOG="/tmp/cascade/single-review-attempt-${single_attempt}.log"
 
     single_rc=0
-    run_agentic prompts/single-review.md "$ENGINE_SINGLE_MODEL" "single" \
+    advisory_reads_with claims run_agentic prompts/single-review.md "$ENGINE_SINGLE_MODEL" "single" \
       > "$VERDICT_JSON.raw" 2>"$SINGLE_LOG" || single_rc=$?
 
     # Check error category on failure only — guards against false positives from
@@ -1929,7 +1966,7 @@ echo "    [tier2] deep review ($ENGINE_DEEP_MODEL) + rubber duck (${DUCK_MODEL:-
 # or tool-execution noise that could cause false positives.
 OUTPUT_FILE="/tmp/cascade/deep.json"
 export OUTPUT_FILE
-run_agentic "$DEEP_TIER_PROMPT" "$ENGINE_DEEP_MODEL" "deep" \
+advisory_reads_with claims run_agentic "$DEEP_TIER_PROMPT" "$ENGINE_DEEP_MODEL" "deep" \
   > /tmp/cascade/deep-stdout.txt 2>/tmp/cascade/deep.log &
 DEEP_PID=$!
 
@@ -1964,6 +2001,26 @@ fi
 # rate-limit detection when the process exits non-zero without writing JSON.
 DEEP_RC=0
 wait $DEEP_PID || DEEP_RC=$?
+
+# Every deep model left in the chain refused (#3000, ADR-0024): hand the PR to a
+# person. This runs before the checks below because a digit run in the envelope's
+# metadata can match the rate-limit pattern, and because a verdict file is no verdict
+# after a refusal. The exit code is part of the test: an answered call's stdout is
+# model text, which could quote such an envelope. Risk HIGH keeps the PR away from the
+# automated fixer, and post_verdict is called directly because tier 4 could approve.
+if [[ "$DEEP_RC" -ne 0 ]] && claude_result_refused < /tmp/cascade/deep-stdout.txt; then
+  echo "    [tier2] every deep model left in the chain refused — handing the PR to a person"
+  [[ -n "$DUCK_PID" ]] && kill "$DUCK_PID" 2>/dev/null || true
+  [[ -n "$DUCK_PID" ]] && wait "$DUCK_PID" 2>/dev/null || true
+  VERDICT_JSON="/tmp/cascade/deep-refusal-verdict.json"
+  jq -n '"The deep review model refused this diff (stop_reason: refusal) and no other model in the chain reviewed it, so there is no automated verdict. A person needs to review this PR." as $why
+    | {decision: "escalate", risk: "HIGH", summary: $why, findings: [], body: $why}' > "$VERDICT_JSON"
+  export FINAL_TIER="deep"
+  post_rc=0
+  post_verdict "$VERDICT_JSON" || post_rc=$?
+  echo "    [done]  $PR_URL"
+  exit "$post_rc"
+fi
 
 # Validate primary deep review (required).
 OUTPUT_FILE="/tmp/cascade/deep.json"
@@ -2003,6 +2060,7 @@ fi
 # dropped and every processed finding is recorded as a kind:"finding_verification"
 # record for the FP-rate metric. Pure jq — adds no tool/network/timeout surface.
 apply_finding_verification "$OUTPUT_FILE" "${TOKEN_WORKFLOW:-pr-review}" "deep" "$PR_URL"
+advisory_reads_settle "$OUTPUT_FILE"
 
 # Wait for duck to finish (deep succeeded)
 [[ -n "$DUCK_PID" ]] && wait $DUCK_PID || true
@@ -2052,10 +2110,11 @@ if [[ "$DUCK_VALID" = "true" ]]; then
   DUCK_RESULT="$DUCK_OUTPUT"
   OUTPUT_FILE="/tmp/cascade/combined.json"
   export DEEP_RESULT DUCK_RESULT OUTPUT_FILE
-  run_agentic prompts/synthesize-duck.md "$ENGINE_ACTION_MODEL" "action" \
+  advisory_reads_with adopted run_agentic prompts/synthesize-duck.md "$ENGINE_ACTION_MODEL" "action" \
     > /tmp/cascade/synth-stdout.txt 2>/tmp/cascade/synth.log || true
 
   if [[ -s "$OUTPUT_FILE" ]] && jq empty "$OUTPUT_FILE" 2>/dev/null; then
+    advisory_reads_settle "$OUTPUT_FILE" "$DEEP_RESULT"
     COMBINED_DECISION=$(jq -r '.decision' "$OUTPUT_FILE")
     COMBINED_RISK=$(jq -r '.risk' "$OUTPUT_FILE")
     COMBINED_AGREEMENT=$(jq -r '.agreement' "$OUTPUT_FILE")
@@ -2100,7 +2159,7 @@ if [[ "$COMBINED_ESCALATE" != "true" ]]; then
   VERDICT_JSON="/tmp/cascade/cascade-action-verdict.json"
   OUTPUT_FILE="$VERDICT_JSON"
   export OUTPUT_FILE
-  run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action.log || true
+  advisory_reads_with adopted run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action.log || true
   if ! extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
     ACTION_STDOUT=$(cat "$VERDICT_JSON.raw" 2>/dev/null || true)
     ACTION_STDERR=$(cat /tmp/cascade/action.log 2>/dev/null || true)
@@ -2118,6 +2177,7 @@ if [[ "$COMBINED_ESCALATE" != "true" ]]; then
     exit 1
   fi
   rm -f "$VERDICT_JSON.raw"
+  advisory_reads_settle "$VERDICT_JSON" "$FINAL_RESULT"
   duck_skip_note "$VERDICT_JSON" "$DUCK_SKIP_REASON"
 
   # Post the review using the verdict. Propagate the output channel's exit status
@@ -2144,7 +2204,7 @@ export OUTPUT_FILE
 
 # Audit tier: separate stdout and stderr to safely detect rate limits without
 # false positives from PR diff content in stdout.
-run_agentic prompts/security-audit.md "$ENGINE_AUDIT_MODEL" "audit" \
+advisory_reads_with adopted run_agentic prompts/security-audit.md "$ENGINE_AUDIT_MODEL" "audit" \
   > /tmp/cascade/audit-stdout.txt 2>/tmp/cascade/audit.log || true
 
 if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then
@@ -2166,6 +2226,7 @@ if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then
   exit 1
 fi
 
+advisory_reads_settle "$OUTPUT_FILE" "$TIER2_RESULT"
 AUDIT_DECISION=$(jq -r '.decision' "$OUTPUT_FILE")
 AUDIT_RISK=$(jq -r '.risk' "$OUTPUT_FILE")
 echo "    [tier3] decision=$AUDIT_DECISION risk=$AUDIT_RISK"
@@ -2180,7 +2241,7 @@ VERDICT_JSON="/tmp/cascade/cascade-action-verdict-audit.json"
 OUTPUT_FILE="$VERDICT_JSON"
 export OUTPUT_FILE
 
-run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action-audit.log || true
+advisory_reads_with adopted run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action-audit.log || true
 if ! extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
   ACTION_STDOUT=$(cat "$VERDICT_JSON.raw" 2>/dev/null || true)
   ACTION_STDERR=$(cat /tmp/cascade/action-audit.log 2>/dev/null || true)
@@ -2198,6 +2259,7 @@ if ! extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
   exit 1
 fi
 rm -f "$VERDICT_JSON.raw"
+advisory_reads_settle "$VERDICT_JSON" "$FINAL_RESULT"
 duck_skip_note "$VERDICT_JSON" "$DUCK_SKIP_REASON"
 
 # Post the review using the verdict. Propagate the output channel's exit status

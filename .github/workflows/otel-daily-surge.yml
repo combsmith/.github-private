@@ -1,0 +1,194 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# SOURCE OF TRUTH: combsmith/.github-private/.github/workflows/otel-daily-surge.yml
+#
+# AGENTS — READ BEFORE EDITING:
+#   • Daily surge check (#3042, part of #2882, epic #2703). Compares each
+#     persona's runs and list-price cost on the newest day the Parquet
+#     conversion has written (at most yesterday, UTC) with the trailing 14-day
+#     median, without waiting for settled data, and checks how long jobs waited
+#     for a runner. Over a threshold it opens or updates one issue per persona
+#     (and one for the queue) per week, labelled otel-surge, as sub-issues of
+#     the OTel anomaly parent. Logic:
+#     scripts/otel-daily-surge.sh and scripts/otel/daily_surge.py. Thresholds:
+#     `daily_surge` in otel/anomaly-thresholds.json. Tests:
+#     tests/otel_daily_surge.bats. Read otel/athena/README.md ("Daily surge
+#     check").
+#   • Identity: `analyse` declares the weekly report's Environment,
+#     otel-anomaly-report (main only), and assumes its read-only role in the
+#     otel-report workgroup, so this check needs no AWS change. It holds no
+#     issues permission. `publish` holds issues: write and no AWS identity.
+#   • When: after each scheduled OTel Parquet run that succeeded on the default
+#     branch (workflow_run). That conversion often starts hours after its 04:41
+#     cron, so a fixed early time would find no rows for yesterday. The cron
+#     below is a late fallback for a day the conversion did not trigger a run;
+#     a second run for the same day writes nothing new (rerun-safe).
+#   • The issues are NOT labelled dev-lead: a person decides whether the growth
+#     is expected. They carry their own label, so the weekly report's job does
+#     not list them.
+#   • The role ARN is an Environment SECRET. It carries the account ID, and this
+#     repository and its logs are public: never write its value here.
+#   • No model call, but paused with the fleet (AGENTS_PAUSED): a paused fleet
+#     cannot surge.
+#   • Without the secret only the queue is checked. With dry_run nothing is
+#     called and nothing is written.
+# ─────────────────────────────────────────────────────────────────────────────
+name: OTel Daily Surge
+
+on:
+  # The usual start: once the scheduled conversion has written yesterday. The
+  # job `if:` keeps only a successful scheduled run on the default branch.
+  workflow_run:
+    workflows: ["OTel Parquet"]
+    types: [completed]
+  schedule:
+    # Late fallback, daily at 15:37 UTC (off-peak minute): after the conversion
+    # has usually finished, even on a slow day. When the conversion's trigger
+    # already ran, this rerun changes nothing.
+    - cron: '37 15 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Print the day and what would run; make no AWS or API call and open no issue"
+        required: false
+        default: false
+        type: boolean
+
+permissions: {}
+
+# One check at a time: two runs would race to open the week's issue.
+concurrency:
+  group: otel-daily-surge
+  cancel-in-progress: false
+
+jobs:
+  analyse:
+    # From the conversion, only a scheduled run that succeeded on the default
+    # branch: a dispatched backfill or a failed run is not a new day.
+    if: >-
+      vars.AGENTS_PAUSED != 'true' && (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: otel-anomaly-report
+    permissions:
+      contents: read
+      id-token: write
+      # the job queue times
+      actions: read
+    outputs:
+      publish: ${{ steps.build.outputs.publish }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Secrets cannot be read in `if:`, so this step exposes only whether they
+      # are set.
+      - name: Check the live configuration
+        id: cfg
+        env:
+          HAS_ROLE: ${{ secrets.OTEL_ANOMALY_REPORT_ROLE_ARN != '' }}
+          HAS_REGION: ${{ vars.OTEL_AWS_REGION != '' }}
+        run: |
+          if [ "$HAS_ROLE" = true ] && [ "$HAS_REGION" = true ]; then
+            echo "live=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "live=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Assume the read-only report role (live only)
+        id: aws
+        if: ${{ !inputs.dry_run && steps.cfg.outputs.live == 'true' }}
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739  # v6.3.3
+        with:
+          role-to-assume: ${{ secrets.OTEL_ANOMALY_REPORT_ROLE_ARN }}
+          aws-region: ${{ vars.OTEL_AWS_REGION }}
+          mask-aws-account-id: true
+          role-session-name: otel-daily-surge-${{ github.run_id }}
+          role-duration-seconds: 3600
+
+      # A failed query fails this job, after what the queue check found is kept.
+      # Runs after a failed role assumption too: the queue check needs no AWS
+      # credentials, and the failed step still fails the job.
+      - name: Check the day
+        id: build
+        if: ${{ !cancelled() && steps.cfg.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURGE_DRY_RUN: ${{ inputs.dry_run && 'true' || 'false' }}
+          SURGE_ATHENA_LIVE: ${{ steps.aws.outcome == 'success' && 'true' || 'false' }}
+          SURGE_AWS_OUTCOME: ${{ steps.aws.outcome }}
+          # empty unless triggered by the conversion; it decides the day checked
+          SURGE_CONVERTED_AT: ${{ github.event.workflow_run.run_started_at }}
+          SURGE_DIR: ${{ runner.temp }}/otel-daily-surge
+        run: |
+          rc=0
+          bash scripts/otel-daily-surge.sh build "$SURGE_DIR" >> "$GITHUB_STEP_SUMMARY" || rc=$?
+          if [ -s "$SURGE_DIR/surge.json" ] && jq -e '.candidates | length > 0' "$SURGE_DIR/surge.json" >/dev/null; then
+            echo "publish=true" >> "$GITHUB_OUTPUT"
+          fi
+          exit "$rc"
+
+      # Only the scrubbed candidates travel: the raw query result names private
+      # repositories and stays on this runner.
+      - name: Upload the candidates
+        if: ${{ !cancelled() && steps.build.outputs.publish == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: otel-daily-surge
+          path: ${{ runner.temp }}/otel-daily-surge/surge.json
+          retention-days: 7
+          if-no-files-found: error
+
+  # Runs only when something is over a threshold; skipped with analyse in a pause.
+  publish:
+    needs: analyse
+    if: ${{ !cancelled() && needs.analyse.outputs.publish == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the candidates
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: otel-daily-surge
+          path: ${{ runner.temp }}/otel-daily-surge
+
+      - name: Open or update the week's surge issues
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SURGE_DRY_RUN: 'false'
+          SURGE_DIR: ${{ runner.temp }}/otel-daily-surge
+        run: bash scripts/otel-daily-surge.sh publish "$SURGE_DIR" >> "$GITHUB_STEP_SUMMARY"
+
+  # Fleet pause notice (#2249). With AGENTS_PAUSED=true `analyse` is skipped
+  # by its `if:` and `publish` with it, and a skipped job cannot log. This job runs instead,
+  # on the same events, and says why in one line. Inventory and rules:
+  # docs/repo-standards/fleet-pause-and-budget-breaker.md and
+  # scripts/lib/fleet-pause-registry.tsv.
+  fleet-paused:
+    if: >-
+      vars.AGENTS_PAUSED == 'true' && (github.event_name != 'workflow_run' ||
+        (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.head_branch == github.event.repository.default_branch))
+    runs-on: ubuntu-latest
+    permissions: {}
+    timeout-minutes: 2
+    env:
+      PAUSE_SOURCE: ${{ vars.AGENTS_PAUSE_SOURCE }}
+      PAUSE_UNTIL: ${{ vars.AGENTS_PAUSE_UNTIL }}
+    steps:
+      - name: Report the fleet pause
+        run: |
+          echo "::notice title=Agent fleet paused::OTel Daily Surge: not run, the agent fleet is paused (AGENTS_PAUSED=true)." \
+            "Pause source: ${PAUSE_SOURCE:-not set (paused by hand)}." \
+            "Paused until: ${PAUSE_UNTIL:-not set}."

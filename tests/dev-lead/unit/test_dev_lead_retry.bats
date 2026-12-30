@@ -743,6 +743,72 @@ _with_nodes() {
   [ "$status" -eq 1 ]
 }
 
+# ── #3100: Codex's status table, edited to `running` and again to `completed` ──
+# On combsmith/.github PR 1708 the sweep dispatched while the table said `running`;
+# the `completed` edit about two minutes later made that pass's disposition stale.
+
+# _codex_nodes <status> <any> <unresolved> <lastEditedAt> — the table, dispositioned
+# at 23:43:41Z.
+_codex_nodes() {
+  jq -cn --arg s "$1" --argjson a "$2" --argjson u "$3" --arg e "$4" '
+    ({code_review:{commit_sha:"c2862e90460fcf4375e40565a956921a1c61561c", has_any_findings:$a,
+        has_unresolved_findings:$u, status:$s},
+      security_review:{commit_sha:null, has_any_findings:null, has_unresolved_findings:null, status:null}} | tojson) as $st
+    | [ {id:"IC_cx", author:{login:"chatgpt-codex-connector", __typename:"Bot"}, authorAssociation:"NONE",
+         body:("<!-- codex-pull-request-review-summary -->\n<!-- codex-review-state:v1 " + $st + " -->\n\nCodex Review Summary"),
+         createdAt:"2026-12-10T21:07:04Z", isMinimized:true, minimizedReason:"RESOLVED", lastEditedAt:$e},
+        {id:"IC_d", author:{login:"don-petry", __typename:"User"}, authorAssociation:"OWNER",
+         body:"Status only.\n<!-- dev-lead:comment-disposition id=IC_cx disposition=informational -->",
+         createdAt:"2026-12-11T23:43:41Z", isMinimized:false, minimizedReason:null, lastEditedAt:null} ]'
+}
+
+@test "sweep(#3100): a Codex table whose review is still running is not dispatched yet" {
+  get_now_epoch() { jq -n '"2026-12-11T23:57:41Z" | fromdateiso8601'; }
+  run stale_disposition_needs_dispatch "$(_codex_nodes running null null 2026-12-11T23:56:30Z)" 1708
+  [ "$status" -eq 1 ]
+  # The completed edit, with a finding still open, is dispatched.
+  run stale_disposition_needs_dispatch "$(_codex_nodes completed true true 2026-12-11T23:56:30Z)" 1708
+  [ "$status" -eq 0 ]
+}
+
+@test "sweep(#3100): a review stuck on running past the limit is dispatched, and so is an unreadable clock" {
+  local nodes; nodes="$(_codex_nodes running null null 2026-12-11T23:56:30Z)"
+  get_now_epoch() { jq -n '"2026-12-12T00:26:31Z" | fromdateiso8601'; }
+  run stale_disposition_needs_dispatch "$nodes" 1708
+  [ "$status" -eq 0 ]
+  CODEX_RUNNING_MAX_SEC=3600 run stale_disposition_needs_dispatch "$nodes" 1708
+  [ "$status" -eq 1 ]
+  get_now_epoch() { return 1; }
+  run stale_disposition_needs_dispatch "$nodes" 1708
+  [ "$status" -eq 0 ]
+}
+
+@test "sweep(#3100): a running Codex table does not hide another stale comment" {
+  get_now_epoch() { jq -n '"2026-12-11T23:57:41Z" | fromdateiso8601'; }
+  local nodes
+  nodes=$(jq -c --argjson o "$(_sweep_nodes 2026-10-01T20:35:00Z 2026-10-01T19:23:54Z)" '. + $o' \
+    <<< "$(_codex_nodes running null null 2026-12-11T23:56:30Z)")
+  run stale_disposition_needs_dispatch "$nodes" 2000
+  [ "$status" -eq 0 ]
+}
+
+@test "sweep(#3100): fetch_pr_comment_nodes records the thread proof, so a resolved Codex table is not dispatched" {
+  local NODES; NODES="$(_codex_nodes completed true false 2026-12-12T01:27:14Z)"
+  gh() {
+    if [[ "$*" == *reviewThreads* ]]; then
+      jq -cn --argjson n "$THREADS" '{data:{repository:{pullRequest:{reviewThreads:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+    else
+      jq -cn --argjson n "$NODES" '{data:{repository:{pullRequest:{comments:{pageInfo:{hasNextPage:false,endCursor:null},nodes:$n}}}}}'
+    fi
+  }
+  local THREADS='[]'
+  run stale_disposition_needs_dispatch "$(fetch_pr_comment_nodes combsmith/.github 1708)" 1708
+  [ "$status" -eq 1 ]
+  THREADS='[{"id":"T","isResolved":false,"comments":{"nodes":[{"body":"x","author":{"login":"chatgpt-codex-connector","__typename":"Bot"}}]}}]'
+  run stale_disposition_needs_dispatch "$(fetch_pr_comment_nodes combsmith/.github 1708)" 1708
+  [ "$status" -eq 0 ]
+}
+
 @test "sweep(#2008): scan_pr_for_rate_limits consults the stale-disposition check" {
   grep -q 'stale_disposition_needs_dispatch' "$RETRY_SCRIPT"
   grep -q 'lastEditedAt' "$RETRY_SCRIPT"
@@ -984,4 +1050,124 @@ _scan_with_markers() {
   # zero count would not return 3 here.
   STALE_DISPOSITION_MAX_PASSES=1 run stale_disposition_needs_dispatch "$nodes" 2000
   [ "$status" -eq 3 ]
+}
+
+# ── queue-unreadable: a pass skipped because the merge-queue state could not be
+# read (merge-queue-state.sh, MQ2f ruling) is re-dispatched by the sweep, bounded
+# like history-unavailable, and only once the sweep itself reads "not queued".
+_qu_marker() { printf '<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=%s status=queue-unreadable reason=queue-unreadable reset=%s -->' "${1:-fix-reviews}" "${2:-2020-01-01T00:00:00Z}"; }
+
+@test "retry(queue-unreadable): readable and not queued -> re-dispatches the skipped pass" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker)\"]"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+}
+
+@test "retry(queue-unreadable): the PR is queued now -> handled, no dispatch" {
+  mq_pr_is_queued() { return 0; }
+  _scan_with_markers "[\"$(_qu_marker)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  [[ "$output" == *"in the merge queue"* ]]
+}
+
+@test "retry(queue-unreadable): the sweep cannot read the queue either -> no dispatch this tick" {
+  mq_pr_is_queued() { return 2; }
+  _scan_with_markers "[\"$(_qu_marker)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  [[ "$output" == *"could not read"* ]]
+}
+
+@test "retry(queue-unreadable): a rebase pass is re-dispatched too" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker rebase)\"]"
+  [[ "$output" == *"DISPATCH intent=rebase"* ]]
+}
+
+@test "retry(queue-unreadable): the backoff is honoured" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker fix-reviews 2099-01-01T00:00:00Z)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry(queue-unreadable): three markers at one head hit the retry limit" {
+  mq_pr_is_queued() { return 1; }
+  local m; m=$(_qu_marker)
+  _scan_with_markers "[\"$m\",\"$m\",\"$m\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  [[ "$output" == *"queue-unreadable 3x"* ]]
+}
+
+@test "retry(queue-unreadable): below the retry limit still dispatches" {
+  mq_pr_is_queued() { return 1; }
+  local m; m=$(_qu_marker)
+  _scan_with_markers "[\"$m\",\"$m\"]"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+}
+
+@test "retry(queue-unreadable): after an older terminal marker still dispatches; before a later one does not" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=applied -->\",\"$(_qu_marker)\"]"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+  _scan_with_markers "[\"$(_qu_marker)\",\"<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=applied -->\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry(queue-unreadable): a legacy human-pr hold does not bypass review-changes' queue hold" {
+  # human-pr is normalized to review-changes, which the loop has already handled
+  # (queue read, retry limit): the legacy name must not dispatch it again.
+  local legacy='<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->'
+  local done='<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=review-changes status=no-changes -->'
+  mq_pr_is_queued() { return 2; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$(_qu_marker review-changes)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  mq_pr_is_queued() { return 0; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$(_qu_marker review-changes)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  local m; m=$(_qu_marker review-changes)
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$m\",\"$m\",\"$m\"]"
+  [[ "$output" != *"DISPATCH"* ]]
+  # Readable and not queued: review-changes is dispatched once, not twice.
+  _scan_with_markers "[\"$legacy\",\"$done\",\"$m\"]"
+  [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
+}
+
+@test "retry: a legacy human-pr hold does not bypass review-changes' backoff" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->","<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=review-changes status=blocked reason=blocked reset=2099-01-01T00:00:00Z -->"]'
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
+@test "retry: the canonical intent precedes its legacy alias in RETRYABLE_REVIEW_INTENTS" {
+  [[ " $RETRYABLE_REVIEW_INTENTS " == *" review-changes "*"human-pr "* ]]
+}
+
+@test "retry: a legacy human-pr hold alone still dispatches review-changes" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=human-pr status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'
+  [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
+}
+
+@test "retry(queue-unreadable): other holds do not wait on the queue read" {
+  mq_pr_is_queued() { echo "QUEUE-READ" >&2; return 2; }
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+  [[ "$output" != *"QUEUE-READ"* ]]
+}
+
+@test "retry(queue-unreadable): the sweep reads the marker the pass-start writer posts" {
+  local posted="$BATS_TEST_TMPDIR/posted"
+  gh() { local prev=""; for a in "$@"; do [ "$prev" = "--body" ] && printf '%s' "$a" > "$posted"; prev="$a"; done; }
+  INTENT_TYPE=fix-reviews HEAD_SHA=abcabcabcabcabcabcabcabcabcabcabcabcabca \
+    mq_post_queue_unreadable_hold "combsmith/.github-private" 2000
+  grep -Eq 'reset=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z -->' "$posted"
+  # The fixture PR's head is "abc", and the backoff is moved into the past.
+  local body; body=$(sed -E 's/abcabcabcabcabcabcabcabcabcabcabcabcabca/abc/; s/reset=[0-9T:Z-]+/reset=2020-01-01T00:00:00Z/' "$posted")
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "$(jq -cn --arg b "$body" '[$b]')"
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+}
+
+@test "retry(queue-unreadable): the reset comes from the newest marker, not the oldest" {
+  mq_pr_is_queued() { return 1; }
+  _scan_with_markers "[\"$(_qu_marker fix-reviews 2020-01-01T00:00:00Z)\",\"$(_qu_marker fix-reviews 2099-01-01T00:00:00Z)\"]"
+  [[ "$output" != *"DISPATCH"* ]]
 }

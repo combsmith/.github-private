@@ -2,7 +2,8 @@
 # (#2116, epic #2113). The decision record behind every value is ADR-0022
 # (docs/architecture/adr/0022-model-rollout-default-promotion-and-pause.md); the
 # values are the maintainer's decisions on discussion #2095 (2026-10-09) and the
-# refinement on #2116 (2026-12-23). None is open, so none may be TBD.
+# refinement on #2116 (2026-12-23). None is open, so none may be TBD. ADR-0023 (#2948)
+# amends ADR-0022 on the fallback and on data retention.
 #
 # scripts/validate-model-rollout-policy.py checks this file's keys and types
 # (tests: tests/test_validate_model_rollout_policy.bats). Change a value here, not in
@@ -13,14 +14,33 @@
 # `rings.dwell_and_sample_from` points at them.
 version: 1
 
+# Stage 1: which providers new models are detected for (#2131). Claude and Gemini are, from
+# their model list APIs. A provider that is off needs its reason here; every detection run
+# prints it.
+detection:
+  disabled:
+    copilot: >-
+      there is no machine-readable list of the ids its chains use. They are GitHub Models
+      ids, and that catalog (https://models.github.ai/catalog/models) no longer answers with
+      a list. GitHub's own page of supported models names them by display name, not by id
+      (both read 2026-12-29).
+
 # What "the default for a (family, tier)" is, and how a promotion edits the chain.
 default:
   # The default is the first model of tasks.<tier>.<provider> in this file.
   chain_source: config/ai-engines.json
-  # A promotion changes only the chain head. The chain's existing next hop stays
-  # the next hop; the previous default is not inserted behind the new head
-  # (it may share the new head's rate limit, as Opus 5.5 did with 5.6, #2944).
-  fallback_order: keep_existing_next_hop
+  # A chain is [current, fallback], and a promotion replaces the pair (ADR-0023).
+  # The fallback is the first of these that is active, has no announced retirement
+  # date and is in another rate-limit group than the new model; if none is, the
+  # promotion stops for a human. mc_select_chains in scripts/lib/model-chain.sh
+  # implements it.
+  fallback_order: previous_current_then_existing_fallback_then_other_task
+  # Where a provider publishes which models share a rate limit (#2128). A promotion takes
+  # the new model's rate_limit_group from here; the fallback rule needs it.
+  rate_limit_source:
+    claude: https://platform.claude.com/docs/en/api/rate-limits.md
+    # Google limits each model on its own; the page is read to check that it still says so.
+    gemini: https://aistudio.google.com/docs/rate-limits.md
 
 # Stage 5: held-out quality. Pass is non-regression, not proof of improvement.
 quality_gate:
@@ -33,6 +53,18 @@ quality_gate:
   # The triage and deep-review held-out sets have 5 cases each, so a pass is a
   # floor, not proof; shadow and canary carry the rest.
   holdout_cases_per_set: 5
+  # The held-out sets each target task is judged on (#2127). A rollout runs the union
+  # for its tasks. dev-lead has 2 cases and security-lead 4, so a pass there is weak
+  # evidence and the canary carries more.
+  sets_by_task:
+    triage: [triage]
+    deep: [deep-review]
+    single: [deep-review]
+    audit: [deep-review, security-lead]
+    action: [dev-lead]
+    duck: [deep-review]
+  # An A/B that ends without a verdict is run again this many times, then pauses.
+  max_infra_retries: 2
 
 # Stage 7: cost per invocation, in USD (never tokens). The evidence method is to
 # re-price the incumbent's records with cost_usd under the candidate model.
@@ -44,13 +76,17 @@ cost:
   # model takes its rates from here, and they are read again before promotion.
   price_source:
     claude: https://platform.claude.com/docs/en/about-claude/pricing.md
+    gemini: https://aistudio.google.com/docs/pricing.md
 
 # Stage 7: latency per invocation against the incumbent.
 latency:
   p50_max_increase_pct: 10
   p95_max_increase_pct: 25
 
-# Spend cap per model, evaluation plus shadow runs, by tier.
+# Spend cap per model, evaluation plus shadow runs, by tier. A rollout has one cap: the
+# smallest value among its target tasks. A task without a value (duck) adds none; a
+# rollout whose tasks all lack one pauses (#2127). What counts: every call in the
+# rollout's A/B token logs (both models and the judge), plus the candidate's shadow calls.
 spend_cap_usd:
   triage: 25
   action: 25
@@ -61,21 +97,56 @@ spend_cap_usd:
 # Stage 6: shadow runs on real PRs, for routing tiers.
 shadow:
   window_cap_days: 14
+  # The bars at the end of the window (#2127). Fewer compared PRs is INSUFFICIENT.
+  min_prs: 50
+  min_escalate_agreement_pct: 90
+  # Failed calls (rate limit, timeout, error) above this share of all calls make a window
+  # INSUFFICIENT (#3062). They say nothing about the model, so this is not the refusal limit.
+  # One failed call in min_prs calls must stay within it; the validator checks that.
+  max_failed_calls_pct: 5
+  # After this many INSUFFICIENT windows the rollout pauses (#3062). Records are kept for 30
+  # days, about two windows, so a third window cannot add up to more evidence.
+  max_insufficient_windows: 2
 
 rings:
   # Ring spike cap: the existing default in standards/canary-rings.json.
   spike_cap_multiplier: 3
+  # Which agent makes the calls of each task, as <agent>/<tier in its token records>
+  # (#2128). The agents are the ones whose channels a rollout is followed through, and
+  # the streams are what the canary compares. dev-lead's writer takes its tier from the
+  # intent (tier_for_intent in scripts/engine.sh) and records all of them as `writer`.
+  traffic_by_task:
+    triage: [pr-review/triage, dev-lead/writer]
+    deep: [pr-review/deep, dev-lead/writer]
+    single: [pr-review/single]
+    audit: [pr-review/audit]
+    action: [dev-lead/writer, pr-review/action]
+    duck: [pr-review/duck]
+  # Calls of the new model a stream needs before it is judged (#2128): as many as the
+  # incumbent made in the baseline window, but no more than this. Fewer is INSUFFICIENT.
+  min_calls: 50
+  # The promotion pauses when `next` still lacks the merged change after this many
+  # finished sweeps of the Release Manager.
+  max_sweeps_to_next: 2
   # Where ring dwell and sample rules live. Read them there.
   dwell_and_sample_from:
     - release/registry.yml#reusables.dev-lead.gate
     - combsmith/.github:standards/canary-rings.json
+
+# The watch after a promotion is merged (#2129, ADR-0025): the same tolerances, on real
+# traffic, against the previous default's records. A regression restores the previous chains.
+post_promotion_watch:
+  # Hours between two evaluations. The job runs every 4 hours, so less is not possible.
+  interval_hours: 24
+  # The watch ends this long after the model reached `stable` for every agent.
+  days_after_stable: 14
 
 refusal:
   # A refusal at triage escalates the PR to deep review; it does not fall back
   # to the next hop and does not fail the review.
   at_triage: escalate_to_deep
   # Pause when the refusal rate on real traffic is above 2x the incumbent's,
-  # or above 1% absolute.
+  # or above 1% absolute. The watch (#2129) never acts on a single refused call.
   pause_above_incumbent_multiplier: 2
   pause_above_absolute_pct: 1
 
@@ -93,11 +164,31 @@ eval_judge:
 
 # A candidate's data-retention requirement. The organization does not use zero
 # data retention (maintainer, #2944), so a requirement of up to 30 days (what
-# Opus 5.6 needs) is accepted. Anything longer pauses for a human.
+# Opus 5.6 needs) is accepted. Anything longer pauses for a human. A requirement the
+# provider does not report is accepted, not a pause (ADR-0023).
 data_retention:
   max_required_days: 30
+  # Optional `required_days_by_model: {<model id>: <days>}`: list a model whose
+  # documented requirement is longer than that, because the provider's model list has
+  # no such field. A model that is not listed is not a mismatch (#2948).
 
-# One repository variable stops detection and promotion: set it to `true` (like
+# A configured model gets a retirement date (#2130). Its successor's rollout pauses for a
+# human when fewer days than this are left and it has not been promoted. Anthropic
+# gives at least 60 days' notice.
+retirement:
+  min_lead_days: 30
+  # Where a provider publishes the dates (#2131). Claude has no entry: its model list API
+  # carries them. Google calls the dates on its page the earliest possible ones, so they
+  # are the deadline to plan for. A model without a readable row there is not watched.
+  source:
+    gemini: https://aistudio.google.com/docs/deprecations.md
+  # Providers whose models are not watched, and why. Every detection run says so.
+  not_watched:
+    copilot: >-
+      No source gives a retirement date for the ids its chains use. GitHub's page of
+      supported models has a retirement table, but by display name, so check it by hand.
+
+# One repository variable stops detection, promotion and the watch: set it to `true` (like
 # AGENTS_PAUSED). A paused pipeline cuts and merges nothing.
 kill_switch:
   repository_variable: MODEL_ROLLOUT_PAUSED
@@ -108,9 +199,17 @@ concurrency:
 
 # The only reasons the pipeline pauses for a human (discussion #2095, plus the
 # refinements on #2116). #2126 added price_missing_from_source: without a price there is
-# no cost evidence, so it extends trigger 5 of ADR-0022. INSUFFICIENT data waits and retries; it never passes.
+# no cost evidence, so it extends trigger 5 of ADR-0022. #2127 added
+# shadow_regression: the same finding as trigger 1, on real PRs. #2128 added
+# no_fallback_qualifies: the stop for a human that ADR-0023 decided. #2130 added the
+# three retirement_* reasons: a model about to go dark needs a person when the pipeline
+# cannot replace it in time. #3062 added shadow_inconclusive_after_windows, which bounds the
+# waiting below. #2131 added provider_cannot_be_evaluated: the fleet's own Gemini caps leave
+# a model no calls, or a routing tier has no shadow for its provider. INSUFFICIENT data waits and retries within its limit; it never passes.
 pause_triggers:
   - holdout_regression
+  - shadow_regression
+  - shadow_inconclusive_after_windows
   - compatibility_mismatch
   - liveness_or_probe_failure
   - refusal_or_error_rate_spike
@@ -122,4 +221,9 @@ pause_triggers:
   - price_change_invalidates_cost_evidence
   - price_missing_from_source
   - data_retention_not_acceptable
+  - no_fallback_qualifies
+  - retirement_without_successor
+  - retirement_deadline_too_close
+  - retirement_several_incumbents
+  - provider_cannot_be_evaluated
 insufficient_data: wait

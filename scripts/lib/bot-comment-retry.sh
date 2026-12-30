@@ -492,8 +492,11 @@ _bcr_fetch_pr_comments_into() {
     cursor_args=(-f "cursor=${cursor}")
   done
   # Concatenate the pages from the file — never via jq arguments (#2072).
-  jq -cs 'add // []' "$pages_file" 2>/dev/null || {
+  local all
+  all=$(jq -cs 'add // []' "$pages_file" 2>/dev/null) || {
     echo "${warn} could not merge comment pages" >&2; return 1; }
+  # #3100: record whether a Codex summary's findings are all resolved.
+  maintainer_gate_mark_codex_threads "$repo" "$pr" "$all"
 }
 
 # bcr_retry_marker <comment_id> <version> <attempt> <now_iso> [run_id]

@@ -1,0 +1,8 @@
+"grain","persona","tier","model","work_item_kind","runs","model_turns","cost_usd","cost_per_run_usd","turns_per_run","p50_output_tokens","p95_output_tokens","p99_output_tokens","persona_runs","persona_median_run_cost_usd","cost_ratio"
+"persona_model","dev-lead","","claude-opus-5-6","issue","40","1200","62.40","1.56","30.0","900","8300","14000","400","0.20","7.8000"
+"persona_model","dev-lead","","claude-opus-5-6","pr","30","600","9.00","0.30","20.0","700","4000","9000","500","0.10","3.0000"
+"persona_model","dev-lead","","claude-sonnet-5-5","issue","380","7600","76.00","0.20","20.0","200","1200","3000","400","0.20","1.0000"
+"persona_model","dev-lead","","claude-fable-5-2","issue","4","80","50.00","","","","","","400","0.20",""
+"persona_model","qa-lead","","claude-opus-5-6","pr","12","90","20.00","","","","","","12","",""
+"persona_tier_model","dev-lead","action","claude-sonnet-5-5","issue","380","7600","76.00","0.20","20.0","200","1200","3000","400","0.20","1.0000"
+"persona_tier_model","dev-lead","deep","claude-opus-5-6","issue","40","1200","62.40","1.56","30.0","900","8300","14000","400","0.20","7.8000"

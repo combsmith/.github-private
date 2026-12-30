@@ -715,6 +715,48 @@
          }
         },
         {
+         "key": "cache_creation_5m_tokens",
+         "value": {
+          "intValue": "20"
+         }
+        },
+        {
+         "key": "cache_creation_1h_tokens",
+         "value": {
+          "intValue": "30"
+         }
+        },
+        {
+         "key": "ttft_ms",
+         "value": {
+          "intValue": "640"
+         }
+        },
+        {
+         "key": "query_source",
+         "value": {
+          "stringValue": "agent:builtin:general-purpose"
+         }
+        },
+        {
+         "key": "effort",
+         "value": {
+          "stringValue": "high"
+         }
+        },
+        {
+         "key": "speed",
+         "value": {
+          "stringValue": "normal"
+         }
+        },
+        {
+         "key": "request_status",
+         "value": {
+          "stringValue": "cancelled"
+         }
+        },
+        {
          "key": "duration_ms",
          "value": {
           "intValue": "2100"

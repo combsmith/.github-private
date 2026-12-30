@@ -44,6 +44,10 @@ source "$POST_PR_SCRIPT_DIR/lib/ci-withheld.sh"
 source "$POST_PR_SCRIPT_DIR/lib/verify-approval-review.sh"
 # shellcheck source=lib/merge-queue-dequeue.sh
 source "$POST_PR_SCRIPT_DIR/lib/merge-queue-dequeue.sh"
+# update_behind_branch_after_approval: the post-approval branch update, skipped
+# when the base has a merge queue.
+# shellcheck source=lib/approved-branch-update.sh
+source "$POST_PR_SCRIPT_DIR/lib/approved-branch-update.sh"
 # Tier 4 "adjudicate" (#2495): the human-escalation predicate shared with
 # review-one-pr.sh and the tier-4 note/marker builder.
 # shellcheck source=lib/adjudicate.sh
@@ -485,39 +489,29 @@ ensure_hold_label_present() {
   return 1
 }
 
-# ensure_hold_label_absent <pr_url> — remove needs-human-review and CONFIRM it is
-# gone, retrying read+mutation. A label already absent short-circuits with no
-# mutation. Returns 0 once absence is confirmed, non-zero if it cannot be
-# established.
-ensure_hold_label_absent() {
-  local pr_url="$1" attempt present
-  for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
-    present=$(read_hold_label "$pr_url") || present="unknown"
-    if [[ "$present" = "false" ]]; then
-      return 0
-    fi
-    gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
-    present=$(read_hold_label "$pr_url") || present="unknown"
-    [[ "$present" = "false" ]] && return 0
-    [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
-  done
-  return 1
-}
-
-# hold_label_is_automated <pr_url> — exit 0 only when the LATEST `labeled` event
-# for needs-human-review was made by automation (a `[bot]` App, BOT_USER, or an
-# AUTOMATION_BOT_LOGINS account). A human-set hold is deliberate and re-engagement
-# is human-gated (#926/#1754), so anything else — a human actor, no event found,
-# or an unreadable timeline — is treated as NOT automated (fail closed: the hold
-# is left alone).
-hold_label_is_automated() {
-  local pr_url="$1" owner_repo pr_num actor bot_logins
+# latest_hold_event <pr_url> — print the LATEST `labeled` event for
+# needs-human-review as compact JSON {id, at, actor}. With no output it returns 1 when
+# the timeline cannot be read and 2 when it holds no such event.
+latest_hold_event() {
+  local pr_url="$1" owner_repo pr_num event
   owner_repo=$(echo "$pr_url" | sed -E 's|.*/([^/]+)/([^/]+)/pull/.*|\1/\2|')
   pr_num=$(echo "$pr_url" | sed -E 's|.*/([0-9]+)$|\1|')
-  actor=$(gh api --paginate "repos/$owner_repo/issues/$pr_num/events?per_page=100" 2>/dev/null \
-    | jq -s -r 'flatten
+  event=$(gh api --paginate "repos/$owner_repo/issues/$pr_num/events?per_page=100" 2>/dev/null \
+    | jq -s -c 'flatten
         | map(select(.event == "labeled" and .label.name == "needs-human-review"))
-        | (last.actor.login // "")' 2>/dev/null) || return 1
+        | last // empty
+        | {id, at: .created_at, actor: (.actor.login // "")}' 2>/dev/null) || return 1
+  [[ -n "$event" ]] || return 2
+  printf '%s' "$event"
+}
+
+# hold_event_is_automated <event-json> — exit 0 only when the event's actor is
+# automation (a `[bot]` App, BOT_USER, or an AUTOMATION_BOT_LOGINS account). A
+# human-set hold is deliberate and re-engagement is human-gated (#926/#1754), so
+# a human or missing actor is NOT automated (fail closed: the hold is left alone).
+hold_event_is_automated() {
+  local actor bot_logins
+  actor=$(jq -r '.actor' <<<"$1" 2>/dev/null) || return 1
   [[ -n "$actor" ]] || return 1
   bot_logins="${AUTOMATION_BOT_LOGINS:-donpetry-bot github-actions[bot] repair-pr-approvals} ${BOT_USER:-donpetry-bot}"
   case "$actor" in *"[bot]") return 0 ;; esac
@@ -525,21 +519,143 @@ hold_label_is_automated() {
   return 1
 }
 
-# clear_automated_hold_label <pr_url> — remove needs-human-review (confirmed) only
-# when it is absent already or was set by automation; a human-set hold is left in
-# place. Returns non-zero only if an automated hold could not be confirmed removed.
-clear_automated_hold_label() {
-  local pr_url="$1" present
-  present=$(read_hold_label "$pr_url") || present="unknown"
-  if [[ "$present" = "false" ]]; then
+# record_hold_at_decision <pr_url> — remember the hold as it stands when this run's
+# verdict arrives, so the cleanup can tell the hold the verdict answers from one set
+# later (#3060). The `labeled` event identifies the hold, which avoids comparing the
+# runner's clock with GitHub's. A carried-forward approval is issued only on a PR
+# just read as not held, so any hold it meets is newer. The event read is retried:
+# without it the cleanup cannot tell an old hold from a new one.
+HOLD_AT_DECISION="unknown"
+HOLD_EVENT_AT_DECISION=""
+record_hold_at_decision() {
+  local pr_url="$1" attempt boundary ev at
+  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]]; then
+    HOLD_AT_DECISION="false"
     return 0
   fi
-  if ! hold_label_is_automated "$pr_url"; then
-    echo "  needs-human-review not provably automation-set (human actor or undeterminable provenance) — leaving the hold in place (#926/#1754)"
-    return 0
-  fi
-  ensure_hold_label_absent "$pr_url"
+  # The decision boundary is fixed here and never moves: a retry must not adopt a
+  # hold set after it. Subtract clock skew tolerance to account for runner clock
+  # potentially being ahead of GitHub's clock.
+  boundary=$(date -u -d '2 seconds ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) || boundary=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  HOLD_AT_DECISION=$(read_hold_label "$pr_url") || HOLD_AT_DECISION="unknown"
+  [[ "$HOLD_AT_DECISION" = "false" ]] && return 0
+  for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
+    if ev=$(latest_hold_event "$pr_url"); then
+      # Any read may be of a hold set after the boundary: keep it only if it provably
+      # predates it (a missing timestamp does not prove it).
+      at=$(jq -r '.at // ""' <<<"$ev" 2>/dev/null) || at=""
+      if [[ -n "$at" ]] && [[ "$at" < "$boundary" ]]; then
+        HOLD_EVENT_AT_DECISION="$ev"
+        return 0
+      fi
+      echo "::warning::hold event on $pr_url was read after the decision boundary and is not shown to predate it (#3060)"
+      return 0
+    fi
+    [[ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ]] && sleep "$LABEL_RETRY_DELAY"
+  done
+  return 0
 }
+
+# hold_removable <pr_url> — may this run remove the hold now?
+#   0 yes: automation set it, before this run's decision, and the live head is still
+#     the commit this run reviewed
+#   1 no: a person's hold, a newer one, or one belonging to a newer head
+#   2 the hold stays because something could not be read: who set it, the live head, or
+#     which hold was there at the decision. Reporting success would hide a stale hold (#1754).
+CHECKED_HOLD_EVENT=""
+hold_removable() {
+  local pr_url="$1" event live_head rc=0
+  event=$(latest_hold_event "$pr_url") || rc=$?
+  if [[ "$rc" -eq 1 ]]; then
+    echo "::warning::could not read who set needs-human-review on $pr_url — leaving the hold in place (#3060)"
+    return 2
+  fi
+  if ! hold_event_is_automated "$event"; then
+    echo "  needs-human-review not provably automation-set (human actor or undeterminable provenance) — leaving the hold in place (#926/#1754)"
+    return 1
+  fi
+  if [[ "$HOLD_AT_DECISION" != "false" ]] && [[ -z "$HOLD_EVENT_AT_DECISION" ]]; then
+    echo "::warning::could not read which hold $pr_url carried when this run decided — leaving needs-human-review in place (#3060)"
+    return 2
+  fi
+  if [[ "$HOLD_AT_DECISION" = "false" ]] || [[ "$event" != "$HOLD_EVENT_AT_DECISION" ]]; then
+    echo "  needs-human-review was not shown to predate this run's decision — leaving the hold in place (#3060)"
+    return 1
+  fi
+  # Last, so as little time as possible passes between this read and the removal.
+  if ! live_head=$(read_live_head_sha "$pr_url"); then
+    echo "::warning::could not read the current head of $pr_url — leaving needs-human-review in place (#3060)"
+    return 2
+  fi
+  if [[ "$live_head" != "$PR_HEAD_SHA" ]]; then
+    echo "  head moved from $PR_HEAD_SHA to $live_head — leaving needs-human-review for the new head's review (#3060)"
+    return 1
+  fi
+  # A person can replace the hold during the head read: look once more, right before
+  # the removal. This narrows the race; the label removal itself is not conditional.
+  local again arc=0
+  again=$(latest_hold_event "$pr_url") || arc=$?
+  if [[ "$arc" -ne 0 ]]; then
+    echo "::warning::could not re-read who set needs-human-review on $pr_url before removing it — leaving the hold in place (#3060)"
+    return 2
+  fi
+  if [[ "$again" != "$event" ]]; then
+    echo "  needs-human-review was set again while the head was read — leaving the hold in place (#3060)"
+    return 1
+  fi
+  CHECKED_HOLD_EVENT="$event"
+  return 0
+}
+
+# hold_unchanged_since_check <pr_url> — after a removal, the latest hold event must
+# still be the one hold_removable checked; otherwise a newer hold may have been removed.
+hold_unchanged_since_check() {
+  local now rc=0
+  now=$(latest_hold_event "$1") || rc=$?
+  if [[ "$rc" -ne 0 ]]; then
+    echo "::error::could not read the hold history of $1 after removing needs-human-review — cannot confirm only this run's hold was removed (#3060)"
+    return 1
+  fi
+  if [[ "$now" != "$CHECKED_HOLD_EVENT" ]]; then
+    echo "::error::needs-human-review on $1 was set again around its removal — a newer hold may have been removed; a maintainer must check (#3060)"
+    return 1
+  fi
+}
+
+# clear_automated_hold_label <pr_url> — remove needs-human-review and CONFIRM it is
+# gone, retrying read+mutation, but only while hold_removable allows it. That is
+# asked again before every attempt, since another run can set the label again between
+# them. Returns 0 when the label is absent or is deliberately left in place, non-zero
+# when a hold this run should have cleared could not be confirmed removed.
+clear_automated_hold_label() {
+  local pr_url="$1" attempt present rc removal_attempted=false
+  for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
+    present=$(read_hold_label "$pr_url") || present="unknown"
+    if [[ "$present" = "false" ]]; then
+      # A timed-out removal can still apply: verify the history before reporting success.
+      if [[ "$removal_attempted" = "true" ]]; then
+        hold_unchanged_since_check "$pr_url" || return 1
+      fi
+      return 0
+    fi
+    rc=0
+    hold_removable "$pr_url" || rc=$?
+    [[ "$rc" -eq 1 ]] && return 0
+    if [[ "$rc" -eq 0 ]]; then
+      removal_attempted=true
+      gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
+      present=$(read_hold_label "$pr_url") || present="unknown"
+      if [[ "$present" = "false" ]]; then
+        hold_unchanged_since_check "$pr_url" || return 1
+        return 0
+      fi
+    fi
+    [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
+  done
+  return 1
+}
+
+[[ "$DRY_RUN" = "true" ]] || record_hold_at_decision "$PR_URL"
 
 # Mechanical enforcement of decision gate 4 (#1766). Gate 4 — "No unresolved
 # review threads requesting changes" (prompts/shared.md) — was prompt-advisory
@@ -653,6 +769,13 @@ if [[ "$DECISION" = "approve" ]]; then
     exit 100
   fi
 
+  # A carried-forward approval skipped the cascade, so nothing else re-checks the hold:
+  # read it again right before submitting. An unreadable label fails closed (#3060).
+  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]] \
+     && [[ "$(read_hold_label "$PR_URL" 2>/dev/null || echo unknown)" != "false" ]]; then
+    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) — not submitting the carried-forward approval (exit 100) (#3060)"
+    exit 100
+  fi
 
   # Tier 4 (#2495): record that adjudication produced this approval. Appended
   # after the marker checks above, so it cannot affect them.
@@ -705,6 +828,16 @@ if [[ "$DECISION" = "approve" ]]; then
     # existed only in a comment (PRs #1788/#1858/#1860).
     echo "::error::pr-review approval WRITE FAILED on $PR_URL as '$BOT_USER' (credential $POSTING_CREDENTIAL): the reviews API call exited $rc and created NO review object. API said: $(echo "$review_err" | head -3 | tr '\n' ' '). The PR is stranded at REVIEW_REQUIRED — do NOT announce an approval that did not land (#1874)."
     exit 1
+  fi
+
+  # A hold set between the pre-submit read and the write must not stand beside a
+  # carried-forward approval: read it again and withdraw the approval if present or
+  # unreadable. This narrows the window; the review write takes no label condition.
+  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]] \
+     && [[ "$(read_hold_label "$PR_URL" 2>/dev/null || echo unknown)" != "false" ]]; then
+    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) after the carried-forward approval was posted — withdrawing it (exit 100) (#3060)"
+    withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "needs-human-review present after the carried-forward approval was posted" || exit 1
+    exit 100
   fi
 
   # A write can succeed and still not leave a usable approval, so check the
@@ -794,52 +927,21 @@ if [[ "$DECISION" = "approve" ]]; then
     echo "::warning::approval unverified on $PR_URL — NOT posting the deferred partial-evidence announcement; the state file is retained for a later sweep to re-verify (#1874 AC3 / #1875)"
   fi
 
-  # Check merge state and rebase if needed.
-  # This entire section is best-effort — the review is already posted, so a
-  # rebase failure (403 permission, 504 timeout, etc.) must never abort the
-  # batch session. Every command uses || to suppress set -e.
-  MERGE_STATE=$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "UNKNOWN")
-  if [[ "$MERGE_STATE" = "BEHIND" ]]; then
-    OWNER_REPO=$(echo "$PR_URL" | sed -E 's|.*/([^/]+)/([^/]+)/pull/.*|\1/\2|')
-    PR_NUM=$(echo "$PR_URL" | sed -E 's|.*/([0-9]+)$|\1|')
-
-    echo "Branch is BEHIND, requesting rebase..."
-    REBASE_OK=false
-    for attempt in 1 2 3; do
-      rebase_output=$(gh api -X PUT "repos/$OWNER_REPO/pulls/$PR_NUM/update-branch" \
-        -f expected_head_sha="$PR_HEAD_SHA" 2>&1) && { REBASE_OK=true; break; }
-      rebase_rc=$?
-      if echo "$rebase_output" | grep -qE '"status":\s*"4[0-9][0-9]"'; then
-        echo "::warning::rebase request rejected (client error) — $rebase_output"
-        break
-      fi
-      if [ "$attempt" -lt 3 ]; then
-        delay=$(( 5 * attempt ))
-        echo "  rebase attempt $attempt failed (exit $rebase_rc), retrying in ${delay}s..."
-        sleep "$delay"
-      else
-        echo "::warning::rebase request failed after $attempt attempts — $rebase_output"
-      fi
-    done
-
-    if [[ "$REBASE_OK" = "true" ]]; then
-      # Poll for rebase completion (up to 30s)
-      for _i in 1 2 3 4 5 6; do
-        MERGE_STATE=$(gh pr view "$PR_URL" --json mergeStateStatus --jq '.mergeStateStatus' 2>/dev/null || echo "UNKNOWN")
-        [[ "$MERGE_STATE" != "BEHIND" ]] && break
-        sleep 5
-      done
-    fi
-
-    if [[ "$MERGE_STATE" = "BEHIND" ]]; then
-      echo "::warning::still BEHIND after rebase — skipping auto-merge for $PR_URL"
-    fi
-  fi
-
   # Clean up an automation-set hold label, confirming the removal (a stale label
   # would keep review-one-pr.sh on hold while this run reports success, #1754).
-  if ! clear_automated_hold_label "$PR_URL"; then
-    echo "::error::approve: could not confirm needs-human-review removed from $PR_URL after $LABEL_MAX_ATTEMPTS attempts — failing rather than reporting a false success (#1754)"
+  # Before the branch update below: that moves the head, and the cleanup keeps the
+  # hold once the head is no longer the reviewed commit (#3060).
+  HOLD_CLEANUP_OK=true
+  clear_automated_hold_label "$PR_URL" || HOLD_CLEANUP_OK=false
+
+  # Bring a BEHIND branch up to date, unless its base has a merge queue (or its
+  # rules cannot be read): under a queue the update is not needed, and as a push
+  # by the approving account it can cost the approval just posted. Best-effort;
+  # never fails the run.
+  update_behind_branch_after_approval "$PR_URL" "$PR_HEAD_SHA" || true
+
+  if [[ "$HOLD_CLEANUP_OK" != "true" ]]; then
+    echo "::error::approve: could not confirm needs-human-review removed from $PR_URL — failing rather than reporting a false success (#1754)"
     exit 1
   fi
 
@@ -966,7 +1068,7 @@ COMMENT_END
     # review-one-pr.sh on hold while this branch reports success (#1754). Fail
     # rather than report a false success so the run is retried.
     if ! clear_automated_hold_label "$PR_URL"; then
-      echo "::error::fix-request: could not confirm needs-human-review removed from $PR_URL after $LABEL_MAX_ATTEMPTS attempts — failing rather than reporting a false success (#1754)"
+      echo "::error::fix-request: could not confirm needs-human-review removed from $PR_URL — failing rather than reporting a false success (#1754)"
       exit 1
     fi
   else

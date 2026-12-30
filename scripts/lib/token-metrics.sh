@@ -83,8 +83,9 @@ estimate_tokens_from_file() {
 # string like "1b" for a second primary credential); when omitted the field is
 # absent, so other records are byte-for-byte unchanged.
 # outcome (#2117) is optional: "ok" for an answered call, "refusal" for one the model
-# refused. Triage calls carry it so a refusal rate can be computed per model; when
-# omitted the field is absent, which means "not measured", never "not refused".
+# refused. Triage and deep (#3000) calls carry it so a refusal rate can be computed per
+# model; when omitted the field is absent, which means "not measured", never "not refused".
+# An advisory read (tier "advisory", #3089) has "ok" or its Result's reason code.
 emit_token_record() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
 
@@ -202,19 +203,20 @@ emit_verification_record() {
 
 # emit_triage_shadow_record <workflow> <engine> <model> <outcome> <decision_json>
 #                           <incumbent_model> <incumbent_json> <comparison>
-#                           <duration_ms> <context>
+#                           <duration_ms> <context> [effort]
 # Appends one kind:"triage_shadow" record to TOKEN_LOG_FILE (#2121): what a shadow
 # candidate model decided at triage next to what the incumbent decided. The two JSON
 # arguments are {"escalate":bool,"risk":string}, or empty when there was no usable
 # decision (both fields are then null). The call's tokens are a separate, priced
 # record under tier "triage-shadow"; this one is an audit record that cost reports
-# skip. No-op when TOKEN_LOG_FILE is unset; swallows I/O errors.
+# skip. effort is the candidate's reasoning effort; null (empty) means the CLI default
+# (#2127). No-op when TOKEN_LOG_FILE is unset; swallows I/O errors.
 emit_triage_shadow_record() {
   [[ -n "${TOKEN_LOG_FILE:-}" ]] || return 0
 
   local workflow="${1:-}" engine="${2:-}" model="${3:-}" outcome="${4:-}"
   local decision="${5:-}" incumbent_model="${6:-}" incumbent="${7:-}"
-  local comparison="${8:-}" duration_ms="${9:-}" context="${10:-}"
+  local comparison="${8:-}" duration_ms="${9:-}" context="${10:-}" effort="${11:-}"
 
   local ts record
   ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo "")
@@ -225,6 +227,7 @@ emit_triage_shadow_record() {
     --arg engine "$engine" \
     --arg model "$model" \
     --arg outcome "$outcome" \
+    --arg effort "$effort" \
     --argjson decision "${decision:-null}" \
     --arg incumbent_model "$incumbent_model" \
     --argjson incumbent "${incumbent:-null}" \
@@ -239,6 +242,7 @@ emit_triage_shadow_record() {
       tier: "triage-shadow",
       engine: $engine,
       model: $model,
+      effort: (if $effort == "" then null else $effort end),
       outcome: $outcome,
       escalate: $decision.escalate,
       risk: $decision.risk,

@@ -22,6 +22,22 @@ set -euo pipefail
 #   tool-loops.sql (#2886)
 #   cost-per-outcome.sql (#2887)
 #   run_anomalies.py (#2888)          over the windowed run features
+#   prompt-cache.sql (#3040)          the Prompt cache section and its TTL
+#                                     recommendation (scripts/otel/prompt_cache.py)
+#   model-mix.sql (#3044)             the Model mix section (scripts/otel/model_mix.py)
+#   laptop-sessions.sql (#3043)       the Laptop sessions section and its
+#                                     detection (scripts/otel/laptop_sessions.py)
+#   observability-cost.sql (#3106)    the AWS part of the Observability cost
+#                                     section (scripts/otel/observability_cost.py)
+#
+# Churn (#3103) also reads the runs since the window, unsettled as they are
+# (run-features-churn.csv), and asks GitHub whether each churning work item is
+# open and what triggered the runs of one that mostly change nothing. Only
+# public repositories are asked about, and only by a live build.
+#
+# Observability cost (#3106) also reads from GitHub, for GITHUB_REPOSITORY and
+# only in a live build: the runs of the otel-* workflows in the window, the
+# telemetry issues, and the PRs opened for them.
 #
 # The window: a run is settled once its newest partition is older than the
 # 7-day rewrite window (run-features `unsettled`), so the 14 newest settled
@@ -47,15 +63,19 @@ set -euo pipefail
 # partition for the same day is kept).
 #
 # Modes of build:
-#   live      ANOMALY_DRY_RUN=false: the five queries in the Athena workgroup
+#   live      ANOMALY_DRY_RUN=false: the nine queries in the Athena workgroup
 #             (AWS credentials in the environment: the workflow's role,
 #             otel-anomaly-report). Results are read from the query's own
 #             output location; the bucket is never named here.
-#   offline   ANOMALY_INPUT_DIR=<dir> holding the five query results as CSV
+#   offline   ANOMALY_INPUT_DIR=<dir> holding the nine query results as CSV
 #             (run-features.csv, run-outliers-mad.csv, persona-daily-series.csv,
-#             tool-loops.csv, cost-per-outcome.csv; downloaded from the console,
+#             tool-loops.csv, cost-per-outcome.csv, prompt-cache.csv, model-mix.csv,
+#             laptop-sessions.csv, observability-cost.csv; downloaded from the console,
 #             or test fixtures). It may also hold a precomputed iforest.tsv or
-#             changepoints.tsv. No AWS call.
+#             changepoints.tsv, and the GitHub answers work-item-states.tsv and
+#             run-triggers.tsv (without them a state is "unknown"), and
+#             observability-runs.tsv and observability-items.tsv (without them
+#             that cost is "not read"). No AWS or GitHub call.
 #   dry-run   otherwise (the default): print the window and the queries; no AWS
 #             call and no report.
 #
@@ -66,8 +86,11 @@ set -euo pipefail
 #   OTEL_ATHENA_WORKGROUP  default otel-report (otel/aws/foundation.yaml AnomalyReportWorkGroup)
 #   ATHENA_POLL_SECONDS    seconds between status polls (default 5)
 #   ATHENA_MAX_POLLS       polls before a query is stopped (default 180)
-#   GITHUB_REPOSITORY      publish: the repository the issue is opened in
-#   GH_TOKEN               publish: a token with issues: write and actions: read
+#   GITHUB_REPOSITORY      publish: the repository the issue is opened in;
+#                          build (live): the one the observability cost is read for
+#   GH_TOKEN               build (live): any token, for the churn and cost lookups,
+#                          which read public repositories only;
+#                          publish: a token with issues: write and actions: read
 #   DEV_LEAD_TOKEN         publish: dev-lead's PAT (GH_PAT_DON_PETRY), used ONLY
 #                          to add the dev-lead label: a label added with
 #                          GITHUB_TOKEN starts no workflow. Without it the
@@ -92,7 +115,9 @@ REPORT_PY="${SCRIPT_DIR}/otel/anomaly_report.py"
 LABEL="otel-anomaly-report"
 ISSUE_LABEL="otel-anomaly"
 OUTCOMES=(fixed wont-fix false-positive not-seen-again)
-QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome)
+QUERIES=(run-features run-outliers-mad persona-daily-series tool-loops cost-per-outcome prompt-cache model-mix laptop-sessions observability-cost)
+# The labels of the issues this pipeline opens (#3106)
+TELEMETRY_LABELS=("$ISSUE_LABEL" "$LABEL" otel-surge)
 MAD_WINDOW_DAYS=21
 IFOREST_TOP=5
 MIB=1048576
@@ -318,7 +343,7 @@ collect_offline() {
       printf -- '- %s: not in the input directory\n' "$name"
     fi
   done
-  for f in iforest.tsv changepoints.tsv; do
+  for f in iforest.tsv changepoints.tsv work-item-states.tsv run-triggers.tsv observability-runs.tsv observability-items.tsv; do
     if [[ -f "${src}/${f}" ]]; then
       cp "${src}/${f}" "${dir}/${f}"
     fi
@@ -348,6 +373,118 @@ analyse() {
       err="$(tail -n 1 "${dir}/iforest.stderr")"
       printf 'run_anomalies.py failed: %s\n' "$(scrub_aws "${err:-no message}")" > "${dir}/iforest.error"
     fi
+  fi
+}
+
+# run_trigger <repo> <run id> <attempt>: "<event><TAB><reason>" of a run
+# attempt. The reason is the one dev-lead logs as a notice when it classifies the
+# event ("intent=... reason=..."), so it is empty for the other personas. Fails
+# when the event cannot be read.
+run_trigger() {
+  local run="repos/${1}/actions/runs/${2}/attempts/${3}" event job jobs reason=""
+  event="$(gh api "$run" --jq '.event // empty' 2>/dev/null)" && [[ "$event" =~ ^[a-z_]+$ ]] || return 1
+  # dev-lead classifies in its dispatch job: that one first, and at most 5
+  jobs="$(gh api "${run}/jobs?per_page=100" --jq '[.jobs[] | select(.conclusion != "skipped")]
+    | sort_by(.name | test("dispatch") | not) | .[:5][].id' 2>/dev/null)" || jobs=""
+  for job in $jobs; do
+    reason="$(gh api "repos/${1}/check-runs/${job}/annotations?per_page=100" \
+      --jq '[.[].message // "" | capture("^intent=[^ ]* reason=(?<r>[^\n\t]+)") | .r][0] // empty' 2>/dev/null)" || reason=""
+    [[ -z "$reason" ]] || break
+  done
+  printf '%s\t%s\n' "$event" "$reason"
+}
+
+# collect_github <dir>: what GitHub knows of the churning work items (#3103):
+# work-item-states.tsv and run-triggers.tsv. A lookup that fails leaves its row
+# out, and the report says "unknown". Never fails the build.
+collect_github() {
+  local dir="$1" kind repo a b answer done_=0 failed=0
+  if ! command -v gh >/dev/null 2>&1 || ! python3 "$REPORT_PY" lookups --dir "$dir" --start "$START_DATE" \
+      --end "$END_DATE" --week "$WEEK_DATE" > "${dir}/lookups.tsv" 2> "${dir}/lookups.stderr"; then
+    echo "::warning title=OTel anomaly report::the churn lookups did not run; work item states are unknown" >&2
+    return 0
+  fi
+  while IFS=$'\t' read -r kind repo a b <&3; do
+    if [[ "$kind" == item ]] \
+        && answer="$(gh api "repos/${repo}/issues/${b}" \
+          --jq 'if .pull_request.merged_at then "merged" else .state // empty end' 2>/dev/null)" \
+        && [[ "$answer" =~ ^(open|closed|merged)$ ]]; then
+      printf '%s\t%s\t%s\t%s\n' "$repo" "$a" "$b" "$answer" >> "${dir}/work-item-states.tsv"
+    elif [[ "$kind" == run ]] && answer="$(run_trigger "$repo" "$a" "$b")"; then
+      printf '%s\t%s\t%s\t%s\n' "$repo" "$a" "$b" "$answer" >> "${dir}/run-triggers.tsv"
+    else
+      failed=$(( failed + 1 ))
+    fi
+    done_=$(( done_ + 1 ))
+  done 3< "${dir}/lookups.tsv"
+  printf -- '- GitHub lookups for churn: %s, %s failed\n' "$done_" "$failed"
+  if (( failed > 0 )); then
+    echo "::warning title=OTel anomaly report::${failed} of ${done_} GitHub lookups for churn failed" >&2
+  fi
+}
+
+# otel_runs <repo>: "<workflow><TAB><runs><TAB><minutes>" for each otel-*.yml
+# workflow, over its finished runs created in the window. A run's time is from its
+# start to its last update: with two jobs in parallel it counts once.
+otel_runs() {
+  local f name seconds
+  for f in "${REPO_ROOT}"/.github/workflows/otel-*.yml; do
+    name="$(basename "$f" .yml)"
+    seconds="$(gh api --paginate "repos/${1}/actions/workflows/${name}.yml/runs?created=${START_DATE}..${END_DATE}&per_page=100" \
+      --jq '.workflow_runs[] | select(.status == "completed" and .conclusion != "skipped")
+        | (.updated_at | fromdateiso8601) - (.run_started_at | fromdateiso8601)' 2>/dev/null)" || return 1
+    awk -v n="$name" 'NF { runs++; s += $1 } END { printf "%s\t%d\t%.1f\n", n, runs, s / 60 }' <<< "$seconds"
+  done
+}
+
+# telemetry_items <repo>: "<repo><TAB>issue|pr<TAB><number>" for each issue this
+# pipeline opened (by label, open or closed), and for each PR whose branch
+# dev-lead named after one of them (dev-lead/issue-<number>-...).
+telemetry_items() {
+  local repo="$1" label found issues="" page=1 prs
+  for label in "${TELEMETRY_LABELS[@]}"; do
+    found="$(gh api --paginate "repos/${repo}/issues?labels=${label}&state=all&per_page=100" \
+      --jq '.[] | [(if .pull_request then "pr" else "issue" end), .number] | @tsv' 2>/dev/null)" || return 1
+    issues+="${found}"$'\n'
+  done
+  issues="$(awk 'NF' <<< "$issues" | sort -u)"
+  [[ -n "$issues" ]] || return 0
+  awk -v r="$repo" '{ print r "\t" $0 }' <<< "$issues"
+  # A PR an agent worked on in the window was updated since the window began.
+  while :; do
+    prs="$(gh api "repos/${repo}/pulls?state=all&sort=updated&direction=desc&per_page=100&page=${page}" \
+      --jq '.[] | [.number, .updated_at[:10], .head.ref] | @tsv' 2>/dev/null)" || return 1
+    awk -F'\t' -v r="$repo" 'NR == FNR { if ($1 == "issue") want[$2] = 1; next }
+      match($3, /^dev-lead\/issue-[0-9]+/) && (substr($3, 16, RLENGTH - 15) in want) { print r "\tpr\t" $1 }' \
+      <(printf '%s\n' "$issues") <(printf '%s\n' "$prs")
+    awk -F'\t' -v s="$START_DATE" 'NF { n++; last = $2 } END { exit !(n == 100 && last >= s) }' <<< "$prs" || return 0
+    page=$(( page + 1 ))
+  done
+}
+
+# collect_observability <dir>: observability-runs.tsv and observability-items.tsv
+# (#3106). A failed call leaves its file out, so the report says "not read" and
+# never gives a partial figure. Never fails the build.
+collect_observability() {
+  local dir="$1" repo="${GITHUB_REPOSITORY:-}" failed=""
+  if [[ "$repo" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] && command -v gh >/dev/null 2>&1; then
+    if otel_runs "$repo" > "${dir}/runs.tmp"; then
+      mv "${dir}/runs.tmp" "${dir}/observability-runs.tsv"
+    else
+      failed="runner time"
+    fi
+    if telemetry_items "$repo" > "${dir}/items.tmp"; then
+      mv "${dir}/items.tmp" "${dir}/observability-items.tsv"
+    else
+      failed+="${failed:+ and }telemetry issues"
+    fi
+    rm -f "${dir}/runs.tmp" "${dir}/items.tmp"
+  else
+    failed="runner time and telemetry issues"
+  fi
+  printf -- '- GitHub lookups for the observability cost: failed: %s\n' "${failed:-none}"
+  if [[ -n "$failed" ]]; then
+    echo "::warning title=OTel anomaly report::the observability cost lookups failed: ${failed}" >&2
   fi
 }
 
@@ -383,6 +520,8 @@ cmd_build() {
       printf -- '- would run `otel/athena/queries/%s.sql`\n' "$name"
     done
     printf -- '- would run `scripts/otel/changepoints.py` and `scripts/otel/run_anomalies.py --top %s`\n' "$IFOREST_TOP"
+    printf -- '- would ask GitHub for the state and the triggers of the churning public work items\n'
+    printf -- '- would ask GitHub for the runs of the `otel-*` workflows and the telemetry issues and their PRs\n'
     return 0
   fi
 
@@ -405,6 +544,13 @@ cmd_build() {
   fi
   python3 "$REPORT_PY" window --start "$START_DATE" --end "$END_DATE" \
     "${dir}/run-features.csv" "${dir}/run-features-window.csv"
+  # churn alone also counts the runs since the window, not settled yet (#3103)
+  python3 "$REPORT_PY" window --include-unsettled --start "$START_DATE" --end "$TODAY" \
+    "${dir}/run-features.csv" "${dir}/run-features-churn.csv"
+  if [[ "$mode" == live ]]; then
+    collect_github "$dir"
+    collect_observability "$dir"
+  fi
   analyse "$dir"
   if ! python3 "$REPORT_PY" results --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
       > "${dir}/anomaly-results.csv.tmp"; then
@@ -424,7 +570,7 @@ cmd_build() {
   # The investigation candidates (#2910). A failure here is loud but keeps the
   # report: publish files nothing without candidates.json.
   if python3 "$REPORT_PY" detect --dir "$dir" --start "$START_DATE" --end "$END_DATE" \
-      --week "$WEEK_DATE" > "${dir}/candidates.json.tmp" 2> "${dir}/detect.stderr"; then
+      --week "$WEEK_DATE" --today "$TODAY" > "${dir}/candidates.json.tmp" 2> "${dir}/detect.stderr"; then
     mv "${dir}/candidates.json.tmp" "${dir}/candidates.json"
     printf -- '- investigation candidates: %s\n' \
       "$(jq -r '[.candidates[].key] | if length == 0 then "none" else map("`" + . + "`") | join(", ") end' "${dir}/candidates.json")"
@@ -460,7 +606,7 @@ print_plan() {
       (if .previous then ", earlier issue #\(.previous)" else "" end) +
       ".\n\n<details><summary>Body</summary>\n\n\(.body)\n</details>\n"),
     (.update[] | "### \($w)update #\(.number) (`\(.key)`)\n\n<details><summary>New body</summary>\n\n\(.body)\n</details>\n"),
-    (.close[] | "### \($w)close #\(.number) (`\(.key)`) as otel-anomaly:not-seen-again\n\n\(.reason)\n"),
+    (.close[] | "### \($w)close #\(.number) (`\(.key)`) as otel-anomaly:\(.outcome // "not-seen-again")\n\n\(.reason)\n"),
     (if (.over_cap | length) > 0 then "### Over the cap\n" else empty end),
     (.over_cap[] | "- `\(.key)`: \(.title) (\(.impact_usd | usd) a week)")
   ' "$1"
@@ -534,7 +680,7 @@ link_sub_issue() {
 # unless dry-run, carry the plan out. Appends the report section to
 # <dir>/report-full.md.
 file_issues() {
-  local dir="$1" repo="$2" week="$3" mode="$4" n i num url id title key since room rc=0
+  local dir="$1" repo="$2" week="$3" mode="$4" n i num url id title key since room outcome rc=0
   local plan="${dir}/plan.json" issues="${dir}/gh-anomaly-issues.json" prs="${dir}/gh-prs.json"
   FAILURES_FILE="${dir}/failures.txt"
   : > "$FAILURES_FILE"
@@ -589,6 +735,7 @@ file_issues() {
   for i in "${OUTCOMES[@]}"; do
     ensure_label "$repo" "${ISSUE_LABEL}:${i}" C5DEF5 "Outcome of an OTel anomaly investigation (#2910)"
   done
+  ensure_label "$repo" "${ISSUE_LABEL}:duplicate" EDEDED "Closed as a duplicate OTel anomaly issue; not an outcome (#3041)"
 
   # Updates: the body only. The evidence lives there, so no comment is posted.
   # An open issue left without its dev-lead label by a failed earlier run gets
@@ -613,6 +760,9 @@ file_issues() {
   # Every open investigation left without its dev-lead label by a failed earlier
   # run gets it now, whatever this week's keys are and outside the new-issue cap.
   # Issues about to be closed are left alone.
+  # So are the daily surge check's issues (#3042): they carry their own
+  # otel-surge label and are not listed here, but one labelled otel-anomaly by
+  # hand is still skipped by its marker. A person decides on those.
   local skip
   skip="$(jq -c '[.close[].number]' "$plan")"
   while IFS= read -r num; do
@@ -635,17 +785,20 @@ file_issues() {
     fi
   done < <(jq -r --argjson skip "$skip" '.[] | select((.state // "" | ascii_upcase) == "OPEN")
       | select((.labels // []) | any(.name == "dev-lead") | not)
+      | select((.body // "") | contains("<!-- otel-surge key=") | not)
       | select(.number as $n | $skip | index($n) | not) | .number' "$issues")
 
   n="$(jq '.close | length' "$plan")"
   for ((i = 0; i < n; i++)); do
     num="$(jq -r ".close[$i].number" "$plan")"
-    if gh issue edit "$num" -R "$repo" --add-label "${ISSUE_LABEL}:not-seen-again" >/dev/null \
+    # not-seen-again after the quiet weeks; duplicate for a second open issue on one key (#3041)
+    outcome="$(jq -r ".close[$i].outcome // \"not-seen-again\"" "$plan")"
+    if gh issue edit "$num" -R "$repo" --add-label "${ISSUE_LABEL}:${outcome}" >/dev/null \
         && gh issue close "$num" -R "$repo" --reason "not planned" --comment "$(jq -r ".close[$i].reason" "$plan")" >/dev/null; then
       :
     else
       # the outcome label must not stay on an issue that is still open
-      gh issue edit "$num" -R "$repo" --remove-label "${ISSUE_LABEL}:not-seen-again" >/dev/null 2>&1 || true
+      gh issue edit "$num" -R "$repo" --remove-label "${ISSUE_LABEL}:${outcome}" >/dev/null 2>&1 || true
       note_failure "could not close #${num}"; rc=1
     fi
   done
@@ -804,6 +957,9 @@ cmd_publish() {
   fi
   return "$rc"
 }
+
+# Sourced by otel-daily-surge.sh (#3042) for the functions above: run no command.
+[[ "${BASH_SOURCE[0]}" == "$0" ]] || return 0
 
 case "${1:-}" in
   window) cmd_window ;;

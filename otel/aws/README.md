@@ -9,17 +9,21 @@ workflows read them from Actions variables by name.
 
 | Resource | Purpose |
 |---|---|
-| S3 bucket `otel-agent-telemetry-<account>-<region>` | Telemetry store. Public access blocked, SSE-S3, TLS-only bucket policy, objects expire after 395 days (13 months, S3 Standard throughout), Athena results after 7 days. |
+| S3 bucket `otel-agent-telemetry-<account>-<region>` | Telemetry store. Public access blocked, SSE-S3, TLS-only bucket policy, which also lets AWS Data Exports write `cost/*` ([Observability cost](#observability-cost-3106)), objects expire after 395 days (13 months, S3 Standard throughout), Athena results after 7 days. |
 | GitHub OIDC provider | `token.actions.githubusercontent.com`, audience `sts.amazonaws.com`. |
 | Role `otel-shipper` | The central shipper (ADR-0019 decision 9), and the only role that writes CI telemetry. Its Environment, `otel-shipper`, is one of the pipeline's two OIDC subjects. Writes `raw/source=ci/*`, `raw/source=factory/*` (software-factory Run results, #2755) and its own `state/shipper/*`. |
 | Role `otel-parquet` | The daily Parquet conversion (#2710, [`../athena/README.md`](../athena/README.md)). Trusted only from its own Environment, `otel-parquet` (main only), so its subject differs from the shipper's and neither role can be assumed from the other's Environment. Reads `raw/*`, writes and deletes `parquet/*`, writes `athena-results/*`, runs queries in the `otel` workgroup, and adds or drops `otel_agent` partitions. It cannot write `raw/` or `state/`. |
-| Role `otel-anomaly-report`, Athena workgroup `otel-report` | The weekly anomaly report (#2889, `.github/workflows/otel-anomaly-report.yml`, [`../athena/README.md`](../athena/README.md#weekly-anomaly-report)). Read-only over the data. Trusted only from its own Environment, `otel-anomaly-report` (main only). Runs queries in its own workgroup `otel-report`, reads the `otel_agent` catalog and `parquet/*`, and writes only that workgroup's results, `athena-results/anomaly-report/*` (enforced by the workgroup), and its results table, `parquet/anomaly_results/*` (statement `WriteAnomalyResults`, #2907: put and delete, so a rerun replaces a day's partition). It cannot read `raw/` or `state/`, change a table or partition, or write or delete anywhere else under `parquet/`. |
+| Role `otel-anomaly-report`, Athena workgroup `otel-report` | The weekly anomaly report (#2889, `.github/workflows/otel-anomaly-report.yml`, [`../athena/README.md`](../athena/README.md#weekly-anomaly-report)). Read-only over the data. Trusted only from its own Environment, `otel-anomaly-report` (main only). Runs queries in its own workgroup `otel-report`, reads the `otel_agent` catalog, `parquet/*` and `cost/*` (#3106), and writes only that workgroup's results, `athena-results/anomaly-report/*` (enforced by the workgroup), and its results table, `parquet/anomaly_results/*` (statement `WriteAnomalyResults`, #2907: put and delete, so a rerun replaces a day's partition). It cannot read `raw/` or `state/`, change a table or partition, or write or delete anywhere else under `parquet/`. The daily surge check (#3042, `.github/workflows/otel-daily-surge.yml`) uses the same Environment, role and workgroup. |
 | Glue database `otel_agent`, Athena workgroup `otel` | The Athena tables (`otel/athena/ddl/`). The workgroup enforces `athena-results/` as the result location and cancels a query that would scan more than 10 GiB. |
 | Role `otel-laptop-ingest` | Maintainer-laptop collectors. Write-only to `raw/source=laptop/*`. |
 | Budget `otel-monthly-alerts` | $50/month on S3, Athena and Glue, credits excluded. Required recipient email: a forecast alert at 80% and an actual alert at 100%. |
 
 Every role carries the `desk-otel-boundary` permissions boundary, which caps it
 at the pipeline's data path.
+
+Every resource in both stacks whose type takes tags carries
+`workload=agent-observability`, the cost allocation tag (#3106). A bucket policy and
+a Glue database have no tag property in CloudFormation. A new resource needs the tag.
 
 ## Key layout
 
@@ -30,6 +34,7 @@ raw/source=laptop/dt=YYYY-MM-DD/...   laptop collectors (#2712), OTELCOL_S3_PREF
 state/shipper/<owner>/<repo>/<run_id>-<attempt>.json   shipper idempotency markers
 parquet/<table>/event_date=YYYY-MM-DD/   daily Parquet conversion (#2710, otel/athena/README.md)
 parquet/anomaly_results/run_date=YYYY-MM-DD/   weekly anomaly report results, one CSV per run (#2907)
+cost/otel-cost/data/BILLING_PERIOD=YYYY-MM/   AWS cost export, written by AWS Data Exports (#3106)
 athena-results/                       Athena query results (7-day expiry)
 ```
 
@@ -187,7 +192,7 @@ own role. The dashboards, the data source and the script that loads them are in
 | Resource | Purpose |
 |---|---|
 | Workspace `otel-agent` | Grafana 13.2 (#2951), current-account access, sign-in through IAM Identity Center (`AWS_SSO`), the Athena data source. Customer-managed permissions: the workspace uses the role below, and nothing else. |
-| Role `desk-otel-grafana` | Trusted only by `grafana.amazonaws.com` from this account. Runs queries in the `otel` workgroup, reads the `otel_agent` Glue catalog, `parquet/*` and `raw/source=factory/*`, and writes `athena-results/*`. It cannot read other `raw/` data or `state/`. |
+| Role `desk-otel-grafana` | Trusted only by `grafana.amazonaws.com` from this account. Runs queries in the `otel` workgroup, reads the `otel_agent` Glue catalog, `parquet/*`, `cost/*` (#3106) and `raw/source=factory/*`, and writes `athena-results/*`. It cannot read other `raw/` data or `state/`. |
 | Role `otel-grafana-deployer` | The deploy-on-merge role (#2841), assumed by `.github/workflows/otel-grafana-apply.yml`. Trusted only through the GitHub OIDC provider from `foundation.yaml`, with `aud = sts.amazonaws.com` and `sub = <repository subject prefix>:environment:otel-grafana`: only jobs in its own Environment, `otel-grafana` (main only), can assume it, and neither storage role's Environment can. It may describe the workspace and list, mint and delete service-account tokens on this workspace only. IAM cannot narrow a token call to one service account, so the workflow names the apply service account itself. No storage access. |
 
 `raw/source=factory/*` is readable because the `factory_runs` table reads the
@@ -327,6 +332,105 @@ An admin does this once, after the change that adds the role is merged:
 Never commit or paste these values: this repository and its Actions logs are
 public. The ARN carries the account ID and the workspace ID is part of the
 workspace URL, so both are secrets, never variables.
+
+## Observability cost (#3106)
+
+What this pipeline costs on AWS shows on the Agent cost dashboard and in the weekly
+report ([`../athena/README.md`](../athena/README.md#observability-cost)). It comes
+from an AWS cost export (CUR 2.0) that AWS Data Exports writes to `cost/` in the
+telemetry bucket. The bucket policy lets that service write there and nowhere else,
+and only for exports this account created. The Grafana role and the weekly report
+role read it.
+
+The export covers every account in the AWS Organization and holds account IDs. Both
+stay in the private bucket: the query returns only a day, a service, how it was
+attributed and a sum.
+
+A maintainer does this once, after the change is merged. Until step 3 is done, the
+dashboards are applied but the smoke test in `otel-grafana-apply.yml` fails on the two
+new panels, and the weekly report says its AWS cost was not run.
+
+1. Check the permissions that live outside this repository:
+   - The provisioning role that deploys `otel-foundation` must be allowed to tag:
+     `iam:TagRole`, `iam:TagOpenIDConnectProvider`, `s3:PutBucketTagging`,
+     `athena:TagResource` and `budgets:TagResource`. Without them the update fails
+     and rolls back.
+   - The `desk-otel-boundary` permissions boundary must allow `s3:GetObject` on
+     `cost/*`, and `s3:ListBucket` for that prefix, for `otel-anomaly-report`.
+2. Redeploy both stacks from an up-to-date `main`: `otel-foundation` with the
+   [deploy command](#deploy), then `desk-otel-grafana` with
+   [its own](#grafana-workspace-grafanayaml-2714). Look at each change set first, as in
+   [Upgrade the Grafana version](#upgrade-the-grafana-version-2951): tags and policies
+   change in place, so no resource may show `Replacement` `True`.
+3. Create the table, `otel_agent.aws_cost`, with credentials that can create Glue
+   tables. It reads empty until the first delivery:
+
+   ```sh
+   OTEL_S3_BUCKET=<bucket> PARQUET_DRY_RUN=false AWS_PROFILE=<profile> \
+     scripts/otel-parquet.sh ddl
+   ```
+
+4. Create the export with an admin session in the account that holds the bucket,
+   which is the Organization's management account. The name, the prefix and the
+   columns must be exactly these, because the table is built on them:
+
+   ```sh
+   cat > /tmp/otel-cost-export.json <<'JSON'
+   {
+     "Name": "otel-cost",
+     "Description": "Daily AWS cost for the observability cost panels (#3106)",
+     "DataQuery": {
+       "QueryStatement": "SELECT bill_payer_account_id, line_item_usage_account_id, line_item_usage_start_date, line_item_line_item_type, line_item_product_code, line_item_unblended_cost, resource_tags FROM COST_AND_USAGE_REPORT",
+       "TableConfigurations": {
+         "COST_AND_USAGE_REPORT": {
+           "TIME_GRANULARITY": "DAILY",
+           "INCLUDE_RESOURCES": "FALSE",
+           "INCLUDE_SPLIT_COST_ALLOCATION_DATA": "FALSE"
+         }
+       }
+     },
+     "DestinationConfigurations": {
+       "S3Destination": {
+         "S3Bucket": "<bucket>",
+         "S3Prefix": "cost",
+         "S3Region": "<region>",
+         "S3OutputConfigurations": {
+           "OutputType": "CUSTOM",
+           "Format": "PARQUET",
+           "Compression": "PARQUET",
+           "Overwrite": "OVERWRITE_REPORT"
+         }
+       }
+     },
+     "RefreshCadence": { "Frequency": "SYNCHRONOUS" }
+   }
+   JSON
+   aws bcm-data-exports create-export --profile <admin-profile> --region us-east-1 \
+     --export file:///tmp/otel-cost-export.json
+   rm /tmp/otel-cost-export.json   # it names the bucket
+   ```
+
+5. Activate the tag once Billing lists it. The key appears up to 24 hours after a
+   resource carries it, and activation can take up to another 24 hours:
+
+   ```sh
+   aws ce list-cost-allocation-tags --profile <admin-profile> --region us-east-1 --tag-keys workload
+   aws ce update-cost-allocation-tags-status --profile <admin-profile> --region us-east-1 \
+     --cost-allocation-tags-status TagKey=workload,Status=Active
+   ```
+
+6. After the first delivery, check the names the query relies on, in the `otel`
+   workgroup. They have not been checked against a real export yet. The product codes
+   must be `AmazonS3`, `AmazonAthena`, `AWSGlue` and `AmazonGrafana`, and the tag must
+   read `user_workload`:
+
+   ```sql
+   SELECT line_item_product_code, map_keys(resource_tags) AS tag_keys, sum(line_item_unblended_cost) AS cost
+   FROM otel_agent.aws_cost GROUP BY 1, 2 ORDER BY 3 DESC
+   ```
+
+7. Re-run the dashboards (`gh workflow run otel-grafana-apply.yml -R combsmith/.github-private --ref main`):
+   every panel must pass.
 
 ## Response when the budget alert fires
 

@@ -72,3 +72,8 @@ f0978d814b7149848e4f39e2739ed4ad3b0233fd:tests/dev-lead/unit/test_gemini_tier_vi
 # PEM header/footer lines around placeholder bodies; reworded in ce01f20a, but gitleaks
 # scans every PR commit. Placeholder text, not a credential.
 d57ab9b77d8f186c8d222589d78004243bbd280d:tests/test_redact.bats:private-key:86
+# commit c81811b (#3088 advise.py tests): tests/advisory/test_advise.py held dummy
+# reader keys ("azure-key-0123456789") that trip generic-api-key; replaced by
+# low-entropy placeholders in a later commit, but gitleaks scans every PR commit.
+# Test data, not a credential.
+c81811b9252629d87758fec577b19b68c51fb3c4:tests/advisory/test_advise.py:generic-api-key:27

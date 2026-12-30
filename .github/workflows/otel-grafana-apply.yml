@@ -37,6 +37,7 @@ on:
       - 'otel/grafana/**'
       - 'otel/athena/queries/**'
       - 'scripts/otel-grafana-apply.py'
+      - 'scripts/lib/model-pricing.tsv'
   workflow_dispatch:
 
 permissions: {}

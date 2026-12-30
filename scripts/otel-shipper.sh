@@ -11,7 +11,11 @@ set -euo pipefail
 # S3. Every artifact is UNTRUSTED: a fork's workflow can upload one with the same
 # name. For each candidate, in this order (cheap checks first):
 #
-#   1. name       must be otel-<run_id>-<attempt> (bad-name)
+#   1. name       must be otel-<run_id>-<attempt>, or the same with a `-push` suffix
+#                 (bad-name). dev-lead's push job uploads the suffixed one, holding
+#                 its outcome record (#3114). It takes every step below; the suffix
+#                 is kept in its object keys and marker, so neither artifact of an
+#                 attempt hides the other
 #   2. origin     the listing's workflow_run must be from the repository itself,
 #                 not a fork (fork; run-unknown when the listing does not say)
 #   3. run id     the run id in the name must equal workflow_run.id (run-id-mismatch)
@@ -308,7 +312,7 @@ ship_run_verdict() {
   [[ "$verdict" == "trusted" ]]
 }
 
-ship_marker_key() { printf 'state/shipper/%s/%s-%s.json' "$1" "$2" "$3"; }
+ship_marker_key() { printf 'state/shipper/%s/%s-%s%s.json' "$1" "$2" "$3" "${4:-}"; }
 
 # ship_marker_exists <key> — 0 exists, 1 absent, 2 could not be checked.
 # Uses ListObjectsV2 with the exact key as prefix: the shipper role may list only
@@ -462,7 +466,7 @@ main() {
   local id name run_id size created origin kind
   while IFS=' ' read -r repo id name run_id size created origin kind; do
     [[ -n "${kind:-}" ]] || continue
-    local tag="${repo} ${name}" name_run attempt
+    local tag="${repo} ${name}" name_run attempt suffix=""
 
     # 1-4: cheap checks, never marked
     if [[ "$kind" == result ]]; then
@@ -473,8 +477,8 @@ main() {
         ship_log "REJECT ${tag}: bad-name"; continue
       fi
       name_run="$run_id"; attempt=1
-    elif [[ "$name" =~ ^otel-([1-9][0-9]{0,18})-([1-9][0-9]{0,8})$ ]]; then
-      name_run="${BASH_REMATCH[1]}"; attempt="${BASH_REMATCH[2]}"
+    elif [[ "$name" =~ ^otel-([1-9][0-9]{0,18})-([1-9][0-9]{0,8})(-push)?$ ]]; then
+      name_run="${BASH_REMATCH[1]}"; attempt="${BASH_REMATCH[2]}"; suffix="${BASH_REMATCH[3]:-}"
     else
       rejected+=("${tag}: bad-name"); n_rejected=$(( n_rejected + 1 ))
       ship_log "REJECT ${tag}: bad-name"; continue
@@ -504,7 +508,7 @@ main() {
     if [[ "$kind" == result ]]; then
       marker="state/shipper/${repo}/result-${id}.json"
     else
-      marker="$(ship_marker_key "$repo" "$run_id" "$attempt")"
+      marker="$(ship_marker_key "$repo" "$run_id" "$attempt" "$suffix")"
     fi
 
     # 5: dedup
@@ -600,7 +604,7 @@ main() {
       for f in otel-logs.jsonl otel-metrics.jsonl; do
         [[ -f "${out}/${f}" ]] || continue
         signal="${f#otel-}"; signal="${signal%.jsonl}"
-        keys+=("raw/source=ci/dt=${dt}/signal=${signal}/${repo//\//.}.${run_id}-${attempt}.jsonl")
+        keys+=("raw/source=ci/dt=${dt}/signal=${signal}/${repo//\//.}.${run_id}-${attempt}${suffix}.jsonl")
         files+=("${out}/${f}")
       done
     fi

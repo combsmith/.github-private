@@ -134,7 +134,7 @@ Every GitHub webhook event that reaches `dev-lead.yml` is classified into exactl
 
 **`fix-reviews`** — One or more trusted bots have submitted a review or inline comment on an open PR. The agent works through all open (unresolved) review threads, applies fixes where possible, resolves each addressed thread, waits for CI, and posts a summary.
 
-**`fix-bot-comment`** — A trusted external-tool bot (SonarCloud, CodeRabbit) posted a general PR comment (not an inline review) reporting issues. The agent reads the comment, diagnoses the root cause, and applies a fix.
+**`fix-bot-comment`** — A trusted external-tool bot (SonarCloud, CodeRabbit) posted a general PR comment (not an inline review) reporting issues. The agent reads the comment, diagnoses the root cause, and applies a fix. A SonarCloud comment has counts only, so the harness fetches the PR's open issues and hotspots from the SonarCloud API into the prompt (`scripts/lib/sonar-findings.sh`, #3098).
 
 **`human`** — A human with write access mentioned the trigger phrase (`@claude` or `@dev-lead`) in a PR comment or review comment. The agent responds conversationally and performs the requested action.
 
@@ -282,7 +282,7 @@ on:
 
 | Job | Trigger condition | Purpose |
 |---|---|---|
-| `dispatch` | All events except `check_run` + `repository_dispatch` from ci-relay | Classify intent, run handler |
+| `dispatch` | All events except `check_run` + `repository_dispatch` from ci-relay | Classify intent, run handler; publish a handoff only when its intent and PR are this run's own, otherwise fail (#3059) |
 | `test-suite` | `dispatch` handed off a guarded pass (fix-reviews, fix-bot-comment, review-changes, human-pr) | Run the repo's test suite on the pass's result with no secrets, `permissions: {}` and no checkout; output the verdict, command and test names (#2143) |
 | `push` | `always()` after `test-suite`, when `dispatch` handed off | Push when the verdict permits (green, preexisting, unattributed, unbaselined, timeout, not-run), then run push verification, claim retraction, thread resolution and the terminal comment; refusal (no verdict or regression) retracts outstanding claims (#2143) |
 | `ci-relay` | `check_run` completed, failure, not `dev-lead / *` | Resolve PR, emit `repository_dispatch` |
@@ -450,6 +450,8 @@ emit_env_vars()
 
 **Additional behavior for `rebase` intent:**
 
+The base is the PR's own base branch, read from the PR when `BASE_REF` is not set. `main` is used only when that read fails, and the log carries a `::warning::` saying so (#3079).
+
 Follows the existing `claude-rebase` logic: `git fetch origin`, `git rebase origin/<base>`, conflict resolution strategy (workflow YAML SHA version comparison; abort on application code conflicts), `git push --force-with-lease`.
 
 **Additional behavior for `human` intent:**
@@ -475,11 +477,21 @@ accurate token for any new hold rather than reusing a convenient one (issue #156
 | `failed` | Handler failed for a non-hold reason. | yes | no |
 | `rate-limited` | **Genuine provider quota / rate-limit hold** — all AI engines returned a rate-limit signal (engine exit 2). `reason=rate-limit`. Carries the provider `reset=` when parseable. | no (hold) | yes |
 | `blocked` | **Non-quota hold** — the engine ran fine but the PR still has hard blockers (failing/cancelled checks or `CHANGES_REQUESTED` reviews). `reason=blocked`. Carries a fixed +30-minute `reset=` backoff. | no (hold) | yes |
+| `queue-unreadable` | **Merge-queue hold** — the pass was skipped at start because the PR's merge-queue state could not be read after the bounded retry (dev-lead never works on a PR that may be queued; `scripts/lib/merge-queue-state.sh`). `reason=queue-unreadable`. Carries a +15-minute `reset=` backoff (`MQ_UNREADABLE_BACKOFF_MIN`). Posted only for `fix-reviews`, `review-changes` and `rebase`. | no (hold) | yes, bounded: the sweep re-dispatches only when its own read says the PR is not queued (queued: handled; unreadable: next tick, no new marker), and holds after `QUEUE_UNREADABLE_MAX_RETRIES` (3) markers at one head |
 
 - **`rate-limited` is emitted only for genuine quota** (issue #1568). A non-quota hold uses
   `status=blocked`, so quota dashboards/reports/breakers that count rate-limit markers are not
   polluted by holds that have nothing to do with provider quota, and a maintainer seeing the
   marker is pointed at the real cause (PR blockers) instead of investigating quota.
+- **A hold is cleared once a pass has answered it** (#3099). When a `fix-reviews` or
+  `review-changes` pass ends without a commit and only bot review threads are left, it posts no
+  terminal marker and deletes this head's `rate-limited`, `blocked` and `history-unavailable`
+  holds for its intent. Otherwise the expired hold would re-dispatch the same head on every sweep.
+  The hold stays when the thread list could not be read, or when the pass left a deferral, a
+  maintainer's no-change verdict or a comment disposition unresolved. It also stays while a human
+  issue comment still blocks the maintainer-comment gate, because the bot-comment retry covers only
+  bot comments (#3123). Unanswered threads are retried by
+  `scripts/lib/bot-thread-retry.sh`, which has its own attempt cap.
 - Prior to #1568 the blocked path reused `status=rate-limited reason=blocked` (a deliberate
   #461 deferral); the honest `reason=` field was already present, only the token was wrong.
 - **Back-compat / transition.** `dev-lead-retry.sh` matches both hold tokens
@@ -759,6 +771,75 @@ The `<!-- dev-lead-ci-exhausted -->` marker prevents future `fix-ci` intents for
 Auto-rebase failed: conflict in src/foo.ts — application logic conflicts require human resolution.
 Manual steps: git fetch origin && git rebase origin/main ...
 ```
+
+### 10.3a Merge-queue ejections
+
+When the merge queue removes a dev-lead PR, the `dev-lead-retry.sh` sweep (`scan_pr_for_queue_ejections`,
+`scripts/lib/merge-queue-ejection.sh`) classifies the removal from the PR's timeline
+(`RemovedFromMergeQueueEvent{createdAt, reason, beforeCommit}`). It acts only on the latest queue event, only when that
+event is a removal at the current head, and only once per removal. Rulings: sf-architect, 2026-12-27 (merge-queue
+ruling and the MQ2f consult), and the MQ5 ruling on which head a removal was at (#3072).
+
+**Which head the removal was at.** `beforeCommit` is the merge-group commit (a squash onto the base), not the PR head,
+and no queue event names the head (trial T5, #3056). dev-lead reads the head branch's activity log instead
+(`GET repos/{repo}/activity?ref=refs/heads/<ref>`, every page), which is GitHub's own timestamped record of each update
+to the branch (`mqe_removal_head`). The cut is the enqueue that the removal ended: the last add at or before it, or the
+removal itself when no add is in view. A push to a queued branch dequeues the PR, and GitHub logs that removal after
+the push, so the queue's head is the one at the enqueue. The head the queue had is the `after` of the newest entry at
+or before the cut. The entries are sorted by time, not taken in the API's order.
+- **same**: that commit is the head being checked. The removal is at that head.
+- **moved**: it is another commit, and an entry after the cut reaches the head. A new commit came since, so there is
+  nothing to do, and the re-enqueue stop lifts for that head. The head being checked can be the one just pushed, even
+  if the PR read still shows the old one.
+- **unreadable**: the log read failed in a way that may pass (a rate limit, a server or network error, a malformed
+  page). The sweep
+  skips the PR until the next run (`log-unreadable`), the gate does not arm (rc 2), and a fix-ci retry does not fall
+  back to the head. A transient error is never a hold. The held-PR reconcile needs no head and is not stopped by it.
+- **unknown**: anything else. For example: the log was not read (a fork head, or a lasting answer: 401, 404, 410, or a
+  403 that is not a rate limit, such as a token without access), no entry is that old, the entry is a deletion, entries in the same second disagree,
+  or an entry falls in the cut's own second (it cannot be ordered against the enqueue). The sweep escalates (`head-unknown`), and the
+  re-enqueue stop (`mq_removed_at_head`) stands. Unknown is never read as a new commit. A PR whose log is never read
+  (a fork head, or a token without access) therefore stays unarmed after an ejection until a maintainer enqueues it.
+  The group's check runs are read with `filter=all`, so an earlier run of a check that was re-run after the removal is
+  still seen.
+  SHA-256 repositories always give unknown, because the check expects 40-hex commit ids.
+
+`beforeCommit` is only a cross-check: when the removal names one, the merge group the sweep finds must be that commit.
+A removal that names none falls back to the run search alone (the newest group in the enqueue-to-removal window).
+
+| Removal reason (exact allow-list, case and separators normalised) | Class | Action |
+|---|---|---|
+| `CI_FAILURE`, `FAILED_CHECKS`, `CHECKS_FAILED`, `STATUS_CHECK_FAILED` | failed | `dev-lead-ci-failure` (fix-ci) with the failed check runs of the PR's last merge group: the newest `merge_group` run on `gh-readonly-queue/<base>/pr-<N>-*` created at or before the removal. Only runs that completed at or before the removal count, and the newest run per name is taken after that filter. A run that ended after the removal did not eject the PR: in T5, CodeQL's upload failed on the deleted queue branch. If none can be identified, escalate. If fix-ci already posted a terminal result at the head, or its exhaustion marker is on the PR, escalate too: its own idempotency check would skip the dispatch. |
+| `MERGE_CONFLICT`, `CONFLICT`, `MERGE_CONFLICTS` | conflict | `dev-lead-reviews-retry` with `intent_type=rebase` |
+| `CI_TIMEOUT`, `TIMEOUT`, `TIMED_OUT`, `CHECKS_TIMED_OUT` | timeout | Escalate. If a required context had no check run or status on the group, also file one issue per context (marker `<!-- dev-lead-mq-config-defect context=<ctx> key=<sha256 of the full name, 16 hex> -->`, no `dev-lead` label). The commit-status list is read on every page. An unreadable group, commit-status list or rule set proves nothing missing, and the notice says so. A timeout escalated for another reason (the bound, a partial read, a second timeout at the head) gets the same check. The notice names each context as filed, already reported, or not filed. The one automatic re-enqueue comes in a follow-up (see below). |
+| `MANUAL`, `DEQUEUED`, `REMOVED_BY_USER` | manual | Not an ejection: nothing, and not counted |
+| anything else | unknown | Escalate (fail closed) |
+
+The real `reason` values are unverified until trial T5. An unexpected value escalates; it is never guessed.
+
+**Stop conditions, under the per-PR automation budget.**
+- **Once per removal.** dev-lead posts `<!-- dev-lead-mq-ejection removal=<ISO> sha=<head> class=<c> action=<a> -->` before it dispatches, and withdraws it if the dispatch fails. Only a marker authored by dev-lead's login, unedited, not minimized and at the start of the body counts.
+- **Bound.** At most `MQE_MAX_EJECTIONS` (2) ejections since the last human interaction. The ejection that reaches the bound escalates instead of acting.
+- **Human interaction** uses the budget's definition: a comment or review by a login that is neither a bot nor agent-marked. It is narrowed to an `OWNER`, `MEMBER` or `COLLABORATOR` author, so a drive-by comment on a public PR cannot reset it. Commits and enqueues do not reset it either, because dev-lead acts as the owner account (ADR-0008).
+- **Fail closed on a partial read.** If the PR has more comments than the read sees (the last 100), the markers may be out of view, so the sweep escalates rather than act again. So too if it has more queue events than the read sees (the last 100) and no human interaction falls inside the events read: the count could be short.
+- **History.** Removals older than `MQE_MAX_AGE_DAYS` (7) are ignored, so a first deploy does not act on old ejections.
+- **The group.** The merge group used is the newest `merge_group` run that was created at or after the enqueue the removal ended and at or before the removal itself. With no such run, nothing is guessed.
+- **Escalation.** In this order: one notice carrying the removal's `action=escalate` marker, then `needs-human-review`, then auto-merge off. If the notice cannot be posted, nothing is held and the next sweep tries again. If the label cannot be applied, the notice is withdrawn (the removal is unmarked again, so the next sweep retries) and one hold-failed note is posted.
+- **Shared dispatch guard.** The sweep does not dispatch while another retry path's recent dispatch guard stands on the head, and it posts one before its own dispatch.
+- The sweep skips a PR that `pr_resume_suppressed` holds. One exception: a PR held for its own ejection (`needs-human-review`, dev-lead's `action=escalate` marker for the latest removal, not re-added since) that still has auto-merge on gets auto-merge turned off again.
+- **A rate-limited fix-ci retry** for a failed group re-sends the group's failed check runs (`dispatch_ci_retry`), not a lookup on the PR head, which is usually green. If the group cannot be read, nothing is dispatched and the next sweep tries again. If that removal is no longer the PR's latest queue event (re-added, or removed again), nothing is dispatched either: a head lookup would send other checks.
+
+**The one re-enqueue after a timeout (follow-up).**
+- The parser already accepts `intent_type=enable-auto-merge` on `dev-lead-reviews-retry`, but only with
+  `client_payload.reenqueue_removal_at`. It then re-checks everything live: dev-lead authored the PR, the PR is open,
+  not queued, at the payload head with an approval standing, and the removal is the latest one.
+  `mqe_reenqueue_allowed_pure` must also hold: dev-lead's own `action=reenqueue` marker for that removal, the only one
+  at the head, under the bound, and no hold label.
+- The sweep starts sending it once every dev-lead channel's parser reads the new field. That is the release-channels order for a new payload field (#2050), enforced by `scripts/check-retry-payload-fields.sh`. Until then a timeout escalates.
+- The escalation marker is `action=escalate`, never `action=reenqueue`, so the follow-up does not read those PRs as already re-enqueued.
+- PR #3021's re-enqueue stop (`mq_auto_merge_gate` rc 3) must lift when `mqe_reenqueue_allowed` holds. Whichever of the two changes lands second wires that in.
+
+**Known limit (follow-up if it proves common).** fix-ci works from the merge group's failure logs against the PR head. When the head is green and the group failed only from integrating with a newer base, a branch update first would be cheaper. If the first weeks show most group failures are base drift on green heads, add "branch update first".
 
 ### 10.4 Dispatch token requirements
 

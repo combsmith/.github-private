@@ -157,7 +157,7 @@ del node[p[-1]]"
 @test "a TBD list item fails" {
   _mutate "d['pause_triggers'].append('TBD')"
   _validate
-  _fails_with "pause_triggers[12]: TBD"
+  _fails_with "pause_triggers[19]: TBD"
 }
 
 @test "a TBD inside a longer string fails" {
@@ -167,6 +167,12 @@ del node[p[-1]]"
 }
 
 # ── Types and ranges ──────────────────────────────────────────────────────────
+
+@test "the fallback order ADR-0023 replaced is rejected (#2948)" {
+  _mutate "d['default']['fallback_order'] = 'keep_existing_next_hop'"
+  _validate
+  _fails_with "default.fallback_order: must be one of previous_current_then_existing_fallback_then_other_task"
+}
 
 @test "a string where a number belongs fails" {
   _mutate "d['spend_cap_usd']['triage'] = '25'"
@@ -255,10 +261,54 @@ del node[p[-1]]"
   _fails_with "cost.price_source.claude: must match"
 }
 
+@test "a provider that is off, or not watched, needs its reason (#2131)" {
+  for key in detection.disabled retirement.not_watched; do
+    _mutate "d['${key%.*}']['${key#*.}']['copilot'] = ''"
+    _validate
+    _fails_with "$key.copilot: must match"
+    _mutate "del d['${key%.*}']['${key#*.}']"
+    _validate
+    _fails_with "$key: missing"
+  done
+}
+
+@test "a Gemini source that is missing or not an https URL fails (#2131)" {
+  _mutate 'd["retirement"]["source"]["gemini"] = "ftp://example.com"'
+  _validate
+  _fails_with "retirement.source.gemini: must match"
+  _mutate 'del d["cost"]["price_source"]["gemini"]'
+  _validate
+  _fails_with "cost.price_source.gemini: missing"
+  _mutate 'del d["default"]["rate_limit_source"]["gemini"]'
+  _validate
+  _fails_with "default.rate_limit_source.gemini: missing"
+}
+
+@test "a watch interval shorter than the schedule, or a watch of no days, fails (#2129)" {
+  _mutate "d['post_promotion_watch']['interval_hours'] = 3"
+  _validate
+  _fails_with "post_promotion_watch.interval_hours: must be >= 4"
+  _mutate "d['post_promotion_watch']['days_after_stable'] = 0"
+  _validate
+  _fails_with "post_promotion_watch.days_after_stable: must be >= 1"
+}
+
+@test "a retirement lead time that is missing, negative or not whole days fails" {
+  _mutate "del d['retirement']"
+  _validate
+  _fails_with "retirement: missing"
+  _mutate "d['retirement']['min_lead_days'] = -1"
+  _validate
+  _fails_with "retirement.min_lead_days: must be >= 0"
+  _mutate "d['retirement']['min_lead_days'] = 1.5"
+  _validate
+  _fails_with "retirement.min_lead_days: must be an integer"
+}
+
 @test "an unknown pause trigger fails" {
   _mutate "d['pause_triggers'].append('feeling_unsure')"
   _validate
-  _fails_with "pause_triggers[12]: must be one of"
+  _fails_with "pause_triggers[19]: must be one of"
 }
 
 @test "a duplicated pause trigger fails" {
@@ -358,4 +408,89 @@ PY
   _validate
   _fails_with "recursive YAML alias"
   [[ "$output" != *"Traceback"* ]]
+}
+
+@test "the held-out sets, retry limit and shadow bars are checked (#2127)" {
+  _mutate "d['quality_gate']['sets_by_task']['duck'] = []"
+  _validate
+  _fails_with "quality_gate.sets_by_task.duck: must not be empty"
+  _mutate "d['quality_gate']['sets_by_task']['fable'] = ['triage']"
+  _validate
+  _fails_with "quality_gate.sets_by_task.fable: unknown key"
+  _mutate "d['quality_gate']['sets_by_task']['deep'] = ['../deep']"
+  _validate
+  _fails_with "quality_gate.sets_by_task.deep[0]: must match"
+  _mutate "d['quality_gate']['max_infra_retries'] = -1"
+  _validate
+  _fails_with "quality_gate.max_infra_retries: must be >= 0"
+  _mutate "d['shadow']['min_prs'] = 0"
+  _validate
+  _fails_with "shadow.min_prs: must be >= 1"
+  _mutate "d['shadow']['min_escalate_agreement_pct'] = 101"
+  _validate
+  _fails_with "shadow.min_escalate_agreement_pct: must be <= 100"
+}
+
+@test "the decided shadow bars are 50 PRs and 90% agreement (#2127)" {
+  grep -qx '  min_prs: 50' "$POLICY"
+  grep -qx '  min_escalate_agreement_pct: 90' "$POLICY"
+}
+
+@test "required_days_by_model is optional, and its values are checked" {
+  _mutate "d['data_retention'].pop('required_days_by_model', None)"
+  _validate
+  [ "$status" -eq 0 ]
+  _mutate "d['data_retention']['required_days_by_model'] = {'claude-x': 90}"
+  _validate
+  [ "$status" -eq 0 ]
+  _mutate "d['data_retention']['required_days_by_model'] = {'claude-x': 'long'}"
+  _validate
+  _fails_with "data_retention.required_days_by_model.claude-x: must be a number"
+  _mutate "d['data_retention']['required_days_by_model'] = 30"
+  _validate
+  _fails_with "data_retention.required_days_by_model: must be a mapping"
+}
+
+# ── Promotion keys (#2128) ────────────────────────────────────────────────────
+
+@test "a gated task without a traffic stream, or with a malformed one, fails" {
+  _mutate "del d['rings']['traffic_by_task']['deep']"
+  _validate
+  _fails_with "rings.traffic_by_task.deep: missing"
+  _mutate "d['rings']['traffic_by_task']['deep'] = ['pr-review']"
+  _validate
+  _fails_with "rings.traffic_by_task.deep"
+}
+
+@test "the promotion limits must be whole numbers of at least 1, and the rate-limit source an https URL" {
+  _mutate "d['rings']['min_calls'] = 0"
+  _validate
+  _fails_with "rings.min_calls"
+  _mutate "d['rings']['max_sweeps_to_next'] = 0"
+  _validate
+  _fails_with "rings.max_sweeps_to_next"
+  _mutate "d['default']['rate_limit_source']['claude'] = 'http://x'"
+  _validate
+  _fails_with "default.rate_limit_source.claude"
+}
+
+@test "the limits on inconclusive windows and failed calls are checked (#3062)" {
+  _mutate "del d['shadow']['max_insufficient_windows']"
+  _validate
+  _fails_with "shadow.max_insufficient_windows: missing"
+  _mutate "d['shadow']['max_insufficient_windows'] = 0"
+  _validate
+  _fails_with "shadow.max_insufficient_windows: must be >= 1"
+  _mutate "d['shadow']['max_failed_calls_pct'] = 101"
+  _validate
+  _fails_with "shadow.max_failed_calls_pct: must be <= 100"
+}
+
+@test "a failed-call limit that one failure in min_prs calls would break fails (#3062)" {
+  _mutate "d['shadow'].update(min_prs=50, max_failed_calls_pct=1.9)"
+  _validate
+  _fails_with "shadow.max_failed_calls_pct: must allow one failed call in shadow.min_prs"
+  _mutate "d['shadow'].update(min_prs=50, max_failed_calls_pct=2)"
+  _validate
+  [ "$status" -eq 0 ]
 }

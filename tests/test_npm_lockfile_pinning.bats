@@ -18,7 +18,9 @@
 #     a directory without a committed package.json and package-lock.json;
 #   - a lockfile lists a package without an `integrity` hash, or the
 #     package.json uses a version range instead of an exact version;
-#   - Dependabot stops tracking a lockfile directory, so its hashes go stale.
+#   - Dependabot stops tracking a lockfile directory, so its hashes go stale;
+#   - a workflow installs the Gemini CLI any other way than from its lockfile, holds a
+#     Google key while it installs it, or stops a Claude run when the install fails (#3143).
 #
 # Run with: bats tests/test_npm_lockfile_pinning.bats
 
@@ -64,17 +66,25 @@ for path in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/wor
 PY
 }
 
-# The --prefix directories of every workflow `npm ci`.
+# The --prefix directories of every workflow `npm ci`, relative to this repository.
+# Two workflows check this repository out to a subdirectory, next to the target
+# repository (#3143). For those the subdirectory is removed, and a prefix outside it is
+# marked, because it would install from the target repository's checkout.
 npm_ci_prefixes() {
-  npm_commands | awk -F'\t' '$1 == "ci" { print $3 }' | python3 -c '
-import sys
+  npm_commands | awk -F'\t' '$1 == "ci" { print $2 "\t" $3 }' | python3 -c '
+import os, sys
+CHECKOUT = {"dev-lead-reusable.yml": ".dev-lead/", "gh-aw-cross-org.yml": "dotgithub-private/"}
+def show(path, d):
+    root = CHECKOUT.get(os.path.basename(path), "")
+    print(d[len(root):] if d.startswith(root) else "target-checkout:" + d)
 for line in sys.stdin:
-    w = line.split()
+    path, args = line.rstrip("\n").split("\t", 1)
+    w = args.split()
     for i, a in enumerate(w):
         if a == "--prefix" and i + 1 < len(w):
-            print(w[i + 1])
+            show(path, w[i + 1])
         elif a.startswith("--prefix="):
-            print(a.split("=", 1)[1])
+            show(path, a.split("=", 1)[1])
 '
 }
 
@@ -172,4 +182,210 @@ PY
   for d in $prefixes; do
     grep -qxF "/$d" <<<"$tracked" || { echo "FAIL: dependabot npm does not track /$d"; return 1; }
   done
+}
+
+# ── Gemini CLI (#3143) ───────────────────────────────────────────────────────
+
+GEMINI_DIR="requirements/ci/npm/gemini-cli"
+
+# _gemini_steps <mode> — checks over the parsed workflows; prints one FAIL per problem.
+_gemini_steps() {
+  python3 - "$1" "$GEMINI_DIR" <<'PY'
+import glob, os, re, sys
+import yaml
+
+mode, gemini_dir = sys.argv[1:]
+KEY = re.compile(r'^(GOOGLE_API_KEY(_\d+)?|GEMINI_API_KEY)$')
+# Where each workflow checks this repository out, and the steps that call Gemini.
+WORKFLOWS = {
+    "pr-review.yml": ("", ["Review each PR (cascade)"]),
+    "model-ab.yml": ("", ["Liveness & effort probe", "Run model A/B (retry infra only)"]),
+    "gh-aw-cross-org.yml": ("dotgithub-private/", ["Run issue triage", "Run CI failure analyst"]),
+    "dev-lead-reusable.yml": (".dev-lead/", ["Run fix-ci"]),
+}
+problems = []
+
+def steps():
+    for path in sorted(glob.glob(".github/workflows/*.yml") + glob.glob(".github/workflows/*.yaml")):
+        with open(path) as fh:
+            doc = yaml.safe_load(fh) or {}
+        for job in (doc.get("jobs") or {}).values():
+            for step in (job or {}).get("steps") or []:
+                env = {**(doc.get("env") or {}), **(job.get("env") or {}), **(step.get("env") or {})}
+                code = "\n".join(l for l in str(step.get("run") or "").replace("\\\n", " ").splitlines()
+                                 if not l.strip().startswith("#"))
+                yield os.path.basename(path), step.get("name"), env, code
+
+def keys(env):
+    return sorted(k for k, v in env.items() if KEY.match(k) and v)
+
+installs, callers = {}, set()
+for wf, name, env, code in steps():
+    if mode == "unpinned":
+        # Any use of the package name as an argument: npm, npx or a wrapper function.
+        # A path (.../node_modules/@google/gemini-cli) is not one.
+        for line in code.splitlines():
+            if re.search(r'(?<![\w/])@google/gemini-cli', line):
+                problems.append(f"{wf}: {name}: {line.strip()}")
+    for m in re.finditer(r'npm ci\s[^\n]*--prefix[ =](\S+)', code):
+        if m.group(1).endswith(gemini_dir):
+            installs.setdefault(wf, []).append((name, env, m.group(1), code))
+    if wf in WORKFLOWS and name in WORKFLOWS[wf][1]:
+        callers.add((wf, name))
+        if mode == "keys":
+            for want in ("GOOGLE_API_KEY", "GEMINI_API_KEY"):
+                if want not in keys(env):
+                    problems.append(f"{wf}: {name}: calls Gemini without {want}")
+
+if mode != "unpinned":
+    for wf, (root, names) in WORKFLOWS.items():
+        for name in names:
+            if (wf, name) not in callers:
+                problems.append(f"{wf}: no step named {name!r}; update this test")
+        if wf not in installs:
+            problems.append(f"{wf}: no step installs the Gemini CLI from {gemini_dir}")
+        for name, env, prefix, code in installs.get(wf, []):
+            if mode == "source" and prefix != root + gemini_dir:
+                problems.append(f"{wf}: {name}: installs from {prefix}, not {root + gemini_dir}")
+            if mode == "keys" and keys(env):
+                problems.append(f"{wf}: {name}: installs the CLI with {', '.join(keys(env))} in its environment")
+for p in problems:
+    print("FAIL: " + p)
+sys.exit(1 if problems else 0)
+PY
+}
+
+@test "no workflow names @google/gemini-cli in an install command (#3143)" {
+  _gemini_steps unpinned
+}
+
+@test "all four workflows install the Gemini CLI from this repository's lockfile (#3143)" {
+  _gemini_steps source
+}
+
+@test "the Gemini install step holds no Google key, the steps that call Gemini do (#3143)" {
+  _gemini_steps keys
+}
+
+@test "the dev-lead sparse checkout includes the Gemini CLI lockfile (#3143)" {
+  python3 - "$GEMINI_DIR" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(".github/workflows/dev-lead-reusable.yml"))
+step = next(s for s in doc["jobs"]["dispatch"]["steps"] if s.get("name") == "Checkout dev-lead scripts")
+sys.exit(0 if sys.argv[1] in step["with"]["sparse-checkout"].split() else 1)
+PY
+}
+
+# _run_install <workflow> <step name> <checkout dir> <lockfile: yes|no> — run the real
+# install step with stubs, in a clean sandbox. The stub npm "installs" gemini on `npm ci`,
+# or fails it when NPM_CI_FAILS is set. An unpinned gemini from an old CLI cache is
+# already in place.
+_run_install() {
+  local wf="$1" step="$2" root="$3" lockfile="$4"
+  T="$(mktemp -d "$BATS_TEST_TMPDIR/run.XXXXXX")"
+  mkdir -p "$T/bin" "$T/ws/$root" "$T/home/.npm-global/bin"
+  if [ "$lockfile" = yes ]; then
+    mkdir -p "$T/ws/$root$GEMINI_DIR"
+    cp "$GEMINI_DIR/package.json" "$GEMINI_DIR/package-lock.json" "$T/ws/$root$GEMINI_DIR/"
+  fi
+  printf '#!/bin/sh\necho unpinned\n' > "$T/home/.npm-global/bin/gemini"
+  cat > "$T/bin/npm" <<'STUB'
+#!/usr/bin/env bash
+echo "$*" >> "$NPM_LOG"
+[ "$1" = ci ] || exit 0
+[ -z "${NPM_CI_FAILS:-}" ] || exit 1
+while [ $# -gt 0 ] && [ "$1" != --prefix ]; do shift; done
+if [ "${1:-}" = --prefix ] && [ $# -gt 1 ]; then
+  mkdir -p "$2/node_modules/.bin"
+  printf '#!/bin/sh\necho pinned\n' > "$2/node_modules/.bin/gemini"
+  chmod +x "$2/node_modules/.bin/gemini"
+fi
+STUB
+  printf '#!/bin/sh\necho 1.0\n' > "$T/bin/claude"
+  printf '#!/bin/sh\nexit 0\n' > "$T/bin/gh"
+  printf '#!/bin/sh\nexit 0\n' > "$T/bin/sleep"
+  chmod +x "$T/bin/"* "$T/home/.npm-global/bin/gemini"
+  : > "$T/github_path"; : > "$T/npm.log"
+  python3 - "$wf" "$step" > "$T/step.sh" <<'PY'
+import sys, yaml
+doc = yaml.safe_load(open(".github/workflows/" + sys.argv[1]))
+print(next(s["run"] for j in doc["jobs"].values() for s in j.get("steps") or [] if s.get("name") == sys.argv[2]))
+PY
+  # Leave out any directory with a real gemini, so the host's own CLI cannot answer.
+  local d path="$T/bin" dirs
+  IFS=: read -ra dirs <<<"$PATH"
+  for d in "${dirs[@]}"; do [ -x "$d/gemini" ] || path="$path:$d"; done
+  run env -C "$T/ws" HOME="$T/home" PATH="$path" NPM_LOG="$T/npm.log" NPM_CI_FAILS="${NPM_CI_FAILS:-}" \
+    GITHUB_WORKSPACE="$T/ws" GITHUB_PATH="$T/github_path" CLAUDE_CODE_VERSION=1.0 COPILOT_GITHUB_TOKEN="" \
+    REVIEW_ENGINE="${ENGINE:-claude}" DEV_LEAD_ENGINE="${ENGINE:-claude}" bash -e "$T/step.sh"
+  echo "$wf: $output"
+}
+
+# The gemini a later step finds: GITHUB_PATH's last line comes first on PATH.
+_later_gemini() {
+  local p found=none
+  while IFS= read -r p; do
+    if [ -x "$p/gemini" ]; then found="$("$p/gemini")"; fi
+  done < "$T/github_path"
+  echo "$found"
+}
+
+# Runs <callback> <workflow> <step> <checkout> for each best-effort install.
+_each_best_effort() {
+  "$1" pr-review.yml "Install review engine CLIs" ""
+  "$1" gh-aw-cross-org.yml "Install engine CLIs" dotgithub-private/
+  "$1" dev-lead-reusable.yml "Install engine CLIs" .dev-lead/
+}
+
+_check_installed() {
+  _run_install "$1" "$2" "$3" yes
+  [ "$status" -eq 0 ]
+  grep -q '^ci .*--ignore-scripts' "$T/npm.log"
+  [ "$(_later_gemini)" = pinned ]
+}
+
+_check_missing_lockfile() {
+  _run_install "$1" "$2" "$3" no
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"*lockfile* ]]
+  [ "$(grep -c '^ci ' "$T/npm.log")" -eq 0 ]
+  [ "$(_later_gemini)" = none ]
+}
+
+_check_failed_install() {
+  local want=1
+  NPM_CI_FAILS=1 _run_install "$1" "$2" "$3" yes
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"*"emini CLI"* ]]
+  [ "$(_later_gemini)" = none ]
+  # Only pr-review retries: three attempts, as before.
+  if [ "$1" = pr-review.yml ]; then want=3; fi
+  [ "$(grep -c '^ci ' "$T/npm.log")" -eq "$want" ]
+}
+
+@test "install steps put the pinned gemini on PATH, not a cached unpinned one (#3143)" {
+  _each_best_effort _check_installed
+}
+
+@test "a missing Gemini lockfile warns and leaves a Claude run working (#3143)" {
+  _each_best_effort _check_missing_lockfile
+}
+
+@test "a failed Gemini install warns and leaves a Claude run working (#3143)" {
+  _each_best_effort _check_failed_install
+}
+
+@test "pr-review on Gemini: a missing lockfile does not fail the job, a failed install does (#3143)" {
+  ENGINE=gemini _run_install pr-review.yml "Install review engine CLIs" "" no
+  [ "$status" -eq 0 ]
+  ENGINE=gemini NPM_CI_FAILS=1 _run_install pr-review.yml "Install review engine CLIs" "" yes
+  [ "$status" -ne 0 ]
+}
+
+@test "model-ab installs the pinned gemini, and a Gemini run stops when it cannot (#3143)" {
+  _run_install model-ab.yml "Install Gemini CLI" "" yes
+  [ "$status" -eq 0 ]
+  [ "$(_later_gemini)" = pinned ]
+  NPM_CI_FAILS=1 _run_install model-ab.yml "Install Gemini CLI" "" yes
+  [ "$status" -ne 0 ]
 }

@@ -100,6 +100,7 @@ processors:
       - github.run_attempt
       - github.pr_number
       - github.issue_number
+      - tier
       # session order (ADR-0019 decision 5: rebuilt from events, not traces)
       - event.name
       - event.timestamp
@@ -133,7 +134,16 @@ processors:
       - output_tokens
       - cache_read_tokens
       - cache_creation_tokens
+      - cache_creation_5m_tokens
+      - cache_creation_1h_tokens
       - cost_usd
+      - ttft_ms
+      # how an API request was made and ended (#3039): short enums, checked in
+      # transform/sanitize
+      - query_source
+      - effort
+      - speed
+      - request_status
       # success / error (error's free text is replaced in transform/sanitize)
       - success
       - error
@@ -146,6 +156,10 @@ processors:
       - dev_lead.engines_used
       - dev_lead.fallback
       - dev_lead.fallback_reason
+      - dev_lead.intent
+      - dev_lead.cc_blocks
+      - dev_lead.cc_verdict
+      - dev_lead.rate_limit_source
     # Defense in depth for the values of allowlisted keys: mask anything shaped
     # like an email, a credential (same token formats as scripts/lib/redact.sh)
     # or a file path. The path pattern masks the WHOLE token holding two or more
@@ -251,6 +265,9 @@ processors:
       - delete_key(resource.attributes, "cache_read_tokens") where resource.attributes["cache_read_tokens"] != nil and not (IsInt(resource.attributes["cache_read_tokens"]) or IsDouble(resource.attributes["cache_read_tokens"]) or (IsString(resource.attributes["cache_read_tokens"]) and IsMatch(resource.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "cache_creation_tokens") where resource.attributes["cache_creation_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_tokens"]) or IsDouble(resource.attributes["cache_creation_tokens"]) or (IsString(resource.attributes["cache_creation_tokens"]) and IsMatch(resource.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "cost_usd") where resource.attributes["cost_usd"] != nil and not (IsInt(resource.attributes["cost_usd"]) or IsDouble(resource.attributes["cost_usd"]) or (IsString(resource.attributes["cost_usd"]) and IsMatch(resource.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_creation_5m_tokens") where resource.attributes["cache_creation_5m_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_5m_tokens"]) or IsDouble(resource.attributes["cache_creation_5m_tokens"]) or (IsString(resource.attributes["cache_creation_5m_tokens"]) and IsMatch(resource.attributes["cache_creation_5m_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_creation_1h_tokens") where resource.attributes["cache_creation_1h_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_1h_tokens"]) or IsDouble(resource.attributes["cache_creation_1h_tokens"]) or (IsString(resource.attributes["cache_creation_1h_tokens"]) and IsMatch(resource.attributes["cache_creation_1h_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "ttft_ms") where resource.attributes["ttft_ms"] != nil and not (IsInt(resource.attributes["ttft_ms"]) or IsDouble(resource.attributes["ttft_ms"]) or (IsString(resource.attributes["ttft_ms"]) and IsMatch(resource.attributes["ttft_ms"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "status_code") where resource.attributes["status_code"] != nil and not (IsInt(resource.attributes["status_code"]) or IsDouble(resource.attributes["status_code"]) or (IsString(resource.attributes["status_code"]) and IsMatch(resource.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "attempt") where resource.attributes["attempt"] != nil and not (IsInt(resource.attributes["attempt"]) or IsDouble(resource.attributes["attempt"]) or (IsString(resource.attributes["attempt"]) and IsMatch(resource.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "event.sequence") where resource.attributes["event.sequence"] != nil and not (IsInt(resource.attributes["event.sequence"]) or IsDouble(resource.attributes["event.sequence"]) or (IsString(resource.attributes["event.sequence"]) and IsMatch(resource.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
@@ -267,6 +284,9 @@ processors:
       - delete_key(log.attributes, "cache_read_tokens") where log.attributes["cache_read_tokens"] != nil and not (IsInt(log.attributes["cache_read_tokens"]) or IsDouble(log.attributes["cache_read_tokens"]) or (IsString(log.attributes["cache_read_tokens"]) and IsMatch(log.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "cache_creation_tokens") where log.attributes["cache_creation_tokens"] != nil and not (IsInt(log.attributes["cache_creation_tokens"]) or IsDouble(log.attributes["cache_creation_tokens"]) or (IsString(log.attributes["cache_creation_tokens"]) and IsMatch(log.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "cost_usd") where log.attributes["cost_usd"] != nil and not (IsInt(log.attributes["cost_usd"]) or IsDouble(log.attributes["cost_usd"]) or (IsString(log.attributes["cost_usd"]) and IsMatch(log.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "cache_creation_5m_tokens") where log.attributes["cache_creation_5m_tokens"] != nil and not (IsInt(log.attributes["cache_creation_5m_tokens"]) or IsDouble(log.attributes["cache_creation_5m_tokens"]) or (IsString(log.attributes["cache_creation_5m_tokens"]) and IsMatch(log.attributes["cache_creation_5m_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "cache_creation_1h_tokens") where log.attributes["cache_creation_1h_tokens"] != nil and not (IsInt(log.attributes["cache_creation_1h_tokens"]) or IsDouble(log.attributes["cache_creation_1h_tokens"]) or (IsString(log.attributes["cache_creation_1h_tokens"]) and IsMatch(log.attributes["cache_creation_1h_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(log.attributes, "ttft_ms") where log.attributes["ttft_ms"] != nil and not (IsInt(log.attributes["ttft_ms"]) or IsDouble(log.attributes["ttft_ms"]) or (IsString(log.attributes["ttft_ms"]) and IsMatch(log.attributes["ttft_ms"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "status_code") where log.attributes["status_code"] != nil and not (IsInt(log.attributes["status_code"]) or IsDouble(log.attributes["status_code"]) or (IsString(log.attributes["status_code"]) and IsMatch(log.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "attempt") where log.attributes["attempt"] != nil and not (IsInt(log.attributes["attempt"]) or IsDouble(log.attributes["attempt"]) or (IsString(log.attributes["attempt"]) and IsMatch(log.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "event.sequence") where log.attributes["event.sequence"] != nil and not (IsInt(log.attributes["event.sequence"]) or IsDouble(log.attributes["event.sequence"]) or (IsString(log.attributes["event.sequence"]) and IsMatch(log.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
@@ -275,6 +295,20 @@ processors:
       - delete_key(log.attributes, "github.pr_number") where log.attributes["github.pr_number"] != nil and not (IsInt(log.attributes["github.pr_number"]) or IsDouble(log.attributes["github.pr_number"]) or (IsString(log.attributes["github.pr_number"]) and IsMatch(log.attributes["github.pr_number"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "github.issue_number") where log.attributes["github.issue_number"] != nil and not (IsInt(log.attributes["github.issue_number"]) or IsDouble(log.attributes["github.issue_number"]) or (IsString(log.attributes["github.issue_number"]) and IsMatch(log.attributes["github.issue_number"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(log.attributes, "success") where log.attributes["success"] != nil and not (IsBool(log.attributes["success"]) or (IsString(log.attributes["success"]) and IsMatch(log.attributes["success"], "^(true|false)$")))
+      # API request enums (#3039): only the values Claude Code documents, so a new
+      # one is dropped until it is added here. query_source is open-ended (it can
+      # name a subagent), so any plain identifier is kept. tier (#3044) is the
+      # engine's task tier, a short lowercase word.
+      - delete_key(resource.attributes, "query_source") where resource.attributes["query_source"] != nil and not (IsString(resource.attributes["query_source"]) and IsMatch(resource.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "effort") where resource.attributes["effort"] != nil and not (IsString(resource.attributes["effort"]) and IsMatch(resource.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(resource.attributes, "tier") where resource.attributes["tier"] != nil and not (IsString(resource.attributes["tier"]) and IsMatch(resource.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(resource.attributes, "speed") where resource.attributes["speed"] != nil and not (IsString(resource.attributes["speed"]) and IsMatch(resource.attributes["speed"], "^(fast|normal)$"))
+      - delete_key(resource.attributes, "request_status") where resource.attributes["request_status"] != nil and not (IsString(resource.attributes["request_status"]) and IsMatch(resource.attributes["request_status"], "^(cancelled|failed)$"))
+      - delete_key(log.attributes, "query_source") where log.attributes["query_source"] != nil and not (IsString(log.attributes["query_source"]) and IsMatch(log.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(log.attributes, "effort") where log.attributes["effort"] != nil and not (IsString(log.attributes["effort"]) and IsMatch(log.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(log.attributes, "tier") where log.attributes["tier"] != nil and not (IsString(log.attributes["tier"]) and IsMatch(log.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(log.attributes, "speed") where log.attributes["speed"] != nil and not (IsString(log.attributes["speed"]) and IsMatch(log.attributes["speed"], "^(fast|normal)$"))
+      - delete_key(log.attributes, "request_status") where log.attributes["request_status"] != nil and not (IsString(log.attributes["request_status"]) and IsMatch(log.attributes["request_status"], "^(cancelled|failed)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
       # others only lowercase identifiers, `:` and `,` (e.g. claude:rate-limited).
       - delete_key(resource.attributes, "dev_lead.hold_applied") where resource.attributes["dev_lead.hold_applied"] != nil and not (IsBool(resource.attributes["dev_lead.hold_applied"]) or (IsString(resource.attributes["dev_lead.hold_applied"]) and IsMatch(resource.attributes["dev_lead.hold_applied"], "^(true|false)$")))
@@ -282,11 +316,19 @@ processors:
       - delete_key(resource.attributes, "dev_lead.conclusion") where resource.attributes["dev_lead.conclusion"] != nil and not (IsString(resource.attributes["dev_lead.conclusion"]) and IsMatch(resource.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.engines_used") where resource.attributes["dev_lead.engines_used"] != nil and not (IsString(resource.attributes["dev_lead.engines_used"]) and IsMatch(resource.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.fallback_reason") where resource.attributes["dev_lead.fallback_reason"] != nil and not (IsString(resource.attributes["dev_lead.fallback_reason"]) and IsMatch(resource.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(resource.attributes, "dev_lead.intent") where resource.attributes["dev_lead.intent"] != nil and not (IsString(resource.attributes["dev_lead.intent"]) and IsMatch(resource.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(resource.attributes, "dev_lead.cc_blocks") where resource.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(resource.attributes["dev_lead.cc_blocks"]) or (IsString(resource.attributes["dev_lead.cc_blocks"]) and IsMatch(resource.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(resource.attributes, "dev_lead.cc_verdict") where resource.attributes["dev_lead.cc_verdict"] != nil and not (IsString(resource.attributes["dev_lead.cc_verdict"]) and IsMatch(resource.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(resource.attributes, "dev_lead.rate_limit_source") where resource.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(resource.attributes["dev_lead.rate_limit_source"]) and IsMatch(resource.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
       - delete_key(log.attributes, "dev_lead.hold_applied") where log.attributes["dev_lead.hold_applied"] != nil and not (IsBool(log.attributes["dev_lead.hold_applied"]) or (IsString(log.attributes["dev_lead.hold_applied"]) and IsMatch(log.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(log.attributes, "dev_lead.fallback") where log.attributes["dev_lead.fallback"] != nil and not (IsBool(log.attributes["dev_lead.fallback"]) or (IsString(log.attributes["dev_lead.fallback"]) and IsMatch(log.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(log.attributes, "dev_lead.conclusion") where log.attributes["dev_lead.conclusion"] != nil and not (IsString(log.attributes["dev_lead.conclusion"]) and IsMatch(log.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(log.attributes, "dev_lead.engines_used") where log.attributes["dev_lead.engines_used"] != nil and not (IsString(log.attributes["dev_lead.engines_used"]) and IsMatch(log.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(log.attributes, "dev_lead.fallback_reason") where log.attributes["dev_lead.fallback_reason"] != nil and not (IsString(log.attributes["dev_lead.fallback_reason"]) and IsMatch(log.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(log.attributes, "dev_lead.intent") where log.attributes["dev_lead.intent"] != nil and not (IsString(log.attributes["dev_lead.intent"]) and IsMatch(log.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(log.attributes, "dev_lead.cc_blocks") where log.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(log.attributes["dev_lead.cc_blocks"]) or (IsString(log.attributes["dev_lead.cc_blocks"]) and IsMatch(log.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(log.attributes, "dev_lead.cc_verdict") where log.attributes["dev_lead.cc_verdict"] != nil and not (IsString(log.attributes["dev_lead.cc_verdict"]) and IsMatch(log.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(log.attributes, "dev_lead.rate_limit_source") where log.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(log.attributes["dev_lead.rate_limit_source"]) and IsMatch(log.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
       - set(log.body, "") where not IsString(log.body)
       - set(log.body, "") where not IsMatch(log.body, "^claude_code\\.[a-z_.]+$")
       - delete_matching_keys(scope.attributes, ".*")
@@ -366,6 +408,9 @@ processors:
       - delete_key(resource.attributes, "cache_read_tokens") where resource.attributes["cache_read_tokens"] != nil and not (IsInt(resource.attributes["cache_read_tokens"]) or IsDouble(resource.attributes["cache_read_tokens"]) or (IsString(resource.attributes["cache_read_tokens"]) and IsMatch(resource.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "cache_creation_tokens") where resource.attributes["cache_creation_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_tokens"]) or IsDouble(resource.attributes["cache_creation_tokens"]) or (IsString(resource.attributes["cache_creation_tokens"]) and IsMatch(resource.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "cost_usd") where resource.attributes["cost_usd"] != nil and not (IsInt(resource.attributes["cost_usd"]) or IsDouble(resource.attributes["cost_usd"]) or (IsString(resource.attributes["cost_usd"]) and IsMatch(resource.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_creation_5m_tokens") where resource.attributes["cache_creation_5m_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_5m_tokens"]) or IsDouble(resource.attributes["cache_creation_5m_tokens"]) or (IsString(resource.attributes["cache_creation_5m_tokens"]) and IsMatch(resource.attributes["cache_creation_5m_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "cache_creation_1h_tokens") where resource.attributes["cache_creation_1h_tokens"] != nil and not (IsInt(resource.attributes["cache_creation_1h_tokens"]) or IsDouble(resource.attributes["cache_creation_1h_tokens"]) or (IsString(resource.attributes["cache_creation_1h_tokens"]) and IsMatch(resource.attributes["cache_creation_1h_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(resource.attributes, "ttft_ms") where resource.attributes["ttft_ms"] != nil and not (IsInt(resource.attributes["ttft_ms"]) or IsDouble(resource.attributes["ttft_ms"]) or (IsString(resource.attributes["ttft_ms"]) and IsMatch(resource.attributes["ttft_ms"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "status_code") where resource.attributes["status_code"] != nil and not (IsInt(resource.attributes["status_code"]) or IsDouble(resource.attributes["status_code"]) or (IsString(resource.attributes["status_code"]) and IsMatch(resource.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "attempt") where resource.attributes["attempt"] != nil and not (IsInt(resource.attributes["attempt"]) or IsDouble(resource.attributes["attempt"]) or (IsString(resource.attributes["attempt"]) and IsMatch(resource.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(resource.attributes, "event.sequence") where resource.attributes["event.sequence"] != nil and not (IsInt(resource.attributes["event.sequence"]) or IsDouble(resource.attributes["event.sequence"]) or (IsString(resource.attributes["event.sequence"]) and IsMatch(resource.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
@@ -382,6 +427,9 @@ processors:
       - delete_key(datapoint.attributes, "cache_read_tokens") where datapoint.attributes["cache_read_tokens"] != nil and not (IsInt(datapoint.attributes["cache_read_tokens"]) or IsDouble(datapoint.attributes["cache_read_tokens"]) or (IsString(datapoint.attributes["cache_read_tokens"]) and IsMatch(datapoint.attributes["cache_read_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "cache_creation_tokens") where datapoint.attributes["cache_creation_tokens"] != nil and not (IsInt(datapoint.attributes["cache_creation_tokens"]) or IsDouble(datapoint.attributes["cache_creation_tokens"]) or (IsString(datapoint.attributes["cache_creation_tokens"]) and IsMatch(datapoint.attributes["cache_creation_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "cost_usd") where datapoint.attributes["cost_usd"] != nil and not (IsInt(datapoint.attributes["cost_usd"]) or IsDouble(datapoint.attributes["cost_usd"]) or (IsString(datapoint.attributes["cost_usd"]) and IsMatch(datapoint.attributes["cost_usd"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "cache_creation_5m_tokens") where datapoint.attributes["cache_creation_5m_tokens"] != nil and not (IsInt(datapoint.attributes["cache_creation_5m_tokens"]) or IsDouble(datapoint.attributes["cache_creation_5m_tokens"]) or (IsString(datapoint.attributes["cache_creation_5m_tokens"]) and IsMatch(datapoint.attributes["cache_creation_5m_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "cache_creation_1h_tokens") where datapoint.attributes["cache_creation_1h_tokens"] != nil and not (IsInt(datapoint.attributes["cache_creation_1h_tokens"]) or IsDouble(datapoint.attributes["cache_creation_1h_tokens"]) or (IsString(datapoint.attributes["cache_creation_1h_tokens"]) and IsMatch(datapoint.attributes["cache_creation_1h_tokens"], "^[0-9]+(\\.[0-9]+)?$")))
+      - delete_key(datapoint.attributes, "ttft_ms") where datapoint.attributes["ttft_ms"] != nil and not (IsInt(datapoint.attributes["ttft_ms"]) or IsDouble(datapoint.attributes["ttft_ms"]) or (IsString(datapoint.attributes["ttft_ms"]) and IsMatch(datapoint.attributes["ttft_ms"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "status_code") where datapoint.attributes["status_code"] != nil and not (IsInt(datapoint.attributes["status_code"]) or IsDouble(datapoint.attributes["status_code"]) or (IsString(datapoint.attributes["status_code"]) and IsMatch(datapoint.attributes["status_code"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "attempt") where datapoint.attributes["attempt"] != nil and not (IsInt(datapoint.attributes["attempt"]) or IsDouble(datapoint.attributes["attempt"]) or (IsString(datapoint.attributes["attempt"]) and IsMatch(datapoint.attributes["attempt"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "event.sequence") where datapoint.attributes["event.sequence"] != nil and not (IsInt(datapoint.attributes["event.sequence"]) or IsDouble(datapoint.attributes["event.sequence"]) or (IsString(datapoint.attributes["event.sequence"]) and IsMatch(datapoint.attributes["event.sequence"], "^[0-9]+(\\.[0-9]+)?$")))
@@ -390,6 +438,20 @@ processors:
       - delete_key(datapoint.attributes, "github.pr_number") where datapoint.attributes["github.pr_number"] != nil and not (IsInt(datapoint.attributes["github.pr_number"]) or IsDouble(datapoint.attributes["github.pr_number"]) or (IsString(datapoint.attributes["github.pr_number"]) and IsMatch(datapoint.attributes["github.pr_number"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "github.issue_number") where datapoint.attributes["github.issue_number"] != nil and not (IsInt(datapoint.attributes["github.issue_number"]) or IsDouble(datapoint.attributes["github.issue_number"]) or (IsString(datapoint.attributes["github.issue_number"]) and IsMatch(datapoint.attributes["github.issue_number"], "^[0-9]+(\\.[0-9]+)?$")))
       - delete_key(datapoint.attributes, "success") where datapoint.attributes["success"] != nil and not (IsBool(datapoint.attributes["success"]) or (IsString(datapoint.attributes["success"]) and IsMatch(datapoint.attributes["success"], "^(true|false)$")))
+      # API request enums (#3039): only the values Claude Code documents, so a new
+      # one is dropped until it is added here. query_source is open-ended (it can
+      # name a subagent), so any plain identifier is kept. tier (#3044) is the
+      # engine's task tier, a short lowercase word.
+      - delete_key(resource.attributes, "query_source") where resource.attributes["query_source"] != nil and not (IsString(resource.attributes["query_source"]) and IsMatch(resource.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(resource.attributes, "effort") where resource.attributes["effort"] != nil and not (IsString(resource.attributes["effort"]) and IsMatch(resource.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(resource.attributes, "tier") where resource.attributes["tier"] != nil and not (IsString(resource.attributes["tier"]) and IsMatch(resource.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(resource.attributes, "speed") where resource.attributes["speed"] != nil and not (IsString(resource.attributes["speed"]) and IsMatch(resource.attributes["speed"], "^(fast|normal)$"))
+      - delete_key(resource.attributes, "request_status") where resource.attributes["request_status"] != nil and not (IsString(resource.attributes["request_status"]) and IsMatch(resource.attributes["request_status"], "^(cancelled|failed)$"))
+      - delete_key(datapoint.attributes, "query_source") where datapoint.attributes["query_source"] != nil and not (IsString(datapoint.attributes["query_source"]) and IsMatch(datapoint.attributes["query_source"], "^[A-Za-z0-9_.:@*-]{1,128}$"))
+      - delete_key(datapoint.attributes, "effort") where datapoint.attributes["effort"] != nil and not (IsString(datapoint.attributes["effort"]) and IsMatch(datapoint.attributes["effort"], "^(low|medium|high|xhigh|max)$"))
+      - delete_key(datapoint.attributes, "tier") where datapoint.attributes["tier"] != nil and not (IsString(datapoint.attributes["tier"]) and IsMatch(datapoint.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
+      - delete_key(datapoint.attributes, "speed") where datapoint.attributes["speed"] != nil and not (IsString(datapoint.attributes["speed"]) and IsMatch(datapoint.attributes["speed"], "^(fast|normal)$"))
+      - delete_key(datapoint.attributes, "request_status") where datapoint.attributes["request_status"] != nil and not (IsString(datapoint.attributes["request_status"]) and IsMatch(datapoint.attributes["request_status"], "^(cancelled|failed)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
       # others only lowercase identifiers, `:` and `,` (e.g. claude:rate-limited).
       - delete_key(resource.attributes, "dev_lead.hold_applied") where resource.attributes["dev_lead.hold_applied"] != nil and not (IsBool(resource.attributes["dev_lead.hold_applied"]) or (IsString(resource.attributes["dev_lead.hold_applied"]) and IsMatch(resource.attributes["dev_lead.hold_applied"], "^(true|false)$")))
@@ -397,11 +459,19 @@ processors:
       - delete_key(resource.attributes, "dev_lead.conclusion") where resource.attributes["dev_lead.conclusion"] != nil and not (IsString(resource.attributes["dev_lead.conclusion"]) and IsMatch(resource.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.engines_used") where resource.attributes["dev_lead.engines_used"] != nil and not (IsString(resource.attributes["dev_lead.engines_used"]) and IsMatch(resource.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(resource.attributes, "dev_lead.fallback_reason") where resource.attributes["dev_lead.fallback_reason"] != nil and not (IsString(resource.attributes["dev_lead.fallback_reason"]) and IsMatch(resource.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(resource.attributes, "dev_lead.intent") where resource.attributes["dev_lead.intent"] != nil and not (IsString(resource.attributes["dev_lead.intent"]) and IsMatch(resource.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(resource.attributes, "dev_lead.cc_blocks") where resource.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(resource.attributes["dev_lead.cc_blocks"]) or (IsString(resource.attributes["dev_lead.cc_blocks"]) and IsMatch(resource.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(resource.attributes, "dev_lead.cc_verdict") where resource.attributes["dev_lead.cc_verdict"] != nil and not (IsString(resource.attributes["dev_lead.cc_verdict"]) and IsMatch(resource.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(resource.attributes, "dev_lead.rate_limit_source") where resource.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(resource.attributes["dev_lead.rate_limit_source"]) and IsMatch(resource.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
       - delete_key(datapoint.attributes, "dev_lead.hold_applied") where datapoint.attributes["dev_lead.hold_applied"] != nil and not (IsBool(datapoint.attributes["dev_lead.hold_applied"]) or (IsString(datapoint.attributes["dev_lead.hold_applied"]) and IsMatch(datapoint.attributes["dev_lead.hold_applied"], "^(true|false)$")))
       - delete_key(datapoint.attributes, "dev_lead.fallback") where datapoint.attributes["dev_lead.fallback"] != nil and not (IsBool(datapoint.attributes["dev_lead.fallback"]) or (IsString(datapoint.attributes["dev_lead.fallback"]) and IsMatch(datapoint.attributes["dev_lead.fallback"], "^(true|false)$")))
       - delete_key(datapoint.attributes, "dev_lead.conclusion") where datapoint.attributes["dev_lead.conclusion"] != nil and not (IsString(datapoint.attributes["dev_lead.conclusion"]) and IsMatch(datapoint.attributes["dev_lead.conclusion"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(datapoint.attributes, "dev_lead.engines_used") where datapoint.attributes["dev_lead.engines_used"] != nil and not (IsString(datapoint.attributes["dev_lead.engines_used"]) and IsMatch(datapoint.attributes["dev_lead.engines_used"], "^[a-z0-9_:,-]{1,128}$"))
       - delete_key(datapoint.attributes, "dev_lead.fallback_reason") where datapoint.attributes["dev_lead.fallback_reason"] != nil and not (IsString(datapoint.attributes["dev_lead.fallback_reason"]) and IsMatch(datapoint.attributes["dev_lead.fallback_reason"], "^[a-z0-9_:,-]{1,128}$"))
+      - delete_key(datapoint.attributes, "dev_lead.intent") where datapoint.attributes["dev_lead.intent"] != nil and not (IsString(datapoint.attributes["dev_lead.intent"]) and IsMatch(datapoint.attributes["dev_lead.intent"], "^[a-z][a-z-]{0,31}$"))
+      - delete_key(datapoint.attributes, "dev_lead.cc_blocks") where datapoint.attributes["dev_lead.cc_blocks"] != nil and not (IsInt(datapoint.attributes["dev_lead.cc_blocks"]) or (IsString(datapoint.attributes["dev_lead.cc_blocks"]) and IsMatch(datapoint.attributes["dev_lead.cc_blocks"], "^[0-9]{1,6}$")))
+      - delete_key(datapoint.attributes, "dev_lead.cc_verdict") where datapoint.attributes["dev_lead.cc_verdict"] != nil and not (IsString(datapoint.attributes["dev_lead.cc_verdict"]) and IsMatch(datapoint.attributes["dev_lead.cc_verdict"], "^(applied|partial|not-applied|no-changes|blocked|failed)$"))
+      - delete_key(datapoint.attributes, "dev_lead.rate_limit_source") where datapoint.attributes["dev_lead.rate_limit_source"] != nil and not (IsString(datapoint.attributes["dev_lead.rate_limit_source"]) and IsMatch(datapoint.attributes["dev_lead.rate_limit_source"], "^(structured|regex|both)$"))
 
   # Exemplars carry their own attribute set (filteredAttributes) that neither the
   # allowlist nor transform/sanitize reaches, and OTTL cannot clear them. Claude

@@ -105,7 +105,8 @@ dtv_parse_deferral() {
 #   account (bot_user or its [bot]-stripped form, since GraphQL omits the suffix)
 #   and return 0. Return 1 when our account never replied. The deferral is judged
 #   on this reply only: a later reply of ours (e.g. a fix) supersedes an earlier
-#   deferral. Pure.
+#   deferral. The unrecognized-reply notice decides nothing, so it is passed over
+#   (#3035). Pure.
 dtv_latest_own_reply_index() {
   local comments_json="${1:-}" bot_user="${2:-}"
   local bot_user_stripped="${bot_user%\[bot\]}"
@@ -115,6 +116,7 @@ dtv_latest_own_reply_index() {
       if type == "array" then
         to_entries
         | map(select((.value.author.login // "") as $l | $l == $u or $l == $s))
+        | map(select((.value.body // "") | contains("<!-- dev-lead:unrecognized-reply -->") | not))
         | last | .key // ""
       else "" end
     ' <<<"$comments_json" 2>/dev/null) || return 1

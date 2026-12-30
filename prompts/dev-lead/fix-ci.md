@@ -25,6 +25,7 @@ ${FAILURE_LOGS}
 ${ANNOTATIONS}
 ```
 
+<!-- FOUNDATION:BEGIN -->
 ## Task
 
 Analyze the CI failure logs and annotations above, then fix the root cause(s). Work through each phase in order.
@@ -92,6 +93,7 @@ Read every changed line as if you are a reviewer:
 - Do not suppress linting rules unless absolutely necessary (add a comment explaining why)
 - Stay within the scope of the failing check: `${CHECK_NAME}`
 - Do not commit or push — the CI workflow handles git operations after you finish
+- **Never rewrite commits that are already on the PR branch** (`git filter-branch`, `git rebase`, `git commit --amend` or a reset and recommit). The push step keeps pushed commits it did not write, so the rewrite is lost and the pass fails. If only a rewrite could clear a blocker, for example a skip-CI marker in a pushed commit message, leave it, do not claim it fixed, and say in your summary which commit it is and that it needs a person (#3101)
 
 ## Output Format
 
@@ -103,3 +105,4 @@ Root cause: <what caused the failure>
 Local verification: <pass/fail — paste test output if relevant>
 Files changed: <list of files>
 ```
+<!-- FOUNDATION:END -->

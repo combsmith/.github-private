@@ -80,6 +80,13 @@ if [ "$sub1" = "api" ]; then
   case "$path" in
     *contents/*) exit 1 ;;                                   # no CODEOWNERS
     */issues/*/comments)
+      # #3060: something happens on the PR after this run posted its verdict and
+      # before it cleans up the hold. The hook runs once, on the first listing.
+      if [ -f "$TEST_DIR/before_cleanup.sh" ] && [ ! -f "$TEST_DIR/hook_ran" ]; then
+        touch "$TEST_DIR/hook_ran"
+        # The hook is a test fixture written by the test itself.
+        bash "$TEST_DIR/before_cleanup.sh"
+      fi
       if [ "$slurp" = "true" ]; then
         jq -s '.' "${EXISTING_COMMENTS_FILE:-/dev/null}"
       else
@@ -87,7 +94,18 @@ if [ "$sub1" = "api" ]; then
       fi
       exit 0 ;;
     */issues/*/events*)
+      # #3060: the first $EVENT_READS_FAIL reads fail.
+      echo x >> "$TEST_DIR/event_reads"
+      n="$(wc -l < "$TEST_DIR/event_reads")"
+      [ "$n" -gt "${EVENT_READS_FAIL:-0}" ] || exit 1
+      # EVENT_READS_FAIL_FROM=N: every read from the Nth on fails.
+      [ -z "${EVENT_READS_FAIL_FROM:-}" ] || [ "$n" -lt "$EVENT_READS_FAIL_FROM" ] || exit 1
       cat "${LABEL_EVENTS_FILE:-/dev/null}"
+      exit 0 ;;
+    */pulls/*/reviews/*/dismissals)
+      echo "DISMISS ${path##*/pulls/}" >> "$EVENTS"
+      jq 'map(.state = "DISMISSED")' "${POSTED_REVIEWS_FILE:-/dev/null}" > "$POSTED_REVIEWS_FILE.tmp" \
+        && mv "$POSTED_REVIEWS_FILE.tmp" "$POSTED_REVIEWS_FILE"
       exit 0 ;;
     */pulls/*/reviews)
       if [ "$method" = "POST" ]; then
@@ -104,7 +122,14 @@ if [ "$sub1" = "api" ]; then
       fi
       exit 0 ;;
     */pulls/[0-9]*)
-      case "$path" in */pulls/*/*) ;; *) printf '%s\n' "$SHA"; exit 0 ;; esac ;;
+      case "$path" in
+        */update-branch) echo "UPDATE_BRANCH" >> "$EVENTS"; echo "$NEW_HEAD" > "$TEST_DIR/live_head"; exit 0 ;;
+        */pulls/*/*) ;;
+        *) # The live head: $SHA unless a test staged another; "unreadable" fails.
+          head=$(cat "$TEST_DIR/live_head" 2>/dev/null || echo "$SHA")
+          [ "$head" = "unreadable" ] && exit 1
+          printf '%s\n' "$head"; exit 0 ;;
+      esac ;;
   esac
   if [ "$method" = "PATCH" ]; then
     case "$path" in
@@ -133,8 +158,17 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "view" ]; then
     prev="$a"
   done
   case "$json" in
-    *labels*)          _labels_init; data="$(cat "${LABELS_FILE:-/dev/null}")" ;;
-    *mergeStateStatus*) data='{"mergeStateStatus":"UNKNOWN"}' ;;
+    *labels*)          _labels_init
+      # #3060: the first label read after a removal fails.
+      if [ -f "$TEST_DIR/blind_after_removal" ] && grep -q REMOVE_LABEL "$EVENTS"; then
+        unlink "$TEST_DIR/blind_after_removal"; exit 1
+      fi
+      # #3060: a hold that lands once the approval has been submitted.
+      if [ -n "${HOLD_AFTER_SUBMIT:-}" ] && [ -s "${REVIEW_OUT:-/dev/null}" ]; then
+        echo '{"labels":[{"name":"needs-human-review"}]}' > "$LABELS_FILE"
+      fi
+      data="$(cat "${LABELS_FILE:-/dev/null}")" ;;
+    *mergeStateStatus*) data="{\"mergeStateStatus\":\"${MERGE_STATE:-UNKNOWN}\",\"baseRefName\":\"main\"}" ;;
     *)                 data='{}' ;;
   esac
   if [ -n "$jqf" ]; then printf '%s' "$data" | jq -r "$jqf"; else printf '%s' "$data"; fi
@@ -151,6 +185,12 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "edit" ]; then
         "$LABELS_FILE" > "$LABELS_FILE.tmp" && mv "$LABELS_FILE.tmp" "$LABELS_FILE" ;;
     *"--remove-label needs-human-review"*)
       echo "REMOVE_LABEL" >> "${EVENTS:-/dev/null}"
+      # #3060: a removal that does not take, during which another run sets a new hold.
+      if [ -f "$TEST_DIR/failed_removal_events.json" ]; then
+        mv "$TEST_DIR/failed_removal_events.json" "$LABEL_EVENTS_FILE"; exit 1
+      fi
+      # #3060: another run sets a new hold just before the removal, which takes it away.
+      [ ! -f "$TEST_DIR/raced_events.json" ] || mv "$TEST_DIR/raced_events.json" "$LABEL_EVENTS_FILE"
       jq '.labels |= map(select(.name != "needs-human-review"))' \
         "$LABELS_FILE" > "$LABELS_FILE.tmp" && mv "$LABELS_FILE.tmp" "$LABELS_FILE" ;;
   esac
@@ -466,7 +506,7 @@ fix_request_setup() {
 
 @test "fix-request clears an automation-set hold" {
   fix_request_setup
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
   local vf; vf=$(write_escalate_verdict)
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
@@ -476,7 +516,7 @@ fix_request_setup() {
 
 @test "fix-request leaves a human-set hold in place" {
   fix_request_setup
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"a-maintainer"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"a-maintainer"}}]' > "$LABEL_EVENTS_FILE"
   local vf; vf=$(write_escalate_verdict)
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
@@ -494,7 +534,7 @@ fix_request_setup() {
 
 @test "fix-request does not clear the hold when the comment fails to post" {
   fix_request_setup
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"github-actions[bot]"}}]' > "$LABEL_EVENTS_FILE"
   export COMMENT_FAILS=1
   local vf; vf=$(write_escalate_verdict)
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
@@ -505,7 +545,7 @@ fix_request_setup() {
 
 @test "approve clears an automation-set hold with confirmation" {
   export LABELS_JSON='{"labels":[{"name":"needs-human-review"}]}'
-  echo '[{"event":"labeled","label":{"name":"needs-human-review"},"actor":{"login":"donpetry-bot"}}]' > "$LABEL_EVENTS_FILE"
+  echo '[{"event":"labeled","created_at":"2020-01-01T00:00:00Z","label":{"name":"needs-human-review"},"actor":{"login":"donpetry-bot"}}]' > "$LABEL_EVENTS_FILE"
   local body="<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
 
 ## Automated review — APPROVED"
@@ -513,6 +553,125 @@ fix_request_setup() {
   run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
   echo "$output" >&2
   [ "$status" -eq 0 ]
+  grep -q 'REMOVE_LABEL' "$EVENTS"
+}
+
+# ── #3060: cleanup removes only the hold this run's decision answers ─────────
+export NEW_HEAD="bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb2"
+
+# hold_event <id> <actor>  — a `labeled` event for needs-human-review
+hold_event() {
+  jq -nc --argjson id "$1" --arg a "$2" \
+    '{id:$id, event:"labeled", created_at:(if $id == 1 then "2020-01-01T00:00:00Z" else "2099-01-01T00:00:00Z" end),
+      label:{name:"needs-human-review"}, actor:{login:$a}}'
+}
+
+# held_by_automation — the PR already carries an automation-set hold.
+held_by_automation() {
+  export LABELS_JSON='{"labels":[{"name":"needs-human-review"}]}'
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot)" > "$LABEL_EVENTS_FILE"
+}
+
+# before_cleanup <shell> — run once the verdict is posted, before the hold cleanup.
+before_cleanup() { printf '%s\n' "$1" > "$TEST_DIR/before_cleanup.sh"; }
+
+# new_hold_before_cleanup — another run sets the hold in that window.
+new_hold_before_cleanup() {
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/new_events.json"
+  before_cleanup 'cp "$TEST_DIR/new_events.json" "$LABEL_EVENTS_FILE"
+echo "{\"labels\":[{\"name\":\"needs-human-review\"}]}" > "$LABELS_FILE"'
+}
+
+approve_verdict_at_head() {
+  write_approve_verdict "<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
+
+## Automated review — APPROVED"
+}
+
+# assert_hold_kept — the window was really exercised, and the label survived it.
+assert_hold_kept() {
+  echo "$output" >&2
+  [ -f "$TEST_DIR/hook_ran" ] || return 1
+  if grep -q 'REMOVE_LABEL' "$EVENTS"; then return 1; fi
+  jq -e 'any(.labels[]; .name == "needs-human-review")' "$LABELS_FILE" >/dev/null
+}
+
+@test "#3060: approve keeps the hold when the head moved before the cleanup" {
+  held_by_automation
+  before_cleanup 'echo "$NEW_HEAD" > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: approve keeps the hold, and fails the run, when the head cannot be read" {
+  held_by_automation
+  before_cleanup 'echo unreadable > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+}
+
+@test "#3060: approve keeps a hold first set after its decision" {
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: approve keeps a hold removed and set again after its decision" {
+  held_by_automation
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: a carried-forward approval never removes a hold" {
+  # Carry-forward runs only on a PR read as not held, so any hold is newer: it lands
+  # after the approval is submitted (a hold present at submission is refused, #3060).
+  local vf; vf=$(approve_verdict_at_head)
+  jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: fix-request keeps the hold when the head moved before the cleanup" {
+  fix_request_setup
+  held_by_automation
+  before_cleanup 'echo "$NEW_HEAD" > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(write_escalate_verdict)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060: fix-request keeps the hold, and fails the run, when the head cannot be read" {
+  fix_request_setup
+  held_by_automation
+  before_cleanup 'echo unreadable > "$TEST_DIR/live_head"'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(write_escalate_verdict)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+}
+
+@test "#3060: fix-request keeps a hold set after its decision" {
+  fix_request_setup
+  export LABELS_JSON='{"labels":[]}'
+  new_hold_before_cleanup
+  run bash "$POST_SCRIPT" "$PR_URL" "$(write_escalate_verdict)" "false"
+  assert_hold_kept
+  [ "$status" -eq 0 ]
+}
+
+@test "#3060 control: approve still clears the hold when its own branch update moves the head" {
+  held_by_automation
+  export MERGE_STATE="BEHIND" PR_UPDATE_RETRY_DELAY_SEC=0 PR_UPDATE_POLL_DELAY_SEC=0
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'UPDATE_BRANCH' "$EVENTS"
   grep -q 'REMOVE_LABEL' "$EVENTS"
 }
 
@@ -645,4 +804,118 @@ The log showed token ${FAKE_TOKEN} in the env."
   [ "$status" -eq 101 ]
   grep -q '\*\*Reviewer summary:\*\* a human must rotate \*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
   ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+}
+
+@test "#3060: a carried-forward approval is not submitted onto a PR already held" {
+  held_by_automation
+  local vf; vf=$(approve_verdict_at_head)
+  jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  [ "$status" -eq 100 ]
+  [ ! -s "$REVIEW_OUT" ]
+  [ "$(cat "$POSTED_REVIEWS_FILE")" = "[]" ]
+}
+
+@test "#3060: a carried-forward approval is withdrawn when a hold lands after it was submitted" {
+  local vf; vf=$(approve_verdict_at_head)
+  jq '.carried_forward = true' "$vf" > "$vf.tmp" && mv "$vf.tmp" "$vf"
+  # The hold appears once the approval has been submitted.
+  export HOLD_AFTER_SUBMIT=1
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *"after the carried-forward approval was posted"* ]]
+  grep -q 'DISMISS .*/reviews/1/dismissals' "$EVENTS"
+  [ "$(jq -r '.[0].state' "$POSTED_REVIEWS_FILE")" = "DISMISSED" ]
+  [ "$(jq -r '[.labels[].name] | index("needs-human-review") != null' "$LABELS_FILE")" = "true" ]
+}
+
+@test "#3060: a first history read does not adopt a hold set after the decision" {
+  held_by_automation
+  jq -s '.' <<<"$(hold_event 2 donpetry-bot)" > "$LABEL_EVENTS_FILE"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  ! grep -q 'REMOVE_LABEL' "$EVENTS" || false
+}
+
+@test "#3060: a newer hold taken away by an unconfirmed removal is reported by the next attempt" {
+  held_by_automation
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/raced_events.json"
+  touch "$TEST_DIR/blind_after_removal"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"a newer hold may have been removed"* ]]
+}
+
+@test "#3060: a recovered history read does not adopt a hold set after the decision" {
+  held_by_automation
+  export EVENT_READS_FAIL=1
+  # The hold is replaced between the failed read and the retry.
+  jq -s '.' <<<"$(hold_event 2 donpetry-bot)" > "$LABEL_EVENTS_FILE"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  ! grep -q 'REMOVE_LABEL' "$EVENTS" || false
+  jq -e 'any(.labels[]; .name == "needs-human-review")' "$LABELS_FILE" >/dev/null
+}
+
+@test "#3060: history that cannot be read after the removal fails the cleanup" {
+  held_by_automation
+  # Reads 1-3 (decision, hold_removable, re-read) succeed; the read after the removal fails.
+  export EVENT_READS_FAIL_FROM=4
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"after removing needs-human-review"* ]]
+}
+
+@test "#3060: a cleanup read that fails after a good decision-time read fails the run" {
+  held_by_automation
+  export EVENT_READS_FAIL_FROM=2
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read who set"* ]]
+}
+
+@test "#3060: one failed read of the hold's history is retried, and the hold is cleared" {
+  held_by_automation
+  export EVENT_READS_FAIL=1
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'REMOVE_LABEL' "$EVENTS"
+}
+
+@test "#3060: a hold whose history could not be read at the decision fails the run, not silently" {
+  held_by_automation
+  export EVENT_READS_FAIL=3
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read which hold"* ]]
+}
+
+@test "#3060: a hold whose history can no longer be read at the cleanup fails the run, not silently" {
+  held_by_automation
+  export EVENT_READS_FAIL=99
+  before_cleanup ':'
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  assert_hold_kept
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"could not read who set"* ]]
+}
+
+@test "#3060: a hold set again between two removal attempts is kept" {
+  held_by_automation
+  jq -s '.' <<<"$(hold_event 1 donpetry-bot) $(hold_event 2 donpetry-bot)" > "$TEST_DIR/failed_removal_events.json"
+  run bash "$POST_SCRIPT" "$PR_URL" "$(approve_verdict_at_head)" "false"
+  echo "$output" >&2
+  [ "$(grep -c 'REMOVE_LABEL' "$EVENTS")" -eq 1 ]
+  jq -e 'any(.labels[]; .name == "needs-human-review")' "$LABELS_FILE" >/dev/null
+  [[ "$output" == *"was not shown to predate"* ]]
 }
