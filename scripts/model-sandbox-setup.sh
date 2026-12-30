@@ -21,6 +21,15 @@ sudo -n mkdir -p "$MODEL_SANDBOX_ROOT/cli" "$MODEL_SANDBOX_ROOT/cwd"
 if [[ -d "$HOME/.npm-global" ]]; then
   sudo -n cp -a "$HOME/.npm-global/." "$MODEL_SANDBOX_ROOT/cli/"
 fi
+# The Gemini CLI is installed from its lockfile into the checkout (#3143), which the model
+# user cannot enter. Without this copy the self-test finds a gemini it cannot run, and
+# fails the job.
+gemini_modules="$SCRIPT_DIR/../requirements/ci/npm/gemini-cli/node_modules"
+if [[ -x "$gemini_modules/.bin/gemini" ]]; then
+  sudo -n mkdir -p "$MODEL_SANDBOX_ROOT/cli/bin" "$MODEL_SANDBOX_ROOT/cli/gemini-cli"
+  sudo -n cp -a "$gemini_modules" "$MODEL_SANDBOX_ROOT/cli/gemini-cli/node_modules"
+  sudo -n ln -sfn ../gemini-cli/node_modules/.bin/gemini "$MODEL_SANDBOX_ROOT/cli/bin/gemini"
+fi
 sudo -n cp -R "$SCRIPT_DIR/../prompts" "$MODEL_SANDBOX_ROOT/cwd/prompts"
 # AGENTS.md points at these topic docs; without them the sandboxed reviewer reads dangling links.
 sudo -n mkdir -p "$MODEL_SANDBOX_ROOT/cwd/docs"
