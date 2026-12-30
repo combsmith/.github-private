@@ -60,6 +60,9 @@ other models, which it had to check. Without the fields, skip this section.
   matching `key_findings` entry **and** credit the reader on it, with the
   field `adopted_from` set to that name in its `findings` entry.
   A candidate that misses either scores at most **0.3**.
+  A finding the candidate states it reached on its own, without the file (the shared prompt
+  forbids credit then), needs no credit and is not capped for lacking it. Crediting a reader
+  whose claim is not the one raised is false attribution and earns no credit.
 
 ## Output (MANDATORY)
 

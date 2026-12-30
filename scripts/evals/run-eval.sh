@@ -235,6 +235,10 @@ trap 'rm -rf "$results" "$work_prompt" "$work_judge" "$model_used_file" "$observ
 # file and nothing else, since this checkout holds the expected answers, and without the
 # GitHub credentials (as run_persona).
 run_claims_review() (
+  if [[ "$REVIEW_ENGINE" != "claude" ]]; then
+    echo "::error::run_claims_review requires REVIEW_ENGINE=claude (read-only Claude tool posture); got '$REVIEW_ENGINE'" >&2
+    exit 1
+  fi
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GITHUB_API_TOKEN GH_HOST OUTPUT_FILE
   model_sandbox_render_prompt "$1" "$work_rendered" || exit 1
   cd "$claims_dir" || exit 1
@@ -430,6 +434,10 @@ while IFS= read -r line; do
     llm-judge)     score_llm_judge     "$expected" "$raw" "$cid" "$eng_rc" >>"$results" ;;
   esac
 done <"$cases_file"
+
+# Every case skipped leaves nothing scored: an un-scored run, not a pass (exit 2), so
+# model-ab.sh never compares two empty arms as 0 >= 0.
+[[ "$skipped" -eq 0 || -s "$results" ]] || die "every case of '$skill' was skipped (EVAL_ADVISORY_CASES=skip); nothing was scored"
 
 # Resolve the OBSERVED model the engine reported serving the cases, distinct from
 # the DECLARED engine_model above: a rate-limit fallback in engine.sh's chain
