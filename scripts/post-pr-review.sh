@@ -237,12 +237,19 @@ if [[ "$BODY" == "$REDACT_END" || "$BODY" == *"$NL$REDACT_END" ]]; then
 else
   BODY_WITHHELD=true
   echo "::warning::the review text quoted a private-key header with no footer; the text after it is withheld from every post (#2830)"
-  BODY=$(printf '%s\n' "$RAW_BODY" | sed -zE 's/<!-- pr-review-agent v1 sha=[a-f0-9]+[^>]*-->//g' | redact_secrets)
-  # Only when the model's own text holds an approval marker for this head, so the
-  # approve guard below still fails closed on a missing or contradictory marker.
+  # Strip markers from the REDACTED text, never from the raw text: a marker's
+  # [^>]* can span a key header, and stripping it first would hide the header
+  # from redact_secrets. Redact again, since removing a marker can join the two
+  # halves of a token.
+  BODY=$(printf '%s\n' "$BODY" | sed -zE 's/<!-- pr-review-agent v1 sha=[a-f0-9]+[^>]*-->//g' | redact_secrets)
+  # Only when the model's own text holds an approval marker for this head and its
+  # FIRST marker names this head (as the approve guard below requires of BODY),
+  # so the guard still fails closed on a missing or contradictory marker.
   RAW_APPROVAL_RE="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA}[[:space:]][^>]*decision=approved?([[:space:]][^>]*)?-->"
+  RAW_FIRST_SHA=""
+  if [[ "$RAW_BODY" =~ pr-review-agent\ v1\ sha=([a-f0-9]+) ]]; then RAW_FIRST_SHA="${BASH_REMATCH[1]}"; fi
   if [[ "$DECISION" == "approve" || "$DECISION" == "approved" ]] && [[ "$RISK" =~ ^[A-Z]+$ ]] \
-     && [[ "$RAW_BODY" =~ $RAW_APPROVAL_RE ]]; then
+     && [[ "$RAW_FIRST_SHA" == "$PR_HEAD_SHA" ]] && [[ "$RAW_BODY" =~ $RAW_APPROVAL_RE ]]; then
     BODY="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA} decision=approved risk=${RISK} -->$NL$NL$BODY"
   fi
   BODY="$BODY${NL}${NL}_Part of this review was withheld: it quoted a private-key header with no footer, so the text after the header was removed before posting (#2830)._"
