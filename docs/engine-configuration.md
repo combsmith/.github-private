@@ -546,7 +546,7 @@ not engines: `AI_ENGINES` and the model lists do not affect them.
 |---|---|
 | unset, `off`, or any other value | nothing is asked |
 | `shadow` | the reads run and are recorded; no prompt, verdict or posted text mentions them |
-| `on` | the same as `shadow` until #3093 gives the Results to the review model |
+| `on` | the reads run, are recorded, and are given to the review model as claims to check |
 
 As with shadow triage, a called workflow reads the **caller's** variables and secrets.
 
@@ -564,6 +564,16 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   variable `PR_REVIEW_ADVISORY_DAY_USD` replaces it without a release: a plain number from 0 to 500,
   such as `20` or `7.50`. With any other value no reader is asked, and the run has a warning. Reviews
   running at the same time do not see each other's spend, so a day can go over (ADR-0026).
+- **What `on` gives the review model.** The completed Results go into one file, whose path is
+  `ADVISORY_READS_FILE`, without control, bidirectional and zero-width characters. The single and
+  deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` appended; synthesis,
+  audit and action get `advisory-adopted.md`, and not the file. With no completed Result every prompt
+  is what it is with the reads off. The rubber duck and tier 4 are told nothing.
+- **What `on` posts.** One line says which readers read the change, and the reason code of each that
+  did not. A finding the review model confirmed and took from a reader has `adopted_from`, and the post
+  credits that reader. The name counts only if it is in the config and that read completed; any other is
+  removed. A reader's words copied as they stand are removed too. When tier 4 replaces the verdict, the
+  line stays and the credits go, since the findings are then tier 4's.
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 60 minutes, which all PRs in the job share.
@@ -571,7 +581,7 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   under `<owner>/<repo>/<number>/<head sha>/`. Each read asked also writes a token record under tier
   `advisory`, with engine `azure` or `bedrock`. Its counts are 0 where the vendor gave none;
   `cost.json` then holds the worst case.
-- **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/`.
+- **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/` (`handover.py` for the mode `on`).
 
 ## Model isolation in PR review
 
