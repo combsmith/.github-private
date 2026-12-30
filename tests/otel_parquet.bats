@@ -901,7 +901,7 @@ _hooks_soak() {
 import datetime
 import re
 import otel_athena_sqlite as q
-START, END = re.search(r"BETWEEN '(\d{4}-\d\d-\d\d)' AND '(\d{4}-\d\d-\d\d)'", q.translate("hooks-soak.sql")).groups()
+START, END = re.search(r"SELECT '(\d{4}-\d\d-\d\d)' AS start_date, '(\d{4}-\d\d-\d\d)' AS end_date", q.translate("hooks-soak.sql")).groups()
 day = lambda d, n: str(datetime.date.fromisoformat(d) + datetime.timedelta(days=n))
 db = q.connect()
 def add(run_id, date=START, **kw):
@@ -1005,7 +1005,8 @@ PY
   run bash "$SCRIPT" render "$q"
   [ "$status" -eq 0 ]
   [ "$(grep -c "FROM otel_agent\." <<< "$output")" -eq 1 ]
-  grep -Eq "WHERE o\.event_date BETWEEN '[0-9-]{10}' AND '[0-9-]{10}'" <<< "$output"
+  grep -Eq "WHERE o\.event_date BETWEEN \(SELECT start_date FROM win\) AND \(SELECT end_date FROM win\)" <<< "$output"
+  [ "$(grep -Ec "'[0-9]{4}-[0-9]{2}-[0-9]{2}'" <<< "$(grep -v '^--' "$q")")" -eq 1 ]
   # In Trino 1.0 * a / b on bigints is a decimal with ONE digit: 0.95 would read 0.9 or 1.0
   run ! grep -Eq "1\.0 \*" <<< "$output"
   header="$(grep '^--' "$q")"
