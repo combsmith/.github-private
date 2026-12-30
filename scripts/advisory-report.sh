@@ -30,7 +30,9 @@
 #     says there is not compared, and a finding it posted without a line is not seen.
 #   - An escalation to a human is such a comment too, for the commit it says it reviewed. It is
 #     edited in place each time, so what it said of an earlier commit is lost: a finding there is
-#     "not known", with a note where the comment was rewritten since it was created.
+#     "not known", with a note where the comment was rewritten since it was created. It gives a
+#     summary only, so where it is all there is for the commit and it does not name the place,
+#     the mark is "not known", not "no". A match is still "yes".
 #
 # Nothing is dropped silently: artifacts and files that could not be read are counted, and
 # so are artifacts whose run is not trusted ("Trusted runs" in token_report.sh). Readers'
@@ -138,7 +140,7 @@ POSTED_JQ='
       then {shas: [scan("\\(risk: [^,\n]*, reviewed commit `([0-9a-f]{40})`\\)")[0]][:1], body: .,
             replaced: ([scan("<!-- pr-review-agent human-escalation reset=([0-9TZ:-]+) -->")[0]][0] as $reset
                        | $reset != null and $reset > $post.created_at and $post.updated_at > $post.created_at)}
-      else {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: ., replaced: false} end
+      else {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: ., escalation: false, replaced: false} end
     | select(.shas != [])]}'
 
 # _read_posted <repo> <number> — what pr-review posted on one PR, as {pr, ok, posted:
@@ -218,7 +220,10 @@ FINDINGS_JQ='
                 | $line >= $a - 5 and $line <= $b + 5] | any));
   (reduce $posted[] as $p ({}; .[$p.pr] = $p)) as $by_pr
   | .findings[] | . as $f | $by_pr["\(.repo)#\(.number)"] as $p
-  | [$p.posted[]? | select(.shas | index($f.sha)) | .body] as $bodies
+  | [$p.posted[]? | select(.shas | index($f.sha))] as $mine
+  | [$mine[] | select(.escalation | not) | .body] as $reviews
+  | [$mine[] | select(.escalation) | .body] as $escalations
+  | ($reviews + $escalations) as $bodies
   | [$p.posted[]? | select(.replaced) | .shas[0][0:10]] as $replaced_by
   | [.severity, .reader, "https://github.com/\(.repo)/pull/\(.number)", .sha[0:10],
      (if .file == null then "no file" else .file + (if .line then ":\(.line)" else "" end) | code end), (.title | code),
@@ -227,7 +232,9 @@ FINDINGS_JQ='
         "**not known** (it posted no review of this commit, but an earlier escalation on this PR was replaced by the one of `\($replaced_by[-1])` and may have been of this commit)"
       elif $bodies == [] then "**not known** (it posted no review of this commit)"
       elif .file == null or .line == null then "**no** (it names no line to compare)"
-      elif any($bodies[]; names($f.file; $f.line)) then "**yes**" else "**no**" end)]
+      elif any($bodies[]; names($f.file; $f.line)) then "**yes**"
+      elif $reviews == [] then "**not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)"
+      else "**no**" end)]
   | join($sep)'
 
 # ── Printing ─────────────────────────────────────────────────────────────────

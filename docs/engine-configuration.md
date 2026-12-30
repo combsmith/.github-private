@@ -604,7 +604,9 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   formed, the spend per day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
   match: pr-review's posted review of the same commit names the same file within 5 lines. Its
   human-escalation comment counts as a review of the commit it names. That comment is edited in place,
-  so for an earlier commit the mark is "not known", with a note when the comment was rewritten. It posts
+  so for an earlier commit the mark is "not known", with a note when the comment was rewritten. It holds
+  a summary only, so where it is the only post for the commit and does not name the place, the mark is
+  "not known", not "no". It posts
   nothing. For a caller repository, set `GITHUB_REPOSITORY`.
 - **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/` (`handover.py` for the mode `on`).
 

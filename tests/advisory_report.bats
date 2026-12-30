@@ -244,11 +244,36 @@ three_reviews() {
   has 'also raised by pr-review: **yes**'
   escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:46`.'
   report
-  has 'also raised by pr-review: **no**'
-  # Escalated again at the same commit: nothing of this commit was lost.
+  has 'also raised by pr-review: **not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)'
+  # Escalated again at the same commit: nothing of this commit was lost, but it is still a summary.
   escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:46`.' 2026-01-01T12:00:00Z
   report
+  has 'also raised by pr-review: **not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)'
+  # A review of the commit itself that does not name the place still says no.
+  posted reviews 7 donpetry-bot "$SHA_A" 'src/other.sh:1'
+  report
   has 'also raised by pr-review: **no**'
+}
+
+@test "also raised: two escalations on one PR, each for its own commit, are each read for theirs" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:40`.'
+  local first
+  first="$(cat "$FIX/comments.7")"
+  escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40 as well.'
+  jq -s '[[.[0][0][0], .[1][0][0]]]' <(echo "$first") "$FIX/comments.7" > "$FIX/comments.7.new"
+  mv "$FIX/comments.7.new" "$FIX/comments.7"
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **yes**'
+  # The one of SHA_A does not name the place; the one of SHA_B must not be taken for it.
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:90`.'
+  first="$(cat "$FIX/comments.7")"
+  escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40 as well.'
+  jq -s '[[.[0][0][0], .[1][0][0]]]' <(echo "$first") "$FIX/comments.7" > "$FIX/comments.7.new"
+  mv "$FIX/comments.7.new" "$FIX/comments.7"
+  report
+  has 'also raised by pr-review: **not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)'
 }
 
 @test "also raised: an escalation of another commit does not count, whatever its summary names" {
