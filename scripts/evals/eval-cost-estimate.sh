@@ -57,6 +57,8 @@ esac
 
 # Held-out case count (non-blank JSONL lines).
 n_cases="$(awk 'NF { c++ } END { print c + 0 }' "$cases_file")"
+# Those with advisory claims run on the deep model whatever the tier (run-eval.sh, #3156).
+n_claims="$(jq -s 'map(select(.advisory_reads)) | length' "$cases_file")"
 
 # Model identities from the same source the harness runs (engine.sh init line -> stderr
 # so stdout stays clean JSON). Under the default claude engine these are the Haiku
@@ -88,14 +90,15 @@ price_call() {
 
 engine_parity_pc="$(price_call "$tier_model"   "$in_tok" "$out_tok")"
 engine_triage_pc="$(price_call "$triage_model" "$in_tok" "$out_tok")"
+engine_claims_pc="$(price_call "$ENGINE_DEEP_MODEL" "$in_tok" "$out_tok")"
 judge_pc="$(price_call "$triage_model" "$judge_in" "$judge_out")"
 
 # Aggregate over the held-out set: each case is one engine call + one judge call.
 # The judge runs at the Haiku tier in BOTH scenarios, so it cancels out of the
 # delta — but it is included in the absolute per-run figures for an honest total.
-read -r parity_run triage_run delta_run <<<"$(awk -v n="$n_cases" -v ep="$engine_parity_pc" -v et="$engine_triage_pc" -v j="$judge_pc" \
+read -r parity_run triage_run delta_run <<<"$(awk -v n="$n_cases" -v c="$n_claims" -v ec="$engine_claims_pc" -v ep="$engine_parity_pc" -v et="$engine_triage_pc" -v j="$judge_pc" \
     'BEGIN {
-       parity = n * (ep + j);
+       parity = (n - c) * (ep + j) + c * (ec + j);
        triage = n * (et + j);
        printf "%.2f %.2f %.2f", parity, triage, parity - triage
      }')"

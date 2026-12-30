@@ -572,7 +572,8 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
 - **What `on` posts.** One line says which readers read the change, and the reason code of each that
   did not. A finding the review model confirmed and took from a reader has `adopted_from`, and the post
   credits that reader. The name counts only if it is in the config and that read completed; any other is
-  removed. A reader's words copied as they stand are removed too. When tier 4 replaces the verdict, the
+  removed. A reader's title or sentence copied as it stands is removed too, if it has 40 characters or
+  more or mentions somebody (`@name`). A single word, such as a path or a variable, stays. When tier 4 replaces the verdict, the
   line stays and the credits go, since the findings are then tier 4's.
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.

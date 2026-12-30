@@ -75,6 +75,9 @@ In production, triage opts in to an effort through `CLAUDE_TRIAGE_EFFORT`, which
   single-id chain) is exported into the `run-eval.sh` subprocess, so `run_triage`
   routes to exactly that model. deep-review's generator also runs through
   `run_triage`, so pinning the triage chain pins the deep-review generator too.
+- **No cases with advisory claims.** They need a tool to open the claims file, so they
+  run on the live reviewer's model, which no arm sets. `EVAL_ADVISORY_CASES=skip`
+  leaves them out of both arms (#3156).
 - **Judge held fixed.** deep-review is `llm-judge` mode (`pass_threshold 0.7`), so
   its score depends on both the generator **and** the judge. The comparator wraps
   `EVAL_JUDGE_CMD` in a shim that re-pins the chain to `AB_JUDGE_MODEL` before

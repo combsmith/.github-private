@@ -701,3 +701,129 @@ print(handover.copied({'x': [{'title': ' ' * 40 + 'a', 'message': ' ' * 40 + 'a'
   [ "$status" -eq 0 ]
   [ "$output" = "None" ]
 }
+
+# ── The copied-words filter spares the review (#3156) ────────────────────────
+
+# credit <results findings json> <verdict json>: handover.py's `credit` with one completed read, kimi. Prints the verdict.
+credit() {
+  mkdir -p "$TEST_DIR/results"
+  jq -n --argjson f "$1" '{reader:"kimi", status:"completed", findings:$f}' > "$TEST_DIR/results/advice.kimi.json"
+  printf '%s' "$2" > "$TEST_DIR/verdict.json"
+  python3 "$REPO_ROOT/scripts/advisory/handover.py" credit --results "$TEST_DIR/results" --verdict "$TEST_DIR/verdict.json"
+  cat "$TEST_DIR/verdict.json"
+}
+
+@test "filter: a reader's text is removed only where it is a long sentence or title, or mentions somebody" {
+  run python3 - "$REPO_ROOT/scripts/advisory" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import handover
+GONE = handover.REMOVED
+LONG = "The loop on line seven never ends when the list is empty."
+TITLE = "Retry loop never ends when the upstream list is empty"
+NAME = "ADVISORY_READS_TIMEOUT_SEC_FOR_EACH_READER_OF_A_CHANGE"
+PATH = "scripts/lib/a-directory/with-a-long-name/advisory-reads.sh"
+table = [  # what it shows, the reader's field, its text, the review's text, the review's text as posted
+    ("a bare @", "title", "@", "pin actions/checkout@v4", None),
+    ("a version", "title", "@v4", "pin actions/checkout@v4 and a/@v4", None),
+    ("a word with an @ in it", "title", "Pin checkout@v4", "Pin checkout@v4 by its SHA", None),
+    ("a short title", "title", "Missing error handling", "Missing error handling in the retry loop", None),
+    ("39 characters", "title", "x" * 19 + " " + "y" * 19, "a " + "x" * 19 + " " + "y" * 19, None),
+    ("40 characters", "title", "x" * 19 + " " + "y" * 20, "a " + "x" * 19 + " " + "y" * 20, "a " + GONE),
+    ("a mention", "title", "@octocat", "ask @octocat now", "ask %s now" % GONE),
+    ("a short text with a mention", "message", "Bad. Ping @octocat!", "Bad. Ping @octocat! Now", "Bad. %s Now" % GONE),
+    ("a team", "title", "@acme/leads", "ask @acme/leads", "ask " + GONE),
+    ("an emphasised mention", "title", "_@octocat_", "ask _@octocat_ now", "ask %s now" % GONE),
+    ("a strong mention", "title", "__@octocat__", "ask __@octocat__ now", "ask %s now" % GONE),
+    ("a mention the review emphasised", "title", "@octocat", "ask _@octocat_ now", "ask _%s_ now" % GONE),
+    ("another, longer name", "title", "@octo", "ask @octo-cat or @octocat", None),
+    ("a copied title", "title", TITLE, "**major**: %s." % TITLE, "**major**: %s." % GONE),
+    ("a copied sentence, spaced otherwise", "message", "Look. " + LONG, "See: " + LONG.replace(" ", " \n "), "See: " + GONE),
+    ("a copied sentence in backticks", "message", LONG, "`%s`" % LONG, "`%s`" % GONE),
+    ("only a part of the sentence", "message", LONG, "The loop on line seven never ends", None),
+    ("a title that ends inside a word", "title", TITLE, TITLE + "ish", None),
+    ("short sentences", "message", "No tests here. No docs here. No types here.", "No tests here. No docs here. No types here.", None),
+    ("a variable", "title", NAME, "raise %s to 60" % NAME, None),
+    ("a path", "message", PATH, "in `%s`" % PATH, None),
+    ("a scoped package's path", "title", "node_modules/@types/node", "node_modules/@types/node is stale", None),
+]
+bad = 0
+for shows, field, text, review, posted in table:
+    words = handover.copied({"kimi": [{field: text}]})
+    got = words.sub(GONE, review) if words else review
+    if got != (review if posted is None else posted):
+        bad += 1
+        print("%s: %r became %r" % (shows, review, got))
+sys.exit(bad)
+PY
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "filter: a reader's short or bare texts leave the review's own finding as it is" {
+  body='### Findings
+- Missing error handling around actions/checkout@v4'
+  out="$(credit '[{"title":"@"},{"title":"Missing error handling"}]' "$(jq -n --arg b "$body" '{decision:"approve",findings:[],body:$b}')")"
+  jq -r .body <<< "$out" | grep -qxF -- '- Missing error handling around actions/checkout@v4'
+}
+
+@test "filter: the posting marker stays wherever it stands, and however often" {
+  marker="<!-- pr-review-agent v1 sha=$FIXED_SHA decision=approved risk=LOW -->"
+  for body in "$marker" "text first
+$marker" "$marker
+text between
+$marker
+text after"; do
+    out="$(credit "$(jq -n --arg m "$marker" '[{message:$m}]')" "$(jq -n --arg b "$body" '{decision:"approve",findings:[],body:$b}')")"
+    [ "$(jq -r .body <<< "$out" | grep -cF "$marker")" -eq "$(grep -cF "$marker" <<< "$body")" ]
+    [[ "$(jq -r .body <<< "$out")" != *"words, removed"* ]]
+  done
+}
+
+@test "credit: two findings from one reader and one marker name each finding once, in the fallback line" {
+  out="$(credit '[]' '{"decision":"approve","findings":[{"file":"a.sh","line":1,"adopted_from":"kimi"},{"file":"b.sh","line":2,"adopted_from":"kimi"}],
+    "body":"### Findings\n- one {{first-raised-by:kimi}}\n- two"}')"
+  body="$(jq -r .body <<< "$out")"
+  grep -qxF -- '- one' <<< "$body"
+  grep -qxF '_First raised by an advisory reader: `a.sh:1` (kimi), `b.sh:2` (kimi)._' <<< "$body"
+  [ "$(grep -ci 'first raised' <<< "$body")" -eq 1 ]
+}
+
+@test "credit: a marker for a reader no finding was adopted from is removed" {
+  out="$(credit '[]' '{"decision":"escalate","findings":[{"file":"a.sh","line":1}],
+    "summary":"mine {{first-raised-by:kimi}}","body":"- mine {{first-raised-by:kimi}}"}')"
+  jq -r .body <<< "$out" | grep -qx -- '- mine'
+  jq -r .summary <<< "$out" | grep -qx 'mine'
+  run grep -i 'first.raised' <<< "$out"
+  [ "$status" -eq 1 ]
+}
+
+@test "credit: a human escalation's summary credits a finding whose marker was only in its message" {
+  out="$(credit '[]' '{"decision":"escalate","findings":[{"file":"a.sh","line":7,"message":"m {{first-raised-by:kimi}}","adopted_from":"kimi"}],"summary":"my summary","body":"x"}')"
+  jq -r .summary <<< "$out" | grep -qxF '_First raised by an advisory reader: `a.sh:7` (kimi)._'
+}
+
+@test "credit: a write that fails part-way leaves the first verdict, and no other file" {
+  mkdir -p "$TEST_DIR/results" "$TEST_DIR/verdict"
+  echo '{"reader":"kimi","status":"completed","findings":[]}' > "$TEST_DIR/results/advice.kimi.json"
+  jq -n '{decision:"approve", findings:[], body:("x" * 9000)}' > "$TEST_DIR/verdict/v.json"
+  chmod 644 "$TEST_DIR/verdict/v.json"
+  cp "$TEST_DIR/verdict/v.json" "$TEST_DIR/first.json"
+  # A file may grow to 4096 bytes here; the verdict is longer.
+  run python3 - "$REPO_ROOT/scripts/advisory" "$TEST_DIR" <<'PY'
+import resource, signal, sys
+sys.path.insert(0, sys.argv[1])
+import handover
+signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+resource.setrlimit(resource.RLIMIT_FSIZE, (4096, 4096))
+sys.exit(handover.main(["credit", "--results", sys.argv[2] + "/results", "--verdict", sys.argv[2] + "/verdict/v.json"]))
+PY
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"handover: the verdict could not be written"* ]]
+  cmp "$TEST_DIR/first.json" "$TEST_DIR/verdict/v.json"
+  [ "$(ls -A "$TEST_DIR/verdict")" = v.json ]
+  # And one that succeeds keeps the file's mode, which the model's user reads it by.
+  python3 "$REPO_ROOT/scripts/advisory/handover.py" credit --results "$TEST_DIR/results" --verdict "$TEST_DIR/verdict/v.json"
+  jq -e '.body | test("kimi read this change")' "$TEST_DIR/verdict/v.json"
+  [ "$(stat -c %a "$TEST_DIR/verdict/v.json")" = 644 ]
+}
