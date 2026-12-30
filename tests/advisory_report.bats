@@ -91,6 +91,20 @@ posted() {
 $5" '[[{user: {login: $login}, body: $body}]]' > "$FIX/$1.$2"
 }
 
+# escalated <pr> <login> <sha> <text> [<reset>] — the escalation comment on a PR, in the words
+# of post-pr-review.sh. It was created at 10:00:05; a later <reset> is one edited in place.
+escalated() {
+  jq -n --arg login "$2" --arg reset "${5:-2026-01-01T10:00:00Z}" --arg body "## Automated review — escalated to human
+
+The automated review cascade escalated this PR to a human reviewer at review cycle 0/3 (risk: HIGH, reviewed commit \`$3\`).
+
+**Reviewer summary:** $4" '
+    [[{user: {login: $login}, created_at: "2026-01-01T10:00:05Z",
+       updated_at: (if $reset > "2026-01-01T10:00:05Z" then $reset else "2026-01-01T10:00:05Z" end),
+       body: "<!-- pr-review-agent human-escalation v1 -->\n<!-- pr-review-agent human-escalation reset=\($reset) -->\n\($body)"}]]' \
+    > "$FIX/comments.$1"
+}
+
 # one_finding <findings json> — one Kimi read of PR 7 at SHA_A, holding those findings.
 one_finding() {
   local d
@@ -220,6 +234,63 @@ three_reviews() {
   posted reviews 7 somebody "$SHA_A" 'src/a.sh:40'
   report
   has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+}
+
+@test "also raised: an escalation of the commit is compared as a review is" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:45`.'
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **yes**'
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:46`.'
+  report
+  has 'also raised by pr-review: **no**'
+  # Escalated again at the same commit: nothing of this commit was lost.
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:46`.' 2026-01-01T12:00:00Z
+  report
+  has 'also raised by pr-review: **no**'
+}
+
+@test "also raised: an escalation of another commit does not count, whatever its summary names" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_B" "Unlike (risk: LOW, reviewed commit \`$SHA_A\`), src/a.sh:40 breaks."
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+}
+
+@test "also raised: an escalation that was replaced is said to be" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40' 2026-01-01T12:00:00Z
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **not known** (it posted no review of this commit, but an earlier escalation on this PR was replaced by the one of `bbbbbbbbbb` and may have been of this commit)'
+  # A review of the commit itself still answers.
+  posted reviews 7 donpetry-bot "$SHA_A" 'src/a.sh:40'
+  report
+  has 'also raised by pr-review: **yes**'
+}
+
+@test "also raised: an escalation by another account is ignored" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 somebody "$SHA_A" 'src/a.sh:40'
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+  escalated 7 somebody "$SHA_B" 'src/a.sh:40' 2026-01-01T12:00:00Z
+  report
+  has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+}
+
+# The report reads the commit and the time out of these words, so a change to them must fail here.
+@test "post-pr-review.sh still writes the escalation the report reads" {
+  local post="$BATS_TEST_DIRNAME/../scripts/post-pr-review.sh"
+  # shellcheck disable=SC2016  # text of the script, not expansions
+  grep -A 5 -F 'ESC_BODY=$(cat <<ESC_END' "$post" > "$FIX/esc"
+  [ "$(sed -n 2p "$FIX/esc")" = '$ESCALATION_COMMENT_MARKER' ]
+  [ "$(sed -n 3p "$FIX/esc")" = '<!-- pr-review-agent human-escalation reset=$ESC_RESET_TS -->' ]
+  grep -qxF "ESCALATION_COMMENT_MARKER='<!-- pr-review-agent human-escalation v1 -->'" "$post"
+  grep -qF '(risk: $RISK, reviewed commit \`$PR_HEAD_SHA\`)' "$post"
 }
 
 @test "also raised: reviews that cannot be read are not a no" {
