@@ -32,9 +32,9 @@
 -- The two shares and the mean are NULL when their denominator (blocked_passes, or
 -- rate_limited_runs) is under 20. The counts are always shown.
 --
--- settled is false for a row until its ring's newest record (or the window end, if the ring is
--- quiet) is outside the 7-day rewrite window (ADR-0019 decision 10). This way, quiet rings
--- remain unsettled while the window end can still add or rewrite their records.
+-- settled is false until the window's last date is outside the 7-day rewrite window
+-- (ADR-0019 decision 10), the same for every row: later window days can still add or
+-- rewrite a quiet ring's records, even if its own newest partition is old.
 --
 -- HOOK OVERHEAD has no recorded source. Claude Code reports it, as
 -- total_duration_ms on the claude_code.hook_execution_complete event, with
@@ -106,6 +106,6 @@ SELECT
   c.both_runs,
   c.regex_only_runs,
   CASE WHEN c.rate_limited_runs >= 20 THEN round(CAST(c.structured_only_runs + c.both_runs AS double) / c.rate_limited_runs, 4) END AS structured_share,
-  coalesce(c.last_outcome_date, '2027-01-13') <= CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
+  '2027-01-13' < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
 FROM counts c
 ORDER BY CASE WHEN c.ring = '(all)' THEN 0 ELSE 1 END, c.ring
