@@ -196,9 +196,9 @@ def credit(verdict: dict, results: dict) -> None:
         credited.clear()
         out = step(text)
         adopted = [each["adopted_from"] for each in findings_of(verdict) if "adopted_from" in each]
-        short = {name for name in adopted if credited.count(name) < adopted.count(name)}
+        short = {name for name in adopted if credited.count(name) != adopted.count(name)}
         if short:
-            # a count cannot say which finding lacks its credit: list that reader's findings in one place only
+            # a count cannot say which finding lacks (or repeats) its credit: list that reader's findings in one place only
             skip.update(short)
             credited.clear()
             out = step(text)
