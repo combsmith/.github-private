@@ -137,7 +137,7 @@ POSTED_JQ='
   {pr: $pr, ok: true, posted: [.[][][] | select(.user.login == $bot and (.body | type) == "string")
     | . as $post | .body
     | if startswith("<!-- pr-review-agent human-escalation v1 -->")
-      then {shas: [scan("\\(risk: [^,\n]*, reviewed commit `([0-9a-f]{40})`\\)")[0]][:1], body: .,
+      then {shas: [scan("\\(risk: [^,\n]*, reviewed commit `([0-9a-f]{40})`\\)")[0]][:1], body: ., escalation: true,
             replaced: ([scan("<!-- pr-review-agent human-escalation reset=([0-9TZ:-]+) -->")[0]][0] as $reset
                        | $reset != null and $reset > $post.created_at and $post.updated_at > $post.created_at)}
       else {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: ., escalation: false, replaced: false} end
