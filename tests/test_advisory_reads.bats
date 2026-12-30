@@ -420,3 +420,14 @@ wf() { python3 -c 'import json,sys,yaml; print(json.dumps(yaml.safe_load(open(sy
   [ "$epoch" -ge $((before + 3600)) ]
   [ "$epoch" -le $((after + 3600)) ]
 }
+
+@test "the review job's timeout-minutes fits the advisory reads, the deep review, the margin and setup (#3147)" {
+  local mins reads deep margin
+  mins=$(grep -E '^    timeout-minutes: [0-9]+ # and JOB_TIMEOUT_MINUTES' "$WF" | grep -oE '[0-9]+' | head -1)
+  reads=$(grep -oE '^ADVISORY_READS_TIMEOUT_SEC="\$\{ADVISORY_READS_TIMEOUT_SEC:-[0-9]+' "$REPO_ROOT/scripts/lib/advisory-reads.sh" | grep -oE '[0-9]+$')
+  margin=$(grep -oE '^_ADVISORY_TIME_MARGIN_SEC=[0-9]+' "$REPO_ROOT/scripts/lib/advisory-reads.sh" | grep -oE '[0-9]+$')
+  deep=$(grep -oE '^DEEP_TIMEOUT_SEC="\$\{DEEP_TIMEOUT_SEC:-[0-9]+' "$REPO_ROOT/scripts/engine.sh" | grep -oE '[0-9]+$')
+  [ -n "$mins" ] && [ -n "$reads" ] && [ -n "$margin" ] && [ -n "$deep" ]
+  [ $((mins * 60)) -ge $((reads + deep + margin + 600)) ]
+  grep -q "JOB_TIMEOUT_MINUTES: \"$mins\"" "$WF"
+}

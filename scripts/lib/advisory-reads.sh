@@ -59,7 +59,7 @@ _advisory_time_allows() {
     return 1
   fi
   left=$((10#$deadline - $(date +%s)))
-  needed=$((ADVISORY_READS_TIMEOUT_SEC + DEEP_TIMEOUT_SEC + _ADVISORY_TIME_MARGIN_SEC))
+  needed=$((ADVISORY_READS_TIMEOUT_SEC + ${DEEP_TIMEOUT_SEC:-2400} + _ADVISORY_TIME_MARGIN_SEC))
   if [[ "$left" -lt "$needed" ]]; then
     echo "    [advisory] too little time left in the job: $left s, and $needed s are needed — no read"
     return 1
