@@ -990,7 +990,7 @@ day after that. The query returns one row per ring and one overall row.
 | `both_runs` | Those the hook and the output regex both classified (`both`) |
 | `regex_only_runs` | Those the regex alone classified (`regex`) |
 | `structured_share` | (`structured_only_runs` + `both_runs`) / `rate_limited_runs`. #2820: 0.95 or more |
-| `settled` | False while the row's newest partition is inside the 7-day rewrite window. The `(all)` row covers every ring |
+| `settled` | False while the row's newest partition is inside the 7-day rewrite window. The `(all)` row covers every ring, and is settled only once the window's last date is outside the rewrite window |
 
 The rate, the mean and the share are NULL when their denominator is under 20.
 
