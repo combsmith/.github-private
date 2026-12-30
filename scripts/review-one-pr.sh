@@ -87,8 +87,8 @@ source "$SCRIPT_DIR/lib/pr-context-prefetch.sh"
 # shellcheck source=lib/triage-shadow.sh
 source "$SCRIPT_DIR/lib/triage-shadow.sh"
 # Advisory reads (#3089, ADR-0026): advisory_reads_run asks two other model families
-# about the PR and records the answer. Off unless PR_REVIEW_ADVISORY_READS says so; it
-# never changes the review.
+# about the PR and records the answer. Off unless PR_REVIEW_ADVISORY_READS says so. Only
+# `on` tells the review of them: its model gets them as claims to check (#3093).
 # shellcheck source=lib/advisory-reads.sh
 source "$SCRIPT_DIR/lib/advisory-reads.sh"
 advisory_reads_init
@@ -107,6 +107,8 @@ post_verdict() {
     model_sandbox_reap
     model_sandbox_validate_verdict "$1" "$PR_HEAD_SHA" || return 1
   fi
+  # Last, so that no model's text replaces it. Tests load this function by itself.
+  if declare -F advisory_reads_credit >/dev/null; then advisory_reads_credit "$1"; fi
   bash "$REVIEW_OUTPUT_CHANNEL" "$PR_URL" "$1" "$DRY_RUN"
 }
 
@@ -1761,6 +1763,7 @@ unset _shadow_incumbent
 if advisory_reads_enabled; then
   advisory_reads_run "$PR_URL" "$PR_HEAD_SHA" "$PR_BASE_REF" "$TRIAGE_RESULT" "$_advisory_diff" || true
   [[ -z "$_advisory_diff" ]] || rm -f "$_advisory_diff"
+  advisory_reads_hand_over "$PR_URL" "$PR_HEAD_SHA" /tmp/cascade/advisory-reads.json
 fi
 
 # HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Just before the
@@ -1802,7 +1805,7 @@ if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
     SINGLE_LOG="/tmp/cascade/single-review-attempt-${single_attempt}.log"
 
     single_rc=0
-    run_agentic prompts/single-review.md "$ENGINE_SINGLE_MODEL" "single" \
+    advisory_reads_with claims run_agentic prompts/single-review.md "$ENGINE_SINGLE_MODEL" "single" \
       > "$VERDICT_JSON.raw" 2>"$SINGLE_LOG" || single_rc=$?
 
     # Check error category on failure only — guards against false positives from
@@ -1963,7 +1966,7 @@ echo "    [tier2] deep review ($ENGINE_DEEP_MODEL) + rubber duck (${DUCK_MODEL:-
 # or tool-execution noise that could cause false positives.
 OUTPUT_FILE="/tmp/cascade/deep.json"
 export OUTPUT_FILE
-run_agentic "$DEEP_TIER_PROMPT" "$ENGINE_DEEP_MODEL" "deep" \
+advisory_reads_with claims run_agentic "$DEEP_TIER_PROMPT" "$ENGINE_DEEP_MODEL" "deep" \
   > /tmp/cascade/deep-stdout.txt 2>/tmp/cascade/deep.log &
 DEEP_PID=$!
 
@@ -2057,6 +2060,7 @@ fi
 # dropped and every processed finding is recorded as a kind:"finding_verification"
 # record for the FP-rate metric. Pure jq — adds no tool/network/timeout surface.
 apply_finding_verification "$OUTPUT_FILE" "${TOKEN_WORKFLOW:-pr-review}" "deep" "$PR_URL"
+advisory_reads_settle "$OUTPUT_FILE"
 
 # Wait for duck to finish (deep succeeded)
 [[ -n "$DUCK_PID" ]] && wait $DUCK_PID || true
@@ -2106,10 +2110,11 @@ if [[ "$DUCK_VALID" = "true" ]]; then
   DUCK_RESULT="$DUCK_OUTPUT"
   OUTPUT_FILE="/tmp/cascade/combined.json"
   export DEEP_RESULT DUCK_RESULT OUTPUT_FILE
-  run_agentic prompts/synthesize-duck.md "$ENGINE_ACTION_MODEL" "action" \
+  advisory_reads_with adopted run_agentic prompts/synthesize-duck.md "$ENGINE_ACTION_MODEL" "action" \
     > /tmp/cascade/synth-stdout.txt 2>/tmp/cascade/synth.log || true
 
   if [[ -s "$OUTPUT_FILE" ]] && jq empty "$OUTPUT_FILE" 2>/dev/null; then
+    advisory_reads_settle "$OUTPUT_FILE" "$DEEP_RESULT"
     COMBINED_DECISION=$(jq -r '.decision' "$OUTPUT_FILE")
     COMBINED_RISK=$(jq -r '.risk' "$OUTPUT_FILE")
     COMBINED_AGREEMENT=$(jq -r '.agreement' "$OUTPUT_FILE")
@@ -2154,7 +2159,7 @@ if [[ "$COMBINED_ESCALATE" != "true" ]]; then
   VERDICT_JSON="/tmp/cascade/cascade-action-verdict.json"
   OUTPUT_FILE="$VERDICT_JSON"
   export OUTPUT_FILE
-  run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action.log || true
+  advisory_reads_with adopted run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action.log || true
   if ! extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
     ACTION_STDOUT=$(cat "$VERDICT_JSON.raw" 2>/dev/null || true)
     ACTION_STDERR=$(cat /tmp/cascade/action.log 2>/dev/null || true)
@@ -2172,6 +2177,7 @@ if [[ "$COMBINED_ESCALATE" != "true" ]]; then
     exit 1
   fi
   rm -f "$VERDICT_JSON.raw"
+  advisory_reads_settle "$VERDICT_JSON" "$FINAL_RESULT"
   duck_skip_note "$VERDICT_JSON" "$DUCK_SKIP_REASON"
 
   # Post the review using the verdict. Propagate the output channel's exit status
@@ -2198,7 +2204,7 @@ export OUTPUT_FILE
 
 # Audit tier: separate stdout and stderr to safely detect rate limits without
 # false positives from PR diff content in stdout.
-run_agentic prompts/security-audit.md "$ENGINE_AUDIT_MODEL" "audit" \
+advisory_reads_with adopted run_agentic prompts/security-audit.md "$ENGINE_AUDIT_MODEL" "audit" \
   > /tmp/cascade/audit-stdout.txt 2>/tmp/cascade/audit.log || true
 
 if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then
@@ -2220,6 +2226,7 @@ if [[ ! -s "$OUTPUT_FILE" ]] || ! jq empty "$OUTPUT_FILE" 2>/dev/null; then
   exit 1
 fi
 
+advisory_reads_settle "$OUTPUT_FILE" "$TIER2_RESULT"
 AUDIT_DECISION=$(jq -r '.decision' "$OUTPUT_FILE")
 AUDIT_RISK=$(jq -r '.risk' "$OUTPUT_FILE")
 echo "    [tier3] decision=$AUDIT_DECISION risk=$AUDIT_RISK"
@@ -2234,7 +2241,7 @@ VERDICT_JSON="/tmp/cascade/cascade-action-verdict-audit.json"
 OUTPUT_FILE="$VERDICT_JSON"
 export OUTPUT_FILE
 
-run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action-audit.log || true
+advisory_reads_with adopted run_agentic prompts/cascade-action.md "$ENGINE_ACTION_MODEL" "action" > "$VERDICT_JSON.raw" 2>/tmp/cascade/action-audit.log || true
 if ! extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
   ACTION_STDOUT=$(cat "$VERDICT_JSON.raw" 2>/dev/null || true)
   ACTION_STDERR=$(cat /tmp/cascade/action-audit.log 2>/dev/null || true)
@@ -2252,6 +2259,7 @@ if ! extract_verdict_json "$VERDICT_JSON.raw" "$VERDICT_JSON"; then
   exit 1
 fi
 rm -f "$VERDICT_JSON.raw"
+advisory_reads_settle "$VERDICT_JSON" "$FINAL_RESULT"
 duck_skip_note "$VERDICT_JSON" "$DUCK_SKIP_REASON"
 
 # Post the review using the verdict. Propagate the output channel's exit status
