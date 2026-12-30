@@ -1187,8 +1187,15 @@ echo "    review cycle: $REVIEW_CYCLE (max: $MAX_CYCLES)"
 # Markers older than the escalation comment don't count toward the next cap
 # (see compute_review_cycle), so re-engagement starts with a fresh budget
 # instead of immediately re-escalating.
+#
+# The label pauses an unforced run even with no escalation note: a person, or another
+# agent, set it, and an approval would hand the PR to auto-merge (#3158). A
+# rate-limit-only hold stays exempt (#1550) and post-pr-review.sh may clear it.
+# HOLD_RATE_LIMIT_ONLY tells it so. The marker counts only from the bot: anyone can
+# paste one. The other hold markers count from any author, so both reads must agree.
+HAS_HUMAN_LABEL=$(echo "$PR_SNAPSHOT" | jq -r '[.labels // [] | .[].name] | any(. == "needs-human-review")')
+export HOLD_RATE_LIMIT_ONLY=false
 if has_escalation_marker "$PR_ITEMS"; then
-  HAS_HUMAN_LABEL=$(echo "$PR_SNAPSHOT" | jq -r '[.labels // [] | .[].name] | any(. == "needs-human-review")')
   if [[ "${FORCE_REVIEW:-false}" = "true" ]]; then
     echo "    force-review: escalation marker present, but FORCE_REVIEW=true — re-engaging cascade"
     # Do NOT pre-emptively strip the label here (#1754 AC3). The final decision
@@ -1202,6 +1209,17 @@ if has_escalation_marker "$PR_ITEMS"; then
     exit 100
   else
     echo "    re-engage: escalation marker present but needs-human-review label removed — resuming cascade"
+  fi
+elif [[ "$HAS_HUMAN_LABEL" = "true" ]] && [[ "${FORCE_REVIEW:-false}" != "true" ]]; then
+  _bot_items=$(jq -c --arg bot "${BOT_USER:-donpetry-bot}" 'map(select(.author == $bot))' <<<"$PR_ITEMS" 2>/dev/null || echo '[]')
+  if [[ "$(pr_hold_kind "$PR_ITEMS" "$PR_HEAD_SHA")" = "rate-limit-only" ]] \
+     && [[ "$(pr_hold_kind "$_bot_items" "$PR_HEAD_SHA")" = "rate-limit-only" ]]; then
+    HOLD_RATE_LIMIT_ONLY=true
+    echo "    needs-human-review hold is rate-limit-only — not pausing (#1550)"
+  else
+    echo "    noop: needs-human-review label present — remove the label or mention the bot to re-engage (#3158)"
+    emit_verdict noop human-escalated "a human removes the needs-human-review label, or @mentions the bot to re-engage the cascade"
+    exit 100
   fi
 fi
 

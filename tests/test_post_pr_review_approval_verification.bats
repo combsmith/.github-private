@@ -64,6 +64,7 @@ if [ "$1" = "pr" ] && [ "$2" = "comment" ]; then
 fi
 if [ "$1" = "pr" ] && [ "$2" = "view" ]; then
   if [[ "$args" == *"mergeStateStatus"* ]]; then echo "CLEAN"; exit 0; fi
+  if [[ "$args" == *"--json labels"* ]]; then echo "false"; exit 0; fi
   if [[ "$args" == *"comments"* ]]; then echo '{"comments":[]}'; exit 0; fi
   echo '{}'; exit 0
 fi
