@@ -157,3 +157,20 @@ after" ]
   no_key_material "$out"
   [[ "$out" != *FAKEKEYBODY1* ]]
 }
+
+@test "a key start with no footer on the line of a complete block does not let the first key's body through (#2953)" {
+  out="$(printf '%s\n' "${B} ${B}FAKEKEYBODY0${E}" FAKEKEYBODY1 "$E" after | redact_secrets)"
+  no_key_material "$out"
+}
+
+@test "redact_for_markdown: a token split by a comment leaves no part behind, long and short first part (#2953)" {
+  out="$(printf '%s\n' "x ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL1234 y" | redact_for_markdown)"
+  [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
+  out="$(printf '%s\n' "x ghp_FAKE<!-- x -->TAILTAILTAILTAILTAIL1234 y" | redact_for_markdown)"
+  [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
+}
+
+@test "redact_for_markdown: a key header hidden in a comment is still redacted (#2953)" {
+  out="$(printf '%s\n' "a <!-- ${B}" FAKEKEYBODY1 "-->" after | redact_for_markdown)"
+  no_key_material "$out"
+}

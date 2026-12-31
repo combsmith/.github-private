@@ -44,6 +44,12 @@ redact_secrets() {
   # any token-class run glued to its header with it, as the token rule did
   # when it counted the header's dashes. A replacement writes the newline as a
   # backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
+  #
+  # The one-line rule matches complete blocks only: each body may not hold five
+  # dashes in a row, so a match never starts at a header that has no footer
+  # before the next header. That start is left for the range rule to open
+  # (#2953). Complete blocks on one line, and the text between them, still
+  # become one marker.
   sed -E \
     -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
 &/g' \
@@ -54,10 +60,28 @@ redact_secrets() {
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----.*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----/***REDACTED-PRIVATE-KEY***/g' \
+    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
     -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
 ***REDACTED-PRIVATE-KEY***' \
     -e 's/\n//g'
+}
+
+# redact_private_key_blocks: redact private-key blocks only (no token rules),
+# stdin → stdout. The first pass of redact_for_markdown (#2953).
+redact_private_key_blocks() {
+  sed -E \
+    -e 's/(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
+***REDACTED-PRIVATE-KEY***'
+}
+
+# redact_for_markdown: the order for text GitHub renders as markdown (#2953):
+# private-key blocks only, then strip HTML comments, then the full
+# redact_secrets. A key header hidden in a comment is still caught, and a token
+# a comment split is whole when the token rules see it (a first full pass would
+# redact only its first part and leave the rest after the mark).
+redact_for_markdown() {
+  redact_private_key_blocks | redact_strip_html_comments | redact_secrets
 }
 
 # redact_strip_html_comments: remove every HTML comment from stdin → stdout in

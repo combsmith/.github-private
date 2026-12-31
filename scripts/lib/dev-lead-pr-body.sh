@@ -278,6 +278,14 @@ _dlpb_redact() {
   printf '%s\n' "${1:-}" | redact_secrets
 }
 
+# _dlpb_redact_markdown <text> — key blocks only, strip HTML comments, then the
+# full redaction, in that order (#2953), so a token a comment split is whole
+# when the token rules see it. Fails closed like _dlpb_redact.
+_dlpb_redact_markdown() {
+  declare -F redact_for_markdown >/dev/null 2>&1 || return 1
+  printf '%s\n' "${1:-}" | redact_for_markdown
+}
+
 # _dlpb_strip_comments <text> — print <text> with every HTML comment removed in
 # one linear pass (from `<!--` to the first `-->` after it, dashes inside and
 # across lines included), then every remaining `<!` escaped as `&lt;!` (#2965).
@@ -309,12 +317,8 @@ dlpb_build_body() {
   local quotable=1
   # Order: redact, strip comments, redact (#2953). The first pass sees a key
   # header that a comment would hide; the second catches a token a comment split.
-  title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
-  title=$(_dlpb_strip_comments "$title") || { title=""; quotable=0; }
-  title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
-  body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
-  body=$(_dlpb_strip_comments "$body") || { body=""; quotable=0; }
-  body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
+  title=$(_dlpb_redact_markdown "$title") || { title=""; quotable=0; }
+  body=$(_dlpb_redact_markdown "$body") || { body=""; quotable=0; }
   problem=$(dlpb_problem_line "$title" "$body")
   # Second pass on the assembled line, in case dlpb_problem_line's own
   # reshaping (collapsing lines and spaces) joins anything the first pass missed.
@@ -323,9 +327,7 @@ dlpb_build_body() {
     problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
   fi
   if [[ -n "$refs_reason" ]]; then
-    refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
-    refs_reason=$(_dlpb_strip_comments "$refs_reason") || refs_reason=""
-    refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
+    refs_reason=$(_dlpb_redact_markdown "$refs_reason") || refs_reason=""
     [[ -n "$(printf '%s' "$refs_reason" | tr -d '[:space:]')" ]] \
       || refs_reason="the reason is withheld because it could not be quoted safely"
   fi

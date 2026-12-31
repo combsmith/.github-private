@@ -88,3 +88,12 @@ FAKEKEYBODY" '{labels:["bug"], comment:$c}' >"$RESULT"
   grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
   ! grep -qF 'ghp_FAKE' "$POSTED" || false
 }
+
+@test "#2953: no part of a token whose first part is already long enough to match is posted" {
+  jq -n '{labels:["bug"], comment:"leak ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL1234 end"}' >"$RESULT"
+  cd "$ROOT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  [ "$status" -eq 0 ]
+  ! grep -qF 'TAILTAIL' "$POSTED" || false
+  ! grep -qF 'ghp_FAKE' "$POSTED" || false
+}
