@@ -118,7 +118,7 @@ O/' -e '}' \
 # and by the last step when the first part was already redacted and its rest
 # now follows the marker.
 #
-# Two inputs fail closed (the whole text becomes one marker), since that order
+# Three inputs fail closed (the whole text becomes one marker), since that order
 # would miss them:
 #   - a key header that only forms when a comment is removed (a comment inside
 #     the header or its dashes): the full pass could eat its dashes before the
@@ -127,11 +127,11 @@ O/' -e '}' \
 #   - a token run on into a comment's closing `-->`: the full pass eats its
 #     dashes, the comment then covers other text, and a token it split is not
 #     joined. Seen as fewer `-->` after the full pass than before it.
-#   - a comment whose `-->` (or `<!--`) was on a line the key-block pass
-#     dropped: the part of a token before its `<!--` (or after its `-->`)
-#     would show, cut off from the rest. Seen as a comment left open (an
-#     escaped `<!--`) or a lone `-->` once comments are stripped, when the
-#     input held a key header.
+#   - a comment whose `<!--` or `-->` was on a line the key-block pass
+#     dropped: the comments then pair up differently, and the part of a token
+#     a comment split, or text one hid, would show. Seen as fewer `<!--` or
+#     `-->` in the key-block output than in the input, when the input held a
+#     key header.
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output.
@@ -150,15 +150,24 @@ redact_for_markdown() {
     LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
     n1="$(wc -l < "$d/n1")" || rc=1
     n2="$(wc -l < "$d/n2")" || rc=1
-    # A comment left open, or a `-->` left with no `<!--`, in the key-block
-    # output once comments are stripped, when the input held a key header (so
-    # the key-block pass dropped lines): the other end may have been on a
-    # dropped line. grep exits 1 on no match; 2 is an error.
+    # When the input held a key header, the key-block pass dropped lines. If
+    # one of them held a `<!--` or `-->`, the comments pair up differently from
+    # the text as written, and a token a comment split (or text one hid) can
+    # show cut off from the rest. Kept lines come out byte for byte and a marker
+    # holds neither string, so a count that differs means a dropped line held
+    # one. grep exits 1 on no match; 2 is an error.
     open_cut=1 kh=0
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/in" || kh=$?
     if (( kh == 0 )); then
-      open_cut=0
-      LC_ALL=C grep -aqE -- '&lt;!--|-->' "$d/stripped" || open_cut=$?
+      local f
+      for f in in blocks; do
+        LC_ALL=C grep -ao -- '<!--' "$d/$f" > "$d/o-$f" || (( $? == 1 )) || rc=1
+        LC_ALL=C grep -ao -- '-->' "$d/$f" > "$d/c-$f" || (( $? == 1 )) || rc=1
+      done
+      if [[ "$(wc -l < "$d/o-in")" != "$(wc -l < "$d/o-blocks")" ||
+            "$(wc -l < "$d/c-in")" != "$(wc -l < "$d/c-blocks")" ]]; then
+        open_cut=0
+      fi
     elif (( kh > 1 )); then
       open_cut=2
     fi
@@ -180,7 +189,8 @@ redact_for_markdown() {
   else
     rc=1
   fi
-  rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out"
+  rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out" \
+    "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks"
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }
