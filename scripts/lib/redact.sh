@@ -41,11 +41,11 @@ redact_secrets() {
 #
 # Whole lines, fail closed: every line from one holding a key header through
 # the next later line that closes it becomes one marker. A header with no such
-# footer drops everything to the end of the input, with no marker. A complete block on one line
-# does not close itself either, so the lines after it are dropped up to the next
-# footer line, as before #2953. So a caller that appends a marker or key after
-# model text must redact the model text BEFORE appending it, as
-# initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
+# footer drops everything to the end of the input, with no marker. A complete
+# block on one line does not close itself either, so the lines after it are
+# dropped up to the next footer line, as before #2953. So a caller that
+# appends a marker or key after model text must redact the model text BEFORE
+# appending it, as initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
 # tests/test_redact.bats holds the cases from the #2953 security reads.
 #
 # Three kinds, each tracked on its own, so a footer of one kind never closes
@@ -62,13 +62,14 @@ redact_secrets() {
 #     on into it would have broken it in the old order, which kept the block
 #     open; this keeps it open whatever the order;
 #   - (PEM) each word before PRIVATE KEY is under 20 letters, so no AKIA rule
-#     could have matched inside it.
+#     could have matched inside it (belt and braces: such a word already
+#     matches the token rule above).
 # A line in a block is prefixed with a newline (a byte no line holds), and gets
 # a newline and 'O' appended while its block stays open after it. Each run of
 # such lines prints one marker where it ends: before the next kept line, or at
 # the end of the input if every block is closed by then. A block still open at
-# the end prints none, as sed's c\ did. The hold space holds a newline while a
-# run is going on, nothing otherwise. A replacement writes the newline as a
+# the end prints none, as GNU sed's c\ did. The hold space holds a newline
+# while a run is going on, nothing otherwise. A replacement writes the newline as a
 # backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
 redact_private_key_blocks() {
   sed -E \
