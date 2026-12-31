@@ -574,15 +574,17 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
 - **A partial read** is `incomplete`, with the reason of the first part not read, or `too_large` where a file
   cannot be split to fit. It keeps the findings of the parts that were read. The Result's `parts` holds how many
   parts there were (`count`), how many were read (`read`) and the paths not read whole (`not_read`). The review
-  model is not given a partial read yet: it gets completed Results only.
-- **What `on` gives the review model.** The completed Results go into one file, whose path is
+  model gets the findings with a note, `partial`, that says so: the parts, the parts read, up to 50 of those
+  paths, each truncated to 200 characters with an ellipsis if longer, and how many more there are.
+- **What `on` gives the review model.** The completed and the partial Results go into one file, whose path is
   `ADVISORY_READS_FILE`, without control, bidirectional and zero-width characters. The single and
   deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` appended; synthesis,
-  audit and action get `advisory-adopted.md`, and not the file. With no completed Result every prompt
+  audit and action get `advisory-adopted.md`, and not the file. With neither, every prompt
   is what it is with the reads off. The rubber duck and tier 4 are told nothing.
-- **What `on` posts.** One line says which readers read the change, and the reason code of each that
+- **What `on` posts.** One line says which readers read the change, which read it in part (with the
+  parts read, the parts there were and the count of files not read whole), and the reason code of each that
   did not. A finding the review model confirmed and took from a reader has `adopted_from`, and the post
-  credits that reader. The name counts only if it is in the config and that read completed; any other is
+  credits that reader. The name counts only if it is in the config and that read completed or was partial; any other is
   removed. A reader's title or sentence copied as it stands is removed too, if it has 40 characters or
   more or mentions somebody (`@name`). A single word, such as a path or a variable, stays. When tier 4 replaces the verdict, the
   line stays and the credits go, since the findings are then tier 4's.
@@ -611,8 +613,8 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   last means that a finding was dropped as badly formed and none was left to keep. The log line and the
   report show `fault` and `malformed`, which hold fixed codes and counts, never a reader's words.
 - **The report.** `GH_TOKEN=<token> bash scripts/advisory-report.sh --days 7` (at most 30) prints, from
-  this repository's artifacts, what each reader cost, how long it took, what it found and what was badly
-  formed, the spend per day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
+  this repository's artifacts, what each reader cost, how long it took, how many reads were partial, what it
+  found and what was badly formed, the spend per day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
   match: pr-review's posted review of the same commit names the same file within 5 lines. Its
   human-escalation comment counts as a review of the commit it names. That comment is edited in place,
   so for an earlier commit the mark is "not known", with a note when the comment was rewritten. It holds

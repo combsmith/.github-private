@@ -461,6 +461,66 @@ mark_result() {
   done
 }
 
+@test "partial reads: counted apart from whole ones, with the parts read and the parts there were" {
+  three_reviews
+  mark_result 1 7 "$SHA_A" astra '.parts = {count: 2, read: 2, not_read: []}'
+  mark_result 1 7 "$SHA_A" kimi '.parts = {count: 4, read: 3, not_read: ["SECRET-PATH"]}'
+  mark_result 2 8 "$SHA_A" kimi '.parts = {count: 1, read: 1, not_read: []}'
+  mark_result 2 9 "$SHA_B" kimi '.parts = {count: 5, read: 1, not_read: ["SECRET-PATH"]}'
+  seal 1
+  seal 2
+  report --days 3
+  [ "$status" -eq 0 ]
+  hasnt 'could not be read'
+  hasnt SECRET-PATH
+  has '| `kimi` | 3 | 1 (33%) | `partial` 2 | – |'
+  has '| `kimi` | 2 | 4 of 9 | `rate_limited` 1, `timed_out` 1 |'
+  has '| `astra` | 0 | – | – |'
+}
+
+@test "partial reads: a fallback that read some parts and was not called for others was asked" {
+  local d
+  d="$(review_dir 1 7 "$SHA_A")"
+  result "$d" kimiazure incomplete not_called 1 90 0.5 "$(finding minor x 1 t)"
+  cost "$d" single true '{"kimiazure": {"family": "azure", "asks": 1, "cost_usd": 0.5}}'
+  mark_result 1 7 "$SHA_A" kimiazure '.parts = {count: 4, read: 1, not_read: ["a", "b"]}'
+  seal 1
+  list_artifact 1 "${TODAY}T00:00:01Z"
+  report
+  [ "$status" -eq 0 ]
+  has '| `kimiazure` | 1 | 0 (0%) | `partial` 1 | – | $0.50 |'
+  has '| `kimiazure` | 1 | 1 of 4 | `not_called` 1 |'
+}
+
+@test "partial reads: a Result that read no part, or from before the parts, is not one" {
+  three_reviews
+  mark_result 2 9 "$SHA_B" kimi '.parts = {count: 5, read: 0, not_read: ["a"]}'
+  seal 2
+  report --days 3
+  [ "$status" -eq 0 ]
+  hasnt 'could not be read'
+  has '| `kimi` | 3 | 1 (33%) | `rate_limited` 1, `timed_out` 1 |'
+  has '| `kimi` | 0 | – | – |'
+}
+
+@test "partial reads: parts of another shape do not reach the report" {
+  local change
+  # shellcheck disable=SC2016  # jq program text
+  for change in '.parts = "@octocat"' '.parts = {count: 1}' '.parts = {count: 1, read: 2, not_read: []}' \
+                '.parts = {count: 2, read: 1.5, not_read: []}' '.parts = {count: "@octocat", read: 1, not_read: []}' \
+                '.parts = {count: 2, read: 1, not_read: "@octocat"}'; do
+    rm -rf "$FIX/tree.1"
+    echo '{"artifacts":[]}' > "$FIX/artifacts"
+    one_finding '[]'
+    mark_result 1 7 "$SHA_A" kimi "$change"
+    seal 1
+    report
+    [ "$status" -eq 0 ]
+    hasnt octocat
+    has '**1 file(s) could not be read**, in artifact(s) 1'
+  done
+}
+
 @test "a review whose cost.json cannot be read is counted, and its spend is said to be missing" {
   one_finding '[]'
   echo '[]' > "$FIX/tree.1/o/.r/7/$SHA_A/cost.json"
