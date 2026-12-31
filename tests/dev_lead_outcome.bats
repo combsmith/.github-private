@@ -806,7 +806,7 @@ _two_attempts() {
   [ -z "$output" ]
 }
 
-@test "termination: run-features.sql takes the latest outcome record's termination and stage" {
+@test "termination: run-features.sql takes the latest outcome record that has a termination" {
   run env PYTHONPATH="$REPO_ROOT/tests" python3 -I - <<'PY'
 import sys; sys.path.insert(0, __import__("os").environ["PYTHONPATH"])
 import otel_athena_sqlite as q
@@ -818,6 +818,8 @@ q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=2, term
           stage_tier="action", stage_budget_sec=2700, stage_elapsed_sec=2701)
 q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=1, termination="completed",
           stage_tier="deep", stage_budget_sec=1800, stage_elapsed_sec=30)
+# a handoff's push-job record comes last and carries no stage fields (#3114)
+q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=3, intent="fix-reviews")
 (row,) = q.run(db, "run-features.sql")
 print(row["termination"], row["stage_tier"], row["stage_budget_sec"], row["stage_elapsed_sec"])
 PY

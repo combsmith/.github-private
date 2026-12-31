@@ -54,10 +54,10 @@ outcomes AS (
     max_by(o.conclusion, o.time_unix_nano) AS conclusion,
     bool_or(o.hold_applied) AS hold_applied,
     bool_or(o.fallback) AS fallback,
-    max_by(o.termination, o.time_unix_nano) AS termination,
-    max_by(o.stage_tier, o.time_unix_nano) AS stage_tier,
-    max_by(o.stage_budget_sec, o.time_unix_nano) AS stage_budget_sec,
-    max_by(o.stage_elapsed_sec, o.time_unix_nano) AS stage_elapsed_sec,
+    max_by(o.termination, o.time_unix_nano) FILTER (WHERE o.termination IS NOT NULL) AS termination,
+    max_by(o.stage_tier, o.time_unix_nano) FILTER (WHERE o.termination IS NOT NULL) AS stage_tier,
+    max_by(o.stage_budget_sec, o.time_unix_nano) FILTER (WHERE o.termination IS NOT NULL) AS stage_budget_sec,
+    max_by(o.stage_elapsed_sec, o.time_unix_nano) FILTER (WHERE o.termination IS NOT NULL) AS stage_elapsed_sec,
     max(o.event_date) AS outcome_date
   FROM otel_agent.run_outcomes o
   WHERE o.event_date >= CAST(current_date - INTERVAL '32' DAY AS varchar)

@@ -46,7 +46,8 @@ class MaxByAggregate:
         self.pairs = []
 
     def step(self, value, score):
-        if value is not None and score is not None:
+        # as Trino: a NULL value can win; only a NULL score is ignored
+        if score is not None:
             self.pairs.append((value, score))
 
     def finalize(self):
