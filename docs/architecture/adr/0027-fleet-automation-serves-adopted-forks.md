@@ -22,8 +22,11 @@ Three scripts drop every repository that has the flag:
 | `scripts/hooks-soak-baseline.sh` | Its runs are missing from the soak figures |
 
 The retry filter arrived in #196 with no reason given. The breaker copied it to match the retry, and the
-soak script took the same set. The soak baseline names security-advisory forks as the reason. GitHub does
-not set the fork flag on those, and the retry and `scripts/list-prs.sh` already exclude them by name.
+soak script has it too. The three lists have since drifted: only the soak script leaves out archived
+repositories, and only the retry leaves out temporary security-advisory ones.
+
+The soak baseline names security-advisory forks as the reason for its filter. GitHub does not set the fork
+flag on those. The retry and `scripts/list-prs.sh` exclude them by name instead.
 
 The rest of the fleet includes the adopted fork: the review sweep, Fleet Monitor, the reports, the
 telemetry shipper and standards sync. The two halves now disagree. The review sweep skips a pull request
@@ -48,8 +51,8 @@ We will treat an adopted fork as an ordinary repository of the org, and will not
 decide what fleet automation covers.
 
 1. **One list.** One tested function in `scripts/lib/` will return the repositories that fleet automation
-   reads. The retry, the breaker, the review sweep and the soak script will use it. It leaves out temporary
-   security-advisory repositories and nothing else, so the repositories that `combsmith/.github` lists as
+   reads. The retry, the breaker, the review sweep and the soak script will use it. It leaves out archived
+   repositories and temporary security-advisory ones, and nothing else, so the repositories that `combsmith/.github` lists as
    not served stay in, as they are today. If the listing fails, it returns an error and never an empty list.
 2. **The stub is the opt-in.** Being listed means being read and counted. Dev-lead acts only where a
    reviewed pull request has added `dev-lead.yml`.
@@ -101,6 +104,9 @@ filters go.
 - Each retry run takes at least 30 seconds longer per fork, because the scan pauses between repositories.
   Retries there will spend model budget that is not spent today.
 - The breaker sees refusals from the fork. It is disarmed today, so nothing changes until it is armed.
+- All four callers get the same exclusions. The retry, the breaker and the review sweep stop reading archived
+  repositories, and the breaker and the soak script stop reading security-advisory ones. The org has no
+  archived repository today, and dev-lead does no work in the advisory ones.
 - Any fork created in this org is scanned at once. We rely on rule 3 and the audit to keep unwanted ones
   out, not on a filter.
 - Rule 5 depends on people. No check enforces it, and a sync pushed unread can expose the org's secrets.
