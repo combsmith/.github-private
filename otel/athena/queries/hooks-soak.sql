@@ -28,6 +28,8 @@
 -- the coverage counts runs, not rate-limited calls. It covers every intent. The bias
 -- is upward: a run whose first rate limit was structured counts as covered even if a
 -- later one was regex only, so structured_share reads high against the 95% threshold.
+-- Of a handoff's two rows only the dispatch job's can carry it. The collapse takes the
+-- non-null value, from the row with the engine facts (fallback is set) if both had one.
 --
 -- The two shares and the mean are NULL when their denominator (blocked_passes, or
 -- rate_limited_runs) is under 20. The counts are always shown.
@@ -53,8 +55,7 @@ WITH runs AS (
     max(o.intent) AS intent,
     max(o.cc_blocks) AS cc_blocks,
     max(o.cc_verdict) AS cc_verdict,
-    max(o.rate_limit_source) AS rate_limit_source,
-    max(o.event_date) AS outcome_date
+    max_by(o.rate_limit_source, o.fallback IS NOT NULL) FILTER (WHERE o.rate_limit_source IS NOT NULL) AS rate_limit_source
   FROM otel_agent.run_outcomes o
   WHERE o.event_date BETWEEN '2026-12-31' AND '2027-01-13'
     AND o.persona = 'dev-lead'
@@ -63,7 +64,7 @@ WITH runs AS (
 passes AS (
   -- the claim-correction hook runs on fix-reviews only
   SELECT
-    r.ring, r.outcome_date, r.rate_limit_source,
+    r.ring, r.rate_limit_source,
     r.intent = 'fix-reviews' AS is_pass,
     r.intent = 'fix-reviews' AND r.cc_blocks IS NULL AS is_unknown,
     r.intent = 'fix-reviews' AND r.cc_blocks >= 1 AS is_blocked,
@@ -87,8 +88,7 @@ counts AS (
     count_if(g.rate_limit_source IS NOT NULL) AS rate_limited_runs,
     count_if(g.rate_limit_source = 'structured') AS structured_only_runs,
     count_if(g.rate_limit_source = 'both') AS both_runs,
-    count_if(g.rate_limit_source = 'regex') AS regex_only_runs,
-    max(g.outcome_date) AS last_outcome_date
+    count_if(g.rate_limit_source = 'regex') AS regex_only_runs
   FROM ring_rows g
   GROUP BY g.row_ring
 )
