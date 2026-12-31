@@ -15,69 +15,74 @@
 # Defense-in-depth before publishing agent/model output to a PR comment, run
 # artifact, or job summary — the text can include curl/gh invocations whose
 # stderr leaks tokens, or echoed environment variables. Patterns cover GitHub,
-# OpenAI/Anthropic, AWS, Google OAuth, generic bearer tokens, and PEM private
-# keys.
+# OpenAI/Anthropic, AWS, Google OAuth, generic bearer tokens, and private-key
+# blocks (PEM, PGP, SSH2).
+#
+# Private-key blocks go first (redact_private_key_blocks), on the raw text, so a
+# token rule never touches a header or footer: a token rule whose class holds
+# '-' (sk-, ya29., Bearer, AIza) run on into a header ate its dashes and let the
+# key body through (#2953). The token rules then run on the lines that are left,
+# in their old order.
 redact_secrets() {
-  # The PEM range (-----BEGIN ... -----END ...) uses sed's c\ range-change
-  # so the *entire* multiline block is replaced — header line alone leaves
-  # the key body lines intact and still leakable.
-  #
-  # The range closes only on a footer with no further '-' after it, so a footer
-  # line that also opens a second key keeps the range open (fail closed).
-  #
-  # A header with no footer after it drops everything to the end of the input,
-  # with no marker. That is deliberate: it never lets key material through,
-  # whatever the line endings or layout. So a caller that appends a marker or
-  # key after model text must redact the model text BEFORE appending it, as
-  # initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
-  # tests/test_redact.bats holds the cases from the #2953 security reads.
-  #
-  # A key header is fenced off from the token rules first (#2953 review). A
-  # token rule whose class holds '-' (sk-, ya29., Bearer, AIza) run on into a
-  # header ate its leading dashes, so the header no longer matched and the key
-  # body passed through. The first line puts a newline (a byte sed never has
-  # in a line, and in no token class) before each header, so a token stops
-  # there; the last line removes it. Only the header is fenced: a token run on
-  # into a footer still breaks it and keeps the range open, as before (fail
-  # closed). The rules otherwise run in their old order, so the output differs
-  # from before only where a token touched a header. The one-line block takes
-  # any token-class run glued to its header with it, as the token rule did
-  # when it counted the header's dashes. A replacement writes the newline as a
-  # backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
-  #
-  # The one-line rule matches complete blocks only: each body may not hold five
-  # dashes in a row, so a match never starts at a header that has no footer
-  # before the next header. That start is left for the range rule to open
-  # (#2953). Complete blocks on one line, and the text between them, still
-  # become one marker.
-  sed -E \
-    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
-&/g' \
+  redact_private_key_blocks | sed -E \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
     -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
-    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
-***REDACTED-PRIVATE-KEY***' \
-    -e 's/\n//g'
+    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g'
+  local st=("${PIPESTATUS[@]}")
+  [[ "${st[*]}" == "0 0" ]]
 }
 
 # redact_private_key_blocks: redact private-key blocks only (no token rules),
-# stdin → stdout. The first pass of redact_for_markdown (#2953).
-# Uses the same newline-fence approach as redact_secrets to prevent token
-# fragments glued to block headers from being split across the redaction.
+# stdin → stdout. The first stage of redact_secrets and of redact_for_markdown.
+#
+# Whole lines, fail closed: every line from one holding a key header through
+# the next later line that closes it becomes one marker. A header with no such
+# footer drops everything to the end of the input. A complete block on one line
+# does not close itself either, so the lines after it are dropped up to the next
+# footer line, as before #2953. So a caller that appends a marker or key after
+# model text must redact the model text BEFORE appending it, as
+# initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
+# tests/test_redact.bats holds the cases from the #2953 security reads.
+#
+# Three kinds, each tracked on its own, so a footer of one kind never closes
+# another kind's block: PEM (-----BEGIN ... PRIVATE KEY-----), PGP
+# (... PRIVATE KEY BLOCK-----) and SSH2 / RFC 4716 (---- BEGIN SSH2 ... ----,
+# any SSH2 block). A footer closes its block only when
+#   - it is on a later line than the header, and that line holds no header
+#     and no text a token rule matches (a newline and '-' are appended to such
+#     a line first, which the next rule rejects, and taken off again from a
+#     line that is kept);
+#   - no '-' follows it on its line (a footer that runs on into more dashes or
+#     a second key keeps the block open);
+#   - it is not glued to a token-class character on its left: a token rule run
+#     on into it would have broken it in the old order, which kept the block
+#     open; this keeps it open whatever the order;
+#   - (PEM) each word before PRIVATE KEY is under 20 letters, so no AKIA rule
+#     could have matched inside it.
+# A block's lines are prefixed with a newline (a byte no line holds) and each
+# run of them prints one marker; the hold space remembers whether the line
+# before was dropped. A replacement writes the newline as a backslash and a
+# real newline (POSIX); `\n` in a pattern is POSIX.
 redact_private_key_blocks() {
   sed -E \
-    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
-&/g' \
-    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
-***REDACTED-PRIVATE-KEY***' \
-    -e 's/\n//g'
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/s/$/\
+-/' \
+    -e '/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9_-]|[Bb]earer [A-Za-z0-9._-]{20,}/s/$/\
+-/' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/s/^/\
+/' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY BLOCK-----/,/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/s/^/\
+/' \
+    -e '/-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/s/^/\
+/' \
+    -e '/^\n/!s/\n-$//' \
+    -e '/^\n/!h' \
+    -e '/^\n/{' -e 'x' -e '/^\n/d' -e 'c\
+***REDACTED-PRIVATE-KEY***' -e '}'
 }
 
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
@@ -113,7 +118,7 @@ redact_for_markdown() {
     && redact_strip_html_comments < "$d/blocks" > "$d/stripped" \
     && redact_secrets < "$d/blocks" > "$d/tokens"; then
     hdr=0
-    LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' "$d/stripped" || hdr=$?
+    LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/stripped" || hdr=$?
     # grep exits 1 on no match; only an error (2) fails, under pipefail too.
     n1="$({ LC_ALL=C grep -ao -- '-->' "$d/blocks" || (( $? == 1 )); } | wc -l)" || rc=1
     n2="$({ LC_ALL=C grep -ao -- '-->' "$d/tokens" || (( $? == 1 )); } | wc -l)" || rc=1

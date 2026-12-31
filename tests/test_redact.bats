@@ -76,10 +76,61 @@ after" ]
   [ "$(printf '%s\n' "$text" | redact_secrets)" = "$text" ]
 }
 
-@test "a complete block on one line is redacted and the text after it is kept" {
-  out="$(printf 'a %s FAKEKEYBODY %s tail\nnext line\n' "$B" "$E" | redact_secrets)"
-  [ "$out" = "a $M tail
-next line" ]
+# Owner ruling after #2953: fail closed as before it. A block that opens and
+# closes on one line does not close itself; the lines after it go up to the next
+# footer line, as on main before #2953 (3832633a).
+@test "a complete block on one line drops the lines after it up to the next footer line (fail closed)" {
+  out="$(printf 'a %s FAKEKEYBODY %s tail\nFAKEKEYBODY2\n' "$B" "$E" | redact_secrets)"
+  [ "$out" = "$M" ]
+  out="$(printf 'a %s FAKEKEYBODY %s tail\nFAKEKEYBODY2\n%s\nafter\n' "$B" "$E" "$E" | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+}
+
+# Security read of #2953 (finding 1): an SSH2 key on the lines after a one-line
+# block was posted; main before #2953 dropped it.
+@test "an SSH2 key on the lines after a one-line block is not let through" {
+  out="$(printf '%s\n' "Example: ${D}BEGIN EC PRIVATE KEY${D}MHcCAQEE${D}END EC PRIVATE KEY${D}" \
+    '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODYSSH2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' | redact_secrets)"
+  [ "$out" = "$M" ]
+  out="$(printf '%s\n' "Example: ${D}BEGIN EC PRIVATE KEY${D}MHcCAQEE${D}END EC PRIVATE KEY${D}" \
+    '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODYSSH2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' | redact_for_markdown)"
+  [ "$out" = "$M" ]
+}
+
+@test "an SSH2 (RFC 4716) block is redacted: whole block, header lines, no footer" {
+  for f in redact_secrets redact_private_key_blocks redact_for_markdown; do
+    out="$(printf '%s\n' before '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' 'Comment: "fake \' 'key"' \
+      FAKEKEYBODY1 FAKEKEYBODY2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' after | "$f")"
+    [ "$out" = "before
+$M
+after" ]
+    out="$(printf '%s\n' before '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODY1 | "$f")"
+    [ "$out" = "before
+$M" ]
+  done
+}
+
+@test "a footer of another kind does not close a block" {
+  PE="${D}END PGP PRIVATE KEY BLOCK${D}"
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$PE" FAKEKEYBODY2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODY3 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+}
+
+@test "a footer line that also holds a header, or a whole block, does not close the block" {
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$E x ${B}K${E}" FAKEKEYBODY2 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+  PB="${D}BEGIN PGP PRIVATE KEY BLOCK${D}"
+  # The PGP block stays open past the PEM footer: no PGP footer closes it.
+  out="$(printf '%s\n' "$PB" FAKEKEYBODY1 "${D}END PGP PRIVATE KEY BLOCK${D} $B" FAKEKEYBODY2 "$E" after | redact_secrets)"
+  [ "$out" = "$M" ]
+}
+
+@test "a PEM footer with a 20-letter word an AWS rule could match does not close the block" {
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "${D}END AKIAFAKEFAKEFAKEFAKE PRIVATE KEY${D}" FAKEKEYBODY2 | redact_secrets)"
+  [ "$out" = "$M" ]
 }
 
 @test "a footer line that opens a second key does not leak the second body" {
@@ -114,6 +165,16 @@ after" ]
   out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$E ghp_FAKEFAKEFAKEFAKEFAKEFAKE" FAKEKEYBODY2 "$E" after | redact_secrets)"
   [ "$out" = "$M
 after" ]
+  # The key-only stage (the first pass of redact_for_markdown) keeps it open
+  # too, though it runs no token rule (#2953 security read).
+  local f
+  for f in redact_private_key_blocks redact_for_markdown; do
+    out="$(printf '%s\n' "$B" FAKEKEYBODY1 "sk-FAKEFAKEFAKEFAKEFAKEFAKE$E" FAKEKEYBODY2 "$E" after | "$f")"
+    [ "$out" = "$M
+after" ]
+    out="$(printf '%s\n' "$B" FAKEKEYBODY1 "Bearer FAKEFAKEFAKEFAKEFAKEFAKE$E" FAKEKEYBODY2 | "$f")"
+    [ "$out" = "$M" ]
+  done
 }
 
 @test "a one-line block touched by a token on both sides is redacted, glued fragments too" {
@@ -123,17 +184,17 @@ after" ]
   # A fragment below its rule's length, glued to the header: the old rules
   # counted the header's dashes toward the length and redacted it.
   out="$(printf '%s\n' "x sk-FAKEFAKEFAKEFAKEFAK${B}FAKEKEYBODY${E} tail" | redact_secrets)"
-  [ "$out" = "x $M tail" ]
+  [ "$out" = "$M" ]
 }
 
 @test "redact_for_markdown: a short token fragment glued to a one-line block goes with it (#2953)" {
   out="$(printf '%s\n' "x sk-FAKEFAKEFAKEFAKEFAK${B}FAKEKEYBODY${E} tail" | redact_for_markdown)"
-  [ "$out" = "x $M tail" ]
+  [ "$out" = "$M" ]
 }
 
 @test "two one-line blocks and the text between them on one line become one marker" {
   out="$(printf '%s\n' "a ${B}K1${E} mid ${B}K2${E} z" | redact_secrets)"
-  [ "$out" = "a $M z" ]
+  [ "$out" = "$M" ]
 }
 
 @test "a PGP private key block is redacted: whole block, no footer, one line (#2953)" {
@@ -144,9 +205,10 @@ after" ]
 $M
 after" ]
   out="$(printf '%s\n' before "$PB" FAKEKEYBODY1 | redact_secrets)"
-  [ "$out" = "before" ]
-  out="$(printf '%s\n' "a ${PB}FAKEKEYBODY${PE} z" | redact_secrets)"
-  [ "$out" = "a $M z" ]
+  [ "$out" = "before
+$M" ]
+  out="$(printf '%s\n' "a ${PB}FAKEKEYBODY${PE} z" FAKEKEYBODY2 | redact_secrets)"
+  [ "$out" = "$M" ]
 }
 
 @test "redact_strip_html_comments: a token split by a comment is caught by redact, strip, redact (#2953)" {

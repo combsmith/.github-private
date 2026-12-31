@@ -23,7 +23,7 @@ QUEUE_LABEL="${QUEUE_LABEL:-idea-triage}"
 [[ -s "$QUEUE_BODY_PATH" ]] || { echo "::error::queue body '$QUEUE_BODY_PATH' missing or empty" >&2; exit 1; }
 
 # Private-key header (#2965): redact.sh drops everything after a BEGIN ...
-# PRIVATE KEY header that has no footer, so a footerless header mid-body would
+# PRIVATE KEY (or BEGIN SSH2) header that has no footer, so a footerless header mid-body would
 # overwrite the queue issue with only the text above it. A queue body never
 # needs one, so reject any such header before redaction and before any gh call,
 # as aw-readme-refresh.sh's redact_content does (same pattern as redact.sh).
@@ -36,7 +36,7 @@ if [[ ! -f "$QUEUE_BODY_PATH" || ! -r "$QUEUE_BODY_PATH" ]]; then
   exit 1
 fi
 key_rc=0
-grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' < "$QUEUE_BODY_PATH" || key_rc=$?
+grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' < "$QUEUE_BODY_PATH" || key_rc=$?
 if [[ "$key_rc" -ne 1 ]]; then
   if [[ "$key_rc" -eq 0 ]]; then
     echo "::error::queue body holds a private-key header; not posting" >&2

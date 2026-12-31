@@ -306,6 +306,17 @@ _key_header_body() {
   [ ! -e "$GH_LOG" ]
 }
 
+@test "upsert-queue: an SSH2 (RFC 4716) private-key header also fails and makes no gh call" {
+  _upsert_mock_gh
+  printf '# Idea Promotion Queue\n\nRipe: #562\n---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nFAKEKEYBODY1\nRipe: #600\n' >"$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private-key header"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}
+
 @test "upsert-queue (#2965): a private-key header fails under DRY_RUN and logs no upsert" {
   _key_header_body no-footer "EC "
   DRY_RUN=1 DRY_RUN_LOG="$LOG" REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" \

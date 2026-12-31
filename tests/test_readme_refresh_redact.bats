@@ -112,6 +112,10 @@ EOS
   run redact_content "$(printf '%s\n' '# T' "$b" FAKEKEYBODY1 "$e" tail)"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
+  # An SSH2 (RFC 4716) block header too: redact.sh drops after it as well.
+  run redact_content "$(printf '%s\n' '# T' '---- BEGIN SSH2 ENCRYPTED PRIVATE'' KEY ----' FAKEKEYBODY1 tail)"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
   # The reader's repro: a half marker completed by the token rule must not count.
   run redact_content "$(printf '%s\n' '# T' "***REDACTED-PRIVATE-KEY${FAKE_GH_TOKEN}" "$b" FAKEKEYBODY1 '## Kept section' tail)"
   [ "$status" -ne 0 ]
