@@ -1019,6 +1019,13 @@ _gemini_invoke() {
 
   declare -f reset_engine_usage >/dev/null 2>&1 && reset_engine_usage
 
+  # Each CLI call gets its own timeout: from the second one on, restart the stage
+  # clock so an exit 137 is judged against this call, not the whole chain.
+  _GEMINI_STAGE_CALLS=$(( ${_GEMINI_STAGE_CALLS:-0} + 1 ))
+  if [[ "$_GEMINI_STAGE_CALLS" -gt 1 ]] && [[ -n "${_ENGINE_STAGE_TIER:-}" ]]; then
+    _note_engine_stage start "$_ENGINE_STAGE_TIER" "$timeout_sec"
+  fi
+
   local _usage_json=0
   if [[ -n "${TOKEN_LOG_FILE:-}" ]] && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
      && declare -f parse_engine_usage >/dev/null 2>&1; then
@@ -2868,6 +2875,7 @@ run_writer_with_fallback() {
     # timeout sidecars below.
     [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || _note_engine_stage start action "$ACTION_TIMEOUT_SEC"
     _ENGINE_STAGE_TIER=action
+    _GEMINI_STAGE_CALLS=0
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
     _ENGINE_STAGE_TIER=""
     _t_end=$(date +%s)
