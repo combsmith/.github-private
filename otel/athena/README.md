@@ -39,7 +39,7 @@ from the Environment secret of the same name.
 | [`queries/daily-surge.sql`](./queries/daily-surge.sql) | Runs and cost per day, persona, repository and work item over the last 15 whole days, unsettled ones included (#3042). Input to the [daily surge check](#daily-surge-check) |
 | [`queries/laptop-sessions.sql`](./queries/laptop-sessions.sql) | Laptop sessions' requests and cost per settled week, session (as a hash) and agent type, over the weekly report's window and a 4-week baseline (#3043). See [Laptop sessions](#laptop-sessions) |
 | [`queries/observability-cost.sql`](./queries/observability-cost.sql) | What this pipeline costs on AWS per day and service, over the last 35 whole days (#3106). See [Observability cost](#observability-cost) |
-| [`queries/hooks-soak.sql`](./queries/hooks-soak.sql) | The hook measures of the #2820 go/no-go, per ring and overall: self-correction rate, continuations per blocked pass and structured rate-limit coverage, over a window set by two dates (#3131). See [Hooks soak](#hooks-soak) |
+| [`queries/hooks-soak.sql`](./queries/hooks-soak.sql) | The hook measures of the #2820 go/no-go, per ring and overall: self-correction rate, continuations per blocked pass, structured rate-limit coverage and p95 hook overhead per hook event (#3172), over a window set by two dates (#3131). See [Hooks soak](#hooks-soak) |
 | [`pricing.tsv`](./pricing.tsv) | The Athena scan rate the script prices runs with (prices are data, AGENTS.md#cost-reporting) |
 
 The tables are also read by private Grafana dashboards (#2714): the workspace and
@@ -312,6 +312,21 @@ confirmation on #2710:
 
 To try any file in the console, `scripts/otel-parquet.sh render <file>` prints it
 with the comments removed and the placeholders filled in.
+
+## Hook timing
+
+Claude Code logs one `claude_code.hook_execution_complete` event each time the hooks of
+one hook event finish. The conversion keeps its two timing fields (#3172) in the
+`attributes` map of `session_events`, so no table column was added and no `ddl` run is
+needed:
+
+| Field | Read it with |
+|---|---|
+| The hook event, for example `Stop` | `element_at(attributes, 'hook_event')` |
+| How long its hooks took, in ms | `try_cast(element_at(attributes, 'total_duration_ms') AS bigint)` |
+
+Both are NULL on events collected before the collector kept them, so filter on
+`total_duration_ms` being present before counting events for a percentile.
 
 ## The saved query
 
@@ -971,16 +986,21 @@ Setup, by a maintainer: [`../aws/README.md`](../aws/README.md#observability-cost
 ## Hooks soak
 
 `queries/hooks-soak.sql` (#3131) computes the hook measures that the soak decision
-(#2820) asks for, from the four `run_outcomes` columns #3114 added. Tests:
+(#2820) asks for, from the four `run_outcomes` columns #3114 added, and the hook
+overhead from `session_events` (see [Hook timing](#hook-timing)). Tests:
 `tests/otel_parquet.bats`.
 
-Set the window by editing the two dates in the query's `event_date BETWEEN` (both included, UTC), and the same end date in the settled test (a test fails if they differ). They are literals so Athena prunes partitions. A ring
+Set the window by editing the two dates in both of the query's `event_date BETWEEN`s (both included, UTC), and the same end date in the settled test (a test fails if any differ). They are literals so Athena prunes partitions. A ring
 has data only from the day its channel tag got #3114, so start on the first full
-day after that. The query returns one row per ring and one overall row.
+day after that. The query returns one row per ring and one overall row, each followed by
+one row per hook event that ran there. On those rows only `hook_executions`,
+`hook_p95_ms` and `settled` are filled in: the other measures belong to the ring, so
+they are NULL. They are also NULL for a ring with hook events but no outcome record.
 
 | Column | Definition |
 |---|---|
 | `ring` | The release ring that ran the pass; `(all)` for the overall row, `(none)` for records with no ring |
+| `hook_event` | The hook event the row's two hook columns cover, for example `Stop`; `(all)` for every one, `(none)` for timed events whose name the collector did not know |
 | `fix_reviews_passes` | Run attempts with `intent = 'fix-reviews'`. A handoff's two records are one |
 | `unknown_block_passes` | Those with a NULL `cc_blocks`: the hook left no heartbeat, so whether it blocked is unknown, not 0 |
 | `blocked_passes` | Those with `cc_blocks >= 1` |
@@ -992,15 +1012,11 @@ day after that. The query returns one row per ring and one overall row.
 | `both_runs` | Those the hook and the output regex both classified (`both`) |
 | `regex_only_runs` | Those the regex alone classified (`regex`) |
 | `structured_share` | (`structured_only_runs` + `both_runs`) / `rate_limited_runs`. #2820: 0.95 or more |
+| `hook_executions` | `claude_code.hook_execution_complete` events with a duration. Events collected before #3172 reached the ring have none and are not counted |
+| `hook_p95_ms` | The p95 of `total_duration_ms` over them, in ms (`approx_percentile`): how long all the hooks of one hook event took together. #2820: below 2000. Judge each hook event's own row: in `(all)`, a frequent fast hook hides a rare slow one |
 | `settled` | False until the window's last date is outside the 7-day rewrite window; the same for every row, since later window days can still add or rewrite a quiet ring's records |
 
-The rate, the mean and the share are NULL when their denominator is under 20.
-
-**Hook overhead is not measured.** #2820 also wants p95 hook overhead below 2 s. No
-recorded source has it: Claude Code sends `total_duration_ms` and `hook_event` on
-`claude_code.hook_execution_complete`, but the allowlist in
-[`../collector.yaml`](../collector.yaml) keeps neither, so `session_events` has the
-event without them.
+The rate, the mean, the share and the p95 are NULL when their denominator is under 20.
 
 ## Weekly anomaly report
 

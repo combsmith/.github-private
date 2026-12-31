@@ -1,21 +1,24 @@
 -- otel/athena/queries/hooks-soak.sql: the hook measures the soak go/no-go needs
 -- (#3131, for the decision in #2820, epic #2812), from the dev-lead outcome
--- records (#3114).
+-- records (#3114), and the hook overhead from the session events (#3172).
 --
--- THE WINDOW: set the two dates in the event_date BETWEEN below, both included (UTC event
+-- THE WINDOW: set the two dates in BOTH event_date BETWEENs below, both included (UTC event
 -- dates). They stay literals so Athena prunes partitions; the settled test near the
--- end repeats the end date, so change it there too (a test fails if they differ). They are the first 14 full days after #3114 merged. A ring has data only
+-- end repeats the end date, so change it there too (a test fails if any differ). They are the first 14 full days after #3114 merged. A ring has data only
 -- from the day its channel tag got #3114, so start on the first full day after
 -- that. Rows from before it have no intent and count in no measure.
 --
 -- One row per ring, and one for every ring together (ring = '(all)'). '(none)' is
--- a record with no ring. No row at all means no record in the window.
+-- a record with no ring. Those rows have hook_event = '(all)'. Below each, one row per
+-- hook event that ran, with only the two hook columns filled in: the run measures
+-- belong to a ring, not to a hook event, and are NULL there. No row at all means no
+-- record in the window.
 --
 -- #2820's thresholds:
 --   self_correction_rate            go at 40% (0.40) or more, drop below 15% (0.15)
 --   continuations_per_blocked_pass  target below 1.2
 --   structured_share                95% (0.95) or more
---   hook overhead                   p95 below 2 s: NOT MEASURED HERE, see below
+--   hook_p95_ms                     p95 below 2 s (2000)
 --
 -- A run that handed off to the push job has two rows, the engine facts on one and
 -- the hook's on the other: they are collapsed by run_id and run_attempt first. A
@@ -31,20 +34,20 @@
 -- Of a handoff's two rows only the dispatch job's can carry it. The collapse takes the
 -- non-null value, from the row with the engine facts (fallback is set) if both had one.
 --
--- The two shares and the mean are NULL when their denominator (blocked_passes, or
--- rate_limited_runs) is under 20. The counts are always shown.
+-- The two shares, the mean and the p95 are NULL when their denominator (blocked_passes,
+-- rate_limited_runs or hook_executions) is under 20.
 --
 -- settled is false until the window's last date is outside the 7-day rewrite window
 -- (ADR-0019 decision 10), the same for every row: later window days can still add or
 -- rewrite a quiet ring's records, even if its own newest partition is old.
 --
--- HOOK OVERHEAD has no recorded source. Claude Code reports it, as
--- total_duration_ms on the claude_code.hook_execution_complete event, with
--- hook_event to say which hook. The collector's allowlist (otel/collector.yaml)
--- keeps neither, so session_events has the event without its duration or its hook.
--- The hooks' own heartbeat has an end time only, and is not shipped. The gap between
--- the start and complete events is not used: it cannot be tied to a hook. To measure
--- it, add the two attributes to the allowlist; only events after that will have them.
+-- HOOK OVERHEAD is total_duration_ms on the claude_code.hook_execution_complete event:
+-- how long all the hooks of one hook event took together. Both it and hook_event are
+-- read from the attributes map. Only events collected after #3172 reached the ring have
+-- them; an event without a duration is not counted. hook_event '(none)' is a timed
+-- event whose name the collector did not know and dropped. Read each hook's own row
+-- against the threshold: in '(all)' a frequent fast hook hides a rare slow one.
+-- approx_percentile is an estimate, as in the other queries.
 --
 -- Every column is defined in otel/athena/README.md ("Hooks soak").
 -- Register it as an Athena saved (named) query: see otel/athena/README.md.
@@ -91,10 +94,46 @@ counts AS (
     count_if(g.rate_limit_source = 'regex') AS regex_only_runs
   FROM ring_rows g
   GROUP BY g.row_ring
+),
+hook_events AS (
+  SELECT
+    coalesce(e.ring, '(none)') AS ring,
+    coalesce(element_at(e.attributes, 'hook_event'), '(none)') AS hook_event,
+    try_cast(element_at(e.attributes, 'total_duration_ms') AS bigint) AS hook_ms
+  FROM otel_agent.session_events e
+  WHERE e.event_date BETWEEN '2026-12-31' AND '2027-01-13'
+    AND e.persona = 'dev-lead'
+    AND e.event_name = 'claude_code.hook_execution_complete'
+),
+hook_rows AS (
+  -- every event four times: its ring or all of them, by its hook event or all of them
+  SELECT
+    CASE WHEN r.is_all = 1 THEN '(all)' ELSE h.ring END AS row_ring,
+    CASE WHEN k.is_all = 1 THEN '(all)' ELSE h.hook_event END AS row_hook_event,
+    h.hook_ms
+  FROM hook_events h
+  CROSS JOIN (SELECT 0 AS is_all UNION ALL SELECT 1 AS is_all) r
+  CROSS JOIN (SELECT 0 AS is_all UNION ALL SELECT 1 AS is_all) k
+  WHERE h.hook_ms IS NOT NULL
+),
+overhead AS (
+  SELECT
+    w.row_ring AS ring, w.row_hook_event AS hook_event,
+    count(*) AS hook_executions,
+    approx_percentile(w.hook_ms, 0.95) AS p95_ms
+  FROM hook_rows w
+  GROUP BY w.row_ring, w.row_hook_event
+),
+row_keys AS (
+  -- UNION, not UNION ALL: a ring can have outcomes, hook events or both
+  SELECT c.ring, '(all)' AS hook_event FROM counts c
+  UNION
+  SELECT v.ring, v.hook_event FROM overhead v
 )
 -- divided as double: a bigint ratio through 1.0 is a decimal with one digit
 SELECT
-  c.ring,
+  k.ring,
+  k.hook_event,
   c.fix_reviews_passes,
   c.unknown_block_passes,
   c.blocked_passes,
@@ -106,6 +145,10 @@ SELECT
   c.both_runs,
   c.regex_only_runs,
   CASE WHEN c.rate_limited_runs >= 20 THEN round(CAST(c.structured_only_runs + c.both_runs AS double) / c.rate_limited_runs, 4) END AS structured_share,
+  coalesce(v.hook_executions, 0) AS hook_executions,
+  CASE WHEN v.hook_executions >= 20 THEN v.p95_ms END AS hook_p95_ms,
   '2027-01-13' < CAST(current_date - INTERVAL '7' DAY AS varchar) AS settled
-FROM counts c
-ORDER BY CASE WHEN c.ring = '(all)' THEN 0 ELSE 1 END, c.ring
+FROM row_keys k
+LEFT JOIN counts c ON c.ring = k.ring AND k.hook_event = '(all)'
+LEFT JOIN overhead v ON v.ring = k.ring AND v.hook_event = k.hook_event
+ORDER BY CASE WHEN k.ring = '(all)' THEN 0 ELSE 1 END, k.ring, CASE WHEN k.hook_event = '(all)' THEN 0 ELSE 1 END, k.hook_event
