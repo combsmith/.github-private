@@ -138,10 +138,11 @@ posting_scripts() {
 @test "#2830: every REDACTS script sources lib/redact.sh and calls redact_secrets" {
   local f bad=()
   for f in "${REDACTS[@]}"; do
-    # A `source` of redact.sh, and a non-comment line that calls redact_secrets.
+    # A `source` of redact.sh, and a non-comment line that calls redact_secrets,
+    # or redact_for_markdown (redact.sh), which runs redact_secrets twice.
     if ! grep -qE '^[[:space:]]*(source|\.) .*/redact\.sh"' "$ROOT/$f" \
        || ! grep -vE '^[[:space:]]*#' "$ROOT/$f" \
-            | grep -qE '(\|[[:space:]]*redact_secrets\b|\$\([[:space:]]*redact_secrets\b|redact_secrets[[:space:]]*<)'; then
+            | grep -qE '(\|[[:space:]]*redact_(secrets|for_markdown)\b|\$\([[:space:]]*redact_(secrets|for_markdown)\b|redact_(secrets|for_markdown)[[:space:]]*<)'; then
       bad+=("$f")
     fi
   done
