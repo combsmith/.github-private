@@ -249,6 +249,13 @@ after" ]
   [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
 }
 
+@test "redact_for_markdown: a split token whose suffix is itself a token leaves no prefix behind" {
+  out="$(printf '%s\n' "x ghp_FAKEFIRST<!-- s -->ghp_FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
+  [[ "$out" != *FAKEFIRST* ]] && [[ "$out" != *FAKESECOND* ]]
+  out="$(printf '%s\n' "x sk-FAKEFIRST<!-- s -->sk-FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
+  [[ "$out" != *FAKEFIRST* ]] && [[ "$out" != *FAKESECOND* ]]
+}
+
 @test "redact_for_markdown: a key header hidden in a comment is still redacted (#2953)" {
   out="$(printf '%s\n' "a <!-- ${B}" FAKEKEYBODY1 "-->" after | redact_for_markdown)"
   no_key_material "$out"
