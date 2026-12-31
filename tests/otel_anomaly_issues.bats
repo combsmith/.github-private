@@ -1714,4 +1714,10 @@ PY
   ended_runs 1 dev-lead action timeout 3.00 2026-12-02
   detect
   [ "$(jq '.ran.terminated' <<< "$output")" = true ]
+  # a new header with the column but no rows is evaluated
+  cp "${IN}/run-features-window.csv" "${BATS_TEST_TMPDIR}/features-with-col.bak"
+  head -n 1 "${BATS_TEST_TMPDIR}/features-with-col.bak" > "${IN}/run-features-window.csv"
+  detect
+  [ "$(jq '.ran.terminated' <<< "$output")" = true ]
+  cp "${BATS_TEST_TMPDIR}/features-with-col.bak" "${IN}/run-features-window.csv"
 }
