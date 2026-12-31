@@ -68,11 +68,16 @@ redact_secrets() {
 
 # redact_private_key_blocks: redact private-key blocks only (no token rules),
 # stdin → stdout. The first pass of redact_for_markdown (#2953).
+# Uses the same newline-fence approach as redact_secrets to prevent token
+# fragments glued to block headers from being split across the redaction.
 redact_private_key_blocks() {
   sed -E \
-    -e 's/([Bb]earer )?[A-Za-z0-9._-]*(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
+&/g' \
+    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
     -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
-***REDACTED-PRIVATE-KEY***'
+***REDACTED-PRIVATE-KEY***' \
+    -e 's/\n//g'
 }
 
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
