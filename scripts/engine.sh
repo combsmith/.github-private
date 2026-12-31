@@ -1550,7 +1550,7 @@ _claude_chain_invoke() {
   # Exported for this function's children only; the caller's value is untouched.
   local -x ENGINE_STOPFAILURE_LOG=""
   local sf_err="" rl_source=""
-  local _call_start="" _call_end
+  local _call_start="" _call_end _cli_calls=0
   # Globals the caller reads after this returns:
   _CLAUDE_CHAIN_REFUSED=0
   _CLAUDE_CHAIN_CALL_START=""
@@ -1582,6 +1582,12 @@ _claude_chain_invoke() {
         _CLAUDE_CHAIN_CALL_START="$_call_start"
       fi
 
+      # Each CLI call gets its own timeout: from the second one on, restart the stage
+      # clock so an exit 137 is judged against this call, not the whole chain (#3151).
+      _cli_calls=$((_cli_calls + 1))
+      if [[ "$_cli_calls" -gt 1 ]] && [[ -n "${_ENGINE_STAGE_TIER:-}" ]]; then
+        _note_engine_stage start "$_ENGINE_STAGE_TIER" "$timeout_sec"
+      fi
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
         _ENGINE_CLAUDE_CREDENTIAL="$cred"
         _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${fmt_args[@]}" "${extra_args[@]}" \
@@ -2861,7 +2867,9 @@ run_writer_with_fallback() {
     # The writer's budget is the action tier's whatever model tier it runs, as in the
     # timeout sidecars below.
     [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || _note_engine_stage start action "$ACTION_TIMEOUT_SEC"
+    _ENGINE_STAGE_TIER=action
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
+    _ENGINE_STAGE_TIER=""
     _t_end=$(date +%s)
     # Exit 127 (not found) means the engine binary never ran. Exit 126 is
     # ambiguous (a binary can return it itself), so it is a pre-call skip only

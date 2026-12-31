@@ -1705,6 +1705,12 @@ PY
 @test "terminated: run features without the column are not evaluated, so an open key does not go quiet (#3151)" {
   detect
   [ "$(jq '.ran.terminated' <<< "$output")" = false ]
+  # an old header with no rows in the window is not evaluated either
+  cp "${IN}/run-features-window.csv" "${BATS_TEST_TMPDIR}/features.bak"
+  head -n 1 "${BATS_TEST_TMPDIR}/features.bak" > "${IN}/run-features-window.csv"
+  detect
+  [ "$(jq '.ran.terminated' <<< "$output")" = false ]
+  cp "${BATS_TEST_TMPDIR}/features.bak" "${IN}/run-features-window.csv"
   ended_runs 1 dev-lead action timeout 3.00 2026-12-02
   detect
   [ "$(jq '.ran.terminated' <<< "$output")" = true ]

@@ -41,6 +41,7 @@ Exit status: 0 on success; 2 on bad input or a bad config.
 
 import argparse
 import copy
+import csv
 import datetime
 import json
 import os
@@ -312,7 +313,11 @@ class Ctx:
         if not os.path.exists(path):
             die(f"{path}: no windowed run features (run the window command first)")
         self.runs = {}
-        for row in ar.read_csv(path):
+        rows = ar.read_csv(path)
+        # The header, kept apart from the rows: window filtering may leave none.
+        with open(path, newline="", encoding="utf-8") as f:
+            self.columns = set(next(csv.reader(f), []))
+        for row in rows:
             if ar.in_window(row, start, end):
                 self.runs[ar.run_key(row)] = row
         # detection -> run keys it flagged on a key worth at least the detection's impact floor,
@@ -1154,7 +1159,7 @@ def detect(d, start, end, week, cfg, public, today=None):
     ran[CHURN] = True  # needs only the run features, which Ctx requires
     cands += det_churn(ctx, cfg)
     # Without the column (an older result file) nothing was judged.
-    ran[TERMINATED] = all("termination" in r for r in ctx.runs.values())
+    ran[TERMINATED] = "termination" in ctx.columns
     if ran[TERMINATED]:
         cands += det_terminated(ctx, cfg)
     ran[CACHETTL] = ctx.ok("prompt-cache.csv")

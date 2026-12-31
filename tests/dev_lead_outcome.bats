@@ -587,7 +587,10 @@ _outcome() {
 
 @test "termination wiring: the job start is noted first, and the step's limit is the job's timeout-minutes" {
   [ "$(yq -r '.jobs.dispatch.env.ENGINE_STAGE_LOG_FILE' "$WF")" = '/tmp/dev-lead-engine-stages-${{ github.run_id }}.tsv' ]
-  [[ "$(yq -r '.jobs.dispatch.steps[0].run' "$WF")" == *'DEV_LEAD_JOB_STARTED_AT='*'GITHUB_ENV'* ]]
+  [ "$(_index "Engine token preflight (#1525)")" = "0" ]
+  [[ "$(_step "Note the job start" '.run')" == *'DEV_LEAD_JOB_STARTED_AT='*'GITHUB_ENV'* ]]
+  (( $(_index "Note the job start") > $(_index "Engine token preflight (#1525)") ))
+  (( $(_index "Note the job start") < $(_index "Checkout dev-lead scripts") ))
   [ "$(_step "$STEP" '.env.JOB_TIMEOUT_MINUTES')" = "$(yq -r '.jobs.dispatch["timeout-minutes"]' "$WF")" ]
 }
 
