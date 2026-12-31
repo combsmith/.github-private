@@ -652,6 +652,9 @@ clear_automated_hold_label() {
         hold_unchanged_since_check "$pr_url" || return 1
         return 0
       fi
+      # The label is confirmed still there: this removal did nothing, so a later
+      # removal by a person must not be read as ours and put back.
+      [[ "$present" != "true" ]] || HOLD_REMOVAL_ATTEMPTED=false
     fi
     [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
   done
