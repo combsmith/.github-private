@@ -38,13 +38,16 @@ redact_secrets() {
   # at the start of the line (on its own: `(^|...)` in one pattern is
   # quadratic under GNU sed in a UTF-8 locale), and right after a word already
   # marked, whose separator the first line used up; the sk- line then skips a
-  # marked word whole or turns a key into a newline; the two lines after it
-  # drop the marks and turn each newline left from a key into the key marker.
-  # The header fence below is a newline too. The three kinds are told apart by
-  # the byte after the newline: a word mark is followed by a lowercase letter,
-  # a fence by the header's `-`, and a key's newline by neither (the key rule
-  # is greedy and its class holds both), so the sk- line and the two after it
-  # never touch a fence. A replacement writes the newline as a backslash and a
+  # marked word whole or turns a key into a newline; the next two lines
+  # drop the marks and turn each newline left into the key marker.
+  # The header fence below is a newline too. A word mark is told from it by
+  # the byte after the newline (a lowercase letter, where a fence has the
+  # header's `-`), so the sk- line and the unmark line never touch a fence.
+  # The marker line turns every newline left, fences included, into the key
+  # marker, and the line after it puts back the fence before each header. A
+  # key never runs into a header (the fence stops it), so the marker right
+  # before a header is always its fence; the test is not on the byte after a
+  # key, which a locale can fail to read. A replacement writes the newline as a
   # real newline (POSIX); `\n` there is a GNU extension that older BSD sed
   # reads as a plain `n`. `\n` in a pattern is POSIX.
   #
@@ -103,7 +106,9 @@ redact_secrets() {
     -e "s/(\\n[$lo][$lo-]*)|sk-(ant-)?[A-Za-z0-9_-]{20,}/\\1\\
 /g" \
     -e "s/\\n([$lo][$lo-]*)\\n/\\1/g" \
-    -e 's/\n([^-]|$)/***REDACTED-API-KEY***\1/g' \
+    -e 's/\n/***REDACTED-API-KEY***/g' \
+    -e 's/\*\*\*REDACTED-API-KEY\*\*\*(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----)/\
+\1/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \

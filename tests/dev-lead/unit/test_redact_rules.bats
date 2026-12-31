@@ -4,8 +4,10 @@
 #
 # Hard rule for both: never redact less key material than the rule they
 # replace. _old_redact_secrets below is a frozen copy of that rule (origin/main
-# before #2963/#2964); the "never less" and "same as the old rule" tests run
-# both over the same input, under the same sed. Every test that compares runs
+# at 6086695b, after #2953); the "never less" and "same as the old rule" tests
+# run both over the same input, under the same sed. _pre2953_redact_secrets is
+# the rule before #2953 (origin/main before #2963/#2964): no key piece it
+# removed may be kept either. Every test that compares runs
 # under each distinct sed found: the one on PATH, gsed, and /usr/bin/sed and
 # /bin/sed by full path, so BSD sed is covered on macOS even when
 # scripts/test-local.sh puts GNU sed first on PATH.
@@ -16,7 +18,26 @@
 
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 
+# _old_redact_secrets: a frozen copy of origin/main's redact_secrets at
+# 6086695b (#2953 merged), the rule this PR now replaces. The dashes are ${D}.
 _old_redact_secrets() {
+  sed -E \
+    -e "s/${D}BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?${D}/\\
+&/g" \
+    -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
+    -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
+    -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
+    -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
+    -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
+    -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
+    -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
+    -e "s/([Bb]earer )?[A-Za-z0-9._-]*\\n(${D}BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?${D}([^-]|-{1,4}[^-])*${D}END [A-Z ]*PRIVATE KEY( BLOCK)?${D})(([^-]|-{1,4}[^-])*${D}BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?${D}([^-]|-{1,4}[^-])*${D}END [A-Z ]*PRIVATE KEY( BLOCK)?${D})*/***REDACTED-PRIVATE-KEY***/g" \
+    -e "/${D}BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?${D}/,/${D}END [A-Z ]*PRIVATE KEY( BLOCK)?${D}[^-]*\$/c\\
+***REDACTED-PRIVATE-KEY***" \
+    -e 's/\n//g'
+}
+
+_pre2953_redact_secrets() {
   sed -E \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
@@ -62,6 +83,7 @@ setup() {
 # new_under DIR / old_under DIR < input: the new / old rule with that sed first on PATH.
 new_under() { PATH="$1:$PATH" redact_secrets; }
 old_under() { PATH="$1:$PATH" _old_redact_secrets; }
+pre2953_under() { PATH="$1:$PATH" _pre2953_redact_secrets; }
 
 @test "redact: every sed installed is tested, /usr/bin/sed included" {
   [ "${#SED_DIRS[@]}" -ge 1 ]
@@ -257,15 +279,20 @@ leaks() {
 
 # assert_old_or_marker FILE: under every sed, the new output is the old
 # rule's byte for byte, or the old rule's plus one marker line (a header with
-# no footer after it), and no piece of a key line the old rule removed is kept.
+# no footer after it), and no piece of a key line that the old rule or the
+# rule before #2953 removed is kept.
 assert_old_or_marker() {
   local f="$1" dir old="$BATS_TEST_TMPDIR/out.old" new="$BATS_TEST_TMPDIR/out.new" found
+  local pre="$BATS_TEST_TMPDIR/out.pre2953"
   key_pieces > "$BATS_TEST_TMPDIR/pieces"
   for dir in "${SED_DIRS[@]}"; do
     old_under "$dir" < "$f" > "$old"
+    pre2953_under "$dir" < "$f" > "$pre"
     new_under "$dir" < "$f" > "$new"
     found="$(leaks "$BATS_TEST_TMPDIR/pieces" "$old" "$new")"
     [ -z "$found" ] || { echo "LEAK from $f under $dir: $found"; return 1; }
+    found="$(leaks "$BATS_TEST_TMPDIR/pieces" "$pre" "$new")"
+    [ -z "$found" ] || { echo "LEAK (vs the rule before #2953) from $f under $dir: $found"; return 1; }
     cmp -s "$old" "$new" && continue
     printf '%s\n' "$MARK" >> "$old"
     cmp -s "$old" "$new" || { echo "differs from the old rule under $dir:"; od -c "$new" | head -20; return 1; }
@@ -382,5 +409,53 @@ assert_old_or_marker() {
     [ "$(new_under "$dir" < "$f" | grep -c 'some plain words here')" -eq 20000 ]
     [ "$(new_under "$dir" < "$f" | tail -n 1)" = "$MARK" ]
     [ $((SECONDS - start)) -lt 20 ]
+  done
+}
+
+# --- #2963/#2964 with #2953's key-header fence: both put newlines in sed's
+# pattern space (word marks and key placeholders here, a fence before each
+# key header there).
+
+@test "#2953 merge: kebab words, sk- keys and the key-header fence on one line, as the old rule" {
+  local doc f="$BATS_TEST_TMPDIR/in" k
+  k="sk-$(printf 'A%.0s' $(seq 24))"
+  for doc in \
+    "x ${k}${HDR}|K1|${FTR}|after" \
+    "x ${k}${HDR}K1${FTR} y" \
+    "x ${k}	${HDR}K1${FTR} y" \
+    "a ${k}|${HDR}|K1|${FTR}|b" \
+    "pre foo-bar ${HDR}K1${FTR} post" \
+    "foo-bar	${HDR}|K1|${FTR}|after" \
+    "foo-bar${HDR}K1${FTR} z" \
+    "${HDR}K1${FTR} foo-bar ${k} ask-for-help" \
+    "Bearer ${k}${HDR}|K1|${FTR}|after" \
+    "***REDACTED-API-KEY***${HDR}|K1|${FTR}|after"; do
+    printf '%s\n' "$doc" | tr '|' '\n' > "$f"
+    assert_old_or_marker "$f"
+  done
+}
+
+@test "#2953 merge: a kept kebab word next to a key header, and the block is still redacted" {
+  local dir out w='task-list-manager-for-everything'
+  for dir in "${SED_DIRS[@]}"; do
+    out="$(printf '%s\n' "$w ${HDR}K1${FTR} $w" | new_under "$dir")"
+    [ "$out" = "$w $MARK $w" ] || { echo "one line under $dir: $out"; return 1; }
+    out="$(printf '%s\n' "$w	$HDR" K1 "$FTR" "$w" | new_under "$dir")"
+    [ "$out" = "$(printf '%s\n%s' "$MARK" "$w")" ] || { echo "range under $dir: $out"; return 1; }
+  done
+}
+
+@test "#2953 merge: an sk- key before a byte the locale cannot read still leaves the key marker" {
+  local dir loc out st k
+  k="sk-$(printf 'A%.0s' $(seq 24))"
+  for dir in "${SED_DIRS[@]}"; do
+    for loc in C en_US.UTF-8 C.UTF-8; do
+      st=0
+      out="$(printf 'x %s\377tail\n' "$k" | LC_ALL="$loc" new_under "$dir" 2> /dev/null)" || st=$?
+      # BSD sed refuses the byte in a UTF-8 locale and exits non-zero, as the old rule does.
+      [ "$st" -eq 0 ] || continue
+      [[ "$out" == *'***REDACTED-API-KEY***'* && "$out" != *AAAAAAAA* ]] ||
+        { echo "$loc under $dir:"; printf '%s' "$out" | od -c | head -5; return 1; }
+    done
   done
 }
