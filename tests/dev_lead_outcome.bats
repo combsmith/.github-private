@@ -34,7 +34,7 @@ setup() {
   unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_REF \
     GITHUB_RUN_ID GITHUB_RUN_ATTEMPT PR_NUMBER ISSUE_NUMBER OTEL_SOURCE OTEL_PERSONA \
     OTEL_JOB_WORKFLOW_REF TOKEN_LOG_FILE ENGINE_FALLBACK_LOG_FILE ENGINE_INVOCATION_LOG_FILE \
-    HOLD_LABEL_APPLIED_FILE
+    HOLD_LABEL_APPLIED_FILE ENGINE_STAGE_LOG_FILE DEV_LEAD_JOB_STARTED_AT
 }
 
 teardown() {
@@ -126,7 +126,7 @@ _tok() {
     pr_number=42 issue_number= conclusion=success hold_applied=false \
     engines_used=claude fallback=false fallback_reason=
   [ "$status" -eq 0 ]
-  [ "$output" = '{"run_id":123456,"run_attempt":1,"repository":"combsmith/widget","pr_number":42,"issue_number":null,"hold_applied":false,"conclusion":"success","engines_used":"claude","fallback":false,"fallback_reason":null,"intent":null,"cc_blocks":null,"cc_verdict":null,"rate_limit_source":null}' ]
+  [ "$output" = '{"run_id":123456,"run_attempt":1,"repository":"combsmith/widget","pr_number":42,"issue_number":null,"hold_applied":false,"conclusion":"success","engines_used":"claude","fallback":false,"fallback_reason":null,"intent":null,"cc_blocks":null,"cc_verdict":null,"rate_limit_source":null,"termination":null,"stage_tier":null,"stage_budget_sec":null,"stage_elapsed_sec":null}' ]
 }
 
 @test "record: a run that fell back to another engine" {
@@ -151,13 +151,14 @@ _tok() {
 @test "record: missing inputs are null, never a failure" {
   run dev_lead_outcome_record
   [ "$status" -eq 0 ]
-  [ "$output" = '{"run_id":null,"run_attempt":null,"repository":null,"pr_number":null,"issue_number":null,"hold_applied":null,"conclusion":null,"engines_used":null,"fallback":null,"fallback_reason":null,"intent":null,"cc_blocks":null,"cc_verdict":null,"rate_limit_source":null}' ]
+  [ "$output" = '{"run_id":null,"run_attempt":null,"repository":null,"pr_number":null,"issue_number":null,"hold_applied":null,"conclusion":null,"engines_used":null,"fallback":null,"fallback_reason":null,"intent":null,"cc_blocks":null,"cc_verdict":null,"rate_limit_source":null,"termination":null,"stage_tier":null,"stage_budget_sec":null,"stage_elapsed_sec":null}' ]
 }
 
 @test "record: malformed values are null, an unknown key is ignored, and it still exits 0" {
   run dev_lead_outcome_record run_id=abc run_attempt=-1 repository='a/b/c' pr_number='4 2' \
     conclusion='Not A Status' hold_applied=maybe engines_used='claude;rm' fallback=yes \
-    fallback_reason='claude: rate limited' bogus=1 noequals
+    fallback_reason='claude: rate limited' termination=finished stage_tier='Deep Tier' \
+    stage_budget_sec=- stage_elapsed_sec=1.5 bogus=1 noequals
   [ "$status" -eq 0 ]
   [ "$(_field "$output" '[.[] | select(. != null)] | length')" = "0" ]
 }
@@ -329,13 +330,15 @@ _tok() {
   done < <(dev_lead_outcome_otlp "$(dev_lead_outcome_record run_id=1 run_attempt=1 repository=o/r pr_number=1 \
     issue_number=1 conclusion=success hold_applied=true engines_used=claude fallback=true \
     fallback_reason=claude:rate-limited intent=fix-reviews cc_blocks=1 cc_verdict=applied \
-    rate_limit_source=regex)" "" | jq -r '.resourceLogs[].scopeLogs[].logRecords[].attributes[].key')
+    rate_limit_source=regex termination=timeout stage_tier=action \
+    stage_budget_sec=2700 stage_elapsed_sec=2701)" "" | jq -r '.resourceLogs[].scopeLogs[].logRecords[].attributes[].key')
 }
 
 @test "config: each dev_lead.* key is type-checked by transform/sanitize on logs and metrics" {
   local key
   for key in dev_lead.conclusion dev_lead.hold_applied dev_lead.engines_used dev_lead.fallback dev_lead.fallback_reason \
-    dev_lead.intent dev_lead.cc_blocks dev_lead.cc_verdict dev_lead.rate_limit_source; do
+    dev_lead.intent dev_lead.cc_blocks dev_lead.cc_verdict dev_lead.rate_limit_source \
+    dev_lead.termination dev_lead.stage_tier dev_lead.stage_budget_sec dev_lead.stage_elapsed_sec; do
     K="$key" yq -e '.processors.redaction.allowed_keys[] | select(. == strenv(K))' "$CONFIG" >/dev/null || { echo "not allowlisted: $key"; return 1; }
     for scope in log resource; do
       K="$key" S="$scope" yq -e '.processors["transform/sanitize"].log_statements[] | select(test("^delete_key\\(" + strenv(S) + "\\.attributes, \"" + strenv(K) + "\"\\)"))' "$CONFIG" >/dev/null \
@@ -400,6 +403,10 @@ _workdir() {
   export ENGINE_RATE_LIMIT_SOURCE_FILE="${BATS_TEST_TMPDIR}/rate-limit-source"
   export CLAIM_CORRECTION_OUTCOME_FILE="${BATS_TEST_TMPDIR}/claim-correction"
   export RUN_INTENT=fix-reviews
+  export ENGINE_STAGE_LOG_FILE="${BATS_TEST_TMPDIR}/stages.tsv"
+  export JOB_TIMEOUT_MINUTES=120
+  DEV_LEAD_JOB_STARTED_AT="$(date +%s)"
+  export DEV_LEAD_JOB_STARTED_AT
   export GITHUB_ACTIONS=true GITHUB_REPOSITORY=combsmith/widget GITHUB_WORKFLOW=dev-lead \
     GITHUB_RUN_ID=555 GITHUB_RUN_ATTEMPT=1 OTEL_PERSONA=dev-lead PR_NUMBER=42 ISSUE_NUMBER= \
     JOB_STATUS=success AGENT_REF=refs/tags/dev-lead/v1-ring0
@@ -624,6 +631,219 @@ PY_SERVER
 }
 
 # ---------------------------------------------------------------------------
+# termination: how the last engine stage ended (#3151)
+# ---------------------------------------------------------------------------
+
+# _writer <stub body>: run engine.sh's writer chain, as a handler does, with a
+# stub claude whose body is given. The engine shell's own exit code is in
+# $status. The stage log is the one the outcome step then reads.
+_writer() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "$bin" "${BATS_TEST_TMPDIR}/cwd"
+  printf '#!/usr/bin/env bash\ncat >/dev/null\n%s\n' "$1" > "$bin/claude"
+  chmod +x "$bin/claude"
+  echo prompt > "${BATS_TEST_TMPDIR}/prompt"
+  run env -u TOKEN_LOG_FILE -u GEMINI_API_KEY -u GOOGLE_API_KEY -u COPILOT_GITHUB_TOKEN \
+    PATH="$bin:$PATH" AI_ENGINES=claude REVIEW_ENGINE=claude DEV_LEAD_DRY_RUN=false \
+    DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR" ACTION_TIMEOUT_SEC="${BUDGET:-2700}" \
+    bash -c 'cd "$1/cwd"; source "$2/scripts/engine.sh"; export ENGINE_PID=$$
+      run_writer_with_fallback "$1/prompt" fix-issue' _ "$BATS_TEST_TMPDIR" "$REPO_ROOT"
+}
+
+# _outcome [status]: run the outcome step; the record is in $REC.
+_outcome() {
+  export OTELCOL_OTLP_PORT=1 JOB_STATUS="${1:-success}"
+  _run_step
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  REC="$(sed -n 's/^dev-lead outcome: //p' <<< "$output")"
+  [ -n "$REC" ]
+}
+
+@test "termination: the engine exits 0 -> completed" {
+  _workdir
+  _writer 'echo done'
+  [ "$status" -eq 0 ]
+  _outcome success
+  [ "$(_field "$REC" '[.termination, .stage_tier, .stage_budget_sec]')" = '["completed","action",2700]' ]
+  [ "$(_field "$REC" '.stage_elapsed_sec | type')" = '"number"' ]
+}
+
+@test "termination: exit 124 in a job that still concludes success -> timeout" {
+  _workdir
+  _writer 'exit 124'
+  [ "$status" -eq 124 ]
+  _outcome success
+  [ "$(_field "$REC" '[.conclusion, .termination, .stage_tier, .stage_budget_sec]')" = '["success","timeout","action",2700]' ]
+}
+
+@test "termination: a stage that really runs out its budget -> timeout, with the elapsed seconds" {
+  _workdir
+  BUDGET=1 _writer 'sleep 20'
+  [ "$status" -eq 124 ]
+  _outcome success
+  [ "$(_field "$REC" '[.termination, .stage_budget_sec]')" = '["timeout",1]' ]
+  [ "$(_field "$REC" '.stage_elapsed_sec >= 1 and .stage_elapsed_sec < 15')" = "true" ]
+}
+
+@test "termination: exit 137 or 143 under the budget -> killed" {
+  local rc
+  _workdir
+  for rc in 137 143; do
+    _writer "exit $rc"
+    [ "$status" -eq "$rc" ]
+    _outcome failure
+    [ "$(_field "$REC" '.termination')" = '"killed"' ] || { echo "$rc: $REC"; false; }
+  done
+}
+
+# A fake clock: `date +%s` reads $CLOCK, and each stub CLI call advances it, so a
+# stage's seconds do not depend on the machine. The first call is throttled after 9
+# seconds, the second is SIGKILLed after 2, under a 10 second budget per call.
+_two_attempts() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "$bin" "${BATS_TEST_TMPDIR}/cwd"
+  echo 1000 > "${BATS_TEST_TMPDIR}/clock"
+  printf '#!/usr/bin/env bash\n[ "$1" = "+%%s" ] && { cat "%s/clock"; exit 0; }\nexec /usr/bin/env -u PATH date "$@"\n' "$BATS_TEST_TMPDIR" > "$bin/date"
+  printf '#!/usr/bin/env bash\ncat >/dev/null\nn=$(cat "%s/calls" 2>/dev/null || echo 0); echo $((n+1)) > "%s/calls"\nc=$(cat "%s/clock")\nif [ "$n" = 0 ]; then echo $((c+9)) > "%s/clock"; echo "rate limit exceeded"; exit 1; fi\necho $((c+2)) > "%s/clock"; exit 137\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$bin/$1"
+  chmod +x "$bin/date" "$bin/$1"
+  echo prompt > "${BATS_TEST_TMPDIR}/prompt"
+  # Both Gemini models callable: the real caps give Pro 0, which skips it uncalled.
+  printf '1\tgemini-3.8-flash\tpaid\t5\t250000\t20\n1\tgemini-3.1-pro-preview\tpaid\t5\t250000\t20\n' \
+    > "${BATS_TEST_TMPDIR}/caps.tsv"
+  run env -u TOKEN_LOG_FILE -u COPILOT_GITHUB_TOKEN GEMINI_API_KEY=k \
+    GEMINI_QUOTA_CAPS="${BATS_TEST_TMPDIR}/caps.tsv" \
+    PATH="$bin:$PATH" AI_ENGINES="$1" REVIEW_ENGINE="$1" DEV_LEAD_DRY_RUN=false \
+    CLAUDE_ACTION_MODEL_CHAIN="claude-sonnet-5-5,claude-haiku-5-5" \
+    DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR" ACTION_TIMEOUT_SEC=10 \
+    bash -c 'cd "$1/cwd"; source "$2/scripts/engine.sh"; export ENGINE_PID=$$
+      run_writer_with_fallback "$1/prompt" fix-issue' _ "$BATS_TEST_TMPDIR" "$REPO_ROOT"
+}
+
+@test "termination: exit 137 on a later attempt is judged against that attempt, for claude" {
+  _workdir
+  _two_attempts claude
+  [ "$status" -eq 137 ] || { echo "$status $output"; false; }
+  [ "$(cat "${BATS_TEST_TMPDIR}/calls")" = "2" ]
+  _outcome failure
+  [ "$(_field "$REC" '[.termination, .stage_budget_sec, .stage_elapsed_sec]')" = '["killed",10,2]' ]
+}
+
+@test "termination: exit 137 on a later attempt is judged against that attempt, for gemini" {
+  _workdir
+  _two_attempts gemini
+  [ "$(cat "${BATS_TEST_TMPDIR}/calls")" = "2" ] || { echo "$status $output"; false; }
+  _outcome failure
+  [ "$(_field "$REC" '[.termination, .stage_budget_sec, .stage_elapsed_sec]')" = '["killed",10,2]' ]
+}
+
+@test "termination: the CLI's raw exit code and time count, not the rate-limit rewrite to 2" {
+  _workdir
+  _writer 'echo "rate limit exceeded"; exit 124'
+  _outcome failure
+  [ "$(_field "$REC" '.termination')" = '"timeout"' ]
+}
+
+@test "termination: any other non-zero exit -> error" {
+  _workdir
+  _writer 'exit 1'
+  [ "$status" -eq 1 ]
+  _outcome failure
+  [ "$(_field "$REC" '.termination')" = '"error"' ]
+}
+
+@test "termination: the job reaches timeout-minutes with the stage still running -> job_timeout" {
+  _workdir
+  # the runner kills the handler's shell: the stage never logs its end
+  _writer 'kill -KILL "$ENGINE_PID"'
+  [ "$status" -eq 137 ]
+  DEV_LEAD_JOB_STARTED_AT=$(( $(date +%s) - 7201 ))
+  _outcome cancelled
+  [ "$(_field "$REC" '[.termination, .stage_tier, .stage_budget_sec]')" = '["job_timeout","action",2700]' ]
+}
+
+@test "termination: a job cancelled before its limit with the stage still running -> killed" {
+  _workdir
+  _writer 'kill -KILL "$ENGINE_PID"'
+  _outcome cancelled
+  [ "$(_field "$REC" '.termination')" = '"killed"' ]
+}
+
+@test "termination: no stage ran, or no log is configured -> the four fields are null" {
+  _workdir
+  _outcome success
+  [ "$(_field "$REC" '[.termination, .stage_tier, .stage_budget_sec, .stage_elapsed_sec]')" = '[null,null,null,null]' ]
+  unset ENGINE_STAGE_LOG_FILE
+  _outcome success
+  [ "$(_field "$REC" '.termination')" = 'null' ]
+}
+
+@test "termination: the last stage decides, and a skipped engine is not a stage" {
+  run outcome_stage success 5000 0 7200 <<< $'start\taction\t2700\t100\nend\t2\t160\nstart\taction\t2700\t200\nend\t0\t260'
+  [ "$output" = $'completed\taction\t2700\t60' ]
+  run outcome_stage success 5000 0 7200 <<< $'start\taction\t2700\t100\nend\t124\t2801\nstart\taction\t2700\t2900\nskip'
+  [ "$output" = $'timeout\taction\t2700\t2701' ]
+  run outcome_stage success 5000 0 7200 <<< $'start\taction\t2700\t100\nskip'
+  [ -z "$output" ]
+}
+
+@test "termination: a SIGKILL at the budget (--kill-after) is a timeout; a signal at the job limit is job_timeout" {
+  run outcome_stage failure 5000 0 7200 <<< $'start\taction\t2700\t100\nend\t137\t2830'
+  [ "$output" = $'timeout\taction\t2700\t2730' ]
+  run outcome_stage cancelled 7210 0 7200 <<< $'start\taction\t2700\t5000\nend\t143\t7201'
+  [ "$output" = $'job_timeout\taction\t2700\t2201' ]
+  # finished long before the limit: the later job timeout is not this stage's
+  run outcome_stage cancelled 7210 0 7200 <<< $'start\taction\t2700\t100\nend\t1\t200'
+  [ "$output" = $'error\taction\t2700\t100' ]
+}
+
+@test "termination: a budget with a unit is unknown, malformed lines and an unknown job start never fail" {
+  run outcome_stage cancelled 200 "" "" <<< $'start\taction\t-\t100'
+  [ "$status" -eq 0 ]
+  [ "$output" = $'killed\taction\t-\t100' ]
+  run outcome_stage success 200 0 7200 <<< $'start\tA B\t1\t2\nend\tx\t1\nend\t0\t5\njunk'
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
+}
+
+@test "termination: run-features.sql takes the latest outcome record that has a termination" {
+  run env PYTHONPATH="$REPO_ROOT/tests" python3 -I - <<'PY'
+import sys; sys.path.insert(0, __import__("os").environ["PYTHONPATH"])
+import otel_athena_sqlite as q
+db = q.connect()
+q.request(db, "7001", 10, day="2026-12-15", rd=100, wr=10, out=5)
+q.request(db, "7001", 400, day="2026-12-15", rd=100, wr=10, out=5)
+# an earlier record of the same run, then the push job's later one
+q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=2, termination="timeout",
+          stage_tier="action", stage_budget_sec=2700, stage_elapsed_sec=2701)
+q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=1, termination="completed",
+          stage_tier="deep", stage_budget_sec=1800, stage_elapsed_sec=30)
+# a handoff's push-job record comes last and carries no stage fields (#3114)
+q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=3, intent="fix-reviews")
+(row,) = q.run(db, "run-features.sql")
+print(row["termination"], row["stage_tier"], row["stage_budget_sec"], row["stage_elapsed_sec"])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "timeout action 2700 2701" ]
+}
+
+@test "termination: the stage log is hidden from the model's own shell" {
+  run env ENGINE_STAGE_LOG_FILE="$BATS_TEST_TMPDIR/stages.tsv" REVIEW_ENGINE=claude bash -c \
+    'source "$1/scripts/engine.sh" 2>/dev/null; _engine_child bash -c "echo \${ENGINE_STAGE_LOG_FILE-unset}"' _ "$REPO_ROOT"
+  [ "$status" -eq 0 ]
+  [ "${lines[-1]}" = "unset" ]
+}
+
+@test "termination wiring: the job start is noted first, and the step's limit is the job's timeout-minutes" {
+  [ "$(yq -r '.jobs.dispatch.env.ENGINE_STAGE_LOG_FILE' "$WF")" = '/tmp/dev-lead-engine-stages-${{ github.run_id }}.tsv' ]
+  [ "$(_index "Engine token preflight (#1525)")" = "0" ]
+  [[ "$(_step "Note the job start" '.run')" == *'DEV_LEAD_JOB_STARTED_AT='*'GITHUB_ENV'* ]]
+  (( $(_index "Note the job start") > $(_index "Engine token preflight (#1525)") ))
+  (( $(_index "Note the job start") < $(_index "Checkout dev-lead scripts") ))
+  [ "$(_step "$STEP" '.env.JOB_TIMEOUT_MINUTES')" = "$(yq -r '.jobs.dispatch["timeout-minutes"]' "$WF")" ]
+}
+
+# ---------------------------------------------------------------------------
 # collector: the record survives the real redaction chain (AC #2)
 # ---------------------------------------------------------------------------
 
@@ -660,7 +880,8 @@ _free_port() {
   payload="$(dev_lead_outcome_otlp "$(dev_lead_outcome_record run_id=987654 run_attempt=2 \
     repository=combsmith/widget issue_number=17 conclusion=failure hold_applied=true \
     engines_used=gemini fallback=true fallback_reason=claude:rate-limited,copilot:unconfigured \
-    intent=fix-reviews cc_blocks=1 cc_verdict=not-applied rate_limit_source=structured)" \
+    intent=fix-reviews cc_blocks=1 cc_verdict=not-applied rate_limit_source=structured \
+    termination=job_timeout stage_tier=action stage_budget_sec=2700 stage_elapsed_sec=2701)" \
     "$(otel_resource_attributes)" "$(date +%s%N)")"
   code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
     --data-binary @- "http://127.0.0.1:${port}/v1/logs" <<< "$payload")"
@@ -680,6 +901,10 @@ _free_port() {
   [ "$(_field "$rec" '."dev_lead.cc_blocks".intValue')" = '"1"' ]
   [ "$(_field "$rec" '."dev_lead.cc_verdict".stringValue')" = '"not-applied"' ]
   [ "$(_field "$rec" '."dev_lead.rate_limit_source".stringValue')" = '"structured"' ]
+  [ "$(_field "$rec" '."dev_lead.termination".stringValue')" = '"job_timeout"' ]
+  [ "$(_field "$rec" '."dev_lead.stage_tier".stringValue')" = '"action"' ]
+  [ "$(_field "$rec" '."dev_lead.stage_budget_sec".intValue')" = '"2700"' ]
+  [ "$(_field "$rec" '."dev_lead.stage_elapsed_sec".intValue')" = '"2701"' ]
   [ "$(_field "$res" '.source')" = '"claude-code-ci"' ]
   [ "$(_field "$res" '.persona')" = '"dev-lead"' ]
   [ "$(_field "$res" '."github.repository"')" = '"combsmith/widget"' ]
@@ -712,7 +937,7 @@ _free_port() {
   [ "$code" = "200" ]
 
   local tok="ghp_""abcdefghijklmnopqrstuvwxyz0123456789"
-  local keys='["dev_lead.conclusion","dev_lead.hold_applied","dev_lead.engines_used","dev_lead.fallback","dev_lead.fallback_reason","dev_lead.intent","dev_lead.cc_verdict","dev_lead.rate_limit_source"]'
+  local keys='["dev_lead.conclusion","dev_lead.hold_applied","dev_lead.engines_used","dev_lead.fallback","dev_lead.fallback_reason","dev_lead.intent","dev_lead.cc_verdict","dev_lead.rate_limit_source","dev_lead.termination","dev_lead.stage_tier","dev_lead.stage_budget_sec","dev_lead.stage_elapsed_sec"]'
   local payload
   payload="$(jq -cn --arg tok "$tok" --argjson keys "$keys" '
     def hostile: [
@@ -737,8 +962,9 @@ _free_port() {
   [ -s "$out/otel-logs.jsonl" ]
   # The probe record arrived, and no dev_lead.* attribute survived on it or its resource.
   [ "$(jq -s '[.[].resourceLogs[].scopeLogs[].logRecords[] | select(any(.attributes[]; .value.stringValue == "dev_lead.hostile_probe"))] | length' "$out/otel-logs.jsonl")" -ge 1 ]
-  # "yes" fits the string keys' pattern (^[a-z0-9_:,-]+$), so it may stay there; it must not on the bool keys.
-  [ "$(jq -s '[.[].resourceLogs[] | (.resource.attributes[]?, (.scopeLogs[].logRecords[].attributes[]?)) | select(.key | startswith("dev_lead.") and . != "dev_lead.hostile_probe") | select(.value.stringValue != "yes" or .key == "dev_lead.hold_applied" or .key == "dev_lead.fallback")] | length' "$out/otel-logs.jsonl")" = "0" ]
+  # "yes" fits the string keys' pattern (^[a-z0-9_:,-]+$), so it may stay there; it must not on the bool,
+  # number or termination keys. 7 is a number, so it may stay on the two stage seconds only.
+  [ "$(jq -s '[.[].resourceLogs[] | (.resource.attributes[]?, (.scopeLogs[].logRecords[].attributes[]?)) | select(.key | startswith("dev_lead.") and . != "dev_lead.hostile_probe") | select((.value.intValue == "7" and (.key == "dev_lead.stage_budget_sec" or .key == "dev_lead.stage_elapsed_sec")) | not) | select(.value.stringValue != "yes" or ([.key] | inside(["dev_lead.hold_applied","dev_lead.fallback","dev_lead.termination","dev_lead.stage_budget_sec","dev_lead.stage_elapsed_sec"])))] | length' "$out/otel-logs.jsonl")" = "0" ]
   ! grep -qF "$tok" "$out/otel-logs.jsonl" || false
   ! grep -qF "/home/runner" "$out/otel-logs.jsonl"
 }

@@ -237,6 +237,23 @@ PY
   grep -Fq "CASE WHEN starts_with(ev, 'claude_code.') THEN ev ELSE concat('claude_code.', ev) END AS event_name" "$c"
 }
 
+@test "run_outcomes: how the last stage ended has its own typed columns, defined in the README (#3151)" {
+  ddl="${ATHENA}/ddl/40-run_outcomes.sql" conv="${ATHENA}/convert/run_outcomes.sql"
+  grep -qx '  termination string,' "$ddl"
+  grep -qx '  stage_tier string,' "$ddl"
+  grep -qx '  stage_budget_sec int,' "$ddl"
+  grep -Eqx '  stage_elapsed_sec int,?' "$ddl"
+  for c in termination stage_tier; do
+    grep -qF "element_at(att, 'dev_lead.${c}') AS ${c}" "$conv"
+  done
+  for c in stage_budget_sec stage_elapsed_sec; do
+    grep -qF "try_cast(element_at(att, 'dev_lead.${c}') AS integer) AS ${c}" "$conv"
+  done
+  for v in completed timeout killed error job_timeout; do
+    grep -Eq "^\\| \`${v}\` \\| .+ \\|$" "${ATHENA}/README.md" || { echo "no definition: $v"; false; }
+  done
+}
+
 @test "saved query: held dev-lead runs, skill_activated in session order, cost.usage, joined on run_id" {
   q="${ATHENA}/queries/held-runs-skills-cost.sql"
   [ -f "$q" ]
@@ -347,7 +364,7 @@ RUN_FEATURES_COLS=(persona ring service_version repository workflow run_id run_a
   pr_number issue_number cost_usd model_turns tool_calls tool_failures distinct_tools
   bash_share subagent_runs compactions sessions max_context input_tokens output_tokens
   cache_read_tokens duration_min first_event_ts conclusion hold_applied fallback unsettled
-  edit_calls)
+  edit_calls termination stage_tier stage_budget_sec stage_elapsed_sec)
 
 @test "run-features: one row per CI run attempt with exactly the issue's columns, in order (#2883)" {
   q="${ATHENA}/queries/run-features.sql"

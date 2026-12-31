@@ -17,7 +17,12 @@
 -- run_attempt (#3114): the dispatch job's (engines, fallback, rate_limit_source)
 -- and the push job's (cc_blocks, cc_verdict, and that job's own conclusion). Group
 -- by run_id and run_attempt before counting runs. intent is on both rows. Rows
--- written before the last four columns existed read NULL in them.
+-- written before the intent, cc_blocks, cc_verdict and rate_limit_source columns
+-- existed read NULL in them.
+-- termination and the stage_* columns (#3151) say how the last engine stage ended:
+-- conclusion alone reads success for a stage that timed out and was escalated. They
+-- are NULL when no stage ran, for other personas, and before #3151. They come last,
+-- where ADD COLUMNS puts them in an existing table.
 CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.run_outcomes (
   source string,
   raw_source string,
@@ -41,7 +46,11 @@ CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.run_outcomes (
   intent string,
   cc_blocks int,
   cc_verdict string,
-  rate_limit_source string
+  rate_limit_source string,
+  termination string,
+  stage_tier string,
+  stage_budget_sec int,
+  stage_elapsed_sec int
 )
 PARTITIONED BY (event_date string)
 STORED AS PARQUET
