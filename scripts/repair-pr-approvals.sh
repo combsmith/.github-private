@@ -52,7 +52,7 @@ pr_is_held() {
 # step is attempted even when an earlier one fails; any failure counts as one failure.
 # Args: repo pr_num pr_url review_id
 withdraw_approval() {
-  local repo="$1" pr_num="$2" pr_url="$3" review_id="$4" bad=0 out
+  local repo="$1" pr_num="$2" pr_url="$3" review_id="$4" bad=0 out active
   if [[ -n "$review_id" ]]; then
     gh api -X PUT "repos/$repo/pulls/$pr_num/reviews/$review_id/dismissals" \
       -f message="Automated approval withdrawn: needs-human-review present after the approval was posted" >/dev/null 2>&1 ||
@@ -62,8 +62,13 @@ withdraw_approval() {
     bad=1
   fi
   if ! out=$(gh pr merge "$pr_url" --disable-auto 2>&1); then
-    echo "    ✗ could not disable auto-merge: $out"
-    bad=1
+    # gh also fails when auto-merge was already off; only a still-active (or unreadable)
+    # auto-merge is a real failure.
+    active=$(gh pr view "$pr_url" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo unknown)
+    if [[ "$active" != "false" ]]; then
+      echo "    ✗ could not disable auto-merge: $out"
+      bad=1
+    fi
   fi
   mq_dequeue_if_unapproved "$pr_url" || true
   approved=$((approved - 1))
