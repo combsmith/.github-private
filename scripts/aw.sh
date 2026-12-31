@@ -578,7 +578,10 @@ PYEOF
   # and no footer redacts to nothing, and is rejected rather than half-applied.
   local redacted_file
   redacted_file="$(mktemp)"
-  if ! redact_secrets < "$comment_file" > "$redacted_file"; then
+  # Redact, strip HTML comments, redact again (#2953): GitHub hides a comment
+  # on render, so a token split by one reads whole. Markers the script adds
+  # later are appended after this.
+  if ! { redact_secrets < "$comment_file" | redact_strip_html_comments | redact_secrets; } > "$redacted_file"; then
     rm -f "$comment_file" "$redacted_file"
     echo "safe-output apply: rejected — the comment could not be redacted; nothing written" >&2
     exit 1

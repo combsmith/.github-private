@@ -594,3 +594,18 @@ FAKE_GH_TOKEN='ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234'
   dlpb_build_body "7" "T" "$big" "scripts/x.sh" >/dev/null
   (( SECONDS - start < 5 ))
 }
+
+@test "build_body (#2953): a key header inside an HTML comment is redacted, in body and refs_reason" {
+  local hdr="-----BEGIN RSA PRIVATE"" KEY-----"
+  local body
+  body=$(dlpb_build_body "7" "Fix" "a <!-- ${hdr}
+FAKEKEYBODY1
+--> tail" "scripts/x.sh")
+  [[ "$body" != *FAKEKEYBODY1* ]]
+  [[ "$body" == *"Closes #7"* ]]
+  body=$(dlpb_build_body "7" "Fix" "ok" "scripts/x.sh" "r <!-- ${hdr}
+FAKEKEYBODY2
+--> z")
+  [[ "$body" != *FAKEKEYBODY2* ]]
+  [[ "$body" == *"Refs #7"* ]]
+}

@@ -45,7 +45,7 @@ redact_secrets() {
   # when it counted the header's dashes. A replacement writes the newline as a
   # backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
   sed -E \
-    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----/\
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
 &/g' \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
@@ -54,8 +54,37 @@ redact_secrets() {
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n-----BEGIN [A-Z ]*PRIVATE KEY-----.*-----END [A-Z ]*PRIVATE KEY-----/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----[^-]*$/c\
+    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----.*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
 ***REDACTED-PRIVATE-KEY***' \
     -e 's/\n//g'
+}
+
+# redact_strip_html_comments: remove every HTML comment from stdin → stdout in
+# one linear pass (from `<!--` to the first `-->` after it, across lines), then
+# escape each remaining `<!` as `&lt;!` (#2953). GitHub hides a comment when it
+# renders, so a token split by one reads whole to a person. Callers run
+# redact_secrets, then this, then redact_secrets again: the first pass sees a
+# key header that a comment would otherwise hide, the second a token the
+# comment had split. An unterminated `<!--` stays as visible, escaped text.
+redact_strip_html_comments() {
+  awk '
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+      out = ""
+      while ((i = index(s, "<!--")) > 0) {
+        rest = substr(s, i + 4)
+        j = index(rest, "-->")
+        if (j == 0) break
+        out = out substr(s, 1, i - 1)
+        s = substr(rest, j + 3)
+      }
+      s = out s
+      out = ""
+      while ((i = index(s, "<!")) > 0) {
+        out = out substr(s, 1, i - 1) "&lt;!"
+        s = substr(s, i + 2)
+      }
+      printf "%s\n", out s
+    }'
 }

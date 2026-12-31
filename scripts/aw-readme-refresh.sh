@@ -242,7 +242,7 @@ redact_content() {
   declare -F redact_secrets >/dev/null 2>&1 || return 1
   # No pipe here: under pipefail, `printf | grep -q` on a large input can kill
   # printf with SIGPIPE once grep has matched, and the 141 reads as "no header".
-  local key_header='-----BEGIN [A-Z ]*PRIVATE KEY-----'
+  local key_header='-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----'
   if [[ "$1" =~ $key_header ]]; then
     return 1
   fi

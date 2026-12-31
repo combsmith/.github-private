@@ -36,7 +36,7 @@ if [[ ! -f "$QUEUE_BODY_PATH" || ! -r "$QUEUE_BODY_PATH" ]]; then
   exit 1
 fi
 key_rc=0
-grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY-----' < "$QUEUE_BODY_PATH" || key_rc=$?
+grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' < "$QUEUE_BODY_PATH" || key_rc=$?
 if [[ "$key_rc" -ne 1 ]]; then
   if [[ "$key_rc" -eq 0 ]]; then
     echo "::error::queue body holds a private-key header; not posting" >&2

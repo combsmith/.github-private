@@ -73,3 +73,17 @@ FAKEKEYBODY" '{labels:["bug"], comment:$c}' >"$RESULT"
   ! grep -q '^issue comment' "$GH_CALLS" || false
   [ ! -s "$POSTED" ]
 }
+
+@test "#2953: a token split by an HTML comment is redacted, on one line and over two" {
+  jq -n '{labels:["bug"], comment:"leak ghp_FAKEFAKEFAKEFAKE<!--x-->FAKEFAKEFAKEFAKE1234 end"}' >"$RESULT"
+  cd "$ROOT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  [ "$status" -eq 0 ]
+  grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
+  ! grep -qF 'ghp_FAKE' "$POSTED" || false
+  jq -n '{labels:["bug"], comment:"leak ghp_FAKEFAKEFAKEFAKE<!--x\ny-->FAKEFAKEFAKEFAKE1234 end"}' >"$RESULT"
+  ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+  [ "$status" -eq 0 ]
+  grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
+  ! grep -qF 'ghp_FAKE' "$POSTED" || false
+}

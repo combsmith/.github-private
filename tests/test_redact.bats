@@ -130,3 +130,30 @@ after" ]
   out="$(printf '%s\n' "a ${B}K1${E} mid ${B}K2${E} z" | redact_secrets)"
   [ "$out" = "a $M z" ]
 }
+
+@test "a PGP private key block is redacted: whole block, no footer, one line (#2953)" {
+  PB="${D}BEGIN PGP PRIVATE KEY BLOCK${D}"
+  PE="${D}END PGP PRIVATE KEY BLOCK${D}"
+  out="$(printf '%s\n' before "$PB" FAKEKEYBODY1 FAKEKEYBODY2 "$PE" after | redact_secrets)"
+  [ "$out" = "before
+$M
+after" ]
+  out="$(printf '%s\n' before "$PB" FAKEKEYBODY1 | redact_secrets)"
+  [ "$out" = "before" ]
+  out="$(printf '%s\n' "a ${PB}FAKEKEYBODY${PE} z" | redact_secrets)"
+  [ "$out" = "a $M z" ]
+}
+
+@test "redact_strip_html_comments: a token split by a comment is caught by redact, strip, redact (#2953)" {
+  tok="ghp_FAKEFAKEFAKEFAKEFAKE"
+  out="$(printf '%s\n' "x ${tok}<!--x-->FAKEFAKE y" | redact_secrets | redact_strip_html_comments | redact_secrets)"
+  [[ "$out" != *"ghp_FAKE"* ]]
+  out="$(printf '%s\n' "x ${tok}<!--x" "y-->FAKEFAKE z" | redact_secrets | redact_strip_html_comments | redact_secrets)"
+  [[ "$out" != *"ghp_FAKE"* ]]
+}
+
+@test "redact_strip_html_comments: a key header inside a comment is redacted when redacting first (#2953)" {
+  out="$(printf '%s\n' "a <!-- ${B}" FAKEKEYBODY1 "-->" after | redact_secrets | redact_strip_html_comments | redact_secrets)"
+  no_key_material "$out"
+  [[ "$out" != *FAKEKEYBODY1* ]]
+}

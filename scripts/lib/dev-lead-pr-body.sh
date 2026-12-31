@@ -285,25 +285,8 @@ _dlpb_redact() {
 # hidden by GitHub's rendering, and no token split by a comment is joined only
 # when rendered. An unterminated `<!--` stays as visible, escaped text.
 _dlpb_strip_comments() {
-  printf '%s\n' "${1:-}" | awk '
-    { s = s (NR > 1 ? "\n" : "") $0 }
-    END {
-      out = ""
-      while ((i = index(s, "<!--")) > 0) {
-        rest = substr(s, i + 4)
-        j = index(rest, "-->")
-        if (j == 0) break
-        out = out substr(s, 1, i - 1)
-        s = substr(rest, j + 3)
-      }
-      s = out s
-      out = ""
-      while ((i = index(s, "<!")) > 0) {
-        out = out substr(s, 1, i - 1) "&lt;!"
-        s = substr(s, i + 2)
-      }
-      printf "%s\n", out s
-    }'
+  declare -F redact_strip_html_comments >/dev/null 2>&1 || return 1
+  printf '%s\n' "${1:-}" | redact_strip_html_comments
 }
 
 # dlpb_build_body <issue_number> <issue_title> <issue_body> <files-newline> [refs_reason]
@@ -324,9 +307,13 @@ dlpb_build_body() {
   # footerless key header can only drop quoted text, never the closing line. A
   # failed redaction withholds the text; a withheld reason still says Refs.
   local quotable=1
-  title=$(_dlpb_strip_comments "$title")
+  # Order: redact, strip comments, redact (#2953). The first pass sees a key
+  # header that a comment would hide; the second catches a token a comment split.
   title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
-  body=$(_dlpb_strip_comments "$body")
+  title=$(_dlpb_strip_comments "$title") || { title=""; quotable=0; }
+  title=$(_dlpb_redact "$title") || { title=""; quotable=0; }
+  body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
+  body=$(_dlpb_strip_comments "$body") || { body=""; quotable=0; }
   body=$(_dlpb_redact "$body") || { body=""; quotable=0; }
   problem=$(dlpb_problem_line "$title" "$body")
   # Second pass on the assembled line, in case dlpb_problem_line's own
@@ -336,7 +323,8 @@ dlpb_build_body() {
     problem="See the linked issue. (The issue text is withheld here: it could not be quoted safely.)"
   fi
   if [[ -n "$refs_reason" ]]; then
-    refs_reason=$(_dlpb_strip_comments "$refs_reason")
+    refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
+    refs_reason=$(_dlpb_strip_comments "$refs_reason") || refs_reason=""
     refs_reason=$(_dlpb_redact "$refs_reason") || refs_reason=""
     [[ -n "$(printf '%s' "$refs_reason" | tr -d '[:space:]')" ]] \
       || refs_reason="the reason is withheld because it could not be quoted safely"
