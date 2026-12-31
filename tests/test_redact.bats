@@ -384,3 +384,10 @@ after" ]
   out="$(printf '%s\n' 'x <!-- open' | redact_for_markdown)"
   [ "$out" = "x &lt;!-- open" ]
 }
+
+@test "redact_for_markdown: a failed count fails the run with no output" {
+  wc() { return 1; }
+  run redact_for_markdown < <(printf '%s\n' 'x Bearer FAKEFAKEFAKE<!--' "-->FAKEFAKEFAKE2 ${B}K${E}" "$E" 'y -->tail')
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}

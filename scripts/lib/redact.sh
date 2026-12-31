@@ -107,8 +107,9 @@ O/' -e '}' \
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
 # private-key blocks only, then the full redact_secrets, then strip HTML
 # comments, then redact_secrets again, then drop any token-class run glued to a
-# marker, on either side (a comment can split a token so the full pass masks only
-# its suffix, leaving the first part just before the marker). The first pass catches every whole key header.
+# marker, on either side (a comment can split a token so the full pass masks
+# only its suffix, leaving the first part just before the marker). The first
+# pass catches every whole key header.
 #
 # The full pass before the strip keeps this at least as strict as
 # redact_secrets on the key-block output: the strip only removes text, and the
@@ -160,13 +161,16 @@ redact_for_markdown() {
     open_cut=1 kh=0
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/in" || kh=$?
     if (( kh == 0 )); then
-      local f
+      local f oi ob ci cb
       for f in in blocks; do
         LC_ALL=C grep -ao -- '<!--' "$d/$f" > "$d/o-$f" || (( $? == 1 )) || rc=1
         LC_ALL=C grep -ao -- '-->' "$d/$f" > "$d/c-$f" || (( $? == 1 )) || rc=1
       done
-      if [[ "$(wc -l < "$d/o-in")" != "$(wc -l < "$d/o-blocks")" ||
-            "$(wc -l < "$d/c-in")" != "$(wc -l < "$d/c-blocks")" ]]; then
+      oi="$(wc -l < "$d/o-in")" || rc=1
+      ob="$(wc -l < "$d/o-blocks")" || rc=1
+      ci="$(wc -l < "$d/c-in")" || rc=1
+      cb="$(wc -l < "$d/c-blocks")" || rc=1
+      if (( rc == 0 )) && [[ "$oi" != "$ob" || "$ci" != "$cb" ]]; then
         open_cut=0
       fi
     elif (( kh > 1 )); then
