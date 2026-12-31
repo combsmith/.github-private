@@ -35,6 +35,9 @@ the allowlist:
 - `effort`, `speed` and `request_status` keep only the values Claude Code documents, and
   `query_source` only a plain identifier (#3039). A new documented value is dropped until
   it is added to its pattern. `tier`, the engine's task tier (#3044), must be a short lowercase word.
+- `total_duration_ms` and `hook_event`, the hook timing on `claude_code.hook_execution_complete`
+  (#3172), keep only a string of 1 to 7 digits and a hook event name Claude Code documents.
+  A new hook event is dropped until it is added to the pattern.
 - A metric datapoint carrying exemplars is dropped (`filter/exemplars`), because
   exemplar attributes bypass the allowlist. Claude Code emits none.
 - There is no traces pipeline, so spans are refused.

@@ -165,9 +165,24 @@ _fake_gate() {
   [[ "$output" == *CONTINUED* ]]
 }
 
-@test "the excerpt keeps working without redact_secrets defined (bounded, unredacted pass-through)" {
-  _fake_gate 1 "plain finding text"
-  run bash -c "source '$LIB'; rig_duplicate_decl_gate '$FAKE_GATE' '$WORK'"
-  [ "$status" -eq 1 ]
-  [[ "$output" == *"plain finding text"* ]]
+@test "without redact_secrets the excerpt is withheld, never passed through raw (#2965)" {
+  local secret
+  secret="ghp_$(printf 'B%.0s' {1..36})"
+  _fake_gate 1 "plain finding text ${secret}"
+  run bash -c "source '$LIB'; rig_duplicate_decl_gate '$FAKE_GATE' '$WORK'; echo \"rc=\$?\"; printf 'DETAIL=%s\n' \"\$RIG_DETAIL\""
+  [[ "$output" == *"rc=1"* ]]
+  [[ "$output" != *"$secret"* ]]
+  [[ "$output" != *"plain finding text"* ]]
+  [[ "$output" == *"DETAIL=(excerpt withheld"* ]]
+  [[ "$output" == *"possible #1485 corruption"* ]]
+}
+
+@test "RIG_DETAIL, which the rebase escalation posts, carries the redacted excerpt (#2965)" {
+  local secret
+  secret="ghp_$(printf 'C%.0s' {1..36})"
+  _fake_gate 1 "dup.sh: foo declared 2 times ${secret}"
+  rig_duplicate_decl_gate "$FAKE_GATE" "$WORK" >/dev/null || true
+  [[ "$RIG_DETAIL" == *"declared 2 times"* ]]
+  [[ "$RIG_DETAIL" == *"***REDACTED-GH-TOKEN***"* ]]
+  [[ "$RIG_DETAIL" != *"$secret"* ]]
 }

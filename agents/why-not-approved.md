@@ -57,7 +57,7 @@ Common reasons:
 | `already-reviewed-at-head` | pr-review already gave a verdict at this commit | Push a commit, or change the PR metadata if the verdict was metadata-only |
 | `ci-withheld-pending` | The last review withheld approval only because CI had not finished, and a check is still running | Wait for the checks; the sweep then re-reviews the same commit |
 | `ci-withheld-failed` | The same, but a check has since failed | Fix the check and push, or re-run it until it passes |
-| `human-escalated` | pr-review escalated to a human and `needs-human-review` is on | A human reviews and removes the label, or @mentions the bot |
+| `human-escalated` | `needs-human-review` is on, whoever set it | A human reviews and removes the label. An @mention re-runs the review, but it lifts only a hold that automation set |
 | `max-cycles-reached` | Three review cycles without converging | A human removes `needs-human-review` for a fresh budget |
 | `automation-budget-exhausted` | Too much automated activity since a human last acted | Any human comment or approval resets it |
 | `automation-budget-unreadable` | The PR's activity could not be read (a GitHub API error) | Re-run the diagnostic |

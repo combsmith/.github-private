@@ -83,6 +83,11 @@ if ! [[ "$MAX_COMMENT_CHARS" =~ ^[0-9]+$ ]] || (( MAX_COMMENT_CHARS < 1000 || MA
   echo "::error::MAX_COMMENT_CHARS must be an integer from 1000 to 65536, got '$MAX_COMMENT_CHARS'" >&2; exit 1
 fi
 
+# redact_secrets (#2830): Mary's package and status are model-written and land on
+# a public Discussion, so they are scrubbed of credential-shaped text first.
+# shellcheck source=../lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
+
 _is_dry_run() { [[ "${DRY_RUN:-0}" == "1" ]]; }
 _dry_log() { printf '%s\n' "$1" >>"${DRY_RUN_LOG:-./dry-run.jsonl}"; }
 
@@ -133,7 +138,7 @@ if [[ -n "${STATUS_PATH:-}" && -s "${STATUS_PATH}" ]] && jq -e . "$STATUS_PATH" 
     "**Recommendation:** " + ((.recommendation // "see brief") | tostring) +
     " · **Score:** " + ((.score // "see brief") | tostring) +
     " · **Sources cited:** " + ((.sources // []) | length | tostring)
-  ' "$STATUS_PATH")"
+  ' "$STATUS_PATH" | redact_secrets)"
 fi
 brief_footer="$(cat <<EOF
 
@@ -278,6 +283,23 @@ _mutate() {
 # <key>, or add one.
 _post() { _mutate "$(_existing_id "$1")" "$@"; }
 
+# ── redacted renders of the files (before any write, dry run included) ───────
+# Each file is rendered and redacted whole here, before the completion marker is
+# withdrawn or any comment is posted (#2830). redact_secrets drops everything
+# after a private-key header with no footer; a random end line, redacted with
+# the render, survives only when nothing was dropped. A file cut short that way
+# is refused, not posted truncated (#2953 review; open-pr.sh does the same).
+redact_end="redact-end-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')-$$"
+for file in brief.md market-research.md ost.md; do
+  [[ -f "$PACKAGE_DIR/$file" ]] || continue
+  _render "$PACKAGE_DIR/$file" >"$work/${file}.raw"
+  redact_secrets <"$work/${file}.raw" >"$work/${file}.render" || { echo "::error::could not redact ${file}; not posting" >&2; exit 1; }
+  if [[ "$({ cat "$work/${file}.raw"; printf '\n%s\n' "$redact_end"; } | redact_secrets | tail -n 1)" != "$redact_end" ]]; then
+    echo "::error::${file} quotes a private-key header with no footer, so redaction would cut it short; not posting (#2830). Remove the key text from the brief, then post it again." >&2
+    exit 1
+  fi
+done
+
 # ── withdraw the completion marker before refreshing anything ───────────────
 # A refresh that fails part-way must not leave an earlier run's completion
 # marker over a mix of old and new comments: land-approved.sh would take the
@@ -329,7 +351,9 @@ for file in brief.md market-research.md ost.md; do
   fi
   budget=$(( MAX_COMMENT_CHARS - $(printf '%s' "$head_max" | LC_ALL=C wc -c) - $(printf '%s\n' "$footer" | LC_ALL=C wc -c) - marker_reserve - 8 ))
   (( budget >= 200 )) || { echo "::error::MAX_COMMENT_CHARS=${MAX_COMMENT_CHARS} leaves no room for ${file} after its heading" >&2; exit 1; }
-  _render "$PACKAGE_DIR/$file" >"$work/${file}.render"
+  # $work/${file}.render was redacted whole, before the split (#2830, above): a
+  # PEM block cut across two parts would leave its body lines in the part that
+  # lacks the BEGIN line.
   # Room for the footnote definitions every part may need to repeat.
   fn_defs="$(LC_ALL=C awk '/^\[\^[^] ]+\]:/ { f = 1 } f && (/^\[\^[^] ]+\]:/ || /^( {2,}|\t)/) { print; next } { f = 0 }' "$work/${file}.render" | LC_ALL=C wc -c)"
   fn_defs="${fn_defs//[[:space:]]/}"

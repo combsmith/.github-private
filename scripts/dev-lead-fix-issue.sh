@@ -28,6 +28,9 @@ source "$(dirname "$0")/lib/net-diff-guard.sh"
 # find_checkpoint / judge_checkpoint / apply_checkpoint (#1706): resume from the
 # branch a timed-out pass saved, or say why not.
 source "$(dirname "$0")/lib/checkpoint-resume.sh"
+# redact_secrets (#2830): the lint-failure comment quotes lint output, which can
+# echo lines of model-written code onto the public issue.
+source "$(dirname "$0")/lib/redact.sh"
 
 ISSUE_NUMBER="${ISSUE_NUMBER:-}"
 REPO="${REPO:-${GITHUB_REPOSITORY:-}}"
@@ -855,15 +858,19 @@ main() {
 
   if [ "$lint_rc" -ne 0 ]; then
     echo "::error::Lint check failed — aborting commit to prevent CI failure. Re-apply the dev-lead label after fixing lint errors."
-    echo "$lint_output"
-    local _lint_body
+    local _lint_body _lint_quoted
+    # Lint output quotes the offending lines of model-written code; scrub any
+    # credential-shaped value before it reaches the public Actions log or the
+    # public issue (#2830).
+    _lint_quoted=$(printf '%s\n' "$lint_output" | redact_secrets)
+    echo "$_lint_quoted"
     _lint_body="<!-- dev-lead-lint-failed -->
 ## Dev-Lead: Lint Check Failed
 
 The implementation for issue #${ISSUE_NUMBER} contained lint errors. The commit was **aborted** to prevent a CI failure.
 
 \`\`\`
-${lint_output}
+${_lint_quoted}
 \`\`\`
 
 **To retry:** fix the lint errors locally (or re-apply the \`dev-lead\` label — the agent will try again)."
@@ -962,7 +969,10 @@ Fix the cause shown in the run log, then re-apply the \`dev-lead\` label." 2>/de
     refs_reason="${refs_reason:-it holds only work saved by a timed-out pass, and the resumed pass did not confirm that it is complete}"
   fi
   if [[ -n "$refs_reason" ]]; then
-    echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: ${refs_reason}"
+    # The reason can quote dev-lead's own notes: redact it in the public log (#2965).
+    local redacted_reason
+    redacted_reason=$(printf '%s\n' "$refs_reason" | redact_secrets)
+    echo "::notice::PR body will say Refs #${ISSUE_NUMBER}, not Closes: $redacted_reason"
   fi
   pr_body=$(dlpb_build_body "$ISSUE_NUMBER" "$ISSUE_TITLE" "$ISSUE_BODY" "$changed_files" "$refs_reason")
   if $resumed; then

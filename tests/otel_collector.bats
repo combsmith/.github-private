@@ -180,6 +180,7 @@ _resource_attr() {
     session.id event.sequence event.name prompt.id duration_ms tool_result_size_bytes prompt_length \
     input_tokens output_tokens cost_usd success error status_code attempt model \
     cache_creation_5m_tokens cache_creation_1h_tokens ttft_ms query_source effort speed request_status \
+    total_duration_ms hook_event \
     source persona ring github.repository github.workflow github.run_id github.run_attempt \
     github.pr_number github.issue_number tier service.name; do
     grep -qxF -- "$key" <<< "$allowed" || { echo "missing from allowlist: $key"; false; }
@@ -762,6 +763,41 @@ _case_key_count() {
   jq -n --arg k "$1" '[inputs | .. | objects | select(.key == $k)] | length' "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
 }
 
+# _send_records <json array of attribute arrays>: like _send_attrs, but one log
+# record per attribute array (named by its body), and no metrics.
+_send_records() {
+  local port pid i
+  port="$(_free_port)"
+  CASE_DIR="${BATS_TEST_TMPDIR}/case"
+  rm -rf "$CASE_DIR"; mkdir -p "$CASE_DIR"
+  OTELCOL_OTLP_PORT="$port" OTELCOL_FILE_DIR="$CASE_DIR" "$OTELCOL_BIN" --config "$CONFIG" > "$CASE_DIR/log" 2>&1 3>&- &
+  pid=$!
+  for i in $(seq 1 60); do
+    [[ "$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' --data '{}' "http://127.0.0.1:${port}/v1/logs" || true)" = "200" ]] && break
+    sleep 0.5
+  done
+  jq -nc --argjson r "$1" '{resourceLogs: [{scopeLogs: [{logRecords: ($r | map(
+      {timeUnixNano: "1", body: {stringValue: "claude_code.hook_execution_complete"}, attributes: .}))}]}]}' \
+    | curl -s -o /dev/null -H 'Content-Type: application/json' --data-binary @- "http://127.0.0.1:${port}/v1/logs" || true
+  kill -TERM "$pid"
+  wait "$pid" || true
+  touch "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+}
+
+# _send_hook_records <key> <json array of bad strings> <one bad structured value>
+# Every bad value of <key> must be deleted and leave no text behind, while
+# tool_name on the same record stays.
+_send_hook_records() {
+  local records
+  records="$(jq -nc --arg k "$1" --argjson bad "$2" --argjson s "$3" '($bad | map({stringValue: .})) + [$s]
+    | map([{key: $k, value: .}, {key: "tool_name", value: {stringValue: "Bash"}}])')"
+  _send_records "$records"
+  [ "$(_case_key_count tool_name)" = "$(jq length <<< "$records")" ]
+  [ "$(_case_key_count "$1")" = "0" ]
+  run grep -F HOOKSECRET "$CASE_DIR/otel-logs.jsonl"
+  [ "$status" -eq 1 ]
+}
+
 @test "collector: a path string on a numeric key (duration_ms) is deleted; a number and a numeric string survive" {
   _require_collector
   _send_attrs '[{"key":"duration_ms","value":{"stringValue":"PATHSECRET-x"}},{"key":"input_tokens","value":{"intValue":"5"}},{"key":"cost_usd","value":{"stringValue":"0.25"}}]'
@@ -818,6 +854,66 @@ _case_key_count() {
   [ "$status" -eq 1 ]
   _send_attrs '[{"key":"tier","value":{"stringValue":"adjudicate"}}]'
   [ "$(_case_key_count tier)" = "4" ]
+}
+
+# #3172: Claude Code 2.1.358 sends both values as strings on
+# claude_code.hook_execution_complete, e.g. total_duration_ms "205".
+@test "collector: total_duration_ms keeps only an integer of up to 7 digits (#3172)" {
+  _require_collector
+  local v
+  for v in '{"stringValue":"0"}' '{"stringValue":"9999999"}'; do
+    _send_attrs '[{"key":"total_duration_ms","value":'"$v"'}]'
+    [ "$(_case_key_count total_duration_ms)" = "4" ] || { echo "dropped: $v"; false; }
+  done
+  # one record per bad value, so a single collector run covers them all; the
+  # good value beside each shows that the record itself arrived
+  _send_hook_records total_duration_ms '["-5","1.5","12345678","","205 HOOKSECRET","/HOOKSECRET","205\nHOOKSECRET"]' \
+    '{"kvlistValue":{"values":[{"key":"k","value":{"stringValue":"HOOKSECRET"}}]}}'
+}
+
+@test "collector: hook_event keeps only a documented hook event name (#3172)" {
+  _require_collector
+  _send_hook_records hook_event '["HOOKSECRET","stop","Stop HOOKSECRET","StopHOOKSECRET","HOOKSECRETStop","PreToolUse:Bash","","Stop\nHOOKSECRET"]' \
+    '{"arrayValue":{"values":[{"stringValue":"Stop"}]}}'
+}
+
+@test "collector: hook keys are checked in every scope, not only on log records (#3172)" {
+  _require_collector
+  # _send_attrs puts the attribute on the resource, a log record and metric datapoints
+  _send_attrs '[{"key":"total_duration_ms","value":{"stringValue":"HOOKSECRET"}},{"key":"hook_event","value":{"stringValue":"HOOKSECRET"}}]'
+  [ "$(_case_key_count total_duration_ms)" = "0" ]
+  [ "$(_case_key_count hook_event)" = "0" ]
+  run grep -F HOOKSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  _send_attrs '[{"key":"hook_event","value":{"stringValue":"Stop"}},{"key":"total_duration_ms","value":{"stringValue":"205"}}]'
+  [ "$(_case_key_count hook_event)" = "4" ]
+  [ "$(_case_key_count total_duration_ms)" = "4" ]
+}
+
+@test "collector → shipper: hook_execution_complete keeps every documented hook event and its duration (#3172)" {
+  _require_collector
+  local names zip="${BATS_TEST_TMPDIR}/hook.zip" out="${BATS_TEST_TMPDIR}/hook-shipped"
+  # https://code.claude.com/docs/en/hooks, the hook lifecycle table (2026-12-30)
+  names='SessionStart Setup UserPromptSubmit UserPromptExpansion PreSkillShellCommand PreToolUse
+    PermissionRequest PermissionDenied PostToolUse PostToolUseFailure PostToolBatch Notification
+    MessageDisplay SubagentStart SubagentStop TaskCreated TaskCompleted Stop StopFailure Interrupt
+    TeammateIdle InstructionsLoaded ConfigChange CwdChanged DirectoryAdded FileChanged WorktreeCreate
+    WorktreeRemove PreCompact PostCompact PreModelSwitch PostModelSwitch Elicitation ElicitationResult
+    SessionEnd'
+  _send_records "$(jq -nc --arg names "$names" '[$names | splits("\\s+")] | map([
+    {key: "event.name", value: {stringValue: "hook_execution_complete"}},
+    {key: "hook_event", value: {stringValue: .}},
+    {key: "hook_name", value: {stringValue: (. + ":HOOKSECRET")}},
+    {key: "total_duration_ms", value: {stringValue: "205"}}])')"
+  (cd "$CASE_DIR" && python3 -I -c 'import sys, zipfile
+with zipfile.ZipFile(sys.argv[1], "w") as z:
+    z.write("otel-logs.jsonl")' "$zip")
+  run python3 -I "${REPO_ROOT}/scripts/otel-ship-validate.py" --config "$CONFIG" --out-dir "$out" "$zip"
+  [ "$status" -eq 0 ]
+  run jq -r '.resourceLogs[].scopeLogs[].logRecords[]
+    | (.attributes | map({key, value: .value.stringValue}) | from_entries)
+    | [."event.name", .hook_event, .total_duration_ms, (.hook_name // "-")] | join(" ")' "$out/otel-logs.jsonl"
+  [ "$output" = "$(tr -s ' \n' '\n' <<< "$names" | sed 's/.*/hook_execution_complete & 205 -/')" ]
 }
 
 @test "collector: a word on success is deleted; a bool and true/false survive" {

@@ -205,3 +205,160 @@ _write_exec() {
   [ "$hour" -ge 16 ]
   [ "$min" -ne 0 ]
 }
+
+# ── redaction of the model-written queue body (#2965) ─────────────────────────
+# Claude writes the queue body; it lands in a public issue, so upsert-queue.sh
+# runs it through redact_secrets and posts the redacted copy. If redaction is
+# unavailable it posts nothing.
+
+_upsert_mock_gh() {
+  MOCK_BIN="$TMP/mock_bin_redact"
+  mkdir -p "$MOCK_BIN"
+  GH_LOG="$TMP/gh.log"
+  POSTED="$TMP/posted.md"
+  export GH_LOG POSTED
+  export PATH="$MOCK_BIN:$PATH"
+  cat >"$MOCK_BIN/gh" <<'EOF2'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+prev=""
+for a in "$@"; do
+  [[ "$prev" == "--body-file" ]] && cp "$a" "$POSTED"
+  prev="$a"
+done
+case "$*" in
+  *"issue list"*) echo "${MOCK_EXISTING:-}" ;;
+  *"issue create"*) echo 'https://github.com/acme/widgets/issues/7' ;;
+  *) echo '' ;;
+esac
+EOF2
+  chmod +x "$MOCK_BIN/gh"
+  printf '# Idea Promotion Queue\n\nRipe: #562 (log showed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234)\n' >"$BODY"
+}
+
+@test "upsert-queue (#2965): a token in the queue body is redacted in the created issue" {
+  _upsert_mock_gh
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -eq 0 ]
+  grep -qF -- "issue create" "$GH_LOG"
+  grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
+  grep -qF 'Ripe: #562' "$POSTED"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$POSTED" || false
+}
+
+@test "upsert-queue (#2965): a token in the queue body is redacted when the issue is edited" {
+  _upsert_mock_gh
+  MOCK_EXISTING=42 REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -eq 0 ]
+  grep -qF -- "issue edit 42" "$GH_LOG"
+  grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$POSTED" || false
+}
+
+@test "upsert-queue (#2965): without lib/redact.sh it fails and posts nothing" {
+  _upsert_mock_gh
+  mkdir -p "$TMP/noredact/scripts/idea-triage"
+  cp "$TRIAGE_DIR/upsert-queue.sh" "$TMP/noredact/scripts/idea-triage/"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TMP/noredact/scripts/idea-triage/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [ ! -e "$POSTED" ]
+  ! grep -qE -- "issue (create|edit)" "$GH_LOG" 2>/dev/null || false
+}
+
+# ── private-key header in the queue body (#2965, QA advisory on #3005) ────────
+# redact.sh drops everything after a BEGIN ... PRIVATE KEY header that has no
+# footer, so a footerless header mid-body would overwrite the queue issue with
+# only the text above it. upsert-queue.sh rejects any private-key header (as
+# aw-readme-refresh.sh's redact_content does) and makes no gh call.
+
+_key_header_body() {
+  local footer="$1"
+  {
+    printf '# Idea Promotion Queue\n\nRipe: #562\n\n'
+    printf -- '-----BEGIN %sPRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n' "${2:-}"
+    [[ "$footer" == "with-footer" ]] && printf -- '-----END %sPRIVATE KEY-----\n' "${2:-}"
+    printf '\nRipe: #600 (must not be lost)\n'
+  } >"$BODY"
+}
+
+@test "upsert-queue (#2965): a footerless private-key header fails and makes no gh call" {
+  _upsert_mock_gh
+  _key_header_body no-footer
+  MOCK_EXISTING=42 REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"*"private-key header"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}
+
+@test "upsert-queue (#2965): a closed RSA private-key block also fails and makes no gh call" {
+  _upsert_mock_gh
+  _key_header_body with-footer "RSA "
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private-key header"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}
+
+@test "upsert-queue (#2965): a private-key header fails under DRY_RUN and logs no upsert" {
+  _key_header_body no-footer "EC "
+  DRY_RUN=1 DRY_RUN_LOG="$LOG" REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private-key header"* ]]
+  [ ! -s "$LOG" ]
+}
+
+@test "upsert-queue (#2965): a body that only names a public key still posts in full" {
+  _upsert_mock_gh
+  printf '# Idea Promotion Queue\n\nRipe: #562\n-----BEGIN PUBLIC KEY-----\nRipe: #600\n' >"$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -eq 0 ]
+  grep -qF 'Ripe: #600' "$POSTED"
+}
+
+@test "upsert-queue (#2965): a queue body that cannot be scanned fails and makes no gh call" {
+  _upsert_mock_gh
+  mkdir -p "$TMP/body-dir"
+  : >"$TMP/body-dir/x"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$TMP/body-dir" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not scan queue body"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}
+
+@test "upsert-queue (#2965): a body path of '-' is scanned as the file redaction reads" {
+  _upsert_mock_gh
+  _key_header_body no-footer
+  mkdir -p "$TMP/cwd"
+  cp "$BODY" "$TMP/cwd/-"
+  cd "$TMP/cwd"
+  REPO="acme/widgets" QUEUE_BODY_PATH="-" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh" </dev/null
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private-key header"* ]]
+  [ ! -e "$POSTED" ]
+}
+
+@test "upsert-queue (#2965): an unreadable queue body fails at the scan and makes no gh call" {
+  [ "$(id -u)" -ne 0 ] || skip "root can read a mode-000 file"
+  _upsert_mock_gh
+  _key_header_body no-footer
+  chmod 000 "$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  chmod 600 "$BODY"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not scan queue body"* ]]
+  [ ! -e "$POSTED" ]
+  [ ! -e "$GH_LOG" ]
+}

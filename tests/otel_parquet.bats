@@ -28,7 +28,7 @@
 #     by event_sequence with parameterised floors, each also gated on the
 #     persona's p99 from 20 sessions up (#2914); hooks-soak (#3131), run in
 #     SQLite, counts a handoff once, keeps an unknown block count out of the
-#     rate, and gives no share under 20; every saved query is
+#     rate, and gives no share or hook p95 (#3172) under 20; every saved query is
 #     listed and registered in the README;
 #   - the script: the window maths, input validation (date, bucket), dry-run
 #     (no aws call at all), the live call order (drop partitions, delete only
@@ -214,6 +214,16 @@ PY
   done
   # New columns go last: ALTER TABLE ADD COLUMNS appends, so a new and an upgraded table match.
   [ "$(sed -n '/^  raw_dt string,$/,/^)/p' "$ddl" | grep -c '^  ')" -eq 8 ]
+}
+
+@test "session_events: the hook timing stays in the attributes map, and the readme says how to read it (#3172)" {
+  local c="${ATHENA}/convert/session_events.sql" key
+  # the whole record map is written, with or without the resource tier
+  grep -Fq "CASE WHEN element_at(res, 'tier') IS NULL THEN att" "$c"
+  grep -Fq "ELSE map_concat(coalesce(att, " "$c"
+  for key in hook_event total_duration_ms; do
+    grep -Fq "element_at(attributes, '${key}')" "${ATHENA}/README.md" || { echo "readme lacks $key"; false; }
+  done
 }
 
 @test "convert: session_events takes skill_name from skill.name or skill_name and prefixes the event name (#2790)" {
@@ -912,7 +922,7 @@ PY
 # ---------------------------------------------------------------------------
 
 # _hooks_soak: run the Python on stdin with q (the SQLite harness), START and END
-# (the query's two dates), rows() and add() defined. It must print ok.
+# (the query's two dates), add(), hook(), rows() and hooks() defined. It must print ok.
 _hooks_soak() {
   { cat <<'PY'
 import datetime
@@ -923,6 +933,13 @@ day = lambda d, n: str(datetime.date.fromisoformat(d) + datetime.timedelta(days=
 db = q.connect()
 def add(run_id, date=START, **kw):
     q.outcome(db, run_id, date, **{"intent": "fix-reviews", **kw})
+def hook(ms, event="Stop", n=1, date=START, **kw):
+    attrs = {k: v for k, v in (("hook_event", event), ("total_duration_ms", ms)) if v is not None}
+    for _ in range(n):
+        q.request(db, "s", 0, **{"day": date, "ring": "stable", "attributes": q.json.dumps(attrs),
+                                 "event_name": "claude_code.hook_execution_complete", **kw})
+def hooks():
+    return {(r["ring"], r["hook_event"]): (r["hook_executions"], r["hook_p95_ms"]) for r in q.run(db, "hooks-soak.sql")}
 def rows():
     got = q.run(db, "hooks-soak.sql")
     by = {r["ring"]: r for r in got}
@@ -1017,15 +1034,58 @@ assert all(r["settled"] for r in rows().values())
 PY
 }
 
-@test "hooks-soak.sql: prunes on event_date, divides as double, and names the thresholds and the missing overhead source" {
+@test "hooks-soak.sql: p95 hook overhead per ring and hook event, null under 20 timed events (#3172)" {
+  _hooks_soak <<'PY'
+add(1)
+hook("100", n=19)
+assert hooks() == {(r, e): (19, None) for r in ("(all)", "stable") for e in ("(all)", "Stop")}, hooks()
+# text sorts "900" above "3000"; the values must compare as numbers
+hook("3000")
+hook("900", "StopFailure", n=20, ring="next")
+hook("5", None, ring=None)
+got = hooks()
+assert got[("stable", "Stop")] == (20, 100), got
+assert got[("next", "StopFailure")] == got[("next", "(all)")] == (20, 900), got
+assert got[("(none)", "(none)")] == (1, None), got
+assert got[("(all)", "(all)")] == (41, 900), got
+hook("3000", n=20)
+assert hooks()[("stable", "Stop")] == (40, 3000), hooks()
+# the run measures are on the ring's own row only
+by = {(r["ring"], r["hook_event"]): r for r in q.run(db, "hooks-soak.sql")}
+assert by[("stable", "(all)")]["fix_reviews_passes"] == 1, by
+for key in (("stable", "Stop"), ("next", "(all)")):
+    assert by[key]["fix_reviews_passes"] is None, by
+assert [k for k in by][:2] == [("(all)", "(all)"), ("(all)", "(none)")], list(by)
+PY
+}
+
+@test "hooks-soak.sql: only dev-lead's timed hook events in the window count toward the overhead (#3172)" {
+  _hooks_soak <<'PY'
+add(1)
+assert hooks() == {(r, "(all)"): (0, None) for r in ("(all)", "stable")}, hooks()
+hook("7", date=START)
+hook("7", date=END)
+hook("9", date=day(START, -1))
+hook("9", date=day(END, 1))
+hook("9", persona="pr-review")
+hook("9", event_name="claude_code.hook_execution_start")
+hook(None, n=30)  # collected before the collector kept the timing
+hook("x")
+assert hooks() == {(r, e): (2, None) for r in ("(all)", "stable") for e in ("(all)", "Stop")}, hooks()
+PY
+}
+
+@test "hooks-soak.sql: prunes on event_date, divides as double, and names the thresholds and the overhead source" {
   local q="${ATHENA}/queries/hooks-soak.sql" header
   run bash "$SCRIPT" render "$q"
   [ "$status" -eq 0 ]
-  [ "$(grep -c "FROM otel_agent\." <<< "$output")" -eq 1 ]
-  grep -Eq "WHERE o\.event_date BETWEEN '[0-9-]{10}' AND '[0-9-]{10}'" <<< "$output"
-  # three date literals: start, end, and the same end in the settled test
-  [ "$(grep -Eo "'[0-9]{4}-[0-9]{2}-[0-9]{2}'" <<< "$(grep -v '^--' "$q")" | wc -l)" -eq 3 ]
-  [ "$(grep -Eo "AND '[0-9-]{10}'" <<< "$output" | grep -Eo "[0-9-]{10}")" = "$(grep -Eo "'[0-9-]{10}' < CAST" <<< "$output" | grep -Eo "[0-9-]{10}")" ]
+  # each table is read once, on the same literal window (#3172 added session_events)
+  [ "$(grep -c "FROM otel_agent\." <<< "$output")" -eq 2 ]
+  [ "$(grep -Ec "WHERE [oe]\.event_date BETWEEN '[0-9-]{10}' AND '[0-9-]{10}'" <<< "$output")" -eq 2 ]
+  [ "$(grep -Eo "BETWEEN '[0-9-]{10}' AND '[0-9-]{10}'" <<< "$output" | sort -u | wc -l)" -eq 1 ]
+  # five date literals: start and end twice, and the same end in the settled test
+  [ "$(grep -Eo "'[0-9]{4}-[0-9]{2}-[0-9]{2}'" <<< "$(grep -v '^--' "$q")" | wc -l)" -eq 5 ]
+  [ "$(grep -Eo "AND '[0-9-]{10}'" <<< "$output" | grep -Eo "[0-9-]{10}" | sort -u)" = "$(grep -Eo "'[0-9-]{10}' < CAST" <<< "$output" | grep -Eo "[0-9-]{10}")" ]
   # In Trino 1.0 * a / b on bigints is a decimal with ONE digit: 0.95 would read 0.9 or 1.0
   run ! grep -Eq "1\.0 \*" <<< "$output"
   header="$(grep '^--' "$q")"
@@ -1037,7 +1097,7 @@ PY
 @test "readme: the hooks-soak columns are the query's, in order, each with a definition" {
   local section want got
   section="$(awk '/^## /{p=0} /^## Hooks soak/{p=1} p' "${ATHENA}/README.md")"
-  got="$(sed -nE 's/^\| `([a-z_]+)` \| .+ \|$/\1/p' <<< "$section")"
+  got="$(sed -nE 's/^\| `([a-z0-9_]+)` \| .+ \|$/\1/p' <<< "$section")"
   want="$(PYTHONPATH="${REPO_ROOT}/tests" PYTHONDONTWRITEBYTECODE=1 python3 -c '
 import otel_athena_sqlite as q
 print("\n".join(c[0] for c in q.connect().execute(q.translate("hooks-soak.sql")).description))')"

@@ -144,6 +144,9 @@ processors:
       - effort
       - speed
       - request_status
+      # hook timing (#3172): how long the hooks of one event took, and which event
+      - total_duration_ms
+      - hook_event
       # success / error (error's free text is replaced in transform/sanitize)
       - success
       - error
@@ -314,6 +317,14 @@ processors:
       - delete_key(log.attributes, "tier") where log.attributes["tier"] != nil and not (IsString(log.attributes["tier"]) and IsMatch(log.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
       - delete_key(log.attributes, "speed") where log.attributes["speed"] != nil and not (IsString(log.attributes["speed"]) and IsMatch(log.attributes["speed"], "^(fast|normal)$"))
       - delete_key(log.attributes, "request_status") where log.attributes["request_status"] != nil and not (IsString(log.attributes["request_status"]) and IsMatch(log.attributes["request_status"], "^(cancelled|failed)$"))
+      # Hook timing (#3172), from claude_code.hook_execution_complete. Claude Code
+      # sends both as strings: total_duration_ms an integer of at most 7 digits,
+      # hook_event one of the names at https://code.claude.com/docs/en/hooks. A new
+      # hook event is dropped until it is added here.
+      - delete_key(resource.attributes, "total_duration_ms") where resource.attributes["total_duration_ms"] != nil and not (IsString(resource.attributes["total_duration_ms"]) and IsMatch(resource.attributes["total_duration_ms"], "^[0-9]{1,7}$"))
+      - delete_key(resource.attributes, "hook_event") where resource.attributes["hook_event"] != nil and not (IsString(resource.attributes["hook_event"]) and IsMatch(resource.attributes["hook_event"], "^(SessionStart|Setup|UserPromptSubmit|UserPromptExpansion|PreSkillShellCommand|PreToolUse|PermissionRequest|PermissionDenied|PostToolUse|PostToolUseFailure|PostToolBatch|Notification|MessageDisplay|SubagentStart|SubagentStop|TaskCreated|TaskCompleted|Stop|StopFailure|Interrupt|TeammateIdle|InstructionsLoaded|ConfigChange|CwdChanged|DirectoryAdded|FileChanged|WorktreeCreate|WorktreeRemove|PreCompact|PostCompact|PreModelSwitch|PostModelSwitch|Elicitation|ElicitationResult|SessionEnd)$"))
+      - delete_key(log.attributes, "total_duration_ms") where log.attributes["total_duration_ms"] != nil and not (IsString(log.attributes["total_duration_ms"]) and IsMatch(log.attributes["total_duration_ms"], "^[0-9]{1,7}$"))
+      - delete_key(log.attributes, "hook_event") where log.attributes["hook_event"] != nil and not (IsString(log.attributes["hook_event"]) and IsMatch(log.attributes["hook_event"], "^(SessionStart|Setup|UserPromptSubmit|UserPromptExpansion|PreSkillShellCommand|PreToolUse|PermissionRequest|PermissionDenied|PostToolUse|PostToolUseFailure|PostToolBatch|Notification|MessageDisplay|SubagentStart|SubagentStop|TaskCreated|TaskCompleted|Stop|StopFailure|Interrupt|TeammateIdle|InstructionsLoaded|ConfigChange|CwdChanged|DirectoryAdded|FileChanged|WorktreeCreate|WorktreeRemove|PreCompact|PostCompact|PreModelSwitch|PostModelSwitch|Elicitation|ElicitationResult|SessionEnd)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
       # others only lowercase identifiers, `:` and `,` (e.g. claude:rate-limited).
       # The stage keys (#3151) only their documented values, a tier name or seconds.
@@ -466,6 +477,14 @@ processors:
       - delete_key(datapoint.attributes, "tier") where datapoint.attributes["tier"] != nil and not (IsString(datapoint.attributes["tier"]) and IsMatch(datapoint.attributes["tier"], "^[a-z][a-z0-9_-]{0,31}$"))
       - delete_key(datapoint.attributes, "speed") where datapoint.attributes["speed"] != nil and not (IsString(datapoint.attributes["speed"]) and IsMatch(datapoint.attributes["speed"], "^(fast|normal)$"))
       - delete_key(datapoint.attributes, "request_status") where datapoint.attributes["request_status"] != nil and not (IsString(datapoint.attributes["request_status"]) and IsMatch(datapoint.attributes["request_status"], "^(cancelled|failed)$"))
+      # Hook timing (#3172), from claude_code.hook_execution_complete. Claude Code
+      # sends both as strings: total_duration_ms an integer of at most 7 digits,
+      # hook_event one of the names at https://code.claude.com/docs/en/hooks. A new
+      # hook event is dropped until it is added here.
+      - delete_key(resource.attributes, "total_duration_ms") where resource.attributes["total_duration_ms"] != nil and not (IsString(resource.attributes["total_duration_ms"]) and IsMatch(resource.attributes["total_duration_ms"], "^[0-9]{1,7}$"))
+      - delete_key(resource.attributes, "hook_event") where resource.attributes["hook_event"] != nil and not (IsString(resource.attributes["hook_event"]) and IsMatch(resource.attributes["hook_event"], "^(SessionStart|Setup|UserPromptSubmit|UserPromptExpansion|PreSkillShellCommand|PreToolUse|PermissionRequest|PermissionDenied|PostToolUse|PostToolUseFailure|PostToolBatch|Notification|MessageDisplay|SubagentStart|SubagentStop|TaskCreated|TaskCompleted|Stop|StopFailure|Interrupt|TeammateIdle|InstructionsLoaded|ConfigChange|CwdChanged|DirectoryAdded|FileChanged|WorktreeCreate|WorktreeRemove|PreCompact|PostCompact|PreModelSwitch|PostModelSwitch|Elicitation|ElicitationResult|SessionEnd)$"))
+      - delete_key(datapoint.attributes, "total_duration_ms") where datapoint.attributes["total_duration_ms"] != nil and not (IsString(datapoint.attributes["total_duration_ms"]) and IsMatch(datapoint.attributes["total_duration_ms"], "^[0-9]{1,7}$"))
+      - delete_key(datapoint.attributes, "hook_event") where datapoint.attributes["hook_event"] != nil and not (IsString(datapoint.attributes["hook_event"]) and IsMatch(datapoint.attributes["hook_event"], "^(SessionStart|Setup|UserPromptSubmit|UserPromptExpansion|PreSkillShellCommand|PreToolUse|PermissionRequest|PermissionDenied|PostToolUse|PostToolUseFailure|PostToolBatch|Notification|MessageDisplay|SubagentStart|SubagentStop|TaskCreated|TaskCompleted|Stop|StopFailure|Interrupt|TeammateIdle|InstructionsLoaded|ConfigChange|CwdChanged|DirectoryAdded|FileChanged|WorktreeCreate|WorktreeRemove|PreCompact|PostCompact|PreModelSwitch|PostModelSwitch|Elicitation|ElicitationResult|SessionEnd)$"))
       # dev-lead outcome keys (#2709): the flags only a bool or true/false; the
       # others only lowercase identifiers, `:` and `,` (e.g. claude:rate-limited).
       # The stage keys (#3151) only their documented values, a tier name or seconds.
