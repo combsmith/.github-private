@@ -96,7 +96,7 @@ while IFS= read -r repo; do
         continue
       fi
       review_resp=$(jq -n --arg sha "$head_sha" --arg body "$comment" '{event: "APPROVE", commit_id: $sha, body: $body}' |
-        gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - 2>/dev/null) && post_ok=true || post_ok=false
+        gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - 2>/dev/null) && post_ok=true || { post_rc=$?; post_ok=false; }
       if [[ "$post_ok" = "true" ]]; then
         echo "    ✓ Posted approval review"
         approved=$((approved + 1))
@@ -114,6 +114,8 @@ while IFS= read -r repo; do
             echo "    ✗ no review id returned — a maintainer must dismiss the approval"
           fi
           gh pr merge "$pr_url" --disable-auto >/dev/null 2>&1 || true
+          approved=$((approved - 1))
+          skipped=$((skipped + 1))
           continue
         fi
 
@@ -144,7 +146,7 @@ while IFS= read -r repo; do
           fi
         fi
       else
-        rc=$?
+        rc=${post_rc:-1}
         echo "    ✗ Failed to post approval review (exit code $rc)"
         failed=$((failed + 1))
       fi
