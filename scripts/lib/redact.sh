@@ -94,29 +94,43 @@ redact_private_key_blocks() {
 # and by the last step when the first part was already redacted and its rest
 # now follows the marker.
 #
-# A key header that only forms when a comment is removed (a comment inside the
-# header or its dashes) is the one case that order would miss: the full pass
-# could eat the header's dashes before the strip joined it. So when the
-# key-block output, comments stripped, still holds a header, the whole text
-# becomes one marker (fail closed). Temp files, not variables, carry the text,
-# so NUL bytes are not dropped (dropping them could glue two tokens).
+# Two inputs fail closed (the whole text becomes one marker), since that order
+# would miss them:
+#   - a key header that only forms when a comment is removed (a comment inside
+#     the header or its dashes): the full pass could eat its dashes before the
+#     strip joined it. Seen as a header left in the key-block output with
+#     comments stripped.
+#   - a token run on into a comment's closing `-->`: the full pass eats its
+#     dashes, the comment then covers other text, and a token it split is not
+#     joined. Seen as fewer `-->` after the full pass than before it.
+# Temp files, not variables, carry the text, so NUL bytes are not dropped
+# (dropping them could glue two tokens). Any failed stage returns 1 with no
+# output.
 redact_for_markdown() {
-  local d rc=0
+  local d rc=0 n1 n2 hdr
   d="$(mktemp -d)" || return 1
   if redact_private_key_blocks > "$d/blocks" \
-    && redact_strip_html_comments < "$d/blocks" > "$d/stripped"; then
-    if LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' "$d/stripped"; then
+    && redact_strip_html_comments < "$d/blocks" > "$d/stripped" \
+    && redact_secrets < "$d/blocks" > "$d/tokens"; then
+    hdr=0
+    LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' "$d/stripped" || hdr=$?
+    # grep exits 1 on no match; only an error (2) fails, under pipefail too.
+    n1="$({ LC_ALL=C grep -ao -- '-->' "$d/blocks" || (( $? == 1 )); } | wc -l)" || rc=1
+    n2="$({ LC_ALL=C grep -ao -- '-->' "$d/tokens" || (( $? == 1 )); } | wc -l)" || rc=1
+    if (( rc != 0 || hdr > 1 )); then
+      rc=1
+    elif (( hdr == 0 || n2 < n1 )); then
       printf '%s\n' '***REDACTED-PRIVATE-KEY***'
     else
-      redact_secrets < "$d/blocks" | redact_strip_html_comments | redact_secrets \
+      redact_strip_html_comments < "$d/tokens" | redact_secrets \
         | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g'
       local st=("${PIPESTATUS[@]}")
-      [[ "${st[*]}" == "0 0 0 0" ]] || rc=1
+      [[ "${st[*]}" == "0 0 0" ]] || rc=1
     fi
   else
     rc=1
   fi
-  rm -f "$d/blocks" "$d/stripped"
+  rm -f "$d/blocks" "$d/stripped" "$d/tokens"
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }

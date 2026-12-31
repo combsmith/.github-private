@@ -224,3 +224,14 @@ after" ]
   [ "$status" -ne 0 ]
   [ -z "$output" ]
 }
+
+@test "redact_for_markdown: a token run on into a comment's close fails closed, with and without pipefail" {
+  in="ghp_FAKE<!-- sk-FAKEFAKEFAKEFAKEFAKEFAKE-->TAILTAILTAILTAILTAIL22 end"
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *TAILTAIL* && "$out" != *ghp_FAKE* ]]
+  out="$(set -o pipefail; printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *TAILTAIL* && "$out" != *ghp_FAKE* ]]
+  # Plain text with no comment at all is kept, under pipefail too.
+  out="$(set -o pipefail; printf '%s\n' "plain text" | redact_for_markdown)"
+  [ "$out" = "plain text" ]
+}
