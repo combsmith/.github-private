@@ -53,9 +53,9 @@ redact_secrets() {
 # (... PRIVATE KEY BLOCK-----) and SSH2 / RFC 4716 (---- BEGIN SSH2 ... ----,
 # any SSH2 block). A footer closes its block only when
 #   - it is on a later line than the header, and that line holds no header
-#     and no text a token rule matches (a newline and '-' are appended to such
-#     a line first, which the next rule rejects, and taken off again from a
-#     line that is kept);
+#     and no text a token rule matches (on such a line a newline is put
+#     before every `END ` that follows a '-' or '- ', so no footer on it
+#     matches; it is taken out again on a line that is kept);
 #   - no '-' follows it on its line (a footer that runs on into more dashes or
 #     a second key keeps the block open);
 #   - it is not glued to a token-class character on its left: a token rule run
@@ -64,32 +64,35 @@ redact_secrets() {
 #   - (PEM) each word before PRIVATE KEY is under 20 letters, so no AKIA rule
 #     could have matched inside it (belt and braces: such a word already
 #     matches the token rule above).
-# A line in a block is prefixed with a newline (a byte no line holds), and gets
-# a newline and 'O' appended while its block stays open after it. Each run of
+# A line in a block is prefixed with a newline (a byte no line holds), and then
+# with a newline and 'O' while its block stays open after it (so the byte
+# before the line's own text is always a newline, never the 'O'). Each run of
 # such lines prints one marker where it ends: before the next kept line, or at
 # the end of the input if every block is closed by then. A block still open at
 # the end prints none, as GNU sed's c\ did. The hold space holds a newline
 # while a run is going on, nothing otherwise. A replacement writes the newline as a
-# backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
+# backslash and a real newline (POSIX); `\n` in a pattern is POSIX. No
+# substitution matches the empty string at the end of a line: BSD sed aborts on
+# one when the line holds a NUL byte in a UTF-8 locale.
 redact_private_key_blocks() {
   sed -E \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/s/$/\
--/' \
-    -e '/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9_-]|[Bb]earer [A-Za-z0-9._-]{20,}/s/$/\
--/' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/s/-( ?)END /-\1\
+END /g' \
+    -e '/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9_-]|[Bb]earer [A-Za-z0-9._-]{20,}/s/-( ?)END /-\1\
+END /g' \
     -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/{' \
-    -e '/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/!s/$/\
-O/' -e 's/^/\
-/' -e '}' \
+    -e 's/^/\
+/' -e '/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/!s/^/\
+O/' -e '}' \
     -e '/-----BEGIN [A-Z ]*PRIVATE KEY BLOCK-----/,/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/{' \
-    -e '/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/!s/$/\
-O/' -e 's/^/\
-/' -e '}' \
+    -e 's/^/\
+/' -e '/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/!s/^/\
+O/' -e '}' \
     -e '/-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/{' \
-    -e '/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/!s/$/\
-O/' -e 's/^/\
-/' -e '}' \
-    -e '/^\n/!{' -e 's/\n-$//' -e 'x' -e '/^\n$/i\
+    -e 's/^/\
+/' -e '/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/!s/^/\
+O/' -e '}' \
+    -e '/^\n/!{' -e 's/\nEND /END /g' -e 'x' -e '/^\n$/i\
 ***REDACTED-PRIVATE-KEY***' -e 's/^\n$//' -e 'x' -e 'b' -e '}' \
     -e '$!{' -e 'x' -e 's/^$/\
 /' -e 'x' -e 'd' -e '}' \

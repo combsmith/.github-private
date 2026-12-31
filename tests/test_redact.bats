@@ -309,3 +309,26 @@ after" ]
   out="$(set -o pipefail; printf '%s\n' "plain text" | redact_for_markdown)"
   [ "$out" = "plain text" ]
 }
+
+# BSD sed aborts on a substitution that matches the empty string at the end of
+# a line holding a NUL byte, in a UTF-8 locale; the key-block stage has none.
+# Run under every sed found, so BSD sed is covered on macOS too. A PEM, PGP or
+# SSH2 footer at the start of a line closes its block inside another open one.
+@test "key blocks: a NUL byte, and footers inside an open block, under every sed" {
+  local cand path dir k=0 out loc
+  for cand in sed gsed /usr/bin/sed /bin/sed; do
+    path="$(command -v "$cand" 2>/dev/null)" || continue
+    k=$((k + 1)); dir="$BATS_TEST_TMPDIR/sed-$k"; mkdir -p "$dir"; ln -s "$path" "$dir/sed"
+    for loc in C en_US.UTF-8; do
+      out="$(printf 'x\0y %s\nFAKEKEYBODY1\n%s\nafter ghp_FAKEFAKEFAKEFAKEFAKEFAKE\0 %s\n' "$B" "$E" "$E" \
+        | LC_ALL="$loc" PATH="$dir:$PATH" redact_secrets | tr -d '\0')"
+      [ "$out" = "$M
+after ***REDACTED-GH-TOKEN*** $E" ] || { echo "$path $loc: $out"; return 1; }
+      out="$(printf '%s\n' "$B" '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' "${D}BEGIN PGP PRIVATE KEY BLOCK${D}" \
+        FAKEKEYBODY1 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' "${D}END PGP PRIVATE KEY BLOCK${D}" "$E" after \
+        | LC_ALL="$loc" PATH="$dir:$PATH" redact_private_key_blocks)"
+      [ "$out" = "$M
+after" ] || { echo "$path $loc: $out"; return 1; }
+    done
+  done
+}
