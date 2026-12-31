@@ -18,6 +18,8 @@
 -- attributes keeps every allowlisted record attribute as text, so a field
 -- that has no column yet can still be queried. It also holds one resource
 -- attribute, tier: the engine's task tier (#3044).
+-- The hook timing (#3172) is read from it: hook_event and total_duration_ms on
+-- claude_code.hook_execution_complete.
 --
 -- Add a new column LAST. CREATE ... IF NOT EXISTS leaves an existing table as it
 -- is, so `otel-parquet.sh ddl` adds the columns it lacks with ALTER TABLE, which

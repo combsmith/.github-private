@@ -73,6 +73,13 @@ class ApproxPercentileAggregate:
         return sorted_values[min(index, len(sorted_values) - 1)]
 
 
+def try_bigint(v):
+    try:
+        return None if v is None else int(v)
+    except ValueError:
+        return None
+
+
 def connect():
     db = sqlite3.connect(":memory:")
     db.row_factory = sqlite3.Row
@@ -84,6 +91,7 @@ def connect():
     db.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
     # a map column is stored as JSON text
     db.create_function("element_at", 2, lambda m, k: None if m is None else json.loads(m).get(k))
+    db.create_function("try_bigint", 1, try_bigint)
     db.create_function("to_utf8", 1, lambda s: None if s is None else s.encode())
     db.create_function("sha256", 1, lambda b: None if b is None else hashlib.sha256(b).digest())
     db.create_function("to_hex", 1, lambda b: None if b is None else b.hex().upper())
@@ -132,6 +140,7 @@ def translate(name):
     sql = re.sub(r"CAST\(CAST\((\S+) AS date\) \+ INTERVAL '1' DAY AS varchar\)", r"date(\1, '+1 day')", sql)
     sql = re.sub(r"array_join\(array_sort\(array_distinct\(filter\(array_agg\((\S+)\), v -> v IS NOT NULL\)\)\), ';'\)",
                  r"group_concat(\1, ';')", sql)
+    sql = re.sub(r"try_cast\((.+?) AS bigint\)", r"try_bigint(\1)", sql)
     return sql.replace("otel_agent.", "")
 
 
