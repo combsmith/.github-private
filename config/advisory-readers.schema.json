@@ -76,7 +76,7 @@
           }
         },
         "output_tokens": { "$ref": "#/$defs/count", "description": "The most tokens an answer may hold, reasoning included." },
-        "prompt_characters": { "$ref": "#/$defs/count", "description": "The longest prompt sent, in UTF-8 bytes. A longer one is not asked." },
+        "prompt_characters": { "$ref": "#/$defs/count", "description": "The longest prompt sent, in UTF-8 bytes. A longer diff is read in parts." },
         "seconds": { "$ref": "#/$defs/count", "maximum": 1200, "description": "The limit on one request; the transport refuses more than 1200 (LONGEST in scripts/advisory/transport.py)." },
         "share": { "$ref": "#/$defs/count", "description": "The seconds of the advisory step kept for this reader: the readers before it in its host family, and the one it stands in for, end their turns that much earlier." },
         "usd_per_million": {

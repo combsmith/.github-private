@@ -61,8 +61,24 @@ rule() {
   rule CostFile
 }
 
+@test "advise: a diff over the limit is read in parts, and one Result holds them all" {
+  rule Parts
+}
+
+@test "advise: no sequence of parts passes a ceiling, and cost.json never understates" {
+  rule PartsMoney
+}
+
+@test "advise: a part is asked about only while enough of the turn is left" {
+  rule PartsTime
+}
+
+@test "advise: the fallback takes over only a part that billed nothing" {
+  rule PartsFallback
+}
+
 @test "advise: every class of cases is run by a test above" {
-  diff <(sed -n 's/^class \([A-Za-z]*\)(Case):$/\1/p' "$CASES" | sort) \
+  diff <(sed -n '/^class Long(/d; s/^class \([A-Za-z]*\)(\(Case\|Long\)):$/\1/p' "$CASES" | sort) \
        <(sed -n 's/^  rule \([A-Za-z]*\)$/\1/p' "$BATS_TEST_FILENAME" | sort)
 }
 
