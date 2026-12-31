@@ -282,7 +282,9 @@ confirmation on #2710:
      --query-string "$(scripts/otel-parquet.sh render otel/athena/queries/observability-cost.sql)"
    ```
 
-   And the hooks-soak query (#3131). Set its two window dates first:
+   And the hooks-soak query (#3131). Set its window dates first. The end date
+   appears twice in the query, in the `event_date BETWEEN` and in the `settled` test
+   near the end: change both.
 
    ```sh
    aws athena create-named-query --work-group otel --database otel_agent \
