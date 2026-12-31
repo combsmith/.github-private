@@ -17,6 +17,8 @@
 #   {step: "ring", agent, channel, at}           a channel now holds the change
 #   {step: "canary", agent, channel, status, at}
 #   {step: "pause", trigger, merged, at}
+#   {step: "resumed", at}                        the first run after a pause that followed the
+#                                                merge was lifted, when a `next` lacks the change
 #   {step: "promoted", at}
 # None of them has a `result`, `spend_usd` or top-level `pause` key: mg_next reads those.
 
@@ -356,11 +358,23 @@ mo_channel_tags() {
     | sort_by(.v | tonumber) | reverse[] | .tag'
 }
 
+# mo_sweep_start   (stdin: the events of a record with a merged promotion)
+# Prints {from, resume}. from: the time the sweeps for `next` count from: the merge, or the
+# last `resumed` after it. resume: a pause followed that, so in a run of the record (which is
+# then no longer paused) the count has to start again, with a new `resumed` (#3194).
+mo_sweep_start() {
+  jq -c '
+    def last_index(f): [to_entries[] | select(.value | f) | .key] | last;
+    .[last_index(.step == "promotion-merged"):]
+    | last_index(.step == "resumed") as $r | last_index(.step == "pause") as $p
+    | {from: (if $r != null then .[$r].at else .[0].merged_at end), resume: ($p != null and $p > ($r // 0))}'
+}
+
 # mo_watch   (stdin: {agents: [mo_rings entry + {on: [channels that hold the change]}], sweeps, max_sweeps, events})
 # Prints {arrived: [{agent, channel}], judge: [{agent, channel}], lost: [agent], finished, reason}.
 #   arrived  a channel that holds the change and has no `ring` event yet
 #   judge    the furthest channel of each agent, until its canary has passed there
-#   lost     agents whose `next` still lacks the change after max_sweeps sweeps
+#   lost     agents whose `next` still lacks the change after max_sweeps sweeps (see mo_sweep_start)
 #   finished every agent is on its last channel, and passed there
 mo_watch() {
   jq -c '
