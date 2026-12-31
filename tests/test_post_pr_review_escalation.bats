@@ -763,6 +763,175 @@ write_adjudicated_verdict() { # <decision> <adjudication-json>
   ! grep -q 'Tier 4' "$COMMENT_OUT" || false
 }
 
+# ── #2830: model-written verdict text is redacted before it is posted ────────
+# The fake token is the shape redact_secrets matches; it is not a credential.
+FAKE_TOKEN="ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"
+
+@test "#2830: a secret in an approve verdict body is redacted in the posted review" {
+  local body="<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
+
+## Automated review — APPROVED
+The log showed token ${FAKE_TOKEN} in the env."
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2; cat "$REVIEW_OUT" >&2
+  [ "$status" -eq 0 ]
+  grep -q '\*\*\*REDACTED-GH-TOKEN\*\*\*' "$REVIEW_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$REVIEW_OUT" || false
+  # The approval marker survives redaction.
+  grep -q "<!-- pr-review-agent v1 sha=${SHA} decision=approved" "$REVIEW_OUT"
+}
+
+@test "#2830: a secret in a fix-request verdict body is redacted in the posted comment" {
+  fix_request_setup
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg b "- remove the hard-coded key ${FAKE_TOKEN} from config.sh" \
+    '{decision:"escalate", risk:"LOW", summary:"needs a fix", body:$b}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'fix requested' "$COMMENT_OUT"
+  grep -q '\*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+}
+
+@test "#2830: a secret in an escalation summary is redacted in the escalation comment" {
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg s "a human must rotate ${FAKE_TOKEN}" \
+    '{decision:"escalate", risk:"LOW", summary:$s, body:"- some finding"}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 101 ]
+  grep -q '\*\*Reviewer summary:\*\* a human must rotate \*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+}
+
+# pr-review escalation on #2953 (claim 2): the tier-4 note is built from the
+# code-set .adjudication record (tests/test_adjudicate.bats pins that no Fable
+# text reaches it); the only model text in the escalation comment is the summary,
+# which is redacted. A record value outside _adj_safe's charset prints "invalid".
+@test "#2953 review: an escalation with the tier-4 note carries no model text unredacted" {
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg s "a human must rotate ${FAKE_TOKEN}" \
+    '{decision:"escalate", risk:"LOW", summary:$s, body:"- some finding",
+      adjudication:{trigger:"cascade-escalate", model:"claude-fable-5-2 <!-- x -->", outcome:"ok",
+                    decision:"escalate", overrode:false, guard:""}}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 101 ]
+  grep -q 'Tier 4 (adjudicate):\*\* ran on `invalid`' "$COMMENT_OUT"
+  grep -q '\*\*Reviewer summary:\*\* a human must rotate \*\*\*REDACTED-GH-TOKEN\*\*\*' "$COMMENT_OUT"
+  ! grep -qF "$FAKE_TOKEN" "$COMMENT_OUT" || false
+  ! grep -qF '<!-- x -->' "$COMMENT_OUT" || false
+}
+
+# A private-key header with no footer makes redact_secrets drop the rest of the
+# text, which can hold the marker or the findings (#2830, PRRT 7I-hjZ / 7JOBoI).
+# Built in two parts so the file itself holds no key header.
+FOOTERLESS_HDR="-----BEGIN RSA PRIVATE"" KEY-----"
+
+@test "#2830: an approval that quotes a footerless key header before its marker is still posted" {
+  local body="The regex now matches a bare header such as
+${FOOTERLESS_HDR}
+with no footer, which is correct. SECRET-AFTER-HEADER
+<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->"
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2; cat "$REVIEW_OUT" >&2
+  [ "$status" -eq 0 ]
+  grep -q "<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->" "$REVIEW_OUT"
+  grep -q 'Part of this review was withheld' "$REVIEW_OUT"
+  grep -q 'The regex now matches a bare header such as' "$REVIEW_OUT"
+  ! grep -q 'SECRET-AFTER-HEADER' "$REVIEW_OUT" || false
+  ! grep -qF "$FOOTERLESS_HDR" "$REVIEW_OUT" || false
+}
+
+@test "#2830: a cut-short approval whose text had no approval marker for the head is still refused" {
+  local body="Looks fine.
+${FOOTERLESS_HDR}
+<!-- pr-review-agent v1 sha=0000000000000000000000000000000000000000 decision=approved risk=LOW -->"
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -ne 0 ]
+  [ ! -s "$REVIEW_OUT" ]
+}
+
+@test "#2830: a marker spanning a key header cannot hide the key from redaction" {
+  # Security read of e1585236: stripping markers from the raw text first removed
+  # the header inside one, and the key lines after it were posted.
+  local body="<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
+Review text.
+<!-- pr-review-agent v1 sha=0 ${FOOTERLESS_HDR} -->
+FAKEKEYMATERIALLINE1
+FAKEKEYMATERIALLINE2"
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2; cat "$REVIEW_OUT" >&2
+  ! grep -q 'FAKEKEYMATERIAL' "$REVIEW_OUT" || false
+  ! grep -q 'FAKEKEYMATERIAL' "$COMMENT_OUT" || false
+  [ "$status" -eq 0 ]
+  grep -q "<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->" "$REVIEW_OUT"
+}
+
+@test "#2830: a cut-short approval whose first marker names another commit is refused" {
+  local body="<!-- pr-review-agent v1 sha=0000000000000000000000000000000000000000 decision=approved risk=LOW -->
+<!-- pr-review-agent v1 sha=${SHA} decision=approved risk=LOW -->
+${FOOTERLESS_HDR}
+tail"
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2
+  [ "$status" -ne 0 ]
+  [ ! -s "$REVIEW_OUT" ]
+}
+
+@test "#2830: stripping markers on the withheld path cannot assemble a new approval marker" {
+  # Second security read: one s///g pass left the pieces either side of a stripped
+  # marker, which joined into a valid head-SHA approval marker.
+  local body="<!-- pr-review-<!-- pr-review-agent v1 sha=0 -->agent v1 sha=${SHA} decision=approved risk=LOW -->
+Review text.
+${FOOTERLESS_HDR}
+FAKEKEYBODY"
+  local vf; vf=$(write_approve_verdict "$body")
+  run bash "$POST_SCRIPT" "$PR_URL" "$vf" "false"
+  echo "$output" >&2; cat "$REVIEW_OUT" >&2
+  [ "$status" -ne 0 ]
+  [ ! -s "$REVIEW_OUT" ]
+}
+
+@test "#2830: a fix-request whose findings are cut short by redaction goes to a human" {
+  fix_request_setup
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg b "- avoid printing ${FOOTERLESS_HDR} in the log
+- SECOND-FINDING-LOST" \
+    '{decision:"escalate", risk:"LOW", summary:"needs a fix", body:$b}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 101 ]
+  ! grep -q 'fix requested' "$COMMENT_OUT" || false
+  grep -q 'Findings withheld' "$COMMENT_OUT"
+  ! grep -q 'SECOND-FINDING-LOST' "$COMMENT_OUT" || false
+  ! grep -qF "$FOOTERLESS_HDR" "$COMMENT_OUT" || false
+}
+
+@test "#2830: a fix-request with a complete key block is still delegated, the block redacted" {
+  fix_request_setup
+  local f="$TEST_DIR/verdict.json" e="-----END RSA PRIVATE"" KEY-----"
+  jq -n --arg b "- remove this key:
+${FOOTERLESS_HDR}
+FAKEKEYBODY
+${e}
+- SECOND-FINDING-KEPT" \
+    '{decision:"escalate", risk:"LOW", summary:"needs a fix", body:$b}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  echo "$output" >&2; cat "$COMMENT_OUT" >&2
+  [ "$status" -eq 0 ]
+  grep -q 'fix requested' "$COMMENT_OUT"
+  grep -q 'SECOND-FINDING-KEPT' "$COMMENT_OUT"
+  ! grep -q 'FAKEKEYBODY' "$COMMENT_OUT" || false
+}
+
 @test "#3060: a carried-forward approval is not submitted onto a PR already held" {
   held_by_automation
   local vf; vf=$(approve_verdict_at_head)

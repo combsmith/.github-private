@@ -56,6 +56,11 @@ BRANCH_PREFIX="${BRANCH_PREFIX:-incubate}"
 PR_LABEL="${PR_LABEL:-decision-brief}"
 IDEA_TITLE="${IDEA_TITLE:-discussion #${DISCUSSION_NUMBER}}"
 APPROVED="${APPROVED:-0}"
+# redact_secrets (#2830): the status summary and the package files are
+# model-written and land in a public PR body (and the DRY_RUN log) and in the
+# target repo, so they are scrubbed first.
+# shellcheck source=../lib/redact.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
 [[ "$APPROVED" == "1" || "${APPROVED,,}" == "true" ]] && APPROVED=1 || APPROVED=0
 
 [[ "$DISCUSSION_NUMBER" =~ ^[1-9][0-9]*$ ]] || { echo "::error::DISCUSSION_NUMBER must be a positive integer" >&2; exit 1; }
@@ -81,6 +86,28 @@ while IFS= read -r f; do files+=("$f"); done < <(cd "$PACKAGE_DIR" && find . -ty
 [[ ${#files[@]} -gt 0 ]] || { echo "::error::PACKAGE_DIR '$PACKAGE_DIR' holds no files" >&2; exit 1; }
 [[ -f "$PACKAGE_DIR/brief.md" ]] || { echo "::error::PACKAGE_DIR has no brief.md" >&2; exit 1; }
 
+# ── redacted copies of the files (before any write, dry run included) ─────────
+# The package files are model-written (Mary) and land in the target repo, so each
+# is redacted before it is committed (#2830, #2953 review). land-approved.sh
+# rebuilds them from comments post-discussion.sh redacted, but a brief posted
+# before that redaction, or another caller, would otherwise commit them raw.
+# redact_secrets drops everything after a private-key header with no footer; a
+# random end line, redacted with the file, survives only when nothing was
+# dropped. A file cut short that way is refused, not landed truncated.
+red_dir="$(mktemp -d)"
+trap 'rm -rf "$red_dir"' EXIT
+redact_end="redact-end-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')-$$"
+i=0
+for f in "${files[@]}"; do
+  i=$((i + 1))
+  redact_secrets <"$PACKAGE_DIR/$f" >"$red_dir/$i" || { echo "::error::could not redact ${f}; not landing" >&2; exit 1; }
+  if [[ "$({ cat "$PACKAGE_DIR/$f"; printf '\n%s\n' "$redact_end"; } | redact_secrets | tail -n 1)" != "$redact_end" ]]; then
+    echo "::error::${f} quotes a private-key header with no footer, so redaction would cut it short; not landing (#2830). Remove the key text from the brief, then land it again." >&2
+    exit 1
+  fi
+  cmp -s "$PACKAGE_DIR/$f" "$red_dir/$i" || echo "::warning::${f}: credential-shaped text was redacted before the commit (#2830)"
+done
+
 branch="${BRANCH_PREFIX}/${SLUG}"
 dest_prefix="${IDEAS_DIR}/${SLUG}"
 disc_url="https://github.com/${REPO}/discussions/${DISCUSSION_NUMBER}"
@@ -98,7 +125,7 @@ if [[ -n "${STATUS_PATH:-}" && -s "${STATUS_PATH}" ]] && jq -e . "$STATUS_PATH" 
     "**Assumptions tagged in the brief:**\n" + list(.assumptions // []) + "\n\n" +
     "**Open questions for the decider:**\n" + list(.open_questions // []) + "\n\n" +
     "**Sources cited:** " + ((.sources // []) | length | tostring)
-  ' "$STATUS_PATH")"
+  ' "$STATUS_PATH" | redact_secrets)"
 fi
 # One list line per file (a single printf with two %s would reuse the format
 # across the argument list and pair the files with each other).
@@ -213,8 +240,10 @@ base_tree="$(gh api "repos/${REPO}/git/commits/${parent_sha}" --jq '.tree.sha')"
 
 # ── one commit: blobs → tree → commit → ref ───────────────────────────────────
 tree_entries='[]'
+i=0
 for f in "${files[@]}"; do
-  blob_sha="$(jq -n --rawfile c "$PACKAGE_DIR/$f" '{content:$c, encoding:"utf-8"}' \
+  i=$((i + 1))
+  blob_sha="$(jq -n --rawfile c "$red_dir/$i" '{content:$c, encoding:"utf-8"}' \
     | gh api "repos/${REPO}/git/blobs" -X POST --input - --jq '.sha')"
   tree_entries="$(jq -c --arg p "${dest_prefix}/${f}" --arg s "$blob_sha" \
     '. + [{path:$p, mode:"100644", type:"blob", sha:$s}]' <<<"$tree_entries")"

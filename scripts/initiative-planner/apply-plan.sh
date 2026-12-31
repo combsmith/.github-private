@@ -84,7 +84,12 @@ materialize_accepted_findings() {
       | "## Story\n" + .title
         + "\n\n## Acceptance Criteria\n"
         + ([.acceptance_criteria | to_entries[] | "\(.key + 1). \(.value)"] | join("\n"))
-    ' "$PLAN_PATH")"
+    ' "$PLAN_PATH" | redact_secrets)"
+    # The story text above is model-written and is redacted BEFORE the
+    # reconcile-key marker is appended (#2830): redact_secrets drops everything
+    # after a private-key header that has no footer, so redacting the assembled
+    # body would cut the marker off and the reconcile pass would duplicate it.
+    # mutations.sh redacts the whole body again; that pass finds nothing left.
     ps_body="${ps_body}"$'\n\n'"_Materialized from a maintainer-accepted plan-critic finding for epic #${epic_number} (issue #706). Status: ready-for-dev._"$'\n'"<!-- reconcile-key: ${rk} -->"
 
     ps_out="$(create_issue "$REPO" "$ps_title" "$ps_body" "initiative")"
@@ -204,6 +209,10 @@ if [[ -n "$src" ]]; then
   # idem_key is the idempotency back-reference embedded in every epic body and
   # reused verbatim as the search key by find_existing_epic.
   idem_key="Planned from idea discussion ${disc_prefix}#${src}"
+  # Redact the model-written epic text BEFORE the idempotency footer is appended
+  # (#2830), so a private-key header with no footer cannot cut the footer off
+  # (find_existing_epic would then miss it and a re-run would duplicate the epic).
+  epic_body="$(printf '%s' "$epic_body" | redact_secrets)"
   epic_body="${epic_body}"$'\n\n'"---"$'\n'"${idem_key} by the BMAD Scrum Master initiative-planner. **Inert until a maintainer adds \`initiative:auto\`.**"
 
   # Idempotency / supersede guard: a second dispatch/auto-trigger for the same

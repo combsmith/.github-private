@@ -19,13 +19,17 @@ RIG_DETAIL_MAX_BYTES="${RIG_DETAIL_MAX_BYTES:-1500}"
 RIG_DETAIL=""
 
 # _rig_excerpt — stdin → stdout. Redacts FIRST (cutting first could split a
-# token below its redaction pattern), then bounds the result.
+# token below its redaction pattern), then bounds the result. The excerpt is
+# logged and posted on the PR (RIG_DETAIL in dev-lead-fix-reviews.sh), so it
+# fails closed (#2965): without redact_secrets it prints a placeholder, never
+# the raw output.
 _rig_excerpt() {
-  if declare -F redact_secrets >/dev/null 2>&1; then
-    redact_secrets
-  else
-    cat
-  fi | head -n "$RIG_DETAIL_MAX_LINES" | head -c "$RIG_DETAIL_MAX_BYTES"
+  if ! declare -F redact_secrets >/dev/null 2>&1; then
+    cat >/dev/null
+    echo "(excerpt withheld: redact_secrets is not loaded, so the gate's output cannot be checked for secrets)"
+    return 0
+  fi
+  redact_secrets | head -n "$RIG_DETAIL_MAX_LINES" | head -c "$RIG_DETAIL_MAX_BYTES"
 }
 
 # rig_duplicate_decl_gate <gate_script> <work_root>
