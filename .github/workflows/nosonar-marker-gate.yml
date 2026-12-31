@@ -35,7 +35,7 @@ permissions: {}
 
 concurrency:
   group: nosonar-marker-gate-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
 
 jobs:
   nosonar-marker-gate:
