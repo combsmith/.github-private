@@ -364,6 +364,11 @@ after" ]
   [ "$out" = "$M" ]
   out="$(printf '%s\n' 'x ghp_FAKEFAKE<!--' "$B" '-->FAKEFAKEFAKEFAKEFAKE' "$E" after | redact_for_markdown)"
   [ "$out" = "$M" ]
+  # The other way round: the comment opens on a key line and closes after it.
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$E" "-->FAKEFAKEFAKEFAKE2 after" | redact_for_markdown)"
+  [ "$out" = "$M" ]
+  out="$(printf '%s\n' "$B K $E ghp_FAKEFAKEFAK<!--" "$E" "-->FAKEFAKEFAKEFAKE3 after" | redact_for_markdown)"
+  [ "$out" = "$M" ]
   # An open comment with no key header in the text is still shown escaped.
   out="$(printf '%s\n' 'x <!-- open' | redact_for_markdown)"
   [ "$out" = "x &lt;!-- open" ]

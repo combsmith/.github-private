@@ -127,10 +127,11 @@ O/' -e '}' \
 #   - a token run on into a comment's closing `-->`: the full pass eats its
 #     dashes, the comment then covers other text, and a token it split is not
 #     joined. Seen as fewer `-->` after the full pass than before it.
-#   - a comment whose `-->` was on a line the key-block pass dropped: the part
-#     of a token before its `<!--` would show, cut off from the rest. Seen as
-#     a comment left open (an escaped `<!--`) once comments are stripped, when
-#     the input held a key header.
+#   - a comment whose `-->` (or `<!--`) was on a line the key-block pass
+#     dropped: the part of a token before its `<!--` (or after its `-->`)
+#     would show, cut off from the rest. Seen as a comment left open (an
+#     escaped `<!--`) or a lone `-->` once comments are stripped, when the
+#     input held a key header.
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output.
@@ -149,14 +150,15 @@ redact_for_markdown() {
     LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
     n1="$(wc -l < "$d/n1")" || rc=1
     n2="$(wc -l < "$d/n2")" || rc=1
-    # A comment left open in the key-block output, when the input held a key
-    # header (so the key-block pass dropped lines): its `-->` may have been on
-    # a dropped line. grep exits 1 on no match; 2 is an error.
+    # A comment left open, or a `-->` left with no `<!--`, in the key-block
+    # output once comments are stripped, when the input held a key header (so
+    # the key-block pass dropped lines): the other end may have been on a
+    # dropped line. grep exits 1 on no match; 2 is an error.
     open_cut=1 kh=0
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/in" || kh=$?
     if (( kh == 0 )); then
       open_cut=0
-      LC_ALL=C grep -aqF -- '&lt;!--' "$d/stripped" || open_cut=$?
+      LC_ALL=C grep -aqE -- '&lt;!--|-->' "$d/stripped" || open_cut=$?
     elif (( kh > 1 )); then
       open_cut=2
     fi
