@@ -18,6 +18,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-merge-gate.sh"
 # just removed it at (the re-enqueue stop, lib/merge-queue-state.sh).
 # shellcheck source=scripts/lib/merge-queue-state.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-state.sh"
+# mq_dequeue_if_unapproved: remove a queued PR once no approval stands (#2174).
+# shellcheck source=scripts/lib/merge-queue-dequeue.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-dequeue.sh"
 
 # Default to dry-run (true) unless explicitly set to false
 DRY_RUN="${1:-true}"
@@ -42,6 +45,32 @@ pr_is_held() {
   local held
   held=$(gh pr view "$1" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || true)
   [[ "$held" != "false" ]]
+}
+
+# Withdraw an approval posted just now on a PR that turned out to be held: dismiss the
+# review, disarm auto-merge, and dequeue the PR if the approval had queued it. Every
+# step is attempted even when an earlier one fails; any failure counts as one failure.
+# Args: repo pr_num pr_url review_id
+withdraw_approval() {
+  local repo="$1" pr_num="$2" pr_url="$3" review_id="$4" bad=0 out
+  if [[ -n "$review_id" ]]; then
+    gh api -X PUT "repos/$repo/pulls/$pr_num/reviews/$review_id/dismissals" \
+      -f message="Automated approval withdrawn: needs-human-review present after the approval was posted" >/dev/null 2>&1 ||
+      { echo "    ✗ could not dismiss review $review_id — a maintainer must dismiss it"; bad=1; }
+  else
+    echo "    ✗ no review id returned — a maintainer must dismiss the approval"
+    bad=1
+  fi
+  if ! out=$(gh pr merge "$pr_url" --disable-auto 2>&1); then
+    echo "    ✗ could not disable auto-merge: $out"
+    bad=1
+  fi
+  mq_dequeue_if_unapproved "$pr_url" || true
+  approved=$((approved - 1))
+  skipped=$((skipped + 1))
+  if [[ "$bad" -ne 0 ]]; then
+    failed=$((failed + 1))
+  fi
 }
 
 # Build list of all repos
@@ -106,16 +135,7 @@ while IFS= read -r repo; do
         if pr_is_held "$pr_url"; then
           echo "    - labelled needs-human-review (or labels unreadable) after approving — withdrawing the approval and disarming auto-merge"
           review_id=$(jq -r '.id // empty' <<<"$review_resp" 2>/dev/null || true)
-          if [[ -n "$review_id" ]]; then
-            gh api -X PUT "repos/$repo/pulls/$pr_num/reviews/$review_id/dismissals" \
-              -f message="Automated approval withdrawn: needs-human-review present after the approval was posted" >/dev/null 2>&1 ||
-              echo "    ✗ could not dismiss review $review_id — a maintainer must dismiss it"
-          else
-            echo "    ✗ no review id returned — a maintainer must dismiss the approval"
-          fi
-          gh pr merge "$pr_url" --disable-auto >/dev/null 2>&1 || true
-          approved=$((approved - 1))
-          skipped=$((skipped + 1))
+          withdraw_approval "$repo" "$pr_num" "$pr_url" "$review_id"
           continue
         fi
 
@@ -127,7 +147,8 @@ while IFS= read -r repo; do
         if [[ "$automerge" != "true" ]]; then
           mq_rc=0
           if pr_is_held "$pr_url"; then
-            echo "    - labelled needs-human-review after approving — not enabling auto-merge"
+            echo "    - labelled needs-human-review after approving — withdrawing the approval, not enabling auto-merge"
+            withdraw_approval "$repo" "$pr_num" "$pr_url" "$(jq -r '.id // empty' <<<"$review_resp" 2>/dev/null || true)"
           elif ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
             echo "    - base is not the default branch (or unreadable) — not enabling auto-merge (#3012)"
           else
