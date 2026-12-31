@@ -549,6 +549,18 @@ setup() {
   [[ "$status" -eq 2 ]]
 }
 
+@test "acv_bot_comment_is_acknowledgement: a negation with either apostrophe -> rc2 in C and UTF-8 (#3195)" {
+  local LC_ALL n q
+  for LC_ALL in C C.UTF-8; do
+    for n in can couldn won don doesn didn; do
+      for q in "'" "’" ""; do
+        run acv_bot_comment_is_acknowledgement "I ${n}${q}t acknowledge this refutation."
+        [[ "$status" -eq 2 ]] || { echo "LC_ALL=$LC_ALL ${n}${q}t: rc $status"; return 1; }
+      done
+    done
+  done
+}
+
 @test "acv_bot_comment_is_acknowledgement: negated 'unable to fully acknowledge' -> rc2 (not an ack, fail closed)" {
   run acv_bot_comment_is_acknowledgement "We are unable to fully acknowledge the change."
   [[ "$status" -eq 2 ]]
