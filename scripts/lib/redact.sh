@@ -83,7 +83,8 @@ redact_private_key_blocks() {
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
 # private-key blocks only, then the full redact_secrets, then strip HTML
 # comments, then redact_secrets again, then drop any token-class run glued to a
-# marker. The first pass catches every whole key header.
+# marker, on either side (a comment can split a token so the full pass masks only
+# its suffix, leaving the first part just before the marker). The first pass catches every whole key header.
 #
 # The full pass before the strip keeps this at least as strict as
 # redact_secrets on the key-block output: the strip only removes text, and the
@@ -127,7 +128,8 @@ redact_for_markdown() {
     else
       # Into a file first, so a failed stage prints nothing.
       redact_strip_html_comments < "$d/tokens" | redact_secrets \
-        | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' > "$d/out"
+        | sed -E -e 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' \
+          -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out"
       local st=("${PIPESTATUS[@]}")
       if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
         cat "$d/out" || rc=1
