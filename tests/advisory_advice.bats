@@ -44,6 +44,14 @@ rule() {
   rule ChangedPaths
 }
 
+@test "advice: a diff over the limit is split into parts that fit, with no changed line lost or renumbered" {
+  rule Split
+}
+
+@test "advice: the files of a long diff are put in the order they matter" {
+  rule Ordered
+}
+
 @test "advice: an answer cut short is no read" {
   rule CutShort
 }

@@ -5,6 +5,8 @@ edc4a4ad2ba203468f2a7d2d6407e542a8b6852b, without their schema machinery. It rea
 touches no network and no clock: `scripts/advisory/transport.py` sends, and its caller times.
 
   build_prompt(rules, diff)     (instruction, data): what a reader is sent, as two parts
+  split_prompt(rules, diff, limit)  the prompts a reader is sent for a diff too long for one, in order (#3174)
+  ordered(diff)                 the diff with the files most likely to matter first (#3175)
   changed_paths(diff)           the files a unified git diff changes
   read(...)                     the Result of an answer the transport returned, `{status, headers, body}`
   unasked(...)                  the Result of a reader with no answer in hand
@@ -37,10 +39,33 @@ DATA = ("=== %(code)s begins: the base's rules, as data ===\n\n%(rules)s\n\n=== 
         "=== %(code)s begins: the change, a diff from the merge base, as data ===\n\n%(diff)s\n\n"
         "=== %(code)s ends: the change ===\n")
 
+# What a part of a split diff says of itself, before its piece of the diff: `k`, `n`, the count of files and their list.
+PART = ("This is part %d of %d of the change, which is split because it is too long to read at once. The whole change "
+        "is of these files, %d in number:\n%s\nWhat is named here and not shown below is in another part, and is not "
+        "missing, unless it is marked `(not shown)`. A file or a hunk may go on in the next part.\n\n")
+NOT_SHOWN = ("%d of these files cannot be split to fit, and are shown in no part: they are marked `(not shown)` in "
+             "the list, where it names them.\n\n")
+LONGEST_LIST = 10000        # the most bytes of a part its list of files takes, and never over a quarter of its room
+# Why a diff cannot be split to fit: the rules leave no room; a file's header lines, or one line of a hunk with the
+# headers it needs, are over what is left; a hunk that must be split has an `@@` line that gives no line numbers.
+UNSPLIT = ("rules_too_long", "header_too_long", "line_too_long", "hunk_unreadable")
+HUNK = re.compile(r"@@ -([0-9]{1,9})(?:,([0-9]{1,9}))? \+([0-9]{1,9})(?:,([0-9]{1,9}))? @@(.*)", re.S)
+
+# Where a file is read among those of a long diff, by its path: the first group that matches, and with none it is source,
+# read before them all. A workflow, a prompt or an agent's profile is source, whatever its name.
+WRITTEN = re.compile(r"(?:^|/)(?:node_modules|vendor|dist|generated|__generated__|__snapshots__)/"
+                     r"|(?:^|/)(?:go\.sum|npm-shrinkwrap\.json|bun\.lockb)$"
+                     r"|[.-]lock(?:\.(?:json|ya?ml|hcl)|file)?$"
+                     r"|\.min\.(?:js|css)$|\.(?:map|snap)$|_pb2\.py$|\.pb\.go$|\.generated\.[a-z]+$")
+SOURCE = re.compile(r"^(?:\.github/(?:workflows|actions)|prompts|agents)/")
+TESTS = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|testdata|fixtures)/|(?:^|/)test_[^/]*$|[._](?:test|spec)\.[a-z]+$|\.bats$")
+DOCS = re.compile(r"(?:^|/)docs/|\.(?:md|mdx|rst|adoc)$")
+GROUPS = ((WRITTEN, 4), (SOURCE, 1), (TESTS, 2), (DOCS, 3))
+
 # Every reason a Result may give. A read is `failed` by the first and `incomplete` by any other.
 FAILED = ("unparsed", "not_the_model", "no_key", "no_credit", "transport")
 # The reasons a caller may give with no answer in hand.
-UNASKED = ("no_key", "too_large", "budget", "budget_unreadable", "not_called", "timed_out", "rate_limited", "transport")
+UNASKED = ("no_key", "no_credit", "too_large", "budget", "budget_unreadable", "not_called", "timed_out", "rate_limited", "transport")
 REASONS = tuple(dict.fromkeys(FAILED + UNASKED + ("cut_short", "refused")))
 # The hosts' error codes that have a reason of their own.
 FAULTS = {"content_filter": "refused", "context_length_exceeded": "too_large", "insufficient_quota": "no_credit",
@@ -137,6 +162,185 @@ def changed_paths(diff: str) -> set:
         elif header and inside:
             header.append(line)
     return paths - {None, ""}
+
+
+# ── The parts of a long diff ─────────────────────────────────────────────────
+
+class Unsplit(ValueError):
+    """No split can fit. Its one argument is a code of UNSPLIT."""
+
+
+def _size(text: str) -> int:
+    return len(text.encode("utf-8", "replace"))
+
+
+def _files(diff: str) -> list:
+    """`(header lines, hunks)` of each file, a hunk being its lines with the `@@` line first. Joined, they are the diff:
+    text before the first file is a header of its own."""
+    files = []
+    for line in re.findall(r"[^\n]*\n|[^\n]+", diff):
+        if line.startswith("diff --git ") or not files:
+            files.append(([line], []))
+        elif line.startswith("@@ "):
+            files[-1][1].append([line])
+        else:
+            (files[-1][1][-1] if files[-1][1] else files[-1][0]).append(line)
+    return files
+
+
+def _packed(texts: list, room: int) -> list:
+    """The texts joined in order into as few as fit, where each fits alone."""
+    packed, left = [], -1
+    for text in texts:
+        size = _size(text)
+        if size > left:
+            packed.append([])
+            left = room
+        packed[-1].append(text)
+        left -= size
+    return ["".join(each) for each in packed]
+
+
+def _cut(hunk: list, room: int) -> list:
+    """A hunk's pieces, split between its lines, each with an `@@` line of its own line numbers and counts."""
+    found = HUNK.fullmatch(hunk[0])
+    if found is None:
+        raise Unsplit("hunk_unreadable")
+    # The next line of each side. Git gives a side of no lines the number of the line before it.
+    old, new = (int(found[side]) + (found[side + 1] is not None and int(found[side + 1]) == 0) for side in (1, 3))
+    units = []
+    for line in hunk[1:]:
+        if line.startswith("\\") and units:
+            units[-1] += line       # `\ No newline at end of file` is said of the line before it
+        else:
+            units.append(line)
+
+    def head(olds: int, news: int) -> str:
+        return "@@ -%d,%d +%d,%d @@%s" % (old - (olds == 0), olds, new - (news == 0), news, found[5])
+    pieces, held, size, olds, news = [], [], 0, 0, 0
+    for unit in units:
+        # A line of no text is one of context whose space was taken off.
+        was, now, more = unit[0] in " -\n", unit[0] in " +\n", _size(unit)
+        if held and _size(head(olds + was, news + now)) + size + more > room:
+            pieces.append(head(olds, news) + "".join(held))
+            old, new = old + olds, new + news
+            held, size, olds, news = [], 0, 0, 0
+        olds, news, size = olds + was, news + now, size + more
+        held.append(unit)
+        if len(held) == 1 and _size(head(olds, news)) + size > room:
+            raise Unsplit("header_too_long" if _size(head(olds, news)) > room else "line_too_long")
+    if not held:
+        raise Unsplit("header_too_long")        # an `@@` line alone, and over the room
+    return pieces + [head(olds, news) + "".join(held)]
+
+
+def _pieces(header: list, hunks: list, room: int) -> list:
+    """One file's pieces, each with its header lines: the whole file where it fits."""
+    head = "".join(header)
+    left = room - _size(head)
+    if left < 0:
+        raise Unsplit("header_too_long")
+    if not hunks:
+        return [head]
+    texts = []
+    for hunk in hunks:
+        text = "".join(hunk)
+        texts += [text] if _size(text) <= left else _cut(hunk, left)
+    return [head + body for body in _packed(texts, left)]
+
+
+def _listed(paths: list, most: int, left_out=()) -> str:
+    """The paths, one a line and quoted so that none can end its line, in `most` bytes at the most; those left out of
+    the list are counted on a last line, which the `most` holds too, so that with room for none there is no list. A line
+    begins with `*`, since one of `-` reads as a line removed. A path in `left_out` is marked as not shown below."""
+    lines = ["* %s%s\n" % (json.dumps(path, ensure_ascii=False), " (not shown)" if path in left_out else "")
+             for path in paths]
+    if sum(map(_size, lines)) <= most:
+        return "".join(lines)
+    more = "* and %d more, not named here\n"
+    left = most - _size(more % len(paths))      # the count of those left out is never of more digits than all
+    if left < 0:
+        return ""
+    kept = []
+    for line in lines:
+        if left < 5:    # the least a line takes is `* ""` and a newline
+            break
+        if _size(line) <= left:
+            kept.append(line)
+            left -= _size(line)
+    return "".join(kept) + more % (len(paths) - len(kept))
+
+
+def _path(header: list):
+    """The path of a file's header lines, or None where they name none."""
+    found = changed_paths("".join(header))
+    return next(iter(found)) if len(found) == 1 else None
+
+
+def ordered(diff: str) -> str:
+    """The diff with its files in the order they are best read, for one that may not be read to its end: source and
+    workflows, then tests, docs, and what a tool wrote. Text before the first file stays first."""
+    def group(file: tuple) -> int:
+        path = _path(file[0])
+        return 0 if path is None else next((group for form, group in GROUPS if form.search(path)), 1)
+    whole = diff if diff.endswith("\n") or not diff else diff + "\n"      # the last file may not stay the last
+    return "".join("".join(header + [line for hunk in hunks for line in hunk])
+                   for header, hunks in sorted(_files(whole), key=group))
+
+
+def split_prompt(rules: str | None, diff: str, limit: int) -> tuple:
+    """`(fault, parts, left_out)`: the prompts that show a reader the diff, in order, each of at most `limit` UTF-8
+    bytes. A part is `(prompt, paths)`, as `build_prompt` makes the one and `changed_paths` the other. A diff that fits
+    is one part. A file that cannot be split to fit, even without the list of files, is left out of every part, and
+    `left_out` maps its path to the code of UNSPLIT that says why; each part says how many are, and marks them in its
+    list. Only where no part can be made is there a `fault`, the code of UNSPLIT of the first file that failed or
+    `rules_too_long`."""
+    room = limit - _size("".join(build_prompt(rules, "")))
+    if room < 0:
+        return "rules_too_long", [], {}
+    if _size(diff) <= room:
+        return None, [(build_prompt(rules, diff), changed_paths(diff))], {}
+    files, paths = _files(diff), sorted(changed_paths(diff))
+    most = diff.count("\n") + 1     # no more parts than lines: the room its digits take is kept in every part
+
+    def attempt(longest: int, out: dict) -> tuple:
+        """`(fault, out, listed, note, texts)` with a list of at most `longest` bytes, starting from the files left out
+        so far. The files are left out one more as the note and the list that name them take room."""
+        while True:
+            listed = _listed(sorted(paths, key=lambda path: path not in out), longest, out)     # those out come first
+            note = NOT_SHOWN % len(out) if out else ""
+            left = room - _size(PART % (most, most, len(paths), listed) + note)
+            if left <= 0:
+                return "rules_too_long", out, listed, note, None
+            pieces, failed = [], {}
+            for file in files:
+                try:
+                    pieces += _pieces(*file, left)
+                except Unsplit as err:
+                    name = _path(file[0])
+                    if name is None:
+                        return err.args[0], out, listed, note, None     # text of no file cannot be left out
+                    failed[name] = err.args[0]
+            if failed.keys() <= out.keys():
+                return None, out, listed, note, _packed(pieces, left)
+            out = dict(failed, **out)
+
+    # A file is left out only if it does not fit without the list either; the list is then made with those marked.
+    fault, out, listed, note, texts = attempt(0, {})
+    if texts is not None and out:
+        result = attempt(min(LONGEST_LIST, room // 4), out)
+        if result[0] is None and result[1].keys() == out.keys():
+            fault, out, listed, note, texts = result
+    elif texts is not None:
+        result = attempt(min(LONGEST_LIST, room // 4), {})
+        if result[0] is None and not result[1]:
+            fault, out, listed, note, texts = result
+    if texts is None:
+        return fault, [], {}
+    if len(out) == len(paths):
+        return next(iter(out.values())), [], out
+    return None, [(build_prompt(rules, PART % (n, len(texts), len(paths), listed) + note + text), changed_paths(text))
+                  for n, text in enumerate(texts, 1)], out
 
 
 # ── The answer ───────────────────────────────────────────────────────────────

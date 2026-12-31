@@ -91,6 +91,20 @@ posted() {
 $5" '[[{user: {login: $login}, body: $body}]]' > "$FIX/$1.$2"
 }
 
+# escalated <pr> <login> <sha> <text> [<reset>] — the escalation comment on a PR, in the words
+# of post-pr-review.sh. It was created at 10:00:05; a later <reset> is one edited in place.
+escalated() {
+  jq -n --arg login "$2" --arg reset "${5:-2026-01-01T10:00:00Z}" --arg body "## Automated review — escalated to human
+
+The automated review cascade escalated this PR to a human reviewer at review cycle 0/3 (risk: HIGH, reviewed commit \`$3\`).
+
+**Reviewer summary:** $4" '
+    [[{user: {login: $login}, created_at: "2026-01-01T10:00:05Z",
+       updated_at: (if $reset > "2026-01-01T10:00:05Z" then $reset else "2026-01-01T10:00:05Z" end),
+       body: "<!-- pr-review-agent human-escalation v1 -->\n<!-- pr-review-agent human-escalation reset=\($reset) -->\n\($body)"}]]' \
+    > "$FIX/comments.$1"
+}
+
 # one_finding <findings json> — one Kimi read of PR 7 at SHA_A, holding those findings.
 one_finding() {
   local d
@@ -220,6 +234,88 @@ three_reviews() {
   posted reviews 7 somebody "$SHA_A" 'src/a.sh:40'
   report
   has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+}
+
+@test "also raised: an escalation of the commit is compared as a review is" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:45`.'
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **yes**'
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:46`.'
+  report
+  has 'also raised by pr-review: **not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)'
+  # Escalated again at the same commit: nothing of this commit was lost, but it is still a summary.
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:46`.' 2026-01-01T12:00:00Z
+  report
+  has 'also raised by pr-review: **not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)'
+  # A review of the commit itself that does not name the place still says no.
+  posted reviews 7 donpetry-bot "$SHA_A" 'src/other.sh:1'
+  report
+  has 'also raised by pr-review: **no**'
+}
+
+@test "also raised: two escalations on one PR, each for its own commit, are each read for theirs" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:40`.'
+  local first
+  first="$(cat "$FIX/comments.7")"
+  escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40 as well.'
+  jq -s '[[.[0][0][0], .[1][0][0]]]' <(echo "$first") "$FIX/comments.7" > "$FIX/comments.7.new"
+  mv "$FIX/comments.7.new" "$FIX/comments.7"
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **yes**'
+  # The one of SHA_A does not name the place; the one of SHA_B must not be taken for it.
+  escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:90`.'
+  first="$(cat "$FIX/comments.7")"
+  escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40 as well.'
+  jq -s '[[.[0][0][0], .[1][0][0]]]' <(echo "$first") "$FIX/comments.7" > "$FIX/comments.7.new"
+  mv "$FIX/comments.7.new" "$FIX/comments.7"
+  report
+  has 'also raised by pr-review: **not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)'
+}
+
+@test "also raised: an escalation of another commit does not count, whatever its summary names" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_B" "Unlike (risk: LOW, reviewed commit \`$SHA_A\`), src/a.sh:40 breaks."
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+}
+
+@test "also raised: an escalation that was replaced is said to be" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40' 2026-01-01T12:00:00Z
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **not known** (it posted no review of this commit, but an earlier escalation on this PR was replaced by the one of `bbbbbbbbbb` and may have been of this commit)'
+  # A review of the commit itself still answers.
+  posted reviews 7 donpetry-bot "$SHA_A" 'src/a.sh:40'
+  report
+  has 'also raised by pr-review: **yes**'
+}
+
+@test "also raised: an escalation by another account is ignored" {
+  one_finding "$(finding blocking src/a.sh 40 t)"
+  escalated 7 somebody "$SHA_A" 'src/a.sh:40'
+  report
+  [ "$status" -eq 0 ]
+  has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+  escalated 7 somebody "$SHA_B" 'src/a.sh:40' 2026-01-01T12:00:00Z
+  report
+  has 'also raised by pr-review: **not known** (it posted no review of this commit)'
+}
+
+# The report reads the commit and the time out of these words, so a change to them must fail here.
+@test "post-pr-review.sh still writes the escalation the report reads" {
+  local post="$BATS_TEST_DIRNAME/../scripts/post-pr-review.sh"
+  # shellcheck disable=SC2016  # text of the script, not expansions
+  grep -A 5 -F 'ESC_BODY=$(cat <<ESC_END' "$post" > "$FIX/esc"
+  [ "$(sed -n 2p "$FIX/esc")" = '$ESCALATION_COMMENT_MARKER' ]
+  [ "$(sed -n 3p "$FIX/esc")" = '<!-- pr-review-agent human-escalation reset=$ESC_RESET_TS -->' ]
+  grep -qxF "ESCALATION_COMMENT_MARKER='<!-- pr-review-agent human-escalation v1 -->'" "$post"
+  grep -qF '(risk: $RISK, reviewed commit \`$PR_HEAD_SHA\`)' "$post"
 }
 
 @test "also raised: reviews that cannot be read are not a no" {
@@ -353,6 +449,66 @@ mark_result() {
   # shellcheck disable=SC2016  # jq program text
   for change in '.fault = "@octocat hi"' '.malformed = {"@octocat hi": 1}' '.malformed = {line: "@octocat hi"}' \
                 '.malformed = ["@octocat hi"]' '.malformed = {line: 1.5}'; do
+    rm -rf "$FIX/tree.1"
+    echo '{"artifacts":[]}' > "$FIX/artifacts"
+    one_finding '[]'
+    mark_result 1 7 "$SHA_A" kimi "$change"
+    seal 1
+    report
+    [ "$status" -eq 0 ]
+    hasnt octocat
+    has '**1 file(s) could not be read**, in artifact(s) 1'
+  done
+}
+
+@test "partial reads: counted apart from whole ones, with the parts read and the parts there were" {
+  three_reviews
+  mark_result 1 7 "$SHA_A" astra '.parts = {count: 2, read: 2, not_read: []}'
+  mark_result 1 7 "$SHA_A" kimi '.parts = {count: 4, read: 3, not_read: ["SECRET-PATH"]}'
+  mark_result 2 8 "$SHA_A" kimi '.parts = {count: 1, read: 1, not_read: []}'
+  mark_result 2 9 "$SHA_B" kimi '.parts = {count: 5, read: 1, not_read: ["SECRET-PATH"]}'
+  seal 1
+  seal 2
+  report --days 3
+  [ "$status" -eq 0 ]
+  hasnt 'could not be read'
+  hasnt SECRET-PATH
+  has '| `kimi` | 3 | 1 (33%) | `partial` 2 | – |'
+  has '| `kimi` | 2 | 4 of 9 | `rate_limited` 1, `timed_out` 1 |'
+  has '| `astra` | 0 | – | – |'
+}
+
+@test "partial reads: a fallback that read some parts and was not called for others was asked" {
+  local d
+  d="$(review_dir 1 7 "$SHA_A")"
+  result "$d" kimiazure incomplete not_called 1 90 0.5 "$(finding minor x 1 t)"
+  cost "$d" single true '{"kimiazure": {"family": "azure", "asks": 1, "cost_usd": 0.5}}'
+  mark_result 1 7 "$SHA_A" kimiazure '.parts = {count: 4, read: 1, not_read: ["a", "b"]}'
+  seal 1
+  list_artifact 1 "${TODAY}T00:00:01Z"
+  report
+  [ "$status" -eq 0 ]
+  has '| `kimiazure` | 1 | 0 (0%) | `partial` 1 | – | $0.50 |'
+  has '| `kimiazure` | 1 | 1 of 4 | `not_called` 1 |'
+}
+
+@test "partial reads: a Result that read no part, or from before the parts, is not one" {
+  three_reviews
+  mark_result 2 9 "$SHA_B" kimi '.parts = {count: 5, read: 0, not_read: ["a"]}'
+  seal 2
+  report --days 3
+  [ "$status" -eq 0 ]
+  hasnt 'could not be read'
+  has '| `kimi` | 3 | 1 (33%) | `rate_limited` 1, `timed_out` 1 |'
+  has '| `kimi` | 0 | – | – |'
+}
+
+@test "partial reads: parts of another shape do not reach the report" {
+  local change
+  # shellcheck disable=SC2016  # jq program text
+  for change in '.parts = "@octocat"' '.parts = {count: 1}' '.parts = {count: 1, read: 2, not_read: []}' \
+                '.parts = {count: 2, read: 1.5, not_read: []}' '.parts = {count: "@octocat", read: 1, not_read: []}' \
+                '.parts = {count: 2, read: 1, not_read: "@octocat"}'; do
     rm -rf "$FIX/tree.1"
     echo '{"artifacts":[]}' > "$FIX/artifacts"
     one_finding '[]'

@@ -2,8 +2,8 @@
 # scripts/lib/advisory-reads.sh — pr-review's advisory reads (#3089, epic #3083,
 # ADR-0026): two other model families read the PR between triage and the review model.
 # This file decides whether to ask, gathers what scripts/advisory/advise.py needs, and
-# records what came of it. In the mode `on` it also hands the completed Results to the
-# review model as claims to check, and credits what that model adopts (#3093).
+# records what came of it. In the mode `on` it also hands the completed and the partial
+# Results to the review model as claims to check, and credits what that model adopts (#3093).
 #
 # Env (the "Review each PR" step of .github/workflows/pr-review.yml):
 #   PR_REVIEW_ADVISORY_READS  off (default), shadow or on. In `shadow` the reads run and
@@ -188,7 +188,7 @@ _advisory_reads_handover() {
 }
 
 # advisory_reads_hand_over <pr_url> <head_sha> <claims_file>
-#   Write the completed Results to <claims_file>, for advisory_reads_with to name. An
+#   Write the completed and the partial Results to <claims_file>, for advisory_reads_with to name. An
 #   engine fallback's second run finds the Results of the first.
 advisory_reads_hand_over() {
   _ADVISORY_READS_OUT="" _ADVISORY_READS_CLAIMS=""
@@ -198,7 +198,7 @@ advisory_reads_hand_over() {
   _advisory_reads_handover claims --out "$3" || rm -f "$3"
   if [[ -s "$3" ]]; then
     _ADVISORY_READS_CLAIMS="$3"
-    echo "    [advisory] the completed reads are given to the review model"
+    echo "    [advisory] the completed and partial reads are given to the review model"
   fi
 }
 

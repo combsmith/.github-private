@@ -2471,7 +2471,8 @@ run_writer() {
   if [[ -n "$_tmp" ]]; then
     # Redact once: write secret-scrubbed content to the persisted path, then
     # use that redacted file as the source for the step summary so credentials
-    # cannot leak via /tmp persistence or the public run summary.
+    # cannot leak via /tmp persistence or the public run summary. Patterns
+    # kept in sync with scripts/dev-lead-fix-reviews.sh:redact_secrets.
     #
     # This runs for ALL terminal paths — success, generic failure, AND the
     # rate-limit early return below — so the session output (where the real
@@ -2480,8 +2481,8 @@ run_writer() {
     # capture ($_tmp), which redaction leaves intact (separate file), so
     # persisting first is safe.
     rm -f "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"
-    if ! declare -F redact_secrets > /dev/null 2>&1 \
-      || ! redact_secrets < "$_tmp" > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"; then
+    if ! { declare -F redact_secrets >/dev/null 2>&1 \
+      && redact_secrets < "$_tmp" > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"; }; then
       : > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt" 2>/dev/null || true
       echo "::warning::Failed to redact/persist $DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt" >&2
     fi

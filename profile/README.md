@@ -14,15 +14,18 @@ standards, and agentic infrastructure.
 | [bmad-bgreat-suite](https://github.com/combsmith/bmad-bgreat-suite) | BMad Operations Suite — SRE and DevOps agents and workflows for the BMad Method ecosystem | Shell |
 | [broodly](https://github.com/combsmith/broodly) | Field-first beekeeping decision-support app — Expo/React Native mobile + Go GraphQL API on GCP | HTML |
 | [broodminder-data](https://github.com/combsmith/broodminder-data) | Unified Python client, CLI, bulk export, periodic delta sync, OpenAPI 3.1 spec, and MCP server for BroodMinder beehive data | Python |
+| [cloudalbumsync](https://github.com/combsmith/cloudalbumsync) | CloudAlbumSync — macOS Photos Library to NAS & Immich Sync | Python |
 | [empower-personal-dashboard](https://github.com/combsmith/empower-personal-dashboard) | Modern Python client and CLI for the Empower Personal Dashboard (formerly Personal Capital) API with 2FA, session persistence, balances, holdings, and transactions. | Python |
-| [google-app-scripts](https://github.com/combsmith/google-app-scripts) | OrganizerBot — free automations for Gmail™, Google Calendar™ and Google Drive™ that run entirely in your own Google account | JavaScript |
 | [incubator](https://github.com/combsmith/incubator) | Product incubator: pre-product idea Discussions, decision briefs/PRD-lite, and disposable POCs. Ideas graduate to their own product repo once a POC proves out. Front-of-funnel for the .github-private ideation pipeline. | Python |
+| [ledgercomb](https://github.com/combsmith/ledgercomb) | ToS-compliant BYOT financial-data extractor and atomic Beancount / plain-text ledger writer | Python |
 | [markets](https://github.com/combsmith/markets) | Market-day coordination for local farmer and art markets — vendors post updates, managers publish, customers see what's there today | HTML |
+| [organizerbot](https://github.com/combsmith/organizerbot) | OrganizerBot — free automations for Gmail™, Google Calendar™ and Google Drive™ that run entirely in your own Google account | JavaScript |
 | [repo-template](https://github.com/combsmith/repo-template) | Org template repository: one-click scaffold for new combsmith repos. Files via 'Use this template'; non-file standards via bootstrap. See epic combsmith/.github-private#964. | Shell |
 | [software-factory](https://github.com/combsmith/software-factory) | The Factory's decision core: a pure, checkable Kernel over GitHub facts, with schemas, lifecycles and a simulator | Python |
 | [software-factory-canary](https://github.com/combsmith/software-factory-canary) | Throwaway repo for the Factory's platform trials. Nothing here is depended on. | Shell |
 | [software-factory-control-room](https://github.com/combsmith/software-factory-control-room) | Derived, public history of the Software Factory (dated files; read by no decision) | — |
-| [worldchest](https://github.com/combsmith/worldchest) | Automatic backup, sync, restore and versioning for Minecraft Bedrock worlds on kids' devices (not an official Minecraft product) | — |
+| [spendcomb](https://github.com/combsmith/spendcomb) | Offline-first, ledger-agnostic subscription-creep, price-hike, zombie-renewal, and anomaly watchdog for Beancount/Fava, hledger, Firefly III, Actual Budget, Plaid, SimpleFIN, and CSV/OFX exports. | Python |
+| [worldchest](https://github.com/combsmith/worldchest) | Automatic backup, sync, restore and versioning for Minecraft Bedrock worlds on kids' devices (not an official Minecraft product) | Python |
 
 ## Standards & Practices
 
@@ -111,7 +114,8 @@ Scheduled reports and dashboards post as issues or workflow-run summaries for ma
 | [`docs-health-check.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/docs-health-check.yml) | Docs health check — flags stale/broken docs as an issue |
 | [`engine-token-liveness.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/engine-token-liveness.yml) | Engine-token liveness monitor — asserts dev-lead/pr-review caller stubs are not failing at the "Engine token preflight" step, and escalates a sustained fleet-wide outage that would otherwise go unalerted (#1587) |
 | [`hooks-probe.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/hooks-probe.yml) | Manually dispatched probe of whether and how Claude Code hooks load and fire in CI |
-| [`model-ab.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/model-ab.yml) | Manually dispatched Opus 5.5 vs 4.8 held-out A/B + liveness/effort probe |
+| [`model-ab.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/model-ab.yml) | Manually dispatched candidate vs incumbent (default Opus 5.6 vs 5.5) held-out A/B + liveness/effort probe |
+| [`model-detection.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/model-detection.yml) | Daily model detection — one onboarding issue per line for a newer model (combsmith/.github-private#2125), its prices (combsmith/.github-private#2126), the A/B and shadow gates (combsmith/.github-private#2127), the promotion through the rings (combsmith/.github-private#2128), and the replacement of retiring models (combsmith/.github-private#2130) |
 | [`premature-closure-audit.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/premature-closure-audit.yml) | Premature-closure audit — flags issues closed as completed with no merged closing PR, and OPEN issues carrying an unbacked completion claim (#1445) |
 | [`reviewer-report.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/reviewer-report.yml) | Reviewer scorecard (per workflow-run summary) — per-reviewer PR-review activity |
 | [`skill-eval-report.yml`](https://github.com/combsmith/.github-private/blob/main/.github/workflows/skill-eval-report.yml) | Skill-eval results report — agent skill pass/fail trends (self-improving-skills pipeline) |

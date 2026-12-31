@@ -469,6 +469,23 @@ $9B figure inside a code fence is not a claim\
   grep -q '"op":"discussion_comment"' "$TMP/dry.jsonl"
 }
 
+@test "open-pr (#2830): a secret in the model-written status summary is redacted in the PR body" {
+  # The fake token is the shape redact_secrets matches; it is not a credential.
+  pkg="$(copy_good)"
+  jq -n '{recommendation:"go (key sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000)", score:7, status:"ready",
+          assumptions:["the log showed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234"], open_questions:[], sources:[]}' >"$TMP/status.json"
+  mock_gh 'echo "gh must not be called in dry-run" >&2; exit 99'
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" \
+    DISCUSSION_NUMBER=413 IDEA_TITLE="WidgetLint" GIT_USER_NAME=tester STATUS_PATH="$TMP/status.json" \
+    run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -eq 0 ]
+  body="$(jq -r 'select(.op=="open_pr") | .body' "$TMP/dry.jsonl")"
+  [[ "$body" == *"**Recommendation:** go (key ***REDACTED-API-KEY***)"* ]]
+  [[ "$body" == *"- the log showed ***REDACTED-GH-TOKEN***"* ]]
+  run grep -cE 'sk-ant-FAKE|ghp_FAKE' "$TMP/dry.jsonl"
+  [ "$output" = "0" ]
+}
+
 @test "open-pr: rejects a bad slug and a package without brief.md before any call" {
   mock_gh 'exit 0'
   pkg="$(copy_good)"
@@ -531,6 +548,48 @@ exit 0'
   grep -q 'addDiscussionComment' "$GH_LOG"
   grep -q 'pr_url=https://github.com/acme/widgets/pull/10' "$TMP/out"
   ! grep -qF '.github-private' "$GH_LOG" || false
+}
+
+@test "open-pr (#2830, #2953 review): a secret in a package file is redacted before the file is committed" {
+  # The fake token is the shape redact_secrets matches; it is not a credential.
+  # The PEM block is assembled from pieces so no literal key header is committed.
+  pkg="$(copy_good)"
+  local dashes="-----"
+  printf '\nThe scraper log printed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 once.\n' >>"$pkg/brief.md"
+  printf '\n%sBEGIN RSA PRIVATE KEY%s\nFAKEKEYBODYLINE01\n%sEND RSA PRIVATE KEY%s\nafter the key\n' \
+    "$dashes" "$dashes" "$dashes" "$dashes" >>"$pkg/market-research.md"
+  mock_gh_live
+  REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 \
+    IDEA_TITLE="WidgetLint" GIT_USER_NAME="don-petry" run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -eq 0 ]
+  [ "$(grep -c 'git/blobs -X POST' "$GH_LOG")" -eq 3 ]
+  jq -se 'map(.content) | join("\n") | contains("The scraper log printed ***REDACTED-GH-TOKEN*** once.")' "$GH_LOG.blobs" >/dev/null
+  jq -se 'map(.content) | join("\n") | contains("***REDACTED-PRIVATE-KEY***\nafter the key")' "$GH_LOG.blobs" >/dev/null
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$GH_LOG.blobs" || false
+  ! grep -qF 'FAKEKEYBODYLINE01' "$GH_LOG.blobs" || false
+  ! grep -qF 'PRIVATE KEY-----' "$GH_LOG.blobs" || false
+  # The package itself is left as it was.
+  grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$pkg/brief.md"
+}
+
+@test "open-pr (#2953 review): a footerless key header that would cut a file short stops the landing before any write" {
+  # Redaction drops everything after a key header with no footer (fail closed).
+  # Committing that would land a truncated brief, so open-pr.sh refuses instead,
+  # in a dry run too. Assembled from pieces so no literal key header is committed.
+  pkg="$(copy_good)"
+  local dashes="-----" body
+  body="$(cat "$pkg/brief.md")"
+  { printf '%sBEGIN RSA PRIVATE KEY%s\n' "$dashes" "$dashes"; printf '%s\n' "$body"; } >"$pkg/brief.md"
+  mock_gh_live
+  REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 \
+    IDEA_TITLE="WidgetLint" GIT_USER_NAME="don-petry" run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"brief.md"*"private-key header with no footer"* ]]
+  ! grep -qE 'git/blobs|git/refs|pr create' "$GH_LOG" || false
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" \
+    DISCUSSION_NUMBER=413 IDEA_TITLE="WidgetLint" GIT_USER_NAME=tester run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -ne 0 ]
+  [ ! -s "$TMP/dry.jsonl" ]
 }
 
 @test "open-pr (live, branch + PR exist): appends to the branch, comments on the PR, opens no second PR" {
@@ -738,6 +797,73 @@ post_disc() {
   [ "$(jq length "$TMP/comments.json")" -eq "$total" ]
   ! grep -q addDiscussionComment "$GH_LOG.req" || false
   jq -e '.[] | select(.body | startswith("<!-- decision-brief:widget-lint:brief.md:part-2 -->\n")) | .body | test("superseded")' "$TMP/comments.json" >/dev/null
+}
+
+# ── #2830: Mary's package is model-written; it is redacted before it is posted ──
+# The fake token is the shape redact_secrets matches; it is not a credential. The
+# PEM block is assembled from pieces so no literal key header is committed.
+@test "post-discussion (#2830): a secret in a package file or the status summary is redacted in the posted comments" {
+  pkg="$(copy_good)"
+  printf '\nThe scraper log printed ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 once.\n' >>"$pkg/brief.md"
+  jq -n '{recommendation:"go (key sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000)", score:7, sources:[]}' >"$TMP/status.json"
+  mock_gh_disc
+  STATUS_PATH="$TMP/status.json" post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq -e '[.[] | .body] | join("\n") | contains("The scraper log printed ***REDACTED-GH-TOKEN*** once.")' "$TMP/comments.json" >/dev/null
+  jq -e '[.[] | .body] | join("\n") | contains("**Recommendation:** go (key ***REDACTED-API-KEY***)")' "$TMP/comments.json" >/dev/null
+  ! grep -qF 'ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234' "$TMP/comments.json" "$GH_LOG.req" || false
+  ! grep -qF 'sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000' "$TMP/comments.json" "$GH_LOG.req" || false
+}
+
+@test "post-discussion (#2830): a PEM block longer than a part is redacted whole, before the file is split" {
+  pkg="$(copy_good)"
+  local dashes="-----" i
+  {
+    printf '\n%sBEGIN RSA PRIVATE KEY%s\n' "$dashes" "$dashes"
+    for i in $(seq 1 30); do printf 'FAKEKEYBODYLINE%02dAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n' "$i"; done
+    printf '%sEND RSA PRIVATE KEY%s\n' "$dashes" "$dashes"
+  } >>"$pkg/market-research.md"
+  mock_gh_disc
+  MAX_COMMENT_CHARS=1200 post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  grep -qF '***REDACTED-PRIVATE-KEY***' "$TMP/comments.json"
+  ! grep -qF 'FAKEKEYBODYLINE' "$TMP/comments.json" "$GH_LOG.req" || false
+  ! grep -qF 'PRIVATE KEY-----' "$TMP/comments.json" || false
+}
+
+@test "post-discussion (#2953 review): a footerless key header that would cut a file short stops the post before any write" {
+  # Redaction drops everything after a key header with no footer (fail closed).
+  # Posting that would land a truncated brief on the Discussion, so
+  # post-discussion.sh refuses before it posts or edits anything (the brief.md
+  # comment included, and the earlier completion marker is not withdrawn), in a
+  # dry run too. Assembled from pieces so no literal key header is committed.
+  pkg="$(copy_good)"
+  local dashes="-----"
+  printf '\n%sBEGIN OPENSSH PRIVATE KEY%s\nFAKEKEYBODYAAAA\nThe rest of the research.\n' "$dashes" "$dashes" >>"$pkg/market-research.md"
+  printf '%s' '[{"id":"DC_old","body":"<!-- decision-brief:widget-lint:brief.md -->\nold\n<!-- decision-brief:widget-lint:complete -->\n","viewerCanUpdate":true,"viewerDidAuthor":true}]' >"$TMP/comments.json"
+  cp "$TMP/comments.json" "$TMP/comments.before"
+  mock_gh_disc
+  post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"market-research.md"*"private-key header with no footer"* ]]
+  ! grep -qE 'addDiscussionComment|updateDiscussionComment' "$GH_LOG.req" || false
+  cmp -s "$TMP/comments.json" "$TMP/comments.before"
+  DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" post_disc "$pkg"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"market-research.md"*"private-key header with no footer"* ]]
+  [ ! -s "$TMP/dry.jsonl" ]
+  # The first and the last file (which carries the completion marker) too.
+  local f
+  for f in brief.md ost.md; do
+    pkg="$TMP/pkg-$f"; cp -R "$FIX/good" "$pkg"
+    printf '\n%sBEGIN RSA PRIVATE KEY%s\nFAKEKEYBODYAAAA\n' "$dashes" "$dashes" >>"$pkg/$f"
+    : >"$GH_LOG.req"
+    post_disc "$pkg"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"$f"*"private-key header with no footer"* ]]
+    ! grep -qE 'addDiscussionComment|updateDiscussionComment' "$GH_LOG.req" || false
+  done
+  cmp -s "$TMP/comments.json" "$TMP/comments.before"
 }
 
 # heads — the marker line of every comment on the stub Discussion, in thread order.

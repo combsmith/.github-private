@@ -673,6 +673,32 @@ cascade_setup() {
   [ "$FINAL_TIER" = "audit" ]
 }
 
+# pr-review escalation on #2953 (claim 2): the tier-4 note in the escalation
+# comment is built from the .adjudication record, and every field of that record
+# is set by code (trigger, resolved model, outcome, an enum decision, override,
+# guard), never by Fable's text, and passes _adj_safe on the way out. Fable's
+# words reach a post only through the verdict body and summary, which
+# post-pr-review.sh redacts. The fake tokens are shapes, not credentials.
+@test "note (#2953 review): no Fable text reaches the tier-4 note, whatever Fable returns" {
+  local d r want note
+  for d in escalate ghp_FAKEFAKEFAKEFAKEFAKEFAKE "sk-FAKEFAKEFAKEFAKEFAKEFAKE <!-- x -->"; do
+    for r in MEDIUM sk-FAKEFAKEFAKEFAKEFAKEFAKE; do
+      cascade_setup
+      export STUB_JSON="$(jq -nc --arg d "$d" --arg r "$r" '{decision:$d, risk:$r,
+        summary:"saw ghp_FAKEFAKEFAKEFAKEFAKEFAKE", findings:[{severity:"ya29.FAKE", description:"sk-FAKEFAKEFAKEFAKEFAKEFAKE"}]}')"
+      adjudicate_cascade_verdict "$V" "" '[]' "$DIFF" > /dev/null 2>&1
+      [ "$(jq -r .decision "$V")" = "escalate" ]
+      note=$(adjudicate_note "$(jq -c .adjudication "$V")" "$SHA")
+      # A well-formed escalate is recorded as the enum; anything else is invalid
+      # JSON to the validator, and the note says so without quoting it.
+      want="outcome=invalid-json decision=none"
+      [[ "$d" == escalate && "$r" == MEDIUM ]] && want="outcome=ok decision=escalate"
+      [[ "$note" == *"$want overrode=false"* ]]
+      [[ "$note" != *FAKE* ]]
+    done
+  done
+}
+
 @test "cascade fallback: a rate limit keeps the escalation with outcome rate-limited" {
   cascade_setup; export STUB_MODE=ratelimit
   adjudicate_cascade_verdict "$V" "" '[]' "$DIFF" > /dev/null 2>&1

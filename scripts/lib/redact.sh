@@ -3,8 +3,13 @@
 #
 # Extracted so every caller reuses one definition rather than re-implementing it
 # (the drift .github-private#1775 AC #4 exists to prevent). Sourced by
-# scripts/dev-lead-fix-reviews.sh and scripts/lib/persona-runner.sh. Defines a
-# function only; runs nothing at source time and does not call `set`.
+# scripts/dev-lead-fix-reviews.sh, scripts/lib/persona-runner.sh, engine.sh and
+# every script that posts model-written text to GitHub (#2830: post-pr-review.sh,
+# aw.sh, aw-dependency-advisory.sh, decision-brief/post-discussion.sh,
+# initiative-planner/lib/mutations.sh, dev-lead-fix-issue.sh).
+# tests/test_github_post_redaction_audit.bats fails on a new posting script until
+# it is classified as redacting or exempt. Defines a function only; runs nothing
+# at source time and does not call `set`.
 
 # redact_secrets: scrub common credential token formats from stdin → stdout.
 # Defense-in-depth before publishing agent/model output to a PR comment, run
@@ -23,23 +28,26 @@ redact_secrets() {
   #     (no digit, no capital, no `_`, no doubled or end hyphen);
   #   - does not itself start with `sk-`.
   # Any other token gets the sk- rule unchanged. The word is judged on the
-  # input as it came, before any rule runs: the GitHub token and PAT rules
-  # below run before the sk- rule (as they always have) and can leave a
-  # lowercase kebab-looking prefix, as `tokensk-<letters>ghp_...` would. Such
-  # a word has no `_`, capital or digit, so those two rules never change it or
-  # the bytes either side of it. It takes one pass per line (linear, no loop):
-  # the first three lines put a newline (a
+  # input as it came, before any rule runs (so before the key-header fence
+  # below too): the GitHub token and PAT rules run before the sk- rule (as they
+  # always have) and can leave a lowercase kebab-looking prefix, as
+  # `tokensk-<letters>ghp_...` would. Such a word has no `_`, capital or digit,
+  # so those two rules never change it or the bytes either side of it. It takes
+  # one pass per line (linear, no loop): the first three lines put a newline (a
   # byte sed never has in a line) before each such word: after a separator,
   # at the start of the line (on its own: `(^|...)` in one pattern is
   # quadratic under GNU sed in a UTF-8 locale), and right after a word already
-  # marked, whose separator the first line used up; the sk- line then skips a marked
-  # word whole or turns a key into a newline; the two lines after it drop the
-  # marks and turn each newline left into the key marker. A replacement writes
-  # the newline as a backslash and a real newline (POSIX); `\n` there is a GNU
-  # extension that older BSD sed reads as a plain `n`. `\n` in a pattern is POSIX.
-  local lo='abcdefghijklmnopqrstuvwxyz'
-  local word="(([abcdefghijklmnopqrtuvwxyz][$lo]*|s|s[abcdefghijlmnopqrstuvwxyz][$lo]*|sk[$lo]+)(-[$lo]+)+)"
-  local before="[^-A-Za-z0-9_\\\`]" after="([^-A-Za-z0-9_]|\$)"
+  # marked, whose separator the first line used up; the sk- line then skips a
+  # marked word whole or turns a key into a newline; the two lines after it
+  # drop the marks and turn each newline left from a key into the key marker.
+  # The header fence below is a newline too. The three kinds are told apart by
+  # the byte after the newline: a word mark is followed by a lowercase letter,
+  # a fence by the header's `-`, and a key's newline by neither (the key rule
+  # is greedy and its class holds both), so the sk- line and the two after it
+  # never touch a fence. A replacement writes the newline as a backslash and a
+  # real newline (POSIX); `\n` there is a GNU extension that older BSD sed
+  # reads as a plain `n`. `\n` in a pattern is POSIX.
+  #
   # The PEM range (-----BEGIN ... -----END ...) deletes the *entire* multiline
   # block — header line alone leaves the key body lines intact and still
   # leakable. The range is sed's own, so the lines it deletes are always those
@@ -47,8 +55,40 @@ redact_secrets() {
   # input when no footer follows. The hold space says whether the previous
   # line was in a still-open range: if so this line is not the header, and a
   # footer on it ends the block, which becomes one marker line. A block still
-  # open at the last line also prints the marker (#2963): without it a header
-  # with no footer after it dropped the rest of the input with no trace.
+  # open at the last line also prints the marker (#2963).
+  #
+  # The range closes only on a footer with no further '-' after it, so a footer
+  # line that also opens a second key keeps the range open (fail closed).
+  #
+  # A header with no footer after it drops everything to the end of the input
+  # and leaves one marker line in its place (#2963). That is deliberate: it
+  # never lets key material through, whatever the line endings or layout. So a
+  # caller that appends a marker or key after model text must redact the model
+  # text BEFORE appending it, as initiative-planner/apply-plan.sh does (#2830),
+  # and a caller that needs to know the text was cut short appends an end line
+  # and checks that it is still the last line. Do not narrow these rules:
+  # tests/test_redact.bats holds the cases from the #2953 security reads.
+  #
+  # A key header is fenced off from the token rules first (#2953 review). A
+  # token rule whose class holds '-' (sk-, ya29., Bearer, AIza) run on into a
+  # header ate its leading dashes, so the header no longer matched and the key
+  # body passed through. The fence line puts a newline (a byte sed never has
+  # in a line, and in no token class) before each header, so a token stops
+  # there; the last line removes it. Only the header is fenced: a token run on
+  # into a footer still breaks it and keeps the range open, as before (fail
+  # closed). The rules otherwise run in their old order, so the output differs
+  # from before only where a token touched a header. The one-line block takes
+  # any token-class run glued to its header with it, as the token rule did
+  # when it counted the header's dashes.
+  #
+  # The one-line rule matches complete blocks only: each body may not hold five
+  # dashes in a row, so a match never starts at a header that has no footer
+  # before the next header. That start is left for the range rule to open
+  # (#2953). Complete blocks on one line, and the text between them, still
+  # become one marker.
+  local lo='abcdefghijklmnopqrstuvwxyz'
+  local word="(([abcdefghijklmnopqrtuvwxyz][$lo]*|s|s[abcdefghijlmnopqrstuvwxyz][$lo]*|sk[$lo]+)(-[$lo]+)+)"
+  local before="[^-A-Za-z0-9_\\\`]" after="([^-A-Za-z0-9_]|\$)"
   sed -E \
     -e "s/($before)$word$after/\\1\\
 \\2\\5/g" \
@@ -56,21 +96,24 @@ redact_secrets() {
 \\1\\4/" \
     -e "s/(\\n[$lo-]+$before)$word$after/\\1\\
 \\2\\5/g" \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
+&/g' \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
-    -e "s/(\\n[$lo-]+)|sk-(ant-)?[A-Za-z0-9_-]{20,}/\\1\\
+    -e "s/(\\n[$lo][$lo-]*)|sk-(ant-)?[A-Za-z0-9_-]{20,}/\\1\\
 /g" \
-    -e "s/\\n([$lo-]+)\\n/\\1/g" \
-    -e 's/\n/***REDACTED-API-KEY***/g' \
+    -e "s/\\n([$lo][$lo-]*)\\n/\\1/g" \
+    -e 's/\n([^-]|$)/***REDACTED-API-KEY***\1/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/-----END [A-Z ]*PRIVATE KEY-----/{' \
+    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/{' \
     -e 'x' \
     -e '/^in$/{' \
     -e 'x' \
-    -e '/-----END [A-Z ]*PRIVATE KEY-----/{' \
+    -e '/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/{' \
     -e 'x' -e 's/.*//' -e 'x' \
     -e 'c\
 ***REDACTED-PRIVATE-KEY***' \
@@ -84,5 +127,58 @@ redact_secrets() {
     -e '$c\
 ***REDACTED-PRIVATE-KEY***' \
     -e 'd' \
-    -e '}'
+    -e '}' \
+    -e 's/\n//g'
+}
+
+# redact_private_key_blocks: redact private-key blocks only (no token rules),
+# stdin → stdout. The first pass of redact_for_markdown (#2953).
+# Uses the same newline-fence approach as redact_secrets to prevent token
+# fragments glued to block headers from being split across the redaction.
+redact_private_key_blocks() {
+  sed -E \
+    -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
+&/g' \
+    -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
+***REDACTED-PRIVATE-KEY***' \
+    -e 's/\n//g'
+}
+
+# redact_for_markdown: the order for text GitHub renders as markdown (#2953):
+# private-key blocks only, then strip HTML comments, then the full
+# redact_secrets. A key header hidden in a comment is still caught, and a token
+# a comment split is whole when the token rules see it (a first full pass would
+# redact only its first part and leave the rest after the mark).
+redact_for_markdown() {
+  redact_private_key_blocks | redact_strip_html_comments | redact_secrets
+}
+
+# redact_strip_html_comments: remove every HTML comment from stdin → stdout in
+# one linear pass (from `<!--` to the first `-->` after it, across lines), then
+# escape each remaining `<!` as `&lt;!` (#2953). GitHub hides a comment when it
+# renders, so a token split by one reads whole to a person. Callers run
+# redact_secrets, then this, then redact_secrets again: the first pass sees a
+# key header that a comment would otherwise hide, the second a token the
+# comment had split. An unterminated `<!--` stays as visible, escaped text.
+redact_strip_html_comments() {
+  awk '
+    { s = s (NR > 1 ? "\n" : "") $0 }
+    END {
+      out = ""
+      while ((i = index(s, "<!--")) > 0) {
+        rest = substr(s, i + 4)
+        j = index(rest, "-->")
+        if (j == 0) break
+        out = out substr(s, 1, i - 1)
+        s = substr(rest, j + 3)
+      }
+      s = out s
+      out = ""
+      while ((i = index(s, "<!")) > 0) {
+        out = out substr(s, 1, i - 1) "&lt;!"
+        s = substr(s, i + 2)
+      }
+      printf "%s\n", out s
+    }'
 }

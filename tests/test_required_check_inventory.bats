@@ -50,10 +50,9 @@ nosonar-marker-gate / nosonar-marker-gate|nosonar-marker-gate.yml|nosonar-marker
 # covers cancel-in-progress only: the group must still be keyed per ref. A test
 # below fails once an exempt file no longer breaks the rule, so the exemption is
 # removed.
-#   nosonar-marker-gate.yml: cancel-in-progress true, but its group is keyed on
-#   github.ref, which is unique per merge group. Not yet tracked upstream; the
-#   fix belongs in combsmith/.github standards/workflows/nosonar-marker-gate.yml.
-CONCURRENCY_EXEMPT='nosonar-marker-gate.yml'
+# None at present. nosonar-marker-gate.yml left the list when the standards sync
+# made its cancel-in-progress false for merge_group runs.
+CONCURRENCY_EXEMPT=''
 
 # Workflows allowed a push trigger that can fire on a queue branch, with why.
 #   copilot-setup-steps.yml: template-managed (SOURCE OF TRUTH combsmith/.github),

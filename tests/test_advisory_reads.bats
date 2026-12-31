@@ -839,3 +839,100 @@ PY
   jq -e '.body | test("kimi read this change")' "$TEST_DIR/verdict/v.json"
   [ "$(stat -c %a "$TEST_DIR/verdict/v.json")" = 644 ]
 }
+
+# ── A large diff that was read only in part (#3183) ──────────────────────────
+
+# partial <reader> <jq filter>: a Result with findings that read 2 of 3 parts, changed by the filter.
+partial() {
+  mkdir -p "$TEST_DIR/results"
+  jq -n --arg name "$1" "{reader: \$name, status: \"incomplete\", reason: \"timed_out\",
+    findings: [{file: \"a.sh\", line: 3, title: \"t\"}], usage: {asks: 2},
+    parts: {count: 3, read: 2, not_read: [\"src/b.sh\", \"src/c.sh\"]}} | $2" > "$TEST_DIR/results/advice.$1.json"
+}
+
+handover() { python3 "$REPO_ROOT/scripts/advisory/handover.py" "$1" --results "$TEST_DIR/results" "${@:2}"; }
+
+# posted_line: the line `credit` adds for the Results there are.
+posted_line() {
+  echo '{"decision":"approve","findings":[],"body":"x"}' > "$TEST_DIR/verdict.json"
+  handover credit --verdict "$TEST_DIR/verdict.json"
+  jq -r .body "$TEST_DIR/verdict.json" | grep '^_Advisory reads:'
+}
+
+@test "partial: the claims file holds its findings and says beside them what was not read" {
+  partial kimi .
+  handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads == [{reader: "kimi", partial: {parts: 3, parts_read: 2, not_read: ["src/b.sh", "src/c.sh"], more_not_read: 0},
+    findings: [{file: "a.sh", line: 3, title: "t"}]}]' "$TEST_DIR/claims.json"
+}
+
+@test "partial: a read that found nothing is still handed over as partial, and a whole one has no note" {
+  partial kimi '.findings = []'
+  partial astra '.status = "completed" | .reason = null | .parts = {count: 3, read: 3, not_read: []}'
+  handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads | map({key: .reader, value: .}) | from_entries
+    | .kimi.findings == [] and .kimi.partial.parts_read == 2 and (.astra | has("partial") | not)' "$TEST_DIR/claims.json"
+}
+
+@test "partial: the paths not read are bounded in number and length, and cleaned" {
+  partial kimi '.parts.not_read = ["a\u202eb\u200b\nc\u001b.sh", 7, "x" * 5000] + [range(500) | "src/\(.).sh"]'
+  handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads[0].partial | .not_read[0] == "ab c.sh" and (.not_read | length) == 50 and .more_not_read == 453
+    and (.not_read | all(type == "string" and length <= 201)) and (.not_read[1] | endswith("x…"))' "$TEST_DIR/claims.json"
+}
+
+@test "partial: the posted line sets it apart from a whole read, and names no path" {
+  partial kimi .
+  [ "$(posted_line)" = '_Advisory reads: no reader read all of this change. Read in part: kimi (2 of 3 parts, 2 files not read whole)._' ]
+  partial astra '.status = "completed" | .reason = null'
+  partial kimi '.parts = {count: 1, read: 1, not_read: ["@octocat.js"]}'
+  partial kimiazure '.reason = "not_called" | .parts.read = 0 | .findings = []'
+  [ "$(posted_line)" = '_Advisory reads: astra read this change. Read in part: kimi (1 of 1 part, 1 file not read whole). Not read: kimiazure (not_called)._' ]
+}
+
+@test "partial: a finding adopted from it is credited, and its words are not posted as they stand" {
+  partial kimi '.findings[0].message = "The loop on line seven never ends when the list is empty."'
+  echo '{"decision":"approve","findings":[{"file":"a.sh","line":3,"adopted_from":"kimi"}],
+    "body":"### Findings\n- The loop on line seven never ends when the list is empty. {{first-raised-by:kimi}}"}' > "$TEST_DIR/verdict.json"
+  handover credit --verdict "$TEST_DIR/verdict.json"
+  jq -e '.findings[0].adopted_from == "kimi"' "$TEST_DIR/verdict.json"
+  jq -r .body "$TEST_DIR/verdict.json" | grep -qxF -- "- (an advisory reader's words, removed) _(first raised by the advisory reader kimi)_"
+}
+
+@test "partial: a Result with no part read, no parts or parts of another shape is no read" {
+  local change
+  for change in '.parts.read = 0' 'del(.parts)' '.parts = null' '.parts = [2]' '.parts.read = "2"' '.parts.read = true' \
+                '.parts.read = 4' 'del(.parts.count)' '.parts.not_read = "src/b.sh"' '.status = "failed"'; do
+    partial kimi "$change"
+    handover claims --out "$TEST_DIR/claims.json"
+    [ ! -e "$TEST_DIR/claims.json" ]
+    [ "$(posted_line)" = '_Advisory reads: no reader read this change. Not read: kimi (timed_out)._' ]
+  done
+}
+
+@test "partial: a completed Result from before the parts is a whole read" {
+  partial kimi '.status = "completed" | .reason = null | del(.parts)'
+  handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads[0] | has("partial") | not' "$TEST_DIR/claims.json"
+  [ "$(posted_line)" = '_Advisory reads: kimi read this change._' ]
+}
+
+@test "partial: the shared block tells the review model what the note means" {
+  text="$(tr -s '\n ' ' ' < "$REPO_ROOT/$CLAIMS")"
+  for rule in '`partial`' '`not_read`' '`more_not_read`' 'says nothing about'; do
+    [[ "$text" == *"$rule"* ]]
+  done
+}
+
+@test "partial: the eval cases' schemas accept the claims file as it is written" {
+  partial kimi '.findings = []'
+  handover claims --out "$TEST_DIR/claims.json"
+  for skill in pr-review deep-review; do
+    python3 - "$REPO_ROOT/evals/$skill/case.schema.json" "$TEST_DIR/claims.json" <<'PY'
+import json, sys
+import jsonschema
+schema, claims = (json.load(open(path)) for path in sys.argv[1:])
+jsonschema.validate(claims, schema["properties"]["advisory_reads"])
+PY
+  done
+}

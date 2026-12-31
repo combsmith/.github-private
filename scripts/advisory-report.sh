@@ -18,6 +18,10 @@
 #   - A read is one reader on one review, however many requests it took. It was asked if
 #     a request was sent, or may have been: a killed step leaves no Result, and its
 #     cost.json holds the worst case. A reader with no usable Result is `no_result`.
+#   - A read is partial where its Result is `incomplete` and one or more of the change's parts
+#     were read (#3175). It is not `Completed`: it is `partial` under "Not completed", and
+#     "Partial reads" gives the parts read, the parts there were, and the reasons. A Result
+#     from before #3175 has no parts, and is never partial.
 #   - A cost is the one in cost.json. Where the vendor gave none that is the worst case,
 #     and "At worst case" counts such reads. Averages are over the reads asked.
 #   - "Badly formed answers" gives each reader's faults (why an answer was `unparsed`) and how
@@ -28,6 +32,11 @@
 #     so a finding counts as raised when a review or comment by BOT_USER with the marker of
 #     the same commit names the same file with a line, or a range, within 5 lines. What it
 #     says there is not compared, and a finding it posted without a line is not seen.
+#   - An escalation to a human is such a comment too, for the commit it says it reviewed. It is
+#     edited in place each time, so what it said of an earlier commit is lost: a finding there is
+#     "not known", with a note where the comment was rewritten since it was created. It gives a
+#     summary only, so where it is all there is for the commit and it does not name the place,
+#     the mark is "not known", not "no". A match is still "yes".
 #
 # Nothing is dropped silently: artifacts and files that could not be read are counted, and
 # so are artifacts whose run is not trusted ("Trusted runs" in token_report.sh). Readers'
@@ -79,6 +88,8 @@ READ_JQ='
     and (.fault | . == null or str("\\A[a-z_]{1,40}\\z"))
     and (.malformed | . == null or (type == "object" and (to_entries
          | all((.key | str("\\A[a-z_]{1,40}\\z")) and (.value | amount and . == floor)))))
+    and (.parts | . == null or (type == "object" and (.count | amount and . == floor) and (.read | amount and . == floor)
+         and .read <= .count and (.not_read | type == "array" and all(type == "string"))))
     and (.findings | type) == "array" and (.findings | all(finding_ok))
     and (.usage | type) == "object" and (.usage.asks | amount) and (.usage.seconds | amount)
     and (.usage.cost_usd | . == null or amount);
@@ -89,6 +100,8 @@ READ_JQ='
   select(length == 1) | .[0] | select(type == "object")
   | if $reader == "" then select(cost_ok) | {kind: "cost", path, final, readers}
     else select(result_ok) | {kind: "result", reader, status, reason, usage, malformed: (.malformed // {}),
+                              partial: (if .status == "incomplete" and (.parts.read // 0) > 0
+                                        then .parts | {count, read} else null end),
                               fault: (if .reason == "unparsed" then .fault // "not_recorded" else null end),
                               findings: [.findings[] | {severity, file, line, title}]} end
   | . + {artifact: $artifact, day: $day, repo: $repo, number: $number, sha: $sha}'
@@ -124,16 +137,27 @@ _read_one() {
   rm -rf "$ex" "$ex.zip"
 }
 
+# POSTED_JQ — the pages of reviews and comments of one PR as what _read_posted returns. An
+# escalation (post-pr-review.sh) names its commit in a sentence of the script's own, which comes
+# before the model's summary: the first match is the one. Its `reset` is when it was last written.
+# shellcheck disable=SC2016,SC2089  # jq program text, exported whole
+POSTED_JQ='
+  {pr: $pr, ok: true, posted: [.[][][] | select(.user.login == $bot and (.body | type) == "string")
+    | . as $post | .body
+    | if startswith("<!-- pr-review-agent human-escalation v1 -->")
+      then {shas: [scan("\\(risk: [^,\n]*, reviewed commit `([0-9a-f]{40})`\\)")[0]][:1], body: ., escalation: true,
+            replaced: ([scan("<!-- pr-review-agent human-escalation reset=([0-9TZ:-]+) -->")[0]][0] as $reset
+                       | $reset != null and $reset > $post.created_at and $post.updated_at > $post.created_at)}
+      else {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: ., escalation: false, replaced: false} end
+    | select(.shas != [])]}'
+
 # _read_posted <repo> <number> — what pr-review posted on one PR, as {pr, ok, posted:
-# [{shas, body}]}. Anyone can write the marker in a comment, so its author is checked.
+# [{shas, body, replaced}]}. Anyone can write a marker in a comment, so its author is checked.
 _read_posted() {
   local pr="$1#$2" f="$POSTED_DIR/${1//\//_}.$2"
   if _gh_timeout api "repos/$1/pulls/$2/reviews?per_page=100" --paginate --slurp > "$f.r" 2>/dev/null \
      && _gh_timeout api "repos/$1/issues/$2/comments?per_page=100" --paginate --slurp > "$f.c" 2>/dev/null \
-     && jq -cs --arg pr "$pr" --arg bot "$BOT_USER" '
-          {pr: $pr, ok: true, posted: [.[][][] | select(.user.login == $bot and (.body | type) == "string") | .body
-            | {shas: [scan("<!-- pr-review-agent v1 sha=([0-9a-f]{40})[ >]")[0]], body: .} | select(.shas != [])]}' \
-          "$f.r" "$f.c" > "$f.json" 2>/dev/null; then
+     && jq -cs --arg pr "$pr" --arg bot "$BOT_USER" "$POSTED_JQ" "$f.r" "$f.c" > "$f.json" 2>/dev/null; then
     return 0
   fi
   jq -cn --arg pr "$pr" '{pr: $pr, ok: false, posted: []}' > "$f.json"
@@ -156,7 +180,7 @@ SUMMARY_JQ='
                  asked: (if $said then $said.usage.asks > 0 else $paid.asks > 0 or $paid.cost_usd > 0 end),
                  cost: $paid.cost_usd,
                  worst: ($paid != null and $paid.cost_usd > 0 and ($c.final != true or $said.usage.cost_usd == null)),
-                 seconds: $said.usage.seconds, fault: $said.fault, malformed: ($said.malformed // {}),
+                 partial: $said.partial, seconds: $said.usage.seconds, fault: $said.fault, malformed: ($said.malformed // {}),
                  findings: ($said.findings // [])}]})) as $reviews
   | {
       ignored: (map(select(.kind == "ignored")) | length),
@@ -164,9 +188,12 @@ SUMMARY_JQ='
       unpaid: ($reviews | map(select(.cost == null)) | length),
       readers: ([$reviews[].reads[]] | group_by(.reader) | map(
         map(select(.asked)) as $asked | [$asked[].cost | numbers] as $costs | [$asked[].seconds | numbers] as $times
-        | [.[].findings[].severity] as $found
+        | [.[].findings[].severity] as $found | map(select(.partial)) as $partial
         | {reader: .[0].reader, asked: ($asked | length), completed: ($asked | map(select(.reason == null)) | length),
-           reasons: ([$asked[].reason | strings] | tally), unasked: ([.[] | select(.asked | not) | .reason // "none"] | tally),
+           reasons: ([$asked[] | if .partial then "partial" else .reason | strings end] | tally),
+           partial: ($partial | length), parts_read: ([$partial[].partial.read] | add),
+           parts: ([$partial[].partial.count] | add), partial_reasons: ([$partial[].reason] | tally),
+           unasked: ([.[] | select(.asked | not) | .reason // "none"] | tally),
            average_cost: ($costs | mean), highest_cost: ($costs | max), worst: ($asked | map(select(.worst)) | length),
            average_time: ($times | mean), longest_time: ($times | max),
            faults: ([.[].fault | strings] | tally),
@@ -204,13 +231,21 @@ FINDINGS_JQ='
                 | $line >= $a - 5 and $line <= $b + 5] | any));
   (reduce $posted[] as $p ({}; .[$p.pr] = $p)) as $by_pr
   | .findings[] | . as $f | $by_pr["\(.repo)#\(.number)"] as $p
-  | [$p.posted[]? | select(.shas | index($f.sha)) | .body] as $bodies
+  | [$p.posted[]? | select(.shas | index($f.sha))] as $mine
+  | [$mine[] | select(.escalation | not) | .body] as $reviews
+  | [$mine[] | select(.escalation) | .body] as $escalations
+  | ($reviews + $escalations) as $bodies
+  | [$p.posted[]? | select(.replaced) | .shas[0][0:10]] as $replaced_by
   | [.severity, .reader, "https://github.com/\(.repo)/pull/\(.number)", .sha[0:10],
      (if .file == null then "no file" else .file + (if .line then ":\(.line)" else "" end) | code end), (.title | code),
      (if $p.ok != true then "**not known** (its reviews could not be read)"
+      elif $bodies == [] and $replaced_by != [] then
+        "**not known** (it posted no review of this commit, but an earlier escalation on this PR was replaced by the one of `\($replaced_by[-1])` and may have been of this commit)"
       elif $bodies == [] then "**not known** (it posted no review of this commit)"
       elif .file == null or .line == null then "**no** (it names no line to compare)"
-      elif any($bodies[]; names($f.file; $f.line)) then "**yes**" else "**no**" end)]
+      elif any($bodies[]; names($f.file; $f.line)) then "**yes**"
+      elif $reviews == [] then "**not known** (only an escalation names this commit, and it gives a summary of the review, not every finding)"
+      else "**no**" end)]
   | join($sep)'
 
 # ── Printing ─────────────────────────────────────────────────────────────────
@@ -226,7 +261,7 @@ _rows() { jq -r --arg sep "$SEP" "$1 | map(. // \"\" | tostring) | join(\$sep)" 
 render_advisory_report() {
   local summary="$1" rows="$2" days="$3" read_count="$4" unread="$5"
   local ignored bad bad_in unpaid name asked done_ reasons unasked avg high worst avg_s long_s
-  local day azure bedrock single deep unknown blocking major minor info faults malformed severity url sha place title mark
+  local day azure bedrock single deep unknown blocking major minor info faults malformed partial parts_read parts severity url sha place title mark
   IFS="$SEP" read -r ignored bad bad_in unpaid < <(
     _rows '[.ignored, .bad.files, (.bad.artifacts | map(tostring) | join(", ")), .unpaid]' "$summary")
 
@@ -260,7 +295,14 @@ render_advisory_report() {
                                 .average_time, .longest_time]' "$summary")
   printf '\nCosts and times are over the reads asked. "At worst case" counts the reads whose cost is not known and stands at the most it can be.\n\n'
 
-  printf '### Findings by severity\n\n| Reader | Blocking | Major | Minor | Info |\n|---|---:|---:|---:|---:|\n'
+  printf '### Partial reads\n\nA large diff is read in parts. In these reads some parts were read and others were not, or a file fitted in no part.\n\n'
+  printf '| Reader | Partial reads | Parts read | Why the rest was not |\n|---|---:|---:|---|\n'
+  while IFS="$SEP" read -r name partial parts_read parts reasons; do
+    if [[ "$partial" -eq 0 ]]; then parts_read='–'; else parts_read="$parts_read of $parts"; fi
+    printf '| `%s` | %s | %s | %s |\n' "$name" "$partial" "$parts_read" "$reasons"
+  done < <(_rows '.readers[] | [.reader, .partial, .parts_read, .parts, .partial_reasons]' "$summary")
+
+  printf '\n### Findings by severity\n\n| Reader | Blocking | Major | Minor | Info |\n|---|---:|---:|---:|---:|\n'
   while IFS="$SEP" read -r name blocking major minor info; do
     printf '| `%s` | %s | %s | %s | %s |\n' "$name" "$blocking" "$major" "$minor" "$info"
   done < <(_rows '.readers[] | [.reader] + .found' "$summary")
@@ -282,7 +324,7 @@ render_advisory_report() {
     printf 'No `blocking` or `major` finding.\n'
     return 0
   fi
-  printf '"Also raised" means that pr-review'"'"'s posted review of the same commit names the same file within 5 lines.\n\n'
+  printf '"Also raised" means that pr-review'"'"'s posted review of the same commit, or its escalation to a human that names that commit, names the same file within 5 lines.\n\n'
   while IFS="$SEP" read -r severity name url sha place title mark; do
     printf -- '- **%s**, `%s`, %s at `%s`, %s: %s — also raised by pr-review: %s\n' \
       "$severity" "$name" "$url" "$sha" "$place" "$title" "$mark"
@@ -307,8 +349,8 @@ advisory_report_main() {
   trap "rm -rf '$work'" EXIT
   READS_DIR="$work/reads" POSTED_DIR="$work/posted"
   mkdir "$READS_DIR" "$POSTED_DIR"
-  # shellcheck disable=SC2090  # READ_JQ is one argument to jq, always quoted
-  export REPORT_REPO BOT_USER READS_DIR POSTED_DIR READ_JQ ARTIFACT_OP_TIMEOUT COLLECT_ATTEMPTS COLLECT_RETRY_DELAY
+  # shellcheck disable=SC2090  # each jq program is one argument to jq, always quoted
+  export REPORT_REPO BOT_USER READS_DIR POSTED_DIR READ_JQ POSTED_JQ ARTIFACT_OP_TIMEOUT COLLECT_ATTEMPTS COLLECT_RETRY_DELAY
   export -f _read_one _read_posted _gh_timeout _extract_zip _artifact_run_trusted
 
   cutoff="$(date -u -d "$days days ago" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-"$days"d +%Y-%m-%dT%H:%M:%SZ)"
