@@ -95,10 +95,27 @@ while IFS= read -r repo; do
         skipped=$((skipped + 1))
         continue
       fi
-      if jq -n --arg sha "$head_sha" --arg body "$comment" '{event: "APPROVE", commit_id: $sha, body: $body}' |
-        gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - >/dev/null 2>&1; then
+      review_resp=$(jq -n --arg sha "$head_sha" --arg body "$comment" '{event: "APPROVE", commit_id: $sha, body: $body}' |
+        gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - 2>/dev/null) && post_ok=true || post_ok=false
+      if [[ "$post_ok" = "true" ]]; then
         echo "    ✓ Posted approval review"
         approved=$((approved + 1))
+
+        # A hold added after the pre-write check: withdraw the approval and disarm any
+        # auto-merge that is already armed, so GitHub cannot merge on it.
+        if pr_is_held "$pr_url"; then
+          echo "    - labelled needs-human-review (or labels unreadable) after approving — withdrawing the approval and disarming auto-merge"
+          review_id=$(jq -r '.id // empty' <<<"$review_resp" 2>/dev/null || true)
+          if [[ -n "$review_id" ]]; then
+            gh api -X PUT "repos/$repo/pulls/$pr_num/reviews/$review_id/dismissals" \
+              -f message="Automated approval withdrawn: needs-human-review present after the approval was posted" >/dev/null 2>&1 ||
+              echo "    ✗ could not dismiss review $review_id — a maintainer must dismiss it"
+          else
+            echo "    ✗ no review id returned — a maintainer must dismiss the approval"
+          fi
+          gh pr merge "$pr_url" --disable-auto >/dev/null 2>&1 || true
+          continue
+        fi
 
         # One PR read: is auto-merge on (the REST auto_merge object), and is the
         # base the default branch? Never into another base: GitHub would merge it
