@@ -356,3 +356,15 @@ after" ]
   out="$(IFS= ; printf '%s\n' "x ghp_FAKEFAKEFAKEFAKEFAKEFAKE y" | redact_for_markdown)"
   [ "$out" = "x ***REDACTED-GH-TOKEN*** y" ]
 }
+
+# 20k-case harness (MQ15): a comment opened before a key header and closed on a
+# line the key-block pass drops would show the first part of a token it split.
+@test "redact_for_markdown: a comment whose close is in a dropped key block fails closed" {
+  out="$(printf '%s\n' 'x Bearer FAKEFAKEFAKE<!--' "-->FAKEFAKEFAKE2 $B" FAKEKEYBODY1 "$E" after | redact_for_markdown)"
+  [ "$out" = "$M" ]
+  out="$(printf '%s\n' 'x ghp_FAKEFAKE<!--' "$B" '-->FAKEFAKEFAKEFAKEFAKE' "$E" after | redact_for_markdown)"
+  [ "$out" = "$M" ]
+  # An open comment with no key header in the text is still shown escaped.
+  out="$(printf '%s\n' 'x <!-- open' | redact_for_markdown)"
+  [ "$out" = "x &lt;!-- open" ]
+}

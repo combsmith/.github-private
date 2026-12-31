@@ -127,13 +127,18 @@ O/' -e '}' \
 #   - a token run on into a comment's closing `-->`: the full pass eats its
 #     dashes, the comment then covers other text, and a token it split is not
 #     joined. Seen as fewer `-->` after the full pass than before it.
+#   - a comment whose `-->` was on a line the key-block pass dropped: the part
+#     of a token before its `<!--` would show, cut off from the rest. Seen as
+#     a comment left open (an escaped `<!--`) once comments are stripped, when
+#     the input held a key header.
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output.
 redact_for_markdown() {
-  local d rc=0 n1 n2 hdr
+  local d rc=0 n1 n2 hdr open_cut kh
   d="$(mktemp -d)" || return 1
-  if redact_private_key_blocks > "$d/blocks" \
+  if cat > "$d/in" \
+    && redact_private_key_blocks < "$d/in" > "$d/blocks" \
     && redact_strip_html_comments < "$d/blocks" > "$d/stripped" \
     && redact_secrets < "$d/blocks" > "$d/tokens"; then
     hdr=0
@@ -144,9 +149,20 @@ redact_for_markdown() {
     LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
     n1="$(wc -l < "$d/n1")" || rc=1
     n2="$(wc -l < "$d/n2")" || rc=1
-    if (( rc != 0 || hdr > 1 )); then
+    # A comment left open in the key-block output, when the input held a key
+    # header (so the key-block pass dropped lines): its `-->` may have been on
+    # a dropped line. grep exits 1 on no match; 2 is an error.
+    open_cut=1 kh=0
+    LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/in" || kh=$?
+    if (( kh == 0 )); then
+      open_cut=0
+      LC_ALL=C grep -aqF -- '&lt;!--' "$d/stripped" || open_cut=$?
+    elif (( kh > 1 )); then
+      open_cut=2
+    fi
+    if (( rc != 0 || hdr > 1 || open_cut > 1 )); then
       rc=1
-    elif (( hdr == 0 || n2 < n1 )); then
+    elif (( hdr == 0 || open_cut == 0 || n2 < n1 )); then
       printf '%s\n' '***REDACTED-PRIVATE-KEY***'
     else
       # Into a file first, so a failed stage prints nothing.
@@ -162,7 +178,7 @@ redact_for_markdown() {
   else
     rc=1
   fi
-  rm -f "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out"
+  rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out"
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }
