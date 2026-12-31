@@ -338,3 +338,21 @@ after" ] || { echo "$path $loc: $out"; return 1; }
   [ "$out" = "before
 $M" ]
 }
+
+@test "a key removed in a diff (every line starts with '-') still closes, and the text after it is kept" {
+  out="$(printf '%s\n' '@@ -1,4 +0,0 @@' "-$B" -FAKEKEYBODY1 "-$E" ' context after' | redact_secrets)"
+  [ "$out" = "@@ -1,4 +0,0 @@
+$M
+ context after" ]
+  # A token run on into the dash still keeps the block open.
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "sk-FAKEFAKEFAKEFAKEFAKEFAKE-$E" FAKEKEYBODY2 "$E" after | redact_private_key_blocks)"
+  [ "$out" = "$M
+after" ]
+}
+
+@test "redact_secrets and redact_for_markdown do not depend on IFS" {
+  out="$(IFS=: ; printf '%s\n' "x ghp_FAKEFAKEFAKEFAKEFAKEFAKE y" | redact_secrets)"
+  [ "$out" = "x ***REDACTED-GH-TOKEN*** y" ]
+  out="$(IFS= ; printf '%s\n' "x ghp_FAKEFAKEFAKEFAKEFAKEFAKE y" | redact_for_markdown)"
+  [ "$out" = "x ***REDACTED-GH-TOKEN*** y" ]
+}

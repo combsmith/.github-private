@@ -33,7 +33,7 @@ redact_secrets() {
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g'
   local st=("${PIPESTATUS[@]}")
-  [[ "${st[*]}" == "0 0" ]]
+  (( st[0] == 0 && st[1] == 0 ))
 }
 
 # redact_private_key_blocks: redact private-key blocks only (no token rules),
@@ -60,7 +60,9 @@ redact_secrets() {
 #     a second key keeps the block open);
 #   - it is not glued to a token-class character on its left: a token rule run
 #     on into it would have broken it in the old order, which kept the block
-#     open; this keeps it open whatever the order;
+#     open; this keeps it open whatever the order. One '-' may come first, at
+#     the start of the line or after a byte outside that class (a removed line
+#     in a diff): no token rule reaches it there;
 #   - (PEM) each word before PRIVATE KEY is under 20 letters, so no AKIA rule
 #     could have matched inside it (belt and braces: such a word already
 #     matches the token rule above).
@@ -81,13 +83,13 @@ redact_private_key_blocks() {
 END /g' \
     -e '/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9_-]|[Bb]earer [A-Za-z0-9._-]{20,}/s/-( ?)END /-\1\
 END /g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/{' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/(^|[^A-Za-z0-9._-])-?-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/{' \
     -e 's/^/\
-/' -e '/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/!s/^/\
+/' -e '/(^|[^A-Za-z0-9._-])-?-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/!s/^/\
 O/' -e '}' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY BLOCK-----/,/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/{' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY BLOCK-----/,/(^|[^A-Za-z0-9._-])-?-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/{' \
     -e 's/^/\
-/' -e '/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/!s/^/\
+/' -e '/(^|[^A-Za-z0-9._-])-?-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/!s/^/\
 O/' -e '}' \
     -e '/-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/{' \
     -e 's/^/\
@@ -136,23 +138,31 @@ redact_for_markdown() {
     && redact_secrets < "$d/blocks" > "$d/tokens"; then
     hdr=0
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/stripped" || hdr=$?
-    # grep exits 1 on no match; only an error (2) fails, under pipefail too.
-    n1="$({ LC_ALL=C grep -ao -- '-->' "$d/blocks" || (( $? == 1 )); } | wc -l)" || rc=1
-    n2="$({ LC_ALL=C grep -ao -- '-->' "$d/tokens" || (( $? == 1 )); } | wc -l)" || rc=1
+    # grep exits 1 on no match; only an error (2) fails. No pipeline, so the
+    # error is seen with or without pipefail.
+    LC_ALL=C grep -ao -- '-->' "$d/blocks" > "$d/n1" || (( $? == 1 )) || rc=1
+    LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
+    n1="$(wc -l < "$d/n1")" || rc=1
+    n2="$(wc -l < "$d/n2")" || rc=1
     if (( rc != 0 || hdr > 1 )); then
       rc=1
     elif (( hdr == 0 || n2 < n1 )); then
       printf '%s\n' '***REDACTED-PRIVATE-KEY***'
     else
+      # Into a file first, so a failed stage prints nothing.
       redact_strip_html_comments < "$d/tokens" | redact_secrets \
-        | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g'
+        | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' > "$d/out"
       local st=("${PIPESTATUS[@]}")
-      [[ "${st[*]}" == "0 0 0" ]] || rc=1
+      if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
+        cat "$d/out" || rc=1
+      else
+        rc=1
+      fi
     fi
   else
     rc=1
   fi
-  rm -f "$d/blocks" "$d/stripped" "$d/tokens"
+  rm -f "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out"
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }
