@@ -387,7 +387,7 @@ gh workflow run pr-review.yml --repo combsmith/.github-private -f dry_run=false
   These commands cover this repository's own runs. A reusable-workflow call reads the
   **caller's** variables, so set `PR_REVIEW_ADJUDICATE` in each calling repository, or
   as an organization-level variable those repositories can read.
-- **Max PRs per run** — defaults to 10 per cron tick to stay within the 60-min
+- **Max PRs per run** — defaults to 10 per cron tick to stay within the 90-min
   job timeout. Override:
   `gh variable set MAX_PRS --body 15 --repo combsmith/.github-private`
 - **MCP review (opt-in, off by default)** — the deep and rubber-duck tiers can

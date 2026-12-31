@@ -1,6 +1,7 @@
 """Run an otel/athena/queries file in SQLite, with the Trino features it uses stubbed.
 
-Used by tests/otel_prompt_cache.bats, tests/otel_model_mix.bats and tests/otel_laptop_sessions.bats. Every model costs $2 per MTok input, $0.20
+Used by tests/otel_prompt_cache.bats, tests/dev_lead_outcome.bats (run-features.sql), tests/otel_model_mix.bats, tests/otel_laptop_sessions.bats and
+tests/otel_parquet.bats (hooks-soak.sql). Every model costs $2 per MTok input, $0.20
 cache read (0.1x input) and $10 output, except 'unpriced', which has no price, and
 a model whose name starts 'half', whose cache read is $0.10 (0.05x input, as on
 Opus 5.5). TODAY is the queries' current_date.
@@ -18,9 +19,12 @@ TODAY = datetime.date(2026, 12, 21)
 COLUMNS = ("persona", "ring", "service_version", "repository", "workflow", "run_id", "run_attempt", "session_id",
            "model", "agent_name", "event_name", "raw_source", "event_date", "event_sequence", "time_unix_nano",
            "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
-           "cache_creation_5m_tokens", "cache_creation_1h_tokens", "pr_number", "issue_number", "attributes")
+           "cache_creation_5m_tokens", "cache_creation_1h_tokens", "pr_number", "issue_number", "attributes",
+           "event_ts", "success", "tool_name")
 OUTCOMES = ("repository", "workflow", "run_id", "run_attempt", "conclusion", "hold_applied", "fallback",
-            "event_date", "raw_source", "time_unix_nano", "termination", "stage_tier", "stage_budget_sec", "stage_elapsed_sec")
+            "event_date", "raw_source", "time_unix_nano", "persona", "ring", "intent", "cc_blocks", "cc_verdict",
+            "rate_limit_source", "termination", "stage_tier", "stage_budget_sec",
+            "stage_elapsed_sec")
 
 
 def aggregate(func):
@@ -82,6 +86,10 @@ def connect():
     db.create_function("greatest", 2, lambda a, b: None if a is None or b is None else max(a, b))
     # a map column is stored as JSON text
     db.create_function("element_at", 2, lambda m, k: None if m is None else json.loads(m).get(k))
+    # date_diff(unit, a, b) on ISO timestamps, for the units the queries use
+    units = {"millisecond": 1e-3, "second": 1, "minute": 60}
+    db.create_function("date_diff", 3, lambda u, a, b: None if a is None or b is None else int(
+        (datetime.datetime.fromisoformat(b) - datetime.datetime.fromisoformat(a)).total_seconds() / units[u]))
     db.create_function("to_utf8", 1, lambda s: None if s is None else s.encode())
     db.create_function("sha256", 1, lambda b: None if b is None else hashlib.sha256(b).digest())
     db.create_function("to_hex", 1, lambda b: None if b is None else b.hex().upper())
@@ -101,9 +109,19 @@ def request(db, sid, ts, rd=0, wr=0, **kw):
                run_attempt=1, session_id=sid, model="m", event_name="claude_code.api_request", raw_source="ci",
                event_date=day, event_sequence=ts, time_unix_nano=int((start + ts) * 10**9), input_tokens=inp,
                output_tokens=out, cache_read_tokens=rd, cache_creation_tokens=wr,
+               event_ts=datetime.datetime.fromtimestamp(start + ts, datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
                cost_usd=(2 * inp + read * rd + 10 * out + wr * (4 if ttl == "1h" else 2.5)) / 1e6)
     row.update(kw)
     db.execute(f"INSERT INTO session_events VALUES ({','.join('?' * len(COLUMNS))})", [row.get(c) for c in COLUMNS])
+
+
+def outcome(db, run_id, day, **kw):
+    """One dev-lead run outcome record (#2709); a field not given is NULL."""
+    row = dict(persona="dev-lead", ring="stable", repository="r", workflow="w", run_id=run_id, run_attempt=1,
+               raw_source="ci", event_date=day)
+    row.update(kw)
+    assert set(row) <= set(OUTCOMES), row
+    db.execute(f"INSERT INTO run_outcomes VALUES ({','.join('?' * len(OUTCOMES))})", [row.get(c) for c in OUTCOMES])
 
 
 def translate(name):

@@ -79,3 +79,15 @@ JSONL
   [ "$(jq -r '.declared_tier' <<<"$output")" = "triage" ]
   [ "$(jq -r '.delta_usd' <<<"$output")" = "0.00" ]
 }
+
+@test "a case with advisory claims is priced on the reviewer's model, on a triage-tier skill too (#3156)" {
+  mkdir -p "$TMP/evals/fixture-triage/holdout"
+  cat >"$TMP/evals/fixture-triage/holdout/cases.jsonl" <<'JSONL'
+{"id": "a", "input": "one"}
+{"id": "b", "input": "two", "advisory_reads": {"reads": []}}
+JSONL
+  EVALS_DIR="$TMP/evals" run --separate-stderr bash "$EST" fixture-triage
+  [ "$status" -eq 0 ]
+  [ "$(jq -r '.cases' <<<"$output")" -eq 2 ]
+  awk -v d="$(jq -r '.delta_usd' <<<"$output")" 'BEGIN { exit !(d > 0) }'
+}

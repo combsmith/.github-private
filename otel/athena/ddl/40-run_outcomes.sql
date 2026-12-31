@@ -13,6 +13,12 @@
 -- the fallback runs drop out (ADR-0019, Consequences). Whether the PR was later
 -- merged or reverted is not known at job end and is not recorded.
 --
+-- A run that handed off to the push job has TWO rows with the same run_id and
+-- run_attempt (#3114): the dispatch job's (engines, fallback, rate_limit_source)
+-- and the push job's (cc_blocks, cc_verdict, and that job's own conclusion). Group
+-- by run_id and run_attempt before counting runs. intent is on both rows. Rows
+-- written before the intent, cc_blocks, cc_verdict and rate_limit_source columns
+-- existed read NULL in them.
 -- termination and the stage_* columns (#3151) say how the last engine stage ended:
 -- conclusion alone reads success for a stage that timed out and was escalated. They
 -- are NULL when no stage ran, for other personas, and before #3151. They come last,
@@ -37,6 +43,10 @@ CREATE EXTERNAL TABLE IF NOT EXISTS otel_agent.run_outcomes (
   time_unix_nano bigint,
   event_ts timestamp,
   raw_dt string,
+  intent string,
+  cc_blocks int,
+  cc_verdict string,
+  rate_limit_source string,
   termination string,
   stage_tier string,
   stage_budget_sec int,

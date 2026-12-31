@@ -768,3 +768,13 @@ STUB
   model_sandbox_validate_verdict "$vf" "$SHA"
   [ "$(jq -c .ci_pending_only "$vf")" = "true" ]
 }
+
+@test "#3093: the claims file's path is a runtime value, and only when it is set" {
+  unset ADVISORY_READS_FILE
+  model_sandbox_render_prompt "$TEST_DIR/prompt.md" "$TEST_DIR/without"
+  run grep ADVISORY_READS_FILE "$TEST_DIR/without"
+  [ "$status" -eq 1 ]
+  ADVISORY_READS_FILE="$TEST_DIR/reads.json"
+  model_sandbox_render_prompt "$TEST_DIR/prompt.md" "$TEST_DIR/with"
+  grep -qxF -- "- \`\$ADVISORY_READS_FILE\`: $TEST_DIR/reads.json" "$TEST_DIR/with"
+}

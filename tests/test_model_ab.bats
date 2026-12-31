@@ -406,3 +406,13 @@ SH
   [ "$(jq -c '.sets[0] | [.candidate_score, .incumbent_score]' <<<"$output")" = '[0,1]' ]
   grep -qF 'EVAL_ENGINE_CMD="${EVAL_ENGINE_CMD:-run_triage}"' "$AB"
 }
+
+@test "a case with advisory claims is left out: it does not run on the arm's model (#3156)" {
+  echo '{"id": "claims", "input": "MARKER_ESCALATE", "advisory_reads": {"reads": []}, "expected": {"decision": "escalate", "risk": "HIGH", "key_findings": ["x"]}}' \
+    >>"$TMP/evals/deep-review/holdout/cases.jsonl"
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+    run --separate-stderr bash "$AB" model-a-perfect model-b-perfect deep-review
+  [ "$status" -eq 0 ]
+  # Two cases in each of two arms, not three.
+  [ "$(wc -l <"$JUDGE_MODEL_LOG")" -eq 4 ]
+}

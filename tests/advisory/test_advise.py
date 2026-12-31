@@ -9,10 +9,13 @@ import copy
 import io
 import json
 import pathlib
+import random
+import re
 import sys
 import tempfile
 import threading
 import unittest
+from decimal import Decimal
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
@@ -49,11 +52,11 @@ def chat(name: str = "kimi", text: str = CLEAN) -> dict:
                         "usage": {"prompt_tokens": 1000, "completion_tokens": 200, "total_tokens": 1200}})
 
 
-def response(state: str) -> dict:
+def response(state: str, text: str = CLEAN) -> dict:
     body = {"id": "resp_1", "status": state, "model": CONFIG["readers"]["astra"]["model"], "error": None}
     if state == "completed":
         body.update(output=[{"type": "message", "status": "completed", "role": "assistant",
-                             "content": [{"type": "output_text", "text": CLEAN}]}],
+                             "content": [{"type": "output_text", "text": text}]}],
                     usage={"input_tokens": 1000, "output_tokens": 200, "total_tokens": 1200})
     return answer(200, body)
 
@@ -125,7 +128,7 @@ class Case(unittest.TestCase):
         self.config = copy.deepcopy(CONFIG)
         self.clock = Clock()
 
-    def run_it(self, path="single", *, env=None, diff=DIFF, rules="the base's rules", effort="elsewhere", **script):
+    def run_it(self, path="single", *, env=None, diff=DIFF, rules="the base's rules", effort="elsewhere", day=None, **script):
         """Runs the command, which must end with 0; `self.log` is all it printed. Returns the Results by reader."""
         for name, text in (("diff", diff), ("rules", rules), ("config", json.dumps(self.config))):
             if text is not None:
@@ -137,7 +140,7 @@ class Case(unittest.TestCase):
         with contextlib.redirect_stderr(printed), contextlib.redirect_stdout(printed):
             code = advise.main(["--path", path, "--effort", effort, "--rules", str(self.folder / "rules"),
                                 "--diff", str(self.folder / "diff"), "--out", str(self.out),
-                                "--config", str(self.folder / "config")],
+                                "--config", str(self.folder / "config")] + ([] if day is None else ["--day-left=" + day]),
                                KEYS if env is None else env, self.vendors, self.clock, self.clock.sleep)
         self.log = printed.getvalue()
         self.assertEqual(code, 0, self.log)
@@ -170,13 +173,13 @@ class PathsAndFiles(Case):
         self.assertEqual(sorted(self.vendors.asked()), ["astra", "kimi"])
 
     def test_a_reader_is_asked_as_configured(self):
-        for effort, level in (("critical", "max"), ("elsewhere", "xhigh")):
+        for effort, astra_effort, kimi_effort in (("critical", "max", "xhigh"), ("elsewhere", "xhigh", "high")):
             self.run_it("deep", effort=effort, kimi=[chat()], astra=[response("completed")])
             asked = {s["name"]: s for s in self.vendors.sent if s["act"] in ("create", "chat")}
             astra, kimi = asked["astra"]["body"], asked["kimi"]["body"]
             self.assertEqual((astra["reasoning"], astra["max_output_tokens"], astra["background"], astra["store"]),
-                             ({"effort": level}, 72000, True, True))
-            self.assertEqual((kimi["reasoning_effort"], kimi["max_completion_tokens"]), (level, 64000))
+                             ({"effort": astra_effort}, 72000, True, True))
+            self.assertEqual((kimi["reasoning_effort"], kimi["max_completion_tokens"]), (kimi_effort, 64000))
             self.assertEqual([m["role"] for m in kimi["messages"]], ["system", "user"])
             for told, data in ((astra["instructions"], astra["input"]), [m["content"] for m in kimi["messages"]]):
                 self.assertIn("An advisory reader's instructions", told)
@@ -520,6 +523,18 @@ class KeysAndLog(Case):
             self.assertNotIn(held, self.log)
             self.assertNotIn(held, written)
 
+    def test_the_log_says_why_an_answer_was_unusable_and_what_was_malformed(self):
+        good = {"severity": "major", "category": "data-integrity", "file": None, "line": "3-9", "title": "T", "message": "M"}
+        text = json.dumps({"schema": "advice-answer/1", "findings": [good, dict(good, line=None), dict(good, title="")]})
+        self.run_it("deep", kimi=[chat(text=text)], astra=[response("completed", text="no JSON")])
+        line = {line.split()[1]: line.split() for line in self.log.splitlines()}
+        for word in ("status=completed", "findings=2", "malformed_category=3", "malformed_line=2", "malformed_title=1"):
+            self.assertIn(word, line["kimi"])
+        self.assertNotIn("fault=", " ".join(line["kimi"]))
+        self.assertIn("fault=not_json", line["astra"])
+        self.assertNotIn("malformed", " ".join(line["astra"]))
+        self.assertNotIn("data-integrity", self.log)
+
     def test_an_error_of_a_class_of_its_own_is_not_named(self):
         named = type("Secret" + KEYS["ADVISORY_AZURE_KEY"], (Exception,), {})
         self.run_it("deep", kimi=[chat()], astra=[named()])
@@ -548,6 +563,276 @@ class CostFile(Case):
         (self.out / "cost.json").mkdir()
         results = self.run_it("deep")
         self.assertEqual((self.vendors.sent, set(self.reasons(results).values())), ([], {"transport"}))
+
+
+def file_of(name: str, *lines: str) -> str:
+    """The diff of a new file. With no line given it has a hundred, about 2 kB."""
+    lines = lines or ["+line %03d of a file" % n for n in range(100)]
+    return "diff --git a/%s b/%s\n--- /dev/null\n+++ b/%s\n@@ -0,0 +1,%d @@\n%s\n" % (name, name, name, len(lines), "\n".join(lines))
+
+
+def said(*findings) -> str:
+    """The text of an answer with a finding, `(file, title)`, for each."""
+    return json.dumps({"schema": "advice-answer/1", "findings": [
+        {"severity": "major", "category": "functional", "file": file, "line": 1, "title": title, "message": "M"}
+        for file, title in findings]})
+
+
+class Long(Case):
+    """A diff of `count` files that a reader can take one at a time: `count` parts, `src/0.py` in the first."""
+    RULES = "the base's rules"
+
+    def setUp(self):
+        super().setUp()
+        self.config["ceiling_usd_per_review"] = 100
+        limit = len("".join(advice.build_prompt(self.RULES, "")).encode()) + 3400
+        for reader in self.config["readers"].values():
+            reader["prompt_characters"] = limit
+        self.worst = {name: float(advise.worst_case(reader)) for name, reader in self.config["readers"].items()}
+
+    def read_it(self, count=3, path="single", **more) -> dict:
+        self.paths = ["src/%d.py" % n for n in range(count)]
+        more.setdefault("diff", "".join(map(file_of, self.paths)))
+        return self.run_it(path, rules=self.RULES, **more)
+
+    def alone(self, name: str) -> None:
+        self.config["readers"] = {name: self.config["readers"][name]}
+
+    def told(self, name: str) -> list:
+        """The number of the part each ask of a reader was about."""
+        asks = [s["body"] for s in self.vendors.sent if s["name"] == name and s["act"] in ("create", "chat")]
+        return [int(re.search(r"This is part (\d+) of", json.dumps(body)).group(1)) for body in asks]
+
+
+class Parts(Long):
+    def test_every_reader_is_asked_about_every_part(self):
+        results = self.read_it(path="deep", kimi=[chat()], astra=[response("completed")])
+        self.assertEqual((self.told("kimi"), self.told("astra")), ([1, 2, 3], [1, 2, 3]))
+        self.assertEqual(self.reasons(results), {"astra": None, "kimi": None, "kimiazure": "not_called"})
+        self.assertEqual(self.vendors.acts("astra").count("delete"), 3)
+
+    def test_one_result_holds_the_findings_of_all_and_the_sums(self):
+        # The first part's answer names a file only the last shows: that is in the change. `other.py` is not.
+        result = self.read_it(kimi=[chat(text=said(("src/2.py", "A"), ("other.py", "B"))), chat(),
+                                    chat(text=said(("src/2.py", "C"), ("other.py", "D"), ("src/2.py", "")))])["kimi"]
+        self.assertEqual([f["title"] for f in result["findings"]], ["A", "C"])
+        self.assertEqual((result["status"], result["reason"], result["off_change"], result["malformed"]),
+                         ("completed", None, 2, {"title": 1}))
+        usage = dict(result["usage"], seconds=0)
+        self.assertEqual(usage, {"input_tokens": 3000, "output_tokens": 600, "cost_usd": 0.024, "seconds": 0, "asks": 3})
+        self.assertEqual(result["parts"], {"count": 3, "read": 3, "not_read": []})
+        self.assertEqual((self.cost()["cost_usd"], self.cost()["asks"], self.cost()["final"]), (0.024, 3, True))
+
+    def test_a_diff_that_fits_is_one_ask_and_todays_result(self):
+        results = self.read_it(1, kimi=[chat(text=said(("src/0.py", "A")))])
+        self.assertEqual(self.vendors.asked(), ["kimi"])
+        self.assertNotIn("This is part", json.dumps(self.vendors.sent))
+        self.assertEqual(results["kimi"].pop("parts"), {"count": 1, "read": 1, "not_read": []})
+        today = advice.read("kimi", self.config["readers"]["kimi"], chat(text=said(("src/0.py", "A"))), {"src/0.py"}, 1, 0.0)
+        self.assertEqual(results["kimi"], today)
+        self.assertEqual(results["kimiazure"].pop("parts"), {"count": 1, "read": 0, "not_read": ["src/0.py"]})
+        self.assertEqual(results["kimiazure"], advice.unasked("kimiazure", self.config["readers"]["kimiazure"], "not_called", 0, 0.0))
+
+    def test_a_diff_that_fits_keeps_its_own_order(self):
+        self.config = copy.deepcopy(CONFIG)
+        self.run_it(diff=file_of("docs/a.md") + file_of("src/a.py"), kimi=[chat()])
+        data = self.vendors.sent[0]["body"]["messages"][1]["content"]
+        self.assertLess(data.index("+++ b/docs/a.md"), data.index("+++ b/src/a.py"))
+
+    def test_the_parts_most_likely_to_matter_are_asked_about_first(self):
+        paths = ["docs/a.md", "go.sum", "tests/test_a.py", ".github/workflows/a.yml", "src/a.py"]
+        self.read_it(diff="".join(map(file_of, paths)), kimi=[chat()])
+        shown = [re.findall(r"^\+\+\+ b/(.*)$", s["body"]["messages"][1]["content"], re.M) for s in self.vendors.sent]
+        self.assertEqual(shown, [[".github/workflows/a.yml"], ["src/a.py"], ["tests/test_a.py"], ["docs/a.md"], ["go.sum"]])
+
+    def test_a_part_that_fails_loses_only_that_part(self):
+        for failed, reason in ((answer(500, None), "transport"), (chat(text="no JSON"), "unparsed"), (RuntimeError(VENDOR), "transport")):
+            result = self.read_it(kimi=[chat(text=said(("src/0.py", "A"))), failed, chat(text=said(("src/2.py", "C")))])["kimi"]
+            self.assertEqual(self.told("kimi"), [1, 2, 3])
+            self.assertEqual([f["title"] for f in result["findings"]], ["A", "C"])
+            self.assertEqual((result["status"], result["reason"]), ("incomplete", reason))
+            self.assertEqual(result["parts"], {"count": 3, "read": 2, "not_read": ["src/1.py"]})
+        self.assertIn("parts=3 parts_read=2 files_not_read=1", self.log)
+
+    def test_a_part_of_unknown_cost_leaves_the_sum_unknown_and_counts_its_worst_case(self):
+        result = self.read_it(kimi=[chat(), answer(500, None), chat()])["kimi"]
+        self.assertEqual([result["usage"][n] for n in ("input_tokens", "output_tokens", "cost_usd")], [None] * 3)
+        self.assertAlmostEqual(self.cost()["cost_usd"], 0.016 + self.worst["kimi"], places=5)
+
+    def test_a_part_that_billed_nothing_leaves_the_sum_known(self):
+        result = self.read_it(kimi=[chat(), limited(), chat()])["kimi"]
+        self.assertEqual((result["reason"], result["usage"]["cost_usd"], result["usage"]["input_tokens"]), ("rate_limited", 0.016, 2000))
+        self.assertEqual(self.cost()["cost_usd"], 0.016)
+
+    def test_a_key_or_an_account_that_is_refused_is_not_asked_again(self):
+        for status, reason in ((401, "no_key"), (402, "no_credit")):
+            result = self.read_it(kimi=[answer(status, None)])["kimi"]
+            self.assertEqual((self.told("kimi"), result["reason"], result["status"]), ([1], reason, "failed"))
+            self.assertEqual(result["parts"], {"count": 3, "read": 0, "not_read": self.paths})
+
+    def test_a_file_that_cannot_be_split_is_not_read(self):
+        blob = file_of("blob.js", "+" + "x" * 9000)
+        result = self.read_it(diff=file_of("src/0.py") + blob, kimi=[chat(text=said(("src/0.py", "A")))])["kimi"]
+        self.assertEqual((result["status"], result["reason"], len(result["findings"])), ("incomplete", "too_large", 1))
+        self.assertEqual(result["parts"], {"count": 1, "read": 1, "not_read": ["blob.js"]})
+        result = self.read_it(diff=blob, kimi=[chat()])["kimi"]
+        self.assertEqual((self.vendors.sent, result["reason"], result["parts"]),
+                         ([], "too_large", {"count": 0, "read": 0, "not_read": ["blob.js"]}))
+
+    def test_a_file_shown_in_two_parts_is_read_only_if_both_are(self):
+        long = file_of("src/a.py", *["+line %03d of a file" % n for n in range(200)])
+        result = self.read_it(diff=long, kimi=[chat(), answer(500, None)])["kimi"]
+        self.assertEqual((result["parts"]["read"], result["parts"]["not_read"]), (1, ["src/a.py"]))
+
+
+class PartsMoney(Long):
+    def test_no_sequence_of_parts_passes_a_ceiling_or_is_understated(self):
+        # `ledger` is what the vendors may have billed: an ask's worst case while it runs, then what it cost. A step
+        # killed at any moment leaves the cost.json of that moment, so each look is a kill.
+        dice = random.Random(3175)
+        stopped = later = 0
+        for _ in range(150):
+            for name, reader in self.config["readers"].items():
+                self.worst[name] = advise.worst_case(reader)
+            ceiling, day = (Decimal(dice.randint(200, 1400)) / 100 for _ in range(2))
+            self.config["ceiling_usd_per_review"] = float(ceiling)
+            limit, ledger, lock, looks, seed = min(ceiling, day), [], threading.Lock(), [], dice.random()
+
+            def look():
+                looks.append((sum(ledger), Decimal(str(self.cost()["cost_usd"]))))
+
+            def vendor(name, seed):
+                own, reader = random.Random("%s %s" % (name, seed)), self.config["readers"][name]
+
+                def ask():
+                    with lock:
+                        ledger.append(self.worst[name])
+                        mine = len(ledger) - 1
+                        look()
+                    kind = own.choice(["paid", "paid", "dear", "failed", "unreached", "limited"])
+                    said = {"failed": answer(500, None), "unreached": transport.Unreached("x"), "limited": limited("5")}.get(kind)
+                    cost = self.worst[name] if kind == "failed" else Decimal(0)
+                    if said is None:
+                        said = response("completed") if name == "astra" else chat(name)
+                        tokens = (reader["prompt_characters"], reader["output_tokens"]) if kind == "dear" else (3000, 9000)
+                        usage = said["body"]["usage"] = dict(zip(("input_tokens", "output_tokens") if name == "astra"
+                                                                 else ("prompt_tokens", "completion_tokens"), tokens))
+                        cost = sum(n * Decimal(str(usd)) for n, usd in zip(usage.values(), reader["usd_per_million"].values())) / 1000000
+                    with lock:
+                        ledger[mine] = cost
+                        look()
+                    if isinstance(said, Exception):
+                        raise said
+                    return said
+                return [ask]
+            self.read_it(dice.randint(2, 6), "deep", day=str(day), **{name: vendor(name, seed) for name in self.config["readers"]})
+            looks.append((sum(ledger), Decimal(str(self.cost()["cost_usd"]))))
+            for spent, shown in looks:
+                self.assertLessEqual(spent, shown)
+                self.assertLessEqual(shown, limit + Decimal("0.00001"))     # cost.json rounds up
+            stopped += "reason=budget" in self.log and bool(ledger)
+            later += len(ledger) > 3
+        self.assertGreater(min(stopped, later), 10)     # the ceilings did stop reads, and later parts were asked about
+
+    def test_the_reviews_and_the_days_ceiling_each_stop_the_parts(self):
+        self.alone("kimi")
+        worst = self.worst["kimi"]
+        for ceiling, day in ((2.5 * worst, None), (100, "%.6f" % (2.5 * worst))):
+            self.config["ceiling_usd_per_review"] = ceiling
+            result = self.read_it(5, day=day, kimi=[chat(text=said(("src/0.py", "A"))), answer(500, None)])["kimi"]
+            self.assertEqual(self.told("kimi"), [1, 2, 3])      # the second and the third may each have cost it all
+            self.assertEqual((result["status"], result["reason"], len(result["findings"])), ("incomplete", "transport", 1))
+            self.assertEqual(result["parts"], {"count": 5, "read": 1, "not_read": self.paths[1:]})
+            result = self.read_it(5, day=day, kimi=[chat(), chat(text=said())])["kimi"]
+            self.assertEqual(self.told("kimi"), [1, 2, 3, 4, 5])        # each cost far less than its worst case
+        self.config["ceiling_usd_per_review"] = worst + 0.001
+        result = self.read_it(kimi=[chat()])["kimi"]
+        self.assertEqual((self.told("kimi"), result["status"], result["reason"]), ([1], "incomplete", "budget"))
+
+    def test_an_ask_waits_for_the_money_another_in_flight_may_not_need(self):
+        del self.config["readers"]["kimiazure"]
+        self.config["ceiling_usd_per_review"] = self.worst["astra"] + self.worst["kimi"] + 0.001
+        first = threading.Event()
+
+        def slow():
+            first.wait(10)
+            advise.time.sleep(0.2)
+            return response("completed")
+        results = self.read_it(2, "deep", kimi=[lambda: first.set() or chat()], astra=[slow])
+        self.assertEqual(self.told("kimi"), [1, 2])
+        self.assertEqual(self.reasons(results)["kimi"], None)
+
+    def test_what_a_fallback_was_promised_is_free_once_its_first_part_is_not_called_for(self):
+        self.config["ceiling_usd_per_review"] = self.worst["kimi"] + self.worst["kimiazure"] + 0.001
+        self.read_it(2, kimi=[chat()])
+        self.assertEqual(self.told("kimi"), [1, 2])
+
+    def test_a_worst_case_that_cannot_be_recorded_is_not_asked(self):
+        def spoil():
+            (self.out / "cost.json").unlink()
+            (self.out / "cost.json").mkdir()
+            return chat()
+        result = self.read_it(kimi=[spoil])["kimi"]
+        self.assertEqual((self.told("kimi"), result["reason"], result["parts"]["read"]), ([1], "transport", 1))
+
+
+class PartsTime(Long):
+    def test_a_part_is_asked_about_only_while_enough_of_the_turn_is_left(self):
+        self.alone("kimi")
+        # As long as the longest part took: of 1440 s, two of 573 s leave 294.
+        result = self.read_it(5, kimi=[lambda: self.clock.sleep(573) or chat(text=said(("src/0.py", "A")))])["kimi"]
+        self.assertEqual((self.told("kimi"), result["status"], result["reason"]), ([1, 2], "incomplete", "timed_out"))
+        self.assertEqual((len(result["findings"]), result["parts"]), (2, {"count": 5, "read": 2, "not_read": self.paths[2:]}))
+        self.assertEqual(result["usage"]["seconds"], 1146)
+        # And at the least a third of the reader's share, 180 s for Kimi, however quick the parts were.
+        for whole, asked in ((280, [1, 2]), (279, [1])):
+            self.clock = Clock()
+            with mock.patch.object(advise, "WHOLE", whole):
+                self.read_it(kimi=[lambda: self.clock.sleep(100) or chat()])
+            self.assertEqual(self.told("kimi"), asked)
+
+    def test_a_part_that_hangs_keeps_the_findings_of_those_before_it(self):
+        never = threading.Event()
+        self.addCleanup(never.set)
+        self.alone("kimi")
+        self.clock = mock.Mock(side_effect=advise.time.monotonic, now=0)
+        with mock.patch.object(advise, "GRACE", 1 - advise.WHOLE):
+            result = self.read_it(kimi=[chat(text=said(("src/0.py", "A"))), lambda: never.wait(30) and chat()])["kimi"]
+        self.assertEqual((result["status"], result["reason"], len(result["findings"])), ("incomplete", "timed_out", 1))
+        self.assertEqual((result["parts"]["not_read"], result["usage"]["asks"]), (self.paths[1:], 2))
+        self.assertAlmostEqual(self.cost()["cost_usd"], 0.008 + self.worst["kimi"], places=5)
+
+
+class PartsFallback(Long):
+    def test_it_takes_over_only_a_part_that_billed_nothing(self):
+        results = self.read_it(4, kimi=[chat(), transport.Unreached("x"), answer(500, None), chat()],
+                               kimiazure=[chat("kimiazure", said(("src/1.py", "B")))])
+        self.assertEqual((self.told("kimi"), self.told("kimiazure")), ([1, 2, 3, 4], [2]))
+        self.assertEqual(results["kimi"]["parts"], {"count": 4, "read": 2, "not_read": ["src/1.py", "src/2.py"]})
+        azure = results["kimiazure"]
+        self.assertEqual((azure["status"], azure["reason"], len(azure["findings"])), ("incomplete", "not_called", 1))
+        self.assertEqual(azure["parts"], {"count": 4, "read": 1, "not_read": ["src/0.py", "src/2.py", "src/3.py"]})
+
+    def test_it_reads_the_whole_where_kimi_was_never_reached(self):
+        results = self.read_it(kimi=[transport.Unreached("x")], kimiazure=[chat("kimiazure")])
+        self.assertEqual(self.told("kimiazure"), [1, 2, 3])
+        self.assertEqual((results["kimiazure"]["status"], results["kimiazure"]["parts"]["not_read"]), ("completed", []))
+
+    def test_it_takes_over_the_parts_kimi_had_no_time_for(self):
+        self.read_it(kimi=[lambda: self.clock.sleep(573) or chat()], kimiazure=[chat("kimiazure")])
+        self.assertEqual((self.told("kimi"), self.told("kimiazure")), ([1], [2, 3]))
+
+    def test_it_does_not_take_over_a_part_there_was_no_money_for(self):
+        self.config["ceiling_usd_per_review"] = self.worst["kimi"] + self.worst["kimiazure"]
+        results = self.read_it(kimi=[answer(500, None)], kimiazure=[chat("kimiazure")])
+        self.assertEqual((self.told("kimi"), results["kimiazure"]["reason"]), ([1], "not_called"))
+
+    def test_a_part_over_its_own_limit_is_too_large(self):
+        self.config["readers"]["kimiazure"]["prompt_characters"] -= 700
+        diff = file_of("src/0.py") + file_of("src/1.py", "+short") + file_of("src/2.py", *["+line %03d of a file" % n for n in range(120)])
+        results = self.read_it(diff=diff, kimi=[transport.Unreached("x")], kimiazure=[chat("kimiazure")])
+        self.assertEqual((self.told("kimi"), self.told("kimiazure")), ([1, 2], [1]))
+        self.assertEqual((results["kimiazure"]["status"], results["kimiazure"]["reason"]), ("incomplete", "too_large"))
 
 
 if __name__ == "__main__":

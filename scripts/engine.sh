@@ -907,7 +907,7 @@ _engine_child() {
     return
   fi
   env -u TOKEN_LOG_FILE -u GEMINI_LEDGER_FILE -u _ENGINE_USAGE_OUT \
-    -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_STAGE_LOG_FILE -u _ENGINE_STAGE_CLI_FILE \
+    -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_RATE_LIMIT_SOURCE_FILE -u ENGINE_STAGE_LOG_FILE -u _ENGINE_STAGE_CLI_FILE \
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "$@"
 }
 
@@ -1395,6 +1395,17 @@ _claude_hop_credential_unusable() {
   [[ -n "$err" ]] && [[ -f "$err" ]] && grep -qiE "$pat" "$err"
 }
 
+# _note_rate_limit_source <source>
+# Appends the source that classified a hop as rate-limited (structured, regex or
+# both, as in _claude_log_hop's source=) to ENGINE_RATE_LIMIT_SOURCE_FILE when it is
+# set (#3114). An empty source (the hop was not rate-limited) writes nothing. The
+# job-end outcome record (scripts/lib/dev-lead-outcome.sh) reads the first line.
+# Export only: best-effort and silent, like _note_engine_fallback.
+_note_rate_limit_source() {
+  [[ -n "${1:-}" ]] && [[ -n "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]] || return 0
+  printf '%s\n' "$1" 2>/dev/null >> "$ENGINE_RATE_LIMIT_SOURCE_FILE" || true
+}
+
 # _claude_log_hop <model> <rc> <class> <stdout_file> <stderr_file> [source]
 # Appends a failed hop's error to the hop log so an earlier hop's real error
 # survives — only the final hop's output reaches the caller (#1957). The log is
@@ -1629,6 +1640,7 @@ _claude_chain_invoke() {
         if [[ "$rc" -ne 0 ]] \
            && _stopfailure_counts "$(_stopfailure_record_error "$ENGINE_STOPFAILURE_LOG")" "$rc" ""; then
           _claude_log_hop "$model" "$rc" "rate_limit" "" "" "structured"
+          _note_rate_limit_source "structured"
           rc=2
         fi
         rm -f "$ENGINE_STOPFAILURE_LOG" 2>/dev/null || true
@@ -1696,6 +1708,7 @@ _claude_chain_invoke() {
       fi
     fi
     _claude_log_hop "$model" "$rc" "$last_cls" "$stdout_tmp" "$stderr_tmp" "$rl_source"
+    _note_rate_limit_source "$rl_source"
     # Warning phrasing intentionally avoids "rate-limit"/"429"/"quota" etc. —
     # those tokens match is_rate_limited()/_rate_limit_pattern, and downstream
     # callers (e.g. review-one-pr.sh) that scan our stderr would then

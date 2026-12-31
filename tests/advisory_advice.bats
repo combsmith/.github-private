@@ -44,6 +44,14 @@ rule() {
   rule ChangedPaths
 }
 
+@test "advice: a diff over the limit is split into parts that fit, with no changed line lost or renumbered" {
+  rule Split
+}
+
+@test "advice: the files of a long diff are put in the order they matter" {
+  rule Ordered
+}
+
 @test "advice: an answer cut short is no read" {
   rule CutShort
 }
@@ -60,8 +68,16 @@ rule() {
   rule BrokenJson
 }
 
-@test "advice: an extra field is no read" {
-  rule ExtraField
+@test "advice: a finding badly formed in a small way is repaired and counted" {
+  rule Repaired
+}
+
+@test "advice: a finding that cannot be used is dropped and counted, and the others stay" {
+  rule Dropped
+}
+
+@test "advice: an answer that is no read has a code that says why" {
+  rule Faults
 }
 
 @test "advice: a host's fault has a code from the list" {

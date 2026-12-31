@@ -12,6 +12,7 @@ INSERT INTO otel_agent.run_outcomes (
   run_id, run_attempt, pr_number, issue_number,
   conclusion, hold_applied, engines_used, fallback, fallback_reason,
   time_unix_nano, event_ts, raw_dt,
+  intent, cc_blocks, cc_verdict, rate_limit_source,
   termination, stage_tier, stage_budget_sec, stage_elapsed_sec, event_date
 )
 WITH lines AS (
@@ -71,6 +72,10 @@ outcomes AS (
     ns AS time_unix_nano,
     CAST(from_unixtime_nanos(ns) AS timestamp(3)) AS event_ts,
     raw_dt AS raw_dt,
+    element_at(att, 'dev_lead.intent') AS intent,
+    try_cast(element_at(att, 'dev_lead.cc_blocks') AS integer) AS cc_blocks,
+    element_at(att, 'dev_lead.cc_verdict') AS cc_verdict,
+    element_at(att, 'dev_lead.rate_limit_source') AS rate_limit_source,
     element_at(att, 'dev_lead.termination') AS termination,
     element_at(att, 'dev_lead.stage_tier') AS stage_tier,
     try_cast(element_at(att, 'dev_lead.stage_budget_sec') AS integer) AS stage_budget_sec,
@@ -84,6 +89,7 @@ SELECT
   o.run_id, o.run_attempt, o.pr_number, o.issue_number,
   o.conclusion, o.hold_applied, o.engines_used, o.fallback, o.fallback_reason,
   o.time_unix_nano, o.event_ts, o.raw_dt,
+  o.intent, o.cc_blocks, o.cc_verdict, o.rate_limit_source,
   o.termination, o.stage_tier, o.stage_budget_sec, o.stage_elapsed_sec, o.event_date
 FROM outcomes o
 WHERE o.event_date BETWEEN '${START_DATE}' AND '${END_DATE}'

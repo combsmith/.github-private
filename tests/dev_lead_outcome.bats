@@ -126,7 +126,7 @@ _tok() {
     pr_number=42 issue_number= conclusion=success hold_applied=false \
     engines_used=claude fallback=false fallback_reason=
   [ "$status" -eq 0 ]
-  [ "$output" = '{"run_id":123456,"run_attempt":1,"repository":"combsmith/widget","pr_number":42,"issue_number":null,"hold_applied":false,"conclusion":"success","engines_used":"claude","fallback":false,"fallback_reason":null,"termination":null,"stage_tier":null,"stage_budget_sec":null,"stage_elapsed_sec":null}' ]
+  [ "$output" = '{"run_id":123456,"run_attempt":1,"repository":"combsmith/widget","pr_number":42,"issue_number":null,"hold_applied":false,"conclusion":"success","engines_used":"claude","fallback":false,"fallback_reason":null,"intent":null,"cc_blocks":null,"cc_verdict":null,"rate_limit_source":null,"termination":null,"stage_tier":null,"stage_budget_sec":null,"stage_elapsed_sec":null}' ]
 }
 
 @test "record: a run that fell back to another engine" {
@@ -151,7 +151,7 @@ _tok() {
 @test "record: missing inputs are null, never a failure" {
   run dev_lead_outcome_record
   [ "$status" -eq 0 ]
-  [ "$output" = '{"run_id":null,"run_attempt":null,"repository":null,"pr_number":null,"issue_number":null,"hold_applied":null,"conclusion":null,"engines_used":null,"fallback":null,"fallback_reason":null,"termination":null,"stage_tier":null,"stage_budget_sec":null,"stage_elapsed_sec":null}' ]
+  [ "$output" = '{"run_id":null,"run_attempt":null,"repository":null,"pr_number":null,"issue_number":null,"hold_applied":null,"conclusion":null,"engines_used":null,"fallback":null,"fallback_reason":null,"intent":null,"cc_blocks":null,"cc_verdict":null,"rate_limit_source":null,"termination":null,"stage_tier":null,"stage_budget_sec":null,"stage_elapsed_sec":null}' ]
 }
 
 @test "record: malformed values are null, an unknown key is ignored, and it still exits 0" {
@@ -161,6 +161,53 @@ _tok() {
     stage_budget_sec=- stage_elapsed_sec=1.5 bogus=1 noequals
   [ "$status" -eq 0 ]
   [ "$(_field "$output" '[.[] | select(. != null)] | length')" = "0" ]
+}
+
+@test "record: the hook fields are kept when valid (#3114)" {
+  local v
+  run dev_lead_outcome_record intent=fix-reviews cc_blocks=2 cc_verdict=applied rate_limit_source=structured
+  [ "$status" -eq 0 ]
+  [ "$(_field "$output" '[.intent, .cc_blocks, .cc_verdict, .rate_limit_source]')" = '["fix-reviews",2,"applied","structured"]' ]
+  # a hook that ran and never blocked is 0, not null
+  run dev_lead_outcome_record cc_blocks=0
+  [ "$(_field "$output" '.cc_blocks')" = "0" ]
+  for v in applied partial not-applied no-changes blocked failed; do
+    [ "$(dev_lead_outcome_record cc_verdict="$v" | jq -r .cc_verdict)" = "$v" ]
+  done
+  for v in structured regex both; do
+    [ "$(dev_lead_outcome_record rate_limit_source="$v" | jq -r .rate_limit_source)" = "$v" ]
+  done
+}
+
+@test "record: unknown or malformed hook fields are null (#3114)" {
+  local args
+  for args in "intent=fix-everything cc_blocks=-1 cc_verdict=rate-limited rate_limit_source=guess" \
+    "intent=Fix cc_blocks=1.5 cc_verdict=APPLIED rate_limit_source=regex,both" \
+    "intent= cc_blocks=1234567 cc_verdict= rate_limit_source="; do
+    # shellcheck disable=SC2086 # one argument per word
+    run dev_lead_outcome_record $args
+    [ "$status" -eq 0 ]
+    [ "$(_field "$output" '[.[] | select(. != null)] | length')" = "0" ]
+  done
+}
+
+@test "record: every intent dev-lead-intent.sh can emit is accepted (#3114)" {
+  local v intents
+  intents="$(grep -oE 'emit_intent "[a-z-]+"' "$REPO_ROOT/scripts/dev-lead-intent.sh" | cut -d'"' -f2 | sort -u)"
+  [ "$(wc -l <<< "$intents")" -ge 8 ]
+  while IFS= read -r v; do
+    [ "$(dev_lead_outcome_record intent="$v" | jq -r .intent)" = "$v" ] || { echo "not accepted: $v"; return 1; }
+  done <<< "$intents"
+}
+
+@test "sidecars: the first valid rate-limit source, and the claim-correction arguments (#3114)" {
+  [ "$(printf 'junk\nstructured\nregex\n' | outcome_rate_limit_source)" = "structured" ]
+  [ -z "$(printf 'junk\n' | outcome_rate_limit_source)" ]
+  [ "$(printf 'cc_blocks=1\ncc_verdict=applied\ncc_verdict=failed\nrun_id=9\n' | outcome_cc_args)" = "$(printf 'cc_blocks=1\ncc_verdict=applied')" ]
+  [ "$(printf 'cc_blocks=\ncc_verdict=no-changes\n' | outcome_cc_args)" = "cc_verdict=no-changes" ]
+  run bash -eo pipefail -c 'source "$1"; outcome_rate_limit_source < /dev/null; outcome_cc_args < /dev/null' _ "$REPO_ROOT/scripts/lib/dev-lead-outcome.sh"
+  [ "$status" -eq 0 ]
+  [ -z "$output" ]
 }
 
 @test "record: a fallback reason without an explicit flag implies fallback=true" {
@@ -212,6 +259,13 @@ _tok() {
   [ "$(_field "$rec" '.attributes[] | select(.key == "dev_lead.engines_used") | .value.stringValue')" = '"claude,gemini"' ]
   [ "$(_field "$rec" '.attributes[] | select(.key == "dev_lead.fallback") | .value.boolValue')" = "true" ]
   [ "$(_field "$rec" '.attributes[] | select(.key == "dev_lead.fallback_reason") | .value.stringValue')" = '"claude:rate-limited"' ]
+}
+
+@test "otlp: the hook fields map to dev_lead.* attributes, the count as an int (#3114)" {
+  run dev_lead_outcome_otlp "$(dev_lead_outcome_record intent=fix-reviews cc_blocks=0 cc_verdict=partial rate_limit_source=both)" ""
+  [ "$status" -eq 0 ]
+  [ "$(_field "$output" '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes | map({(.key): .value}) | add | del(."event.name")')" = \
+    '{"dev_lead.intent":{"stringValue":"fix-reviews"},"dev_lead.cc_blocks":{"intValue":"0"},"dev_lead.cc_verdict":{"stringValue":"partial"},"dev_lead.rate_limit_source":{"stringValue":"both"}}' ]
 }
 
 @test "otlp: null fields are omitted; a record of nulls and no resource still converts" {
@@ -275,14 +329,16 @@ _tok() {
     grep -qxF -- "$key" <<< "$allowed" || { echo "not allowlisted: $key"; return 1; }
   done < <(dev_lead_outcome_otlp "$(dev_lead_outcome_record run_id=1 run_attempt=1 repository=o/r pr_number=1 \
     issue_number=1 conclusion=success hold_applied=true engines_used=claude fallback=true \
-    fallback_reason=claude:rate-limited termination=timeout stage_tier=action \
+    fallback_reason=claude:rate-limited intent=fix-reviews cc_blocks=1 cc_verdict=applied \
+    rate_limit_source=regex termination=timeout stage_tier=action \
     stage_budget_sec=2700 stage_elapsed_sec=2701)" "" | jq -r '.resourceLogs[].scopeLogs[].logRecords[].attributes[].key')
 }
 
 @test "config: each dev_lead.* key is type-checked by transform/sanitize on logs and metrics" {
   local key
   for key in dev_lead.conclusion dev_lead.hold_applied dev_lead.engines_used dev_lead.fallback dev_lead.fallback_reason \
-      dev_lead.termination dev_lead.stage_tier dev_lead.stage_budget_sec dev_lead.stage_elapsed_sec; do
+    dev_lead.intent dev_lead.cc_blocks dev_lead.cc_verdict dev_lead.rate_limit_source \
+    dev_lead.termination dev_lead.stage_tier dev_lead.stage_budget_sec dev_lead.stage_elapsed_sec; do
     K="$key" yq -e '.processors.redaction.allowed_keys[] | select(. == strenv(K))' "$CONFIG" >/dev/null || { echo "not allowlisted: $key"; return 1; }
     for scope in log resource; do
       K="$key" S="$scope" yq -e '.processors["transform/sanitize"].log_statements[] | select(test("^delete_key\\(" + strenv(S) + "\\.attributes, \"" + strenv(K) + "\"\\)"))' "$CONFIG" >/dev/null \
@@ -344,6 +400,9 @@ _workdir() {
   export ENGINE_FALLBACK_LOG_FILE="${BATS_TEST_TMPDIR}/fallback.tsv"
   export ENGINE_INVOCATION_LOG_FILE="${BATS_TEST_TMPDIR}/invocations.tsv"
   export HOLD_LABEL_APPLIED_FILE="${BATS_TEST_TMPDIR}/hold-applied"
+  export ENGINE_RATE_LIMIT_SOURCE_FILE="${BATS_TEST_TMPDIR}/rate-limit-source"
+  export CLAIM_CORRECTION_OUTCOME_FILE="${BATS_TEST_TMPDIR}/claim-correction"
+  export RUN_INTENT=fix-reviews
   export ENGINE_STAGE_LOG_FILE="${BATS_TEST_TMPDIR}/stages.tsv"
   export JOB_TIMEOUT_MINUTES=120
   DEV_LEAD_JOB_STARTED_AT="$(date +%s)"
@@ -451,6 +510,127 @@ _run_step() {
 }
 
 # ---------------------------------------------------------------------------
+# the hook results, and the second record of a handoff (#3114)
+# ---------------------------------------------------------------------------
+
+PUSH_STEP="Record push outcome (advisory)"
+_push() { NAME="$1" yq -r "explode(.) | .jobs.push.steps[] | select(.name == strenv(NAME)) | $2" "$WF"; }
+
+@test "wiring: each job names its hook sidecars, and the intent comes from outputs (#3114)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  local cc='/tmp/dev-lead-claim-correction-${{ github.run_id }}'
+  [ "$(yq -r '.jobs.dispatch.env.ENGINE_RATE_LIMIT_SOURCE_FILE' "$WF")" = '/tmp/dev-lead-rate-limit-source-${{ github.run_id }}' ]
+  [ "$(yq -r '.jobs.dispatch.env.CLAIM_CORRECTION_OUTCOME_FILE' "$WF")" = "$cc" ]
+  [ "$(yq -r '.jobs.push.env.CLAIM_CORRECTION_OUTCOME_FILE' "$WF")" = "$cc" ]
+  [ "$(_step "$STEP" '.env.RUN_INTENT')" = '${{ steps.intent.outputs.intent_type }}' ]
+  [ "$(_push "$PUSH_STEP" '.env.RUN_INTENT')" = '${{ needs.dispatch.outputs.intent }}' ]
+  [ "$(_push "$PUSH_STEP" '.env.JOB_STATUS')" = '${{ job.status }}' ]
+}
+
+@test "wiring: the push job starts the collector before the push and records after it; all advisory (#3114)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  local s start="Start OTel collector (advisory)" flush="Flush OTel collector (advisory)" upload="Upload push outcome (advisory)"
+  for s in "$start" "$PUSH_STEP" "$flush" "$upload"; do
+    [ "$(_push "$s" '.["continue-on-error"]')" = "true" ] || { echo "not advisory: $s"; return 1; }
+    [[ "$(_push "$s" '.["timeout-minutes"]')" =~ ^[12]$ ]]
+    [[ "$(_push "$s" '.if')" == *"vars.OTEL_PROBE != 'true'"* ]]
+    [ "$s" = "$start" ] || [[ "$(_push "$s" '.if')" == always\(\)* ]]
+  done
+  [ "$(yq -r 'explode(.) | .jobs.push.steps[-4:] | .[].name' "$WF")" = "$(printf '%s\n' "Push the pass on the test-suite verdict" "$PUSH_STEP" "$flush" "$upload")" ]
+  [ "$(yq -r 'explode(.) | .jobs.push.steps[].name' "$WF" | grep -nxF -e "$start" -e "Push the pass on the test-suite verdict" | cut -d: -f2 | head -1)" = "$start" ]
+  # the collector process does not inherit the job's token
+  [ "$(_push "$start" '.env | has("GH_TOKEN")')" = "true" ]
+  [ -z "$(_push "$start" '.env.GH_TOKEN')" ]
+  # its config is in the push job's sparse checkout
+  _push "Checkout dev-lead scripts" '.with["sparse-checkout"]' | grep -qx otel
+  [ "$(_push "$upload" '.with.name')" = 'otel-${{ github.run_id }}-${{ github.run_attempt }}-push' ]
+  [ "$(_push "$upload" '.with.path')" = '${{ runner.temp }}/otel-${{ github.run_id }}/out/otel-logs.jsonl' ]
+}
+
+@test "wiring (behavioral): a pass that ends in the dispatch job records its hook results (#3114)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export OTELCOL_OTLP_PORT=1
+  printf 'cc_blocks=1\ncc_verdict=no-changes\n' > "$CLAIM_CORRECTION_OUTCOME_FILE"
+  printf 'structured\nregex\n' > "$ENGINE_RATE_LIMIT_SOURCE_FILE"
+  _run_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"intent":"fix-reviews","cc_blocks":1,"cc_verdict":"no-changes","rate_limit_source":"structured"'* ]]
+}
+
+@test "wiring (behavioral): on a handoff the dispatch job reports no verdict (#3114)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export OTELCOL_OTLP_PORT=1 HANDOFF=true
+  printf 'cc_blocks=1\ncc_verdict=applied\n' > "$CLAIM_CORRECTION_OUTCOME_FILE"
+  printf 'regex\n' > "$ENGINE_RATE_LIMIT_SOURCE_FILE"
+  _run_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"intent":"fix-reviews","cc_blocks":null,"cc_verdict":null,"rate_limit_source":"regex"'* ]]
+}
+
+_run_push_step() {
+  _push "$PUSH_STEP" '.run' > "${BATS_TEST_TMPDIR}/push-step.sh"
+  [ -s "${BATS_TEST_TMPDIR}/push-step.sh" ]
+  cd "$WORK" && run bash -e "${BATS_TEST_TMPDIR}/push-step.sh"
+}
+
+@test "wiring (behavioral): the push job sends the verdict, keyed to the same run, to a collector that is still starting (#3114)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  printf 'cc_blocks=1\ncc_verdict=applied\n' > "$CLAIM_CORRECTION_OUTCOME_FILE"
+  local capture="${BATS_TEST_TMPDIR}/capture.jsonl" payload rec res
+  export OTELCOL_OTLP_PORT OTEL_WAIT_SEC=20
+  OTELCOL_OTLP_PORT="$(_free_port)"
+  # A fake collector on a fixed port that listens only after a second.
+  cat > "${BATS_TEST_TMPDIR}/late.py" <<'PY_SERVER'
+import http.server, sys, time
+class H(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        with open(sys.argv[2], "ab") as f:
+            f.write(self.rfile.read(int(self.headers["Content-Length"])).strip() + b"\n")
+        self.send_response(200 if self.path == "/v1/logs" else 404)
+        self.end_headers()
+time.sleep(1)
+http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY_SERVER
+  ( python3 -I "${BATS_TEST_TMPDIR}/late.py" "$OTELCOL_OTLP_PORT" "$capture" \
+      >/dev/null 2>&1 < /dev/null 3>&- & echo "$!" > "$OTEL_DIR/collector.pid" )
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/sink.pid"
+  _run_push_step
+  echo "$output"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"sent to the collector"* ]]
+  [ "$(wc -l < "$capture")" -eq 1 ]
+  payload="$(cat "$capture")"
+  rec="$(_field "$payload" '.resourceLogs[0].scopeLogs[0].logRecords[0].attributes | map({(.key): .value}) | add')"
+  res="$(_field "$payload" '.resourceLogs[0].resource.attributes | map({(.key): .value.stringValue}) | add')"
+  [ "$(_field "$rec" '."dev_lead.intent".stringValue')" = '"fix-reviews"' ]
+  [ "$(_field "$rec" '."dev_lead.cc_blocks".intValue')" = '"1"' ]
+  [ "$(_field "$rec" '."dev_lead.cc_verdict".stringValue')" = '"applied"' ]
+  # facts this job cannot know are left out, never false
+  [ "$(_field "$rec" 'has("dev_lead.hold_applied") or has("dev_lead.fallback") or has("dev_lead.engines_used")')" = "false" ]
+  # the same run as the dispatch job's record
+  [ "$(_field "$res" '[."github.run_id", ."github.run_attempt", ."github.pr_number", .ring]')" = '["555","1","42","ring0"]' ]
+}
+
+@test "wiring (behavioral): no verdict and no collector -> nulls in the log, a warning, exit 0 (#3114)" {
+  command -v yq >/dev/null 2>&1 || skip "yq required"
+  _workdir
+  export JOB_STATUS=cancelled OTELCOL_OTLP_PORT=1 OTEL_WAIT_SEC=1
+  _run_push_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *'"conclusion":"cancelled"'*'"cc_blocks":null,"cc_verdict":null'* ]]
+  [[ "$output" == *"not shipped"* ]]
+  # a live process that never listens is given up on after OTEL_WAIT_SEC
+  ( sleep 60 >/dev/null 2>&1 < /dev/null 3>&- & echo "$!" > "$OTEL_DIR/collector.pid" )
+  cp "$OTEL_DIR/collector.pid" "${BATS_TEST_TMPDIR}/sink.pid"
+  _run_push_step
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"not shipped"* ]]
+}
+
+# ---------------------------------------------------------------------------
 # termination: how the last engine stage ended (#3151)
 # ---------------------------------------------------------------------------
 
@@ -528,7 +708,11 @@ _two_attempts() {
     "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$bin/$1"
   chmod +x "$bin/date" "$bin/$1"
   echo prompt > "${BATS_TEST_TMPDIR}/prompt"
+  # Both Gemini models callable: the real caps give Pro 0, which skips it uncalled.
+  printf '1\tgemini-3.8-flash\tpaid\t5\t250000\t20\n1\tgemini-3.1-pro-preview\tpaid\t5\t250000\t20\n' \
+    > "${BATS_TEST_TMPDIR}/caps.tsv"
   run env -u TOKEN_LOG_FILE -u COPILOT_GITHUB_TOKEN GEMINI_API_KEY=k \
+    GEMINI_QUOTA_CAPS="${BATS_TEST_TMPDIR}/caps.tsv" \
     PATH="$bin:$PATH" AI_ENGINES="$1" REVIEW_ENGINE="$1" DEV_LEAD_DRY_RUN=false \
     CLAUDE_ACTION_MODEL_CHAIN="claude-sonnet-5-5,claude-haiku-5-5" \
     DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR" ACTION_TIMEOUT_SEC=10 \
@@ -622,6 +806,25 @@ _two_attempts() {
   [ -z "$output" ]
 }
 
+@test "termination: run-features.sql takes the latest outcome record's termination and stage" {
+  run env PYTHONPATH="$REPO_ROOT/tests" python3 -I - <<'PY'
+import sys; sys.path.insert(0, __import__("os").environ["PYTHONPATH"])
+import otel_athena_sqlite as q
+db = q.connect()
+q.request(db, "7001", 10, day="2026-12-15", rd=100, wr=10, out=5)
+q.request(db, "7001", 400, day="2026-12-15", rd=100, wr=10, out=5)
+# an earlier record of the same run, then the push job's later one
+q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=2, termination="timeout",
+          stage_tier="action", stage_budget_sec=2700, stage_elapsed_sec=2701)
+q.outcome(db, "7001", "2026-12-15", conclusion="success", time_unix_nano=1, termination="completed",
+          stage_tier="deep", stage_budget_sec=1800, stage_elapsed_sec=30)
+(row,) = q.run(db, "run-features.sql")
+print(row["termination"], row["stage_tier"], row["stage_budget_sec"], row["stage_elapsed_sec"])
+PY
+  [ "$status" -eq 0 ] || { echo "$output"; false; }
+  [ "$output" = "timeout action 2700 2701" ]
+}
+
 @test "termination: the stage log is hidden from the model's own shell" {
   run env ENGINE_STAGE_LOG_FILE="$BATS_TEST_TMPDIR/stages.tsv" REVIEW_ENGINE=claude bash -c \
     'source "$1/scripts/engine.sh" 2>/dev/null; _engine_child bash -c "echo \${ENGINE_STAGE_LOG_FILE-unset}"' _ "$REPO_ROOT"
@@ -675,6 +878,7 @@ _free_port() {
   payload="$(dev_lead_outcome_otlp "$(dev_lead_outcome_record run_id=987654 run_attempt=2 \
     repository=combsmith/widget issue_number=17 conclusion=failure hold_applied=true \
     engines_used=gemini fallback=true fallback_reason=claude:rate-limited,copilot:unconfigured \
+    intent=fix-reviews cc_blocks=1 cc_verdict=not-applied rate_limit_source=structured \
     termination=job_timeout stage_tier=action stage_budget_sec=2700 stage_elapsed_sec=2701)" \
     "$(otel_resource_attributes)" "$(date +%s%N)")"
   code="$(curl -s -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
@@ -691,6 +895,10 @@ _free_port() {
   [ "$(_field "$rec" '."dev_lead.engines_used".stringValue')" = '"gemini"' ]
   [ "$(_field "$rec" '."dev_lead.fallback".boolValue')" = "true" ]
   [ "$(_field "$rec" '."dev_lead.fallback_reason".stringValue')" = '"claude:rate-limited,copilot:unconfigured"' ]
+  [ "$(_field "$rec" '."dev_lead.intent".stringValue')" = '"fix-reviews"' ]
+  [ "$(_field "$rec" '."dev_lead.cc_blocks".intValue')" = '"1"' ]
+  [ "$(_field "$rec" '."dev_lead.cc_verdict".stringValue')" = '"not-applied"' ]
+  [ "$(_field "$rec" '."dev_lead.rate_limit_source".stringValue')" = '"structured"' ]
   [ "$(_field "$rec" '."dev_lead.termination".stringValue')" = '"job_timeout"' ]
   [ "$(_field "$rec" '."dev_lead.stage_tier".stringValue')" = '"action"' ]
   [ "$(_field "$rec" '."dev_lead.stage_budget_sec".intValue')" = '"2700"' ]
@@ -727,7 +935,7 @@ _free_port() {
   [ "$code" = "200" ]
 
   local tok="ghp_""abcdefghijklmnopqrstuvwxyz0123456789"
-  local keys='["dev_lead.conclusion","dev_lead.hold_applied","dev_lead.engines_used","dev_lead.fallback","dev_lead.fallback_reason","dev_lead.termination","dev_lead.stage_tier","dev_lead.stage_budget_sec","dev_lead.stage_elapsed_sec"]'
+  local keys='["dev_lead.conclusion","dev_lead.hold_applied","dev_lead.engines_used","dev_lead.fallback","dev_lead.fallback_reason","dev_lead.intent","dev_lead.cc_verdict","dev_lead.rate_limit_source","dev_lead.termination","dev_lead.stage_tier","dev_lead.stage_budget_sec","dev_lead.stage_elapsed_sec"]'
   local payload
   payload="$(jq -cn --arg tok "$tok" --argjson keys "$keys" '
     def hostile: [

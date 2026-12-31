@@ -2,12 +2,18 @@
 # scripts/lib/dev-lead-outcome.sh — the job-end outcome record for a dev-lead run
 # (#2709, epic #2703, discussion #2695 gap 2).
 #
-# Each dispatch job of dev-lead-reusable.yml writes ONE record keyed by run_id,
+# The dispatch job of dev-lead-reusable.yml writes one record keyed by run_id,
 # from an `if: always()`, advisory step ("Record dev-lead run outcome"). It goes
 # through the local collector (otel/collector.yaml) as an OTLP log record, so it
 # lands in the same store as the Claude Code session telemetry and joins on the
 # story-4 resource attributes (scripts/lib/otel-attrs.sh). Runs that fell back to
 # Gemini or Copilot are marked instead of silently missing a Claude session.
+#
+# A pass that hands off (#2143) gets a SECOND record with the same run_id and
+# run_attempt, from the push job ("Record push outcome"), which is the one that
+# knows the claim-correction verdict (#3114). It carries only what that job knows:
+# intent, cc_blocks, cc_verdict and its own conclusion. The dispatch record of such
+# a run leaves cc_blocks and cc_verdict null. So count runs by run_id, not rows.
 #
 # Only facts known at job end are recorded. Whether the PR is later merged or
 # reverted is not known then and is not guessed here.
@@ -30,6 +36,11 @@
 #   hold applied     HOLD_LABEL_APPLIED_FILE, touched by apply_hold_label
 #                    (scripts/lib/hold-label.sh) when the hold label lands.
 #   conclusion       ${{ job.status }} at the time the step runs.
+#   intent           the classify step's intent_type output.
+#   claim correction CLAIM_CORRECTION_OUTCOME_FILE, written by cc_note_verdict
+#                    (scripts/lib/claim-correction.sh): outcome_cc_args.
+#   rate-limit source ENGINE_RATE_LIMIT_SOURCE_FILE, one line per rate-limited
+#                    Claude hop, written by engine.sh: outcome_rate_limit_source.
 #   termination,     ENGINE_STAGE_LOG_FILE, written by engine.sh's
 #   stage_*          run_writer_with_fallback around each engine call (#3151), with
 #                    the job status, start time and timeout-minutes: outcome_stage.
@@ -43,6 +54,16 @@
 #   conclusion                                     e.g. "success" or null
 #   engines_used                                   "claude,gemini" or null
 #   fallback_reason                                "claude:rate-limited,..." or null
+#   intent                                         e.g. "fix-reviews" or null
+#   cc_blocks                                      number: times the claim-correction
+#                                                  hook blocked. Null when the hook
+#                                                  did not run (off, no Claude hop,
+#                                                  or no heartbeat), never 0
+#   cc_verdict                                     the fix-reviews terminal status:
+#                                                  applied, partial, not-applied,
+#                                                  no-changes, blocked, failed or
+#                                                  null. Set with the hook off too
+#   rate_limit_source                              structured, regex, both or null
 #   termination                                    completed, timeout, killed, error,
 #                                                  job_timeout, or null (no stage ran)
 #   stage_tier                                     e.g. "action" or null
@@ -52,8 +73,9 @@
 # In OTLP (dev_lead_outcome_otlp) the record is one log record with
 # event.name=dev_lead.run_outcome and the attributes dev_lead.conclusion,
 # dev_lead.hold_applied, dev_lead.engines_used, dev_lead.fallback,
-# dev_lead.fallback_reason, dev_lead.termination, dev_lead.stage_tier,
-# dev_lead.stage_budget_sec and dev_lead.stage_elapsed_sec. run_id, run_attempt, repository and the PR or issue
+# dev_lead.fallback_reason, dev_lead.intent, dev_lead.cc_blocks,
+# dev_lead.cc_verdict, dev_lead.rate_limit_source, dev_lead.termination,
+# dev_lead.stage_tier, dev_lead.stage_budget_sec and dev_lead.stage_elapsed_sec. run_id, run_attempt, repository and the PR or issue
 # number travel as the resource attributes (github.*), the same as the session
 # telemetry. OTLP has no null, so a null field is left out, which the store reads
 # as NULL. Every key must be on the collector allowlist (otel/collector.yaml,
@@ -86,6 +108,21 @@ outcome_fallback_reason() {
   awk -F '\t' 'NF == 2 && $1 ~ /^[a-z][a-z0-9_-]*$/ && $2 ~ /^[a-z][a-z0-9-]*$/ \
       && length($1) <= 32 && length($2) <= 32 && !seen[$1]++ { print $1 ":" $2 }' \
     | paste -sd, - || true
+}
+
+# outcome_rate_limit_source
+#   stdin: the engine.sh rate-limit source sidecar, one source per line. stdout:
+#   the first valid one (structured, regex or both), or nothing.
+outcome_rate_limit_source() {
+  grep -m1 -xE 'structured|regex|both' || true
+}
+
+# outcome_cc_args
+#   stdin: the claim-correction sidecar (cc_note_verdict), "cc_blocks=<n>" and
+#   "cc_verdict=<status>" lines. stdout: the first well-formed line of each key,
+#   ready to pass to dev_lead_outcome_record as arguments. Other lines are ignored.
+outcome_cc_args() {
+  awk -F= '(/^cc_blocks=[0-9]+$/ || /^cc_verdict=[a-z-]+$/) && !seen[$1]++' || true
 }
 
 # How close to the job's limit a stage must end to count as ended by it. The job
@@ -133,14 +170,15 @@ outcome_stage() {
 # dev_lead_outcome_record [key=value ...]
 #   Build the record from key=value arguments. Keys: run_id run_attempt
 #   repository pr_number issue_number conclusion hold_applied engines_used
-#   fallback fallback_reason termination stage_tier stage_budget_sec
-#   stage_elapsed_sec. An empty, missing or malformed value is null; an
+#   fallback fallback_reason intent cc_blocks cc_verdict rate_limit_source
+#   termination stage_tier stage_budget_sec stage_elapsed_sec. An empty, missing or malformed value is null; an
 #   unknown key is ignored. fallback defaults to true when fallback_reason is
 #   set. Prints one line of JSON and exits 0.
 dev_lead_outcome_record() {
   local arg key value
   local run_id="" run_attempt="" repository="" pr_number="" issue_number=""
   local conclusion="" hold_applied="" engines_used="" fallback="" fallback_reason=""
+  local intent="" cc_blocks="" cc_verdict="" rate_limit_source=""
   local termination="" stage_tier="" stage_budget_sec="" stage_elapsed_sec=""
   for arg in "$@"; do
     [[ "$arg" == *=* ]] || continue
@@ -158,6 +196,22 @@ dev_lead_outcome_record() {
         [[ "$value" =~ ^[a-z][a-z0-9_-]*(,[a-z][a-z0-9_-]*)*$ && ${#value} -le 128 ]] || value="" ;;
       fallback_reason)
         [[ "$value" =~ ^[a-z][a-z0-9_-]*:[a-z][a-z0-9-]*(,[a-z][a-z0-9_-]*:[a-z][a-z0-9-]*)*$ && ${#value} -le 128 ]] || value="" ;;
+      intent)
+        # Every intent scripts/dev-lead-intent.sh emits (tests/dev_lead_outcome.bats
+        # fails when it gains one this list lacks).
+        case "$value" in
+          skip|enable-auto-merge|fix-bot-comment|fix-ci|fix-reviews|issue|on-mention|rebase|review-changes) ;;
+          *) value="" ;;
+        esac ;;
+      cc_blocks)
+        [[ "$value" =~ ^[0-9]{1,6}$ ]] || value="" ;;
+      cc_verdict)
+        case "$value" in
+          applied|partial|not-applied|no-changes|blocked|failed) ;;
+          *) value="" ;;
+        esac ;;
+      rate_limit_source)
+        case "$value" in structured|regex|both) ;; *) value="" ;; esac ;;
       termination)
         [[ "$value" =~ ^(completed|timeout|killed|error|job_timeout)$ ]] || value="" ;;
       stage_tier)
@@ -172,7 +226,9 @@ dev_lead_outcome_record() {
     --arg pr_number "$pr_number" --arg issue_number "$issue_number" \
     --arg hold_applied "$hold_applied" --arg conclusion "$conclusion" \
     --arg engines_used "$engines_used" --arg fallback "$fallback" \
-    --arg fallback_reason "$fallback_reason" --arg termination "$termination" \
+    --arg fallback_reason "$fallback_reason" --arg intent "$intent" \
+    --arg cc_blocks "$cc_blocks" --arg cc_verdict "$cc_verdict" \
+    --arg rate_limit_source "$rate_limit_source" --arg termination "$termination" \
     --arg stage_tier "$stage_tier" --arg stage_budget_sec "$stage_budget_sec" \
     --arg stage_elapsed_sec "$stage_elapsed_sec" '
     def num: if . == "" then null else tonumber end;
@@ -189,6 +245,10 @@ dev_lead_outcome_record() {
       engines_used: ($engines_used | str),
       fallback: ($fallback | bool),
       fallback_reason: ($fallback_reason | str),
+      intent: ($intent | str),
+      cc_blocks: ($cc_blocks | num),
+      cc_verdict: ($cc_verdict | str),
+      rate_limit_source: ($rate_limit_source | str),
       termination: ($termination | str),
       stage_tier: ($stage_tier | str),
       stage_budget_sec: ($stage_budget_sec | num),
@@ -264,6 +324,10 @@ dev_lead_outcome_otlp() {
                 + sattr("dev_lead.engines_used"; $r.engines_used)
                 + battr("dev_lead.fallback"; $r.fallback)
                 + sattr("dev_lead.fallback_reason"; $r.fallback_reason)
+                + sattr("dev_lead.intent"; $r.intent)
+                + iattr("dev_lead.cc_blocks"; $r.cc_blocks)
+                + sattr("dev_lead.cc_verdict"; $r.cc_verdict)
+                + sattr("dev_lead.rate_limit_source"; $r.rate_limit_source)
                 + sattr("dev_lead.termination"; $r.termination)
                 + sattr("dev_lead.stage_tier"; $r.stage_tier)
                 + iattr("dev_lead.stage_budget_sec"; $r.stage_budget_sec)

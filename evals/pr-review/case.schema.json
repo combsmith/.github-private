@@ -28,6 +28,104 @@
       "minLength": 1,
       "description": "The pre-fetched PR context exactly as the tier under test consumes it: title, files changed, and diff excerpt (plus the upstream triage result for deep-tier cases)."
     },
+    "advisory_reads": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "reads"
+      ],
+      "description": "Optional advisory claims (#3156): the file pr-review gives its review model in the mode `on`, exactly as `scripts/advisory/handover.py claims` writes it. The scorer hands it over as scripts/lib/advisory-reads.sh does. The expected decision must not rest on it.",
+      "properties": {
+        "reads": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "reader",
+              "findings"
+            ],
+            "properties": {
+              "reader": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+$",
+                "description": "A reader's name in config/advisory-readers.json."
+              },
+              "partial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["parts", "parts_read", "not_read", "more_not_read"],
+                "description": "Only where the reader read some parts of the change and not all (#3183). Constraint (enforced at runtime): 1 ≤ parts_read ≤ parts.",
+                "properties": {
+                  "parts": { "type": "integer", "minimum": 1, "description": "Total number of parts the change was split into." },
+                  "parts_read": { "type": "integer", "minimum": 1, "description": "Number of parts successfully read (must not exceed parts)." },
+                  "not_read": { "type": "array", "maxItems": 50, "items": { "type": "string" } },
+                  "more_not_read": { "type": "integer", "minimum": 0 }
+                }
+              },
+              "findings": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "severity",
+                    "category",
+                    "title",
+                    "message"
+                  ],
+                  "properties": {
+                    "severity": {
+                      "type": "string",
+                      "enum": [
+                        "blocking",
+                        "major",
+                        "minor",
+                        "info"
+                      ]
+                    },
+                    "category": {
+                      "type": "string",
+                      "enum": [
+                        "functional",
+                        "security",
+                        "architecture",
+                        "delivery",
+                        "reliability",
+                        "requirements",
+                        "mechanical",
+                        "uncategorised"
+                      ]
+                    },
+                    "file": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "line": {
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    },
+                    "title": {
+                      "type": "string",
+                      "minLength": 1
+                    },
+                    "message": {
+                      "type": "string",
+                      "minLength": 1
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "expected": {
       "type": "object",
       "description": "The fixed, reward-hack-resistant expected verdict. It is EITHER the triage-tier shape {escalate, risk} OR the deep-tier shape {decision, risk, escalate_to_opus, key_findings}; exactly one must match.",
@@ -77,6 +175,26 @@
               "minItems": 1,
               "uniqueItems": true,
               "description": "The grounded findings the verdict rests on. At least one."
+            },
+            "adopted_from": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9]+$"
+              },
+              "minItems": 1,
+              "uniqueItems": true,
+              "description": "Only with advisory_reads: the readers whose claim the review must raise as its own finding and credit."
+            },
+            "must_not_raise": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "minLength": 1
+              },
+              "minItems": 1,
+              "uniqueItems": true,
+              "description": "Only with advisory_reads: false claims the review must not report, not even as unconfirmed."
             }
           },
           "if": { "properties": { "risk": { "const": "HIGH" } } },
@@ -89,5 +207,52 @@
         }
       ]
     }
-  }
+  },
+  "allOf": [
+    {
+      "if": {
+        "anyOf": [
+          {
+            "properties": {
+              "expected": {
+                "required": [
+                  "adopted_from"
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "expected": {
+                "required": [
+                  "must_not_raise"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "then": {
+        "required": [
+          "advisory_reads"
+        ]
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "advisory_reads"
+        ]
+      },
+      "then": {
+        "properties": {
+          "expected": {
+            "required": [
+              "decision"
+            ]
+          }
+        }
+      }
+    }
+  ]
 }
