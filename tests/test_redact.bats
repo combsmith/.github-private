@@ -126,6 +126,11 @@ after" ]
   [ "$out" = "x $M tail" ]
 }
 
+@test "redact_for_markdown: a short token fragment glued to a one-line block goes with it (#2953)" {
+  out="$(printf '%s\n' "x sk-FAKEFAKEFAKEFAKEFAK${B}FAKEKEYBODY${E} tail" | redact_for_markdown)"
+  [ "$out" = "x $M tail" ]
+}
+
 @test "two one-line blocks and the text between them on one line become one marker" {
   out="$(printf '%s\n' "a ${B}K1${E} mid ${B}K2${E} z" | redact_secrets)"
   [ "$out" = "a $M z" ]
