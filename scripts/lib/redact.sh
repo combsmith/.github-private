@@ -41,7 +41,7 @@ redact_secrets() {
 #
 # Whole lines, fail closed: every line from one holding a key header through
 # the next later line that closes it becomes one marker. A header with no such
-# footer drops everything to the end of the input. A complete block on one line
+# footer drops everything to the end of the input, with no marker. A complete block on one line
 # does not close itself either, so the lines after it are dropped up to the next
 # footer line, as before #2953. So a caller that appends a marker or key after
 # model text must redact the model text BEFORE appending it, as
@@ -63,26 +63,38 @@ redact_secrets() {
 #     open; this keeps it open whatever the order;
 #   - (PEM) each word before PRIVATE KEY is under 20 letters, so no AKIA rule
 #     could have matched inside it.
-# A block's lines are prefixed with a newline (a byte no line holds) and each
-# run of them prints one marker; the hold space remembers whether the line
-# before was dropped. A replacement writes the newline as a backslash and a
-# real newline (POSIX); `\n` in a pattern is POSIX.
+# A line in a block is prefixed with a newline (a byte no line holds), and gets
+# a newline and 'O' appended while its block stays open after it. Each run of
+# such lines prints one marker where it ends: before the next kept line, or at
+# the end of the input if every block is closed by then. A block still open at
+# the end prints none, as sed's c\ did. The hold space holds a newline while a
+# run is going on, nothing otherwise. A replacement writes the newline as a
+# backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
 redact_private_key_blocks() {
   sed -E \
     -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/s/$/\
 -/' \
     -e '/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(ant-)?[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}|AIza[A-Za-z0-9_-]{35}|ya29\.[A-Za-z0-9_-]|[Bb]earer [A-Za-z0-9._-]{20,}/s/$/\
 -/' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/s/^/\
-/' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY BLOCK-----/,/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/s/^/\
-/' \
-    -e '/-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/s/^/\
-/' \
-    -e '/^\n/!s/\n-$//' \
-    -e '/^\n/!h' \
-    -e '/^\n/{' -e 'x' -e '/^\n/d' -e 'c\
-***REDACTED-PRIVATE-KEY***' -e '}'
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY-----/,/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/{' \
+    -e '/(^|[^A-Za-z0-9._-])-----END ([A-Z]{0,19} )*PRIVATE KEY-----[^-]*$/!s/$/\
+O/' -e 's/^/\
+/' -e '}' \
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY BLOCK-----/,/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/{' \
+    -e '/(^|[^A-Za-z0-9._-])-----END [A-Z ]*PRIVATE KEY BLOCK-----[^-]*$/!s/$/\
+O/' -e 's/^/\
+/' -e '}' \
+    -e '/-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/{' \
+    -e '/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/!s/$/\
+O/' -e 's/^/\
+/' -e '}' \
+    -e '/^\n/!{' -e 's/\n-$//' -e 'x' -e '/^\n$/i\
+***REDACTED-PRIVATE-KEY***' -e 's/^\n$//' -e 'x' -e 'b' -e '}' \
+    -e '$!{' -e 'x' -e 's/^$/\
+/' -e 'x' -e 'd' -e '}' \
+    -e '/\nO/d' \
+    -e 'c\
+***REDACTED-PRIVATE-KEY***'
 }
 
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
