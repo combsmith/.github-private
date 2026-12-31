@@ -516,6 +516,50 @@ _outcome() {
   done
 }
 
+# A fake clock: `date +%s` reads $CLOCK, and each stub CLI call advances it, so a
+# stage's seconds do not depend on the machine. The first call is throttled after 9
+# seconds, the second is SIGKILLed after 2, under a 10 second budget per call.
+_two_attempts() {
+  local bin="${BATS_TEST_TMPDIR}/bin"
+  mkdir -p "$bin" "${BATS_TEST_TMPDIR}/cwd"
+  echo 1000 > "${BATS_TEST_TMPDIR}/clock"
+  printf '#!/usr/bin/env bash\n[ "$1" = "+%%s" ] && { cat "%s/clock"; exit 0; }\nexec /usr/bin/env -u PATH date "$@"\n' "$BATS_TEST_TMPDIR" > "$bin/date"
+  printf '#!/usr/bin/env bash\ncat >/dev/null\nn=$(cat "%s/calls" 2>/dev/null || echo 0); echo $((n+1)) > "%s/calls"\nc=$(cat "%s/clock")\nif [ "$n" = 0 ]; then echo $((c+9)) > "%s/clock"; echo "rate limit exceeded"; exit 1; fi\necho $((c+2)) > "%s/clock"; exit 137\n' \
+    "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" "$BATS_TEST_TMPDIR" > "$bin/$1"
+  chmod +x "$bin/date" "$bin/$1"
+  echo prompt > "${BATS_TEST_TMPDIR}/prompt"
+  run env -u TOKEN_LOG_FILE -u COPILOT_GITHUB_TOKEN GEMINI_API_KEY=k \
+    PATH="$bin:$PATH" AI_ENGINES="$1" REVIEW_ENGINE="$1" DEV_LEAD_DRY_RUN=false \
+    CLAUDE_ACTION_MODEL_CHAIN="claude-sonnet-5-5,claude-haiku-5-5" \
+    DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR" ACTION_TIMEOUT_SEC=10 \
+    bash -c 'cd "$1/cwd"; source "$2/scripts/engine.sh"; export ENGINE_PID=$$
+      run_writer_with_fallback "$1/prompt" fix-issue' _ "$BATS_TEST_TMPDIR" "$REPO_ROOT"
+}
+
+@test "termination: exit 137 on a later attempt is judged against that attempt, for claude" {
+  _workdir
+  _two_attempts claude
+  [ "$status" -eq 137 ] || { echo "$status $output"; false; }
+  [ "$(cat "${BATS_TEST_TMPDIR}/calls")" = "2" ]
+  _outcome failure
+  [ "$(_field "$REC" '[.termination, .stage_budget_sec, .stage_elapsed_sec]')" = '["killed",10,2]' ]
+}
+
+@test "termination: exit 137 on a later attempt is judged against that attempt, for gemini" {
+  _workdir
+  _two_attempts gemini
+  [ "$(cat "${BATS_TEST_TMPDIR}/calls")" = "2" ] || { echo "$status $output"; false; }
+  _outcome failure
+  [ "$(_field "$REC" '[.termination, .stage_budget_sec, .stage_elapsed_sec]')" = '["killed",10,2]' ]
+}
+
+@test "termination: the CLI's raw exit code and time count, not the rate-limit rewrite to 2" {
+  _workdir
+  _writer 'echo "rate limit exceeded"; exit 124'
+  _outcome failure
+  [ "$(_field "$REC" '.termination')" = '"timeout"' ]
+}
+
 @test "termination: any other non-zero exit -> error" {
   _workdir
   _writer 'exit 1'
