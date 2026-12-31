@@ -179,3 +179,78 @@ after" ]
   out="$(printf '%s\n' "a <!-- ${B}" FAKEKEYBODY1 "-->" after | redact_for_markdown)"
   no_key_material "$out"
 }
+
+# ── #3196: overlapping private keys, and other valid Bearer forms ─────────────
+
+@test "#3196: two overlapping keys: no line of either is printed, the text after both is kept" {
+  out="$(printf '%s\n' before "$B" FAKEKEYBODY1 "$B" FAKEKEYBODY2 "$E" FAKEKEYBODY3 "$E" after | redact_secrets)"
+  [ "$out" = "before
+$M
+after" ]
+  out="$(printf '%s\n' before "$B" FAKEKEYBODY1 "$B" FAKEKEYBODY2 "$E" FAKEKEYBODY3 "$E" after | redact_for_markdown)"
+  [ "$out" = "before
+$M
+after" ]
+}
+
+@test "#3196: three overlapping keys, and overlapping keys of two types" {
+  out="$(printf '%s\n' "$B" "$B" "$B" FAKEKEYBODY1 "$E" FAKEKEYBODY2 "$E" FAKEKEYBODY3 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "${D}BEGIN PGP PRIVATE KEY BLOCK${D}" FAKEKEYBODY2 "$E" FAKEKEYBODY3 \
+    "${D}END PGP PRIVATE KEY BLOCK${D}" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+}
+
+@test "#3196: overlapping keys with a footer missing withhold the rest of the text" {
+  out="$(printf '%s\n' before "$B" FAKEKEYBODY1 "$B" FAKEKEYBODY2 "$E" FAKEKEYBODY3 | redact_secrets)"
+  [ "$out" = "before" ]
+}
+
+@test "#3196: two key starts left on one line make the order unclear, so the rest is withheld" {
+  out="$(printf '%s\n' before "$B $B" FAKEKEYBODY1 "$E" FAKEKEYBODY2 "$E" FAKEKEYBODY3 | redact_secrets)"
+  [ "$out" = "before" ]
+}
+
+@test "#3196: a one-line block inside an open key does not close that key" {
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "${B}FAKEKEYBODY2${E}" FAKEKEYBODY3 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+}
+
+@test "#3196: keys one after the other, joined on the footer line or not, keep the text around them" {
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$E" between "$B" FAKEKEYBODY2 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+between
+$M
+after" ]
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$E$B" FAKEKEYBODY2 "$E" after | redact_secrets)"
+  [ "$out" = "$M
+after" ]
+}
+
+@test "#3196: many key starts are handled in linear time" {
+  local out
+  out="$( { for _ in $(seq 1 20000); do printf '%s' "$B "; done; printf '\nFAKEKEYBODY1\n'; } | timeout 60 bash -c 'source "$1"; redact_secrets' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh")"
+  no_key_material "$out"
+  out="$( { for _ in $(seq 1 20000); do printf '%s\n' "$B"; done; printf 'FAKEKEYBODY1\n%s\nFAKEKEYBODY2\n' "$E"; } | timeout 60 bash -c 'source "$1"; redact_secrets' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh")"
+  no_key_material "$out"
+}
+
+@test "#3196: a Bearer token is redacted in any letter case, after any spaces or tabs" {
+  local tok=FAKEFAKEFAKEFAKEFAKEFAKE pre out
+  for pre in "Bearer " "bearer " "BEARER " "bEaReR " "Bearer  " "BEARER   " $'Bearer\t' $'bearer \t '; do
+    out="$(printf 'Authorization: %s%s end\n' "$pre" "$tok" | redact_secrets)"
+    [ "$out" = "Authorization: Bearer ***REDACTED*** end" ]
+  done
+}
+
+@test "#3196: a Bearer variant glued to a one-line key goes with it" {
+  out="$(printf 'x BEARER  FAKE%s tail\n' "${B}FAKEKEYBODY${E}" | redact_secrets)"
+  [ "$out" = "x $M tail" ]
+}
+
+@test "#3196: prose about a bearer is unchanged" {
+  [ "$(printf 'the BEARER  of news, a bearer token\n' | redact_secrets)" = "the BEARER  of news, a bearer token" ]
+}

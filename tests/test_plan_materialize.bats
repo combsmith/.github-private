@@ -197,3 +197,19 @@ apply_dry() { # apply_dry <plan.json>
   run grep -cE 'FAKEKEYBODYLINE|BEGIN RSA PRIVATE' "$LOG"
   [ "$output" = "0" ]
 }
+
+@test "#3196: a comment-split token in the plan is redacted whole; the planner's own markers stay" {
+  jq '
+    "ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL" as $t
+    | .epic.body += "\nlog " + $t
+    | .stories[0].dev_notes[0] += " " + $t
+    | .open_questions[0].proposed_story.acceptance_criteria[0] += " " + $t
+  ' "$PLAN_ACCEPTED" > "$TMP/split.json"
+  run apply_dry "$TMP/split.json"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [ "$(jq -r 'select(.op=="create_issue") | .body' "$LOG" | grep -cE '^<!-- reconcile-key: [0-9a-f]{64} -->$')" -ge 1 ]
+  jq -r 'select(.op=="comment_on_discussion") | .body' "$LOG" | grep -qxF -- '<!-- initiative-planner -->'
+  [ "$(grep -c 'REDACTED-GH-TOKEN' "$LOG")" -ge 3 ]
+  ! grep -qE 'TAILTAIL|ghp_FAKE' "$LOG" || false
+}

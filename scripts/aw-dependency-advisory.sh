@@ -15,7 +15,7 @@ set -euo pipefail
 # Model family → current id resolver (#1979): name a family, never pin a version.
 # shellcheck source=scripts/lib/engine-models.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/engine-models.sh"
-# redact_secrets (#2830): the advisory is model-written and lands on a public PR.
+# redact_for_markdown (#2830, #3196): the advisory is model-written and lands on a public PR.
 # shellcheck source=scripts/lib/redact.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/redact.sh"
 
@@ -194,7 +194,15 @@ while :; do
 done
 
 # Scrub credential-shaped text from the model's output before it is posted (#2830).
-advisory_body=$(redact_secrets < "$ADVISORY_FILE")
+# redact_for_markdown removes every HTML comment, the model's copy of the marker
+# included, so the marker the dedup check above looks for is added after it (#3196).
+advisory_text=$(redact_for_markdown < "$ADVISORY_FILE" | sed '/[^[:space:]]/,$!d')
+if [[ -z "$advisory_text" ]]; then
+  echo "::warning::Nothing is left of the dependency advisory for PR #${PR_NUMBER} after redaction — not posting it."
+  echo "=== Dependency advisory complete (skipped — empty after redaction) ==="
+  exit 0
+fi
+advisory_body="${COMMENT_MARKER}"$'\n'"${advisory_text}"
 
 # ---------------------------------------------------------------------------
 # 5. Post or update PR comment

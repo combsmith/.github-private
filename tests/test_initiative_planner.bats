@@ -660,3 +660,20 @@ SH
   [ "$(grep '"op":"comment_on_discussion"' "$LOG" | jq -r '.body')" = 'plan note: ***REDACTED-GH-TOKEN***' ]
   [ "$(grep '"op":"create_issue"' "$LOG" | jq -r '.body')" = 'body ***REDACTED-GH-TOKEN***' ]
 }
+
+# ── #3196: a token split by an HTML comment (GitHub hides the comment) ────────
+@test "#3196: mutations.sh redacts a comment-split token whole and keeps the marker the caller passes" {
+  _mutations_live_stub
+  run env PATH="$TMP/bin:$PATH" DRY_RUN=1 DRY_RUN_LOG="$LOG" bash -c '
+    source "$1/lib/mutations.sh"
+    t="ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL"
+    comment_on_discussion D_x combsmith/incubator "note $t" "<!-- initiative-planner -->"
+    close_issue combsmith/.github-private 41 "old $t"
+    create_issue combsmith/.github-private "t" "body $t" initiative "<!-- reconcile-key: abc -->" >/dev/null
+  ' _ "$PLANNER_DIR"
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [ "$(jq -r 'select(.op=="comment_on_discussion") | .body' "$LOG")" = $'<!-- initiative-planner -->\nnote ***REDACTED-GH-TOKEN***' ]
+  [ "$(jq -r 'select(.op=="close_issue") | .comment' "$LOG")" = 'old ***REDACTED-GH-TOKEN***' ]
+  [ "$(jq -r 'select(.op=="create_issue") | .body' "$LOG")" = $'body ***REDACTED-GH-TOKEN***\n<!-- reconcile-key: abc -->' ]
+}

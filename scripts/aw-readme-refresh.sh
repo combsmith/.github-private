@@ -40,7 +40,7 @@ source "$SCRIPT_DIR/lib/git-identity.sh"
 source "$SCRIPT_DIR/lib/engine-models.sh"
 CLAUDE_MODEL="${CLAUDE_MODEL:-$(ai_model_for_family sonnet)}"
 
-# redact_secrets (#2965): the generated README content is model-written and is
+# redact_for_markdown (#2965, #3196): the generated README content is model-written and is
 # committed to public repos, so it is scrubbed before it is written.
 # shellcheck source=scripts/lib/redact.sh
 source "$SCRIPT_DIR/lib/redact.sh"
@@ -231,22 +231,25 @@ overlong_lines() {
     length > max        { printf "%s%d", (c++ ? "," : ""), NR }'
 }
 
-# redact_content <content> — <content> through redact_secrets (#2965). Fails
-# closed: it prints nothing and returns 1 when redact_secrets is not defined or
-# fails, and when the content holds any private-key header. A README never needs
+# redact_content <content> — <content> through redact_for_markdown (#2965, #3196).
+# Fails closed: it prints nothing and returns 1 when the redaction is not defined
+# or fails, and when the content holds any private-key header, before or after its
+# HTML comments are removed (one can split a header). A README never needs
 # one, and redact.sh drops everything after a header with no footer, which would
 # commit a cut-short README; rejecting every header is simpler than proving each
 # one closed. process_repo then treats the output as invalid and leaves the
 # target unchanged.
 redact_content() {
-  declare -F redact_secrets >/dev/null 2>&1 || return 1
+  declare -F redact_secrets redact_for_markdown >/dev/null 2>&1 || return 1
   # No pipe here: under pipefail, `printf | grep -q` on a large input can kill
   # printf with SIGPIPE once grep has matched, and the 141 reads as "no header".
   local key_header='-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----'
-  if [[ "$1" =~ $key_header ]]; then
+  local stripped
+  stripped="$(printf '%s\n' "$1" | redact_strip_html_comments)" || return 1
+  if [[ "$1" =~ $key_header || "$stripped" =~ $key_header ]]; then
     return 1
   fi
-  printf '%s\n' "$1" | redact_secrets
+  printf '%s\n' "$1" | redact_for_markdown
 }
 
 # Reject obviously-malformed output before writing (protects lint + prevents junk PRs).

@@ -56,7 +56,7 @@ BRANCH_PREFIX="${BRANCH_PREFIX:-incubate}"
 PR_LABEL="${PR_LABEL:-decision-brief}"
 IDEA_TITLE="${IDEA_TITLE:-discussion #${DISCUSSION_NUMBER}}"
 APPROVED="${APPROVED:-0}"
-# redact_secrets (#2830): the status summary and the package files are
+# redaction (#2830, #3196): the status summary and the package files are
 # model-written and land in a public PR body (and the DRY_RUN log) and in the
 # target repo, so they are scrubbed first.
 # shellcheck source=../lib/redact.sh
@@ -91,7 +91,10 @@ while IFS= read -r f; do files+=("$f"); done < <(cd "$PACKAGE_DIR" && find . -ty
 # is redacted before it is committed (#2830, #2953 review). land-approved.sh
 # rebuilds them from comments post-discussion.sh redacted, but a brief posted
 # before that redaction, or another caller, would otherwise commit them raw.
-# redact_secrets drops everything after a private-key header with no footer; a
+# A markdown file goes through redact_for_markdown, which removes its HTML
+# comments: one can split a token that GitHub then shows whole (#3196). Any other
+# file is not rendered as markdown and goes through redact_secrets.
+# Both drop everything after a private-key header with no footer; a
 # random end line, redacted with the file, survives only when nothing was
 # dropped. A file cut short that way is refused, not landed truncated.
 red_dir="$(mktemp -d)"
@@ -100,12 +103,16 @@ redact_end="redact-end-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')-$$"
 i=0
 for f in "${files[@]}"; do
   i=$((i + 1))
-  redact_secrets <"$PACKAGE_DIR/$f" >"$red_dir/$i" || { echo "::error::could not redact ${f}; not landing" >&2; exit 1; }
-  if [[ "$({ cat "$PACKAGE_DIR/$f"; printf '\n%s\n' "$redact_end"; } | redact_secrets | tail -n 1)" != "$redact_end" ]]; then
+  case "$f" in
+    *.md | *.markdown) redact=redact_for_markdown ;;
+    *) redact=redact_secrets ;;
+  esac
+  "$redact" <"$PACKAGE_DIR/$f" >"$red_dir/$i" || { echo "::error::could not redact ${f}; not landing" >&2; exit 1; }
+  if [[ "$({ cat "$PACKAGE_DIR/$f"; printf '\n%s\n' "$redact_end"; } | "$redact" | tail -n 1)" != "$redact_end" ]]; then
     echo "::error::${f} quotes a private-key header with no footer, so redaction would cut it short; not landing (#2830). Remove the key text from the brief, then land it again." >&2
     exit 1
   fi
-  cmp -s "$PACKAGE_DIR/$f" "$red_dir/$i" || echo "::warning::${f}: credential-shaped text was redacted before the commit (#2830)"
+  cmp -s "$PACKAGE_DIR/$f" "$red_dir/$i" || echo "::warning::${f}: credential-shaped text or HTML comments were removed before the commit (#2830, #3196)"
 done
 
 branch="${BRANCH_PREFIX}/${SLUG}"
@@ -125,7 +132,7 @@ if [[ -n "${STATUS_PATH:-}" && -s "${STATUS_PATH}" ]] && jq -e . "$STATUS_PATH" 
     "**Assumptions tagged in the brief:**\n" + list(.assumptions // []) + "\n\n" +
     "**Open questions for the decider:**\n" + list(.open_questions // []) + "\n\n" +
     "**Sources cited:** " + ((.sources // []) | length | tostring)
-  ' "$STATUS_PATH" | redact_secrets)"
+  ' "$STATUS_PATH" | redact_for_markdown)"
 fi
 # One list line per file (a single printf with two %s would reuse the format
 # across the argument list and pair the files with each other).

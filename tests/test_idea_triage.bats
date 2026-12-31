@@ -362,3 +362,33 @@ _key_header_body() {
   [ ! -e "$POSTED" ]
   [ ! -e "$GH_LOG" ]
 }
+
+@test "upsert-queue (#3196): a token split by an HTML comment is redacted whole" {
+  _upsert_mock_gh
+  printf '# Idea Promotion Queue\n\nRipe: #562 (ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL)\n' >"$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -eq 0 ]
+  grep -qF 'Ripe: #562 (***REDACTED-GH-TOKEN***)' "$POSTED"
+  ! grep -qE 'TAILTAIL|ghp_FAKE' "$POSTED" || false
+}
+
+@test "upsert-queue (#3196): a key header that a comment splits fails and makes no gh call" {
+  _upsert_mock_gh
+  printf '# Q\n\n-----BEGIN RSA <!-- x -->PRIVATE KEY-----\nFAKEKEYBODY\nRipe: #600\n' >"$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"private-key header"* ]]
+  [ ! -e "$GH_LOG" ]
+}
+
+@test "upsert-queue (#3196): a body that is only a comment is empty after redaction and not posted" {
+  _upsert_mock_gh
+  printf '<!-- nothing to show -->\n' >"$BODY"
+  REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
+    run bash "$TRIAGE_DIR/upsert-queue.sh"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"empty after redaction"* ]]
+  [ ! -e "$GH_LOG" ]
+}

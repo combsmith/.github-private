@@ -28,7 +28,7 @@ QUEUE_LABEL="${QUEUE_LABEL:-idea-triage}"
 # needs one, so reject any such header before redaction and before any gh call,
 # as aw-readme-refresh.sh's redact_content does (same pattern as redact.sh).
 # grep exits 1 for no match and 2 for an error; only 1 lets the run go on. It
-# reads the body through `<`, as redact_secrets does, so both see the same file
+# reads the body through `<`, as the redaction does, so both see the same file
 # (a path of `-` would otherwise make grep read stdin). A failed redirect also
 # exits 1, so the body must first be a readable regular file.
 if [[ ! -f "$QUEUE_BODY_PATH" || ! -r "$QUEUE_BODY_PATH" ]]; then
@@ -46,15 +46,24 @@ if [[ "$key_rc" -ne 1 ]]; then
   exit 1
 fi
 
-# redact_secrets (#2965): Claude writes the queue body and it lands in a public
-# issue, so the script posts a redacted copy. Fail closed: if redact.sh cannot
+# redact_for_markdown (#2965, #3196): Claude writes the queue body and it lands in a
+# public issue, so the script posts a redacted copy, without HTML comments (one can
+# split a token that GitHub then shows whole). Fail closed: if redact.sh cannot
 # be loaded or redaction fails, `set -e` stops the script before any gh write.
 # shellcheck source=../lib/redact.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
 REDACTED_BODY="$(mktemp)"
 trap 'rm -f "$REDACTED_BODY"' EXIT
-redact_secrets < "$QUEUE_BODY_PATH" > "$REDACTED_BODY"
-[[ -s "$REDACTED_BODY" ]] || { echo "::error::queue body is empty after redaction; not posting" >&2; exit 1; }
+# A comment can also split a key header, which the scan above then misses (#3196).
+redact_strip_html_comments < "$QUEUE_BODY_PATH" > "$REDACTED_BODY"
+key_rc=0
+grep -qE -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' < "$REDACTED_BODY" || key_rc=$?
+if [[ "$key_rc" -ne 1 ]]; then
+  echo "::error::queue body holds a private-key header once its HTML comments are removed (or could not be scanned); not posting" >&2
+  exit 1
+fi
+redact_for_markdown < "$QUEUE_BODY_PATH" > "$REDACTED_BODY"
+grep -q '[^[:space:]]' "$REDACTED_BODY" || { echo "::error::queue body is empty after redaction; not posting" >&2; exit 1; }
 
 _is_dry_run() { [[ "${DRY_RUN:-0}" = "1" ]]; }
 _dry_log() { printf '%s\n' "$1" >>"${DRY_RUN_LOG:-./dry-run.jsonl}"; }

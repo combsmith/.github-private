@@ -27,8 +27,16 @@ set -euo pipefail
 # shellcheck source=../../lib/redact.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../../lib/redact.sh"
 
-# _redact <text> — print <text> with credential-shaped values redacted.
+# _redact <text> — print <text> with credential-shaped values redacted. For titles,
+# which GitHub does not render as markdown.
 _redact() { printf '%s' "$1" | redact_secrets; }
+
+# _redact_markdown <text> — the same for a body or comment. It removes every HTML
+# comment, since one can split a token that GitHub then shows whole (#3196). So a
+# marker the planner itself needs is not part of <text>: the caller passes it as
+# the separate [marker] argument, and it is added after the redaction. Never pass
+# model text as a marker.
+_redact_markdown() { printf '%s' "$1" | redact_for_markdown; }
 
 _is_dry_run() { [[ "${DRY_RUN:-0}" == "1" ]]; }
 
@@ -48,16 +56,17 @@ _next_dry_id() {
   printf '%s' "$n"
 }
 
-# create_issue <repo> <title> <body> <labels_csv>
-# Prints "<number> <id>" (space-separated) on stdout.
+# create_issue <repo> <title> <body> <labels_csv> [marker]
+# [marker] becomes the last line of the body, after redaction. Prints "<number> <id>" (space-separated) on stdout.
 create_issue() {
-  if [[ "$#" -ne 4 ]]; then
-    printf '[create_issue] expected 4 args (repo title body labels_csv), got %d\n' "$#" >&2
+  if [[ "$#" -lt 4 || "$#" -gt 5 ]]; then
+    printf '[create_issue] expected 4 or 5 args (repo title body labels_csv [marker]), got %d\n' "$#" >&2
     return 64
   fi
   local repo="$1" title body labels="$4"
   title="$(_redact "$2")"
-  body="$(_redact "$3")"
+  body="$(_redact_markdown "$3")"
+  if [[ -n "${5:-}" ]]; then body="${body}"$'\n'"$5"; fi
 
   if _is_dry_run; then
     local n
@@ -135,13 +144,15 @@ add_blocked_by() {
     -X POST -F issue_id="${blocker_id}" >/dev/null
 }
 
-# comment_on_discussion <discussion_node_id> <discussion_repo> <body>
+# comment_on_discussion <discussion_node_id> <discussion_repo> <body> [marker]
+# [marker] becomes the first line of the comment, after redaction.
 # The node id is global, so the comment lands on the Discussion in its OWN repo
 # (which may differ from the repo the epic is created in). discussion_repo is
 # recorded in the DRY_RUN log so that routing is auditable and testable.
 comment_on_discussion() {
   local node_id="$1" disc_repo="$2" body
-  body="$(_redact "$3")"
+  body="$(_redact_markdown "$3")"
+  if [[ -n "${4:-}" ]]; then body="$4"$'\n'"${body}"; fi
   if _is_dry_run; then
     _dry_log "$(jq -nc --arg op comment_on_discussion \
       --arg id "$node_id" --arg repo "$disc_repo" --arg body "$body" \
@@ -197,7 +208,7 @@ existing_reconcile_keys() {
 # comment first. DRY_RUN-aware (logs a structured action instead of mutating).
 close_issue() {
   local repo="$1" number="$2" comment
-  comment="$(_redact "${3:-}")"
+  comment="$(_redact_markdown "${3:-}")"
   if _is_dry_run; then
     _dry_log "$(jq -nc --arg op close_issue \
       --argjson number "$number" --arg comment "$comment" \

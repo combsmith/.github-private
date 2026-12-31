@@ -83,7 +83,7 @@ if ! [[ "$MAX_COMMENT_CHARS" =~ ^[0-9]+$ ]] || (( MAX_COMMENT_CHARS < 1000 || MA
   echo "::error::MAX_COMMENT_CHARS must be an integer from 1000 to 65536, got '$MAX_COMMENT_CHARS'" >&2; exit 1
 fi
 
-# redact_secrets (#2830): Mary's package and status are model-written and land on
+# redact_for_markdown (#2830, #3196): Mary's package and status are model-written and land on
 # a public Discussion, so they are scrubbed of credential-shaped text first.
 # shellcheck source=../lib/redact.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/../lib/redact.sh"
@@ -138,7 +138,7 @@ if [[ -n "${STATUS_PATH:-}" && -s "${STATUS_PATH}" ]] && jq -e . "$STATUS_PATH" 
     "**Recommendation:** " + ((.recommendation // "see brief") | tostring) +
     " · **Score:** " + ((.score // "see brief") | tostring) +
     " · **Sources cited:** " + ((.sources // []) | length | tostring)
-  ' "$STATUS_PATH" | redact_secrets)"
+  ' "$STATUS_PATH" | redact_for_markdown)"
 fi
 brief_footer="$(cat <<EOF
 
@@ -285,7 +285,9 @@ _post() { _mutate "$(_existing_id "$1")" "$@"; }
 
 # ── redacted renders of the files (before any write, dry run included) ───────
 # Each file is rendered and redacted whole here, before the completion marker is
-# withdrawn or any comment is posted (#2830). redact_secrets drops everything
+# withdrawn or any comment is posted (#2830). redact_for_markdown removes the
+# file's HTML comments (#3196); the markers and repair tags this script writes are
+# added after it. It drops everything
 # after a private-key header with no footer; a random end line, redacted with
 # the render, survives only when nothing was dropped. A file cut short that way
 # is refused, not posted truncated (#2953 review; open-pr.sh does the same).
@@ -293,8 +295,8 @@ redact_end="redact-end-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')-$$"
 for file in brief.md market-research.md ost.md; do
   [[ -f "$PACKAGE_DIR/$file" ]] || continue
   _render "$PACKAGE_DIR/$file" >"$work/${file}.raw"
-  redact_secrets <"$work/${file}.raw" >"$work/${file}.render" || { echo "::error::could not redact ${file}; not posting" >&2; exit 1; }
-  if [[ "$({ cat "$work/${file}.raw"; printf '\n%s\n' "$redact_end"; } | redact_secrets | tail -n 1)" != "$redact_end" ]]; then
+  redact_for_markdown <"$work/${file}.raw" >"$work/${file}.render" || { echo "::error::could not redact ${file}; not posting" >&2; exit 1; }
+  if [[ "$({ cat "$work/${file}.raw"; printf '\n%s\n' "$redact_end"; } | redact_for_markdown | tail -n 1)" != "$redact_end" ]]; then
     echo "::error::${file} quotes a private-key header with no footer, so redaction would cut it short; not posting (#2830). Remove the key text from the brief, then post it again." >&2
     exit 1
   fi

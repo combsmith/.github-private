@@ -4,7 +4,8 @@
 # matching the audit table on issue #2830:
 #
 #   REDACTS — the posted body can carry model-written text, so the script runs
-#             it through redact_secrets (scripts/lib/redact.sh) before posting.
+#             it through redact_secrets or redact_for_markdown
+#             (scripts/lib/redact.sh) before posting.
 #             Each one has a bats test that shows a secret in model output is
 #             redacted in the posted body.
 #   EXEMPT  — the script posts only templated bot text (no model prose), or the
@@ -141,7 +142,7 @@ posting_scripts() {
     # A `source` of redact.sh, and a non-comment line that calls redact_secrets.
     if ! grep -qE '^[[:space:]]*(source|\.) .*/redact\.sh"' "$ROOT/$f" \
        || ! grep -vE '^[[:space:]]*#' "$ROOT/$f" \
-            | grep -qE '(\|[[:space:]]*redact_secrets\b|\$\([[:space:]]*redact_secrets\b|redact_secrets[[:space:]]*<)'; then
+            | grep -qE '(\|[[:space:]]*redact_(secrets|for_markdown)\b|\$\([[:space:]]*redact_(secrets|for_markdown)\b|redact_(secrets|for_markdown)[[:space:]]*<)'; then
       bad+=("$f")
     fi
   done
@@ -156,7 +157,7 @@ posting_scripts() {
   for f in "${OTHER_ROUTE_REDACTS[@]}"; do
     if [[ ! -f "$ROOT/$f" ]] \
        || ! grep -vE '^[[:space:]]*#' "$ROOT/$f" \
-            | grep -qE '(^|[|;&]|\$\()[[:space:]]*redact_secrets([[:space:]<|)]|$)'; then
+            | grep -qE '(^|[|;&]|\$\()[[:space:]]*redact_(secrets|for_markdown)([[:space:]<|)]|$)'; then
       bad+=("$f")
     fi
   done
@@ -166,6 +167,30 @@ posting_scripts() {
   done
   if (( ${#bad[@]} )); then
     printf 'OTHER_ROUTE_REDACTS script does not redact: %s\n' "${bad[@]}" >&2
+    return 1
+  fi
+}
+
+# #3196: scripts whose model text GitHub renders as markdown. redact_secrets alone
+# misses a token that an HTML comment splits, so each must call redact_for_markdown.
+MARKDOWN_REDACTS=(
+  scripts/aw-dependency-advisory.sh
+  scripts/aw-readme-refresh.sh
+  scripts/decision-brief/open-pr.sh
+  scripts/decision-brief/post-discussion.sh
+  scripts/idea-triage/upsert-queue.sh
+  scripts/initiative-planner/apply-plan.sh
+  scripts/initiative-planner/lib/mutations.sh
+  scripts/post-pr-review.sh
+)
+
+@test "#3196: every MARKDOWN_REDACTS script calls redact_for_markdown" {
+  local f bad=()
+  for f in "${MARKDOWN_REDACTS[@]}"; do
+    grep -vE '^[[:space:]]*#' "$ROOT/$f" | grep -E 'redact_for_markdown' >/dev/null || bad+=("$f")
+  done
+  if (( ${#bad[@]} )); then
+    printf 'does not call redact_for_markdown: %s\n' "${bad[@]}" >&2
     return 1
   fi
 }

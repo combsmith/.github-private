@@ -149,3 +149,27 @@ EOS
   [ "$status" -ne 0 ]
   [ -z "$output" ]
 }
+
+@test "readme-refresh (#3196): a token split by an HTML comment is redacted whole" {
+  cat > "$MOCK_BIN/claude" <<'EOS'
+#!/usr/bin/env bash
+cat >/dev/null
+printf '%s\n' '===README-BEGIN===' '# Org' '' 'Log: ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL end' '===README-END==='
+EOS
+  DRY_RUN=true GH_TOKEN=x README_REFRESH_OUTPUT_DIR="$OUT" run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  grep -qF 'Log: ***REDACTED-GH-TOKEN*** end' "$OUT/.github/README.md"
+  ! grep -rqE 'TAILTAIL|ghp_FAKE' "$OUT" || false
+}
+
+@test "readme-refresh (#3196): a key header that a comment splits is rejected, not cut short" {
+  eval "$(awk '
+    /^redact_content\(\)/ { f=1 }
+    f                     { print }
+    f && /^\}$/           { f=0 }
+  ' "$SCRIPT")"
+  source "$(dirname "$SCRIPT")/lib/redact.sh"
+  run redact_content "$(printf '%s\n' '# T' '-----BEGIN RSA <!-- x -->PRIVATE KEY-----' FAKEKEYBODY1 tail)"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}

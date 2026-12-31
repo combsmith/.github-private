@@ -1688,12 +1688,24 @@ land() {
   diff -u "$pkg/brief.md" "$TMP/rebuilt/brief.md"
 }
 
+# post-discussion.sh removes HTML comments (#3196), so a literal tag can only come
+# from a comment posted before that. literal_tag <file> <tag> puts <tag> in place of
+# LITERALTAG in the posted comments and in the package file they are compared with.
+literal_tag() {
+  jq --arg t "$2" 'map(.body |= gsub("LITERALTAG"; $t))' "$TMP/comments.json" >"$TMP/c"
+  mv "$TMP/c" "$TMP/comments.json"
+  grep -qF -- "$2" "$TMP/comments.json"
+  sed "s|LITERALTAG|$2|" "$1" >"$TMP/f"
+  mv "$TMP/f" "$1"
+}
+
 @test "land-approved: a literal footnotes tag in a single-part file survives the rebuild" {
   pkg="$(copy_good)"
-  printf '\n<!-- decision-brief:footnotes -->\nA qualitative detail after the tag.\n' >>"$pkg/market-research.md"
+  printf '\nLITERALTAG\nA qualitative detail after the tag.\n' >>"$pkg/market-research.md"
   mock_gh_disc
   post_disc "$pkg"
   [ "$status" -eq 0 ]
+  literal_tag "$pkg/market-research.md" '<!-- decision-brief:footnotes -->'
   mock_gh_land
   DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
   [ "$status" -eq 0 ]
@@ -1702,10 +1714,11 @@ land() {
 
 @test "land-approved: a fenced example of another idea's completion marker does not pick that slug" {
   pkg="$(copy_good)"
-  printf '\n```\n<!-- decision-brief:other-idea:complete -->\n```\n' >>"$pkg/ost.md"
+  printf '\n```\nLITERALTAG\n```\n' >>"$pkg/ost.md"
   mock_gh_disc
   post_disc "$pkg"
   [ "$status" -eq 0 ]
+  literal_tag "$pkg/ost.md" '<!-- decision-brief:other-idea:complete -->'
   mock_gh_land
   DRY_RUN=1 DRY_RUN_LOG="$TMP/dry.jsonl" PACKAGE_OUT="$TMP/rebuilt" land
   [ "$status" -eq 0 ]
@@ -1839,4 +1852,31 @@ land() {
   [ "$status" -ne 0 ]
   [[ "$output" == *"changed while they were being read"* ]]
   ! grep -qE 'git/|pr (create|edit|comment|list)' "$GH_LOG" || false
+}
+
+# ── #3196: a token split by an HTML comment (GitHub hides the comment) ────────
+@test "post-discussion (#3196): a token split by a comment is redacted whole; the script's markers stay" {
+  pkg="$(copy_good)"
+  printf '\nThe log printed ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL once.\n' >>"$pkg/brief.md"
+  jq -n '{recommendation:"go sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL", score:7, sources:[]}' >"$TMP/status.json"
+  mock_gh_disc
+  STATUS_PATH="$TMP/status.json" post_disc "$pkg"
+  [ "$status" -eq 0 ]
+  jq -e '[.[] | .body] | join("\n") | contains("The log printed ***REDACTED-GH-TOKEN*** once.")' "$TMP/comments.json" >/dev/null
+  jq -e '.[0].body | startswith("<!-- decision-brief:widget-lint:brief.md -->\n")' "$TMP/comments.json" >/dev/null
+  jq -e '[.[] | .body] | join("\n") | contains("<!-- decision-brief:widget-lint:complete -->")' "$TMP/comments.json" >/dev/null
+  ! grep -qE 'TAILTAIL|ghp_FAKE|sk-ant-FAKE' "$TMP/comments.json" "$GH_LOG.req" || false
+}
+
+@test "open-pr (#3196): a token split by a comment is redacted whole in the files and the PR body" {
+  pkg="$(copy_good)"
+  printf '\nThe log printed ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL once.\n' >>"$pkg/brief.md"
+  jq -n '{recommendation:"go sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL", score:7, status:"ready"}' >"$TMP/status.json"
+  mock_gh_live
+  REPO="acme/widgets" SLUG="widget-lint" PACKAGE_DIR="$pkg" DISCUSSION_NUMBER=413 STATUS_PATH="$TMP/status.json" \
+    IDEA_TITLE="WidgetLint" GIT_USER_NAME="don-petry" run bash "$DB_DIR/open-pr.sh"
+  [ "$status" -eq 0 ]
+  jq -se 'map(.content) | join("\n") | contains("The log printed ***REDACTED-GH-TOKEN*** once.")' "$GH_LOG.blobs" >/dev/null
+  grep -qF '<!-- decision-brief:slug=widget-lint discussion=413 -->' "$GH_LOG.body"
+  ! grep -qE 'TAILTAIL|ghp_FAKE|sk-ant-FAKE' "$GH_LOG.blobs" "$GH_LOG.body" || false
 }

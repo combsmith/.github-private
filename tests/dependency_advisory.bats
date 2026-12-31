@@ -208,3 +208,13 @@ claude_calls() { local n; n="$(cat "$CLAUDE_COUNT_FILE")"; echo "${n:-0}"; }
   grep -qF '***REDACTED-API-KEY***' "$GH_LOG"
   ! grep -qF 'sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE-0000' "$GH_LOG" || false
 }
+
+@test "#3196: a token split by an HTML comment is redacted whole; the script adds its own marker" {
+  run_advisory CLAUDE_FAIL_ATTEMPTS=0 \
+    ADVISORY_EXTRA="Saw ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL in the log."
+  [ "$status" -eq 0 ]
+  grep -qF -- "--body <!-- dependency-advisory -->" "$GH_LOG"
+  [ "$(grep -cF '<!-- dependency-advisory -->' "$GH_LOG")" -ge 1 ]
+  grep -qF 'Saw ***REDACTED-GH-TOKEN*** in the log.' "$GH_LOG"
+  ! grep -qE 'TAILTAIL|ghp_FAKE' "$GH_LOG" || false
+}

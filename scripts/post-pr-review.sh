@@ -52,7 +52,7 @@ source "$POST_PR_SCRIPT_DIR/lib/approved-branch-update.sh"
 # review-one-pr.sh and the tier-4 note/marker builder.
 # shellcheck source=lib/adjudicate.sh
 source "$POST_PR_SCRIPT_DIR/lib/adjudicate.sh"
-# redact_secrets (#2830): the verdict body and summary are model-written and land
+# redact_for_markdown (#2830, #3196): the verdict body and summary are model-written and land
 # on a public PR, so they are scrubbed of credential-shaped text before posting.
 # shellcheck source=lib/redact.sh
 source "$POST_PR_SCRIPT_DIR/lib/redact.sh"
@@ -214,49 +214,74 @@ DECISION=$(jq -r '.decision' "$VERDICT_JSON")
 RISK=$(jq -r '.risk' "$VERDICT_JSON")
 # The body is model-written: redact it once here (#2830), so every artifact built
 # from it (approval review, fix-request, gate blocker) posts the scrubbed text.
-# Marker checks below run on the redacted body.
+# Marker checks below run on the redacted body and the markers put back.
 #
-# redact_secrets drops everything after a private-key header with no footer, and
-# that can include the pr-review-agent marker. A random end line, appended before
-# redacting, survives only when nothing was dropped. When it is gone the text was
-# cut short (BODY_WITHHELD). The model's own markers are not copied back: they may
-# sit inside the dropped text. For an approve verdict the marker is rebuilt from
-# the verdict (decision, risk) and this run's head, as #2169 does for its word,
-# but only when the model's text held an approval marker for this head;
-# the fix-request and escalation posts build their own markers. A note says text
-# was withheld, and a cut-short fix-request goes to a human instead (it has lost
-# findings dev-lead would never see).
+# redact_for_markdown (#3196) removes every HTML comment, so a token that a comment
+# splits is redacted whole; GitHub would hide the comment and show the token. That
+# takes the model's pr-review-agent markers out too, and escapes any `<!` left, so
+# nothing in the result can be, or join into, a marker. For an approve verdict the
+# markers go back where they were, before or after the redacted text: only those made of the known
+# fields, or else one rebuilt from the verdict (decision, risk) and this run's
+# head, and only when the model's own text held an approval marker for this head.
+# The fix-request and escalation posts build their own markers.
+#
+# Redaction also drops everything after a private-key header with no footer. A
+# random end line, appended before redacting, survives only when nothing was
+# dropped. When it is gone the text was cut short (BODY_WITHHELD): a note says
+# text was withheld, and a cut-short fix-request goes to a human instead (it has
+# lost findings dev-lead would never see).
 NL=$'\n'
 RAW_BODY=$(jq -r '.body // ""' "$VERDICT_JSON")
 REDACT_END="redact-end-$(od -An -N8 -tx1 /dev/urandom 2>/dev/null | tr -d ' \n')-$$"
 BODY_WITHHELD=false
-BODY=$(printf '%s\n%s\n' "$RAW_BODY" "$REDACT_END" | redact_secrets)
+BODY=$(printf '%s\n%s\n' "$RAW_BODY" "$REDACT_END" | redact_for_markdown)
 if [[ "$BODY" == "$REDACT_END" || "$BODY" == *"$NL$REDACT_END" ]]; then
   BODY=${BODY%"$REDACT_END"}
   while [[ "$BODY" == *"$NL" ]]; do BODY=${BODY%"$NL"}; done
 else
   BODY_WITHHELD=true
   echo "::warning::the review text quoted a private-key header with no footer; the text after it is withheld from every post (#2830)"
-  # Strip markers from the REDACTED text, never from the raw text: a marker's
-  # [^>]* can span a key header, and stripping it first would hide the header
-  # from redact_secrets. Redact again, since removing a marker can join the two
-  # halves of a token. The strip repeats until nothing changes, and any marker
-  # text left after it is defused, so the pieces either side of a stripped marker
-  # cannot join into a new one: only the marker rebuilt below can pass the guard.
-  BODY=$(printf '%s\n' "$BODY" \
-    | sed -zE -e ':a' -e 's/<!-- pr-review-agent v1 sha=[a-f0-9]+[^>]*-->//' -e 'ta' \
-              -e 's/pr-review-agent v1 sha=/[marker removed]/g' \
-    | redact_secrets)
-  # Only when the model's own text holds an approval marker for this head and its
-  # FIRST marker names this head (as the approve guard below requires of BODY),
-  # so the guard still fails closed on a missing or contradictory marker.
-  RAW_APPROVAL_RE="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA}[[:space:]][^>]*decision=approved?([[:space:]][^>]*)?-->"
+fi
+if [[ "$DECISION" == "approve" || "$DECISION" == "approved" ]]; then
   RAW_FIRST_SHA=""
   if [[ "$RAW_BODY" =~ pr-review-agent\ v1\ sha=([a-f0-9]+) ]]; then RAW_FIRST_SHA="${BASH_REMATCH[1]}"; fi
-  if [[ "$DECISION" == "approve" || "$DECISION" == "approved" ]] && [[ "$RISK" =~ ^[A-Z]+$ ]] \
-     && [[ "$RAW_FIRST_SHA" == "$PR_HEAD_SHA" ]] && [[ "$RAW_BODY" =~ $RAW_APPROVAL_RE ]]; then
-    BODY="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA} decision=approved risk=${RISK} -->$NL$NL$BODY"
+  RAW_APPROVAL_RE="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA}[[:space:]][^>]*decision=approved?([[:space:]][^>]*)?-->"
+  # The markers whose every field is known, in order. A field value is short, so
+  # it cannot hold a credential.
+  KEPT_MARKER_RE='<!-- pr-review-agent (v1 sha=[a-f0-9]{1,40}([[:space:]]+(decision|risk)=[A-Za-z]{0,16})*[[:space:]]*|carry-forward from=[a-f0-9]{1,40} to=[a-f0-9]{1,40} )-->'
+  KEPT_MARKERS=""
+  if [[ "$BODY_WITHHELD" != "true" ]]; then
+    RAW_REST="$RAW_BODY"
+    while [[ "$RAW_REST" =~ $KEPT_MARKER_RE ]]; do
+      KEPT_MARKERS+="${BASH_REMATCH[0]//[[:space:]]/ }$NL"
+      RAW_REST=${RAW_REST#*"${BASH_REMATCH[0]}"}
+    done
+    # The guard below judges the FIRST marker. If the model's first one was not
+    # kept, a later one must not take its place.
+    if ! [[ "$KEPT_MARKERS" =~ pr-review-agent\ v1\ sha=([a-f0-9]+) ]] || [[ "${BASH_REMATCH[1]}" != "$RAW_FIRST_SHA" ]]; then
+      KEPT_MARKERS=""
+    fi
   fi
+  # Rebuild when the model's text held an approval marker for this head, and its
+  # FIRST marker names this head, but the marker was not kept. Otherwise the guard
+  # fails closed on the missing or contradictory marker.
+  if ! [[ "$KEPT_MARKERS" =~ $RAW_APPROVAL_RE ]] && [[ "$RISK" =~ ^[A-Z]+$ ]] \
+     && [[ "$RAW_FIRST_SHA" == "$PR_HEAD_SHA" ]] && [[ "$RAW_BODY" =~ $RAW_APPROVAL_RE ]]; then
+    KEPT_MARKERS="<!-- pr-review-agent v1 sha=${PR_HEAD_SHA} decision=approved risk=${RISK} -->$NL$KEPT_MARKERS"
+  fi
+  if [[ -n "$KEPT_MARKERS" ]]; then
+    KEPT_MARKERS=${KEPT_MARKERS%"$NL"}
+    MARKER_FIRST_RE='^[[:space:]]*<!-- pr-review-agent '
+    if [[ "$RAW_BODY" =~ $MARKER_FIRST_RE ]]; then
+      # The blank lines that followed the marker are still at the top of BODY.
+      if [[ "$BODY" != "$NL"* ]]; then BODY="$NL$NL$BODY"; fi
+      BODY="$KEPT_MARKERS$BODY"
+    else
+      BODY="$BODY$NL$NL$KEPT_MARKERS"
+    fi
+  fi
+fi
+if [[ "$BODY_WITHHELD" == "true" ]]; then
   BODY="$BODY${NL}${NL}_Part of this review was withheld: it quoted a private-key header with no footer, so the text after the header was removed before posting (#2830)._"
 fi
 # metadata_only (#1551): the reviewer sets this true when EVERY blocking finding
@@ -1168,7 +1193,7 @@ $BODY_WITHOUT_OLD_MARKER"
     # AC2 (#1754): leave a visible artifact, not just a label. Upsert a single
     # marker-keyed comment stating the escalation, the cycle it happened at, and
     # why. Updated in place on re-escalation so it never becomes sweep noise.
-    ESC_SUMMARY=$(jq -r '.summary // ""' "$VERDICT_JSON" | redact_secrets)
+    ESC_SUMMARY=$(jq -r '.summary // ""' "$VERDICT_JSON" | redact_for_markdown)
     # Stamp a fresh reset timestamp on every (re-)escalation. The comment is
     # PATCHed in place, so its createdAt is frozen at the FIRST escalation; a
     # later in-place re-escalation would otherwise keep the original reset time
