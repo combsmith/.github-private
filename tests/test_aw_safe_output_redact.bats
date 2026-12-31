@@ -81,6 +81,7 @@ FAKEKEYBODY" '{labels:["bug"], comment:$c}' >"$RESULT"
   [ "$status" -eq 0 ]
   grep -qF '***REDACTED-GH-TOKEN***' "$POSTED"
   ! grep -qF 'ghp_FAKE' "$POSTED" || false
+  : >"$POSTED"
   jq -n '{labels:["bug"], comment:"leak ghp_FAKEFAKEFAKEFAKE<!--x\ny-->FAKEFAKEFAKEFAKE1234 end"}' >"$RESULT"
   ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
   [ "$status" -eq 0 ]
