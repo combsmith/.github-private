@@ -575,7 +575,7 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   cannot be split to fit. It keeps the findings of the parts that were read. The Result's `parts` holds how many
   parts there were (`count`), how many were read (`read`) and the paths not read whole (`not_read`). The review
   model gets the findings with a note, `partial`, that says so: the parts, the parts read, up to 50 of those
-  paths, each cut to 200 characters, and how many more there are.
+  paths, each truncated to 200 characters with an ellipsis if longer, and how many more there are.
 - **What `on` gives the review model.** The completed and the partial Results go into one file, whose path is
   `ADVISORY_READS_FILE`, without control, bidirectional and zero-width characters. The single and
   deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` appended; synthesis,
