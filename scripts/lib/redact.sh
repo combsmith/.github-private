@@ -66,7 +66,8 @@ redact_secrets() {
 #     matches the token rule above).
 # A line in a block is prefixed with a newline (a byte no line holds), and then
 # with a newline and 'O' while its block stays open after it (so the byte
-# before the line's own text is always a newline, never the 'O'). Each run of
+# before the line's own text is always a newline, never the 'O', and newline,
+# 'O', newline is only ever that mark). Each run of
 # such lines prints one marker where it ends: before the next kept line, or at
 # the end of the input if every block is closed by then. A block still open at
 # the end prints none, as GNU sed's c\ did. The hold space holds a newline
@@ -96,7 +97,7 @@ O/' -e '}' \
 ***REDACTED-PRIVATE-KEY***' -e 's/^\n$//' -e 'x' -e 'b' -e '}' \
     -e '$!{' -e 'x' -e 's/^$/\
 /' -e 'x' -e 'd' -e '}' \
-    -e '/\nO/d' \
+    -e '/\nO\n/d' \
     -e 'c\
 ***REDACTED-PRIVATE-KEY***'
 }

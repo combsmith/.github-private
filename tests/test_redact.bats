@@ -332,3 +332,9 @@ after" ] || { echo "$path $loc: $out"; return 1; }
     done
   done
 }
+
+@test "key blocks: a block closed on the last line by a footer line starting with O prints its marker" {
+  out="$(printf '%s\n' before "$B" FAKEKEYBODY1 "OK $E" | redact_private_key_blocks)"
+  [ "$out" = "before
+$M" ]
+}
