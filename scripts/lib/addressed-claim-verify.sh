@@ -52,6 +52,12 @@ if ! declare -F review_thread_is_agent_authored >/dev/null 2>&1; then
   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/maintainer-review-thread-gate.sh"
 fi
 
+# The apostrophe in "won't", or whatever single character stands in for it. ’ is listed
+# because it is three bytes: outside a UTF-8 locale `.` matches only one of them, and
+# the verdict on a reply would depend on the runner's locale (#3195). For the same
+# reason, write ’ next to any bracket expression meant to match an apostrophe.
+readonly _ACV_APOS="(.|’)"
+
 # The literal delimiters of the claim comment. Kept as constants so the emitter
 # (prompt) and this parser reference one definition.
 readonly _ACV_CLAIM_PREFIX='<!-- dev-lead:claim '
@@ -72,7 +78,7 @@ readonly _ACV_DISPOSITION_RE_UPPER='(REQUIRED|MUST BE (FIXED|ADDRESSED|RESOLVED|
 # never clears a thread. Note "no change required" contains the substring REQUIRED
 # and so also matches _ACV_DISPOSITION_RE_UPPER; the caller must resolve that
 # collision in favour of the no-change intent.
-readonly _ACV_NOCHANGE_RE_UPPER='(NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY|WARRANTED|IS NEEDED|ARE NEEDED)|FALSE[ -]?POSITIVE|WON.?T ?FIX|WONTFIX|WORKING AS INTENDED|NOT A (REAL )?(BUG|ISSUE|PROBLEM|CONCERN|DEFECT)|NOT APPLICABLE|BY DESIGN|INTENDED BEHAVIOU?R)'
+readonly _ACV_NOCHANGE_RE_UPPER="(NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY|WARRANTED|IS NEEDED|ARE NEEDED)|FALSE[ -]?POSITIVE|WON${_ACV_APOS}?T ?FIX|WONTFIX|WORKING AS INTENDED|NOT A (REAL )?(BUG|ISSUE|PROBLEM|CONCERN|DEFECT)|NOT APPLICABLE|BY DESIGN|INTENDED BEHAVIOU?R)"
 
 # A NEGATED (or quoted-then-rejected) no-change phrase is NOT an affirmative no-change
 # disposition (#1799). The broad phrase match above treats any occurrence of e.g.
@@ -84,7 +90,7 @@ readonly _ACV_NOCHANGE_RE_UPPER='(NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY
 # phrase that itself begins with a negator ("NOT A BUG", "NO CHANGE NEEDED") only
 # trips the guard when ANOTHER negator precedes it, so the bare affirmative forms are
 # never clobbered.
-readonly _ACV_NOCHANGE_NEGATION_RE_UPPER='(CANNOT|CAN.?T|COULD ?NOT|COULDN.?T|WILL NOT|WON.?T|WOULD ?NOT|WOULDN.?T|SHOULD ?NOT|SHOULDN.?T|IS ?NOT|ISN.?T|ARE ?NOT|AREN.?T|WAS ?NOT|WASN.?T|WERE ?NOT|WEREN.?T|DOES ?NOT|DOESN.?T|DO ?NOT|DON.?T|DID ?NOT|DIDN.?T|NEVER|NOT)[,[:space:]—-]+([^[:space:]]+[[:space:]]+){0,6}(FALSE[ -]?POSITIVE|WON.?T ?FIX|WONTFIX|WORKING AS INTENDED|BY DESIGN|INTENDED BEHAVIOU?R|NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY|WARRANTED|IS NEEDED|ARE NEEDED)|NOT A (REAL )?(BUG|ISSUE|PROBLEM|CONCERN|DEFECT)|NOT APPLICABLE)'
+readonly _ACV_NOCHANGE_NEGATION_RE_UPPER="(CANNOT|CAN${_ACV_APOS}?T|COULD ?NOT|COULDN${_ACV_APOS}?T|WILL NOT|WON${_ACV_APOS}?T|WOULD ?NOT|WOULDN${_ACV_APOS}?T|SHOULD ?NOT|SHOULDN${_ACV_APOS}?T|IS ?NOT|ISN${_ACV_APOS}?T|ARE ?NOT|AREN${_ACV_APOS}?T|WAS ?NOT|WASN${_ACV_APOS}?T|WERE ?NOT|WEREN${_ACV_APOS}?T|DOES ?NOT|DOESN${_ACV_APOS}?T|DO ?NOT|DON${_ACV_APOS}?T|DID ?NOT|DIDN${_ACV_APOS}?T|NEVER|NOT)[,[:space:]—-]+([^[:space:]]+[[:space:]]+){0,6}(FALSE[ -]?POSITIVE|WON${_ACV_APOS}?T ?FIX|WONTFIX|WORKING AS INTENDED|BY DESIGN|INTENDED BEHAVIOU?R|NO (CODE )?CHANGES? (NEEDED|REQUIRED|NECESSARY|WARRANTED|IS NEEDED|ARE NEEDED)|NOT A (REAL )?(BUG|ISSUE|PROBLEM|CONCERN|DEFECT)|NOT APPLICABLE)"
 
 # A maintainer decline in plain words (#3035): "Not changing this here.", "Keeping this
 # on purpose." These words also turn up inside ordinary findings, so unlike the phrases
@@ -98,7 +104,7 @@ readonly _ACV_DECLINE_RE_UPPER="${_ACV_DECLINE_OPEN}((WE ARE |WE.{1,3}RE |I AM |
 readonly _ACV_DECLINE_NOCODE_RE_UPPER="${_ACV_DECLINE_OPEN}NO (CODE )?CHANGES?[*_]*[[:space:]]*(\\.|,|:|;|—|–|-)(.*[^A-Z])${_ACV_DECLINE_INTENT}${_ACV_DECLINE_END}"
 # A postponed, conditional, redirected or retracted decline is not a decision to close
 # the thread.
-readonly _ACV_DECLINE_HEDGE_RE_UPPER='(^|[^A-Z])(YET|FOR NOW|UNTIL|UNLESS|IF|ONCE|PROVIDED|ASSUMING|REVISIT|TOMORROW|LATER|SOON|(WE|I)([^A-Z ]| WI)LL|PLEASE|SCRATCH THAT|NEVER ?MIND|ACTUALLY|(IS|ARE|[A-Z]+[^A-Z ]RE)( [A-Z]+)? RIGHT|GOOD (CATCH|POINT|FIND)|WILL FIX|FIXING NOW|FIX THE|NEEDS? (A|THE) (FIX|CHANGE)|NEEDS? (FIXING|CHANGING)|(FIX|CHANGE|ADDRESS) (THIS|THAT|IT)|(SHOULD|MUST|NEEDS? TO) BE (FIXED|CHANGED|ADDRESSED)|HOWEVER|(WE|YOU|IT|THIS|THAT) (MUST|SHOULD|NEEDS? TO)|BLOCK(S|ING)? (THE |THIS )?MERGE|BEFORE (THE |THIS )?MERG(E|ING)|VALID (FINDING|POINT|CONCERN)|(NEXT|LATER|ANOTHER|SEPARATE|FOLLOW.?UP) (PR|PULL REQUEST|COMMIT)|STILL (MISSING|WRONG|BROKEN|A (BUG|PROBLEM)))([^A-Z]|$)'
+readonly _ACV_DECLINE_HEDGE_RE_UPPER="(^|[^A-Z])(YET|FOR NOW|UNTIL|UNLESS|IF|ONCE|PROVIDED|ASSUMING|REVISIT|TOMORROW|LATER|SOON|(WE|I)([^A-Z ]|’| WI)LL|PLEASE|SCRATCH THAT|NEVER ?MIND|ACTUALLY|(IS|ARE|[A-Z]+([^A-Z ]|’)RE)( [A-Z]+)? RIGHT|GOOD (CATCH|POINT|FIND)|WILL FIX|FIXING NOW|FIX THE|NEEDS? (A|THE) (FIX|CHANGE)|NEEDS? (FIXING|CHANGING)|(FIX|CHANGE|ADDRESS) (THIS|THAT|IT)|(SHOULD|MUST|NEEDS? TO) BE (FIXED|CHANGED|ADDRESSED)|HOWEVER|(WE|YOU|IT|THIS|THAT) (MUST|SHOULD|NEEDS? TO)|BLOCK(S|ING)? (THE |THIS )?MERGE|BEFORE (THE |THIS )?MERG(E|ING)|VALID (FINDING|POINT|CONCERN)|(NEXT|LATER|ANOTHER|SEPARATE|FOLLOW.?UP) (PR|PULL REQUEST|COMMIT)|STILL (MISSING|WRONG|BROKEN|A (BUG|PROBLEM)))([^A-Z]|\$)"
 
 # Post-marker BOT-comment classification (#1735 AC2/AC4). A review bot that replies
 # AFTER our addressed-marker either ACKNOWLEDGES (accepts our refutation / records a
@@ -117,7 +123,7 @@ readonly _ACV_BOT_FINDING_RE_UPPER='(POTENTIAL ISSUE|REFACTOR SUGGESTION|SUGGEST
 # such comments fall through to "undeterminable" (fail closed → thread stays open). The
 # negator may be separated from ACKNOWLEDG by up to three words (e.g. "unable to fully
 # acknowledge") so it survives light hedging.
-readonly _ACV_BOT_ACK_NEGATION_RE_UPPER='(CANNOT|CAN.?T|COULD ?NOT|COULDN.?T|WILL NOT|WON.?T|DO(ES)? NOT|DON.?T|DOESN.?T|DID ?NOT|DIDN.?T|UNABLE|NOT ABLE|NEVER|NOT)[[:space:]]+([A-Z]+[[:space:]]+){0,3}ACKNOWLEDG'
+readonly _ACV_BOT_ACK_NEGATION_RE_UPPER="(CANNOT|CAN${_ACV_APOS}?T|COULD ?NOT|COULDN${_ACV_APOS}?T|WILL NOT|WON${_ACV_APOS}?T|DO(ES)? NOT|DON${_ACV_APOS}?T|DOESN${_ACV_APOS}?T|DID ?NOT|DIDN${_ACV_APOS}?T|UNABLE|NOT ABLE|NEVER|NOT)[[:space:]]+([A-Z]+[[:space:]]+){0,3}ACKNOWLEDG"
 
 # acv_parse_claim <reply_body>
 #   Extract and validate the single claim payload from a reply body. On success,

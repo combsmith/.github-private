@@ -446,3 +446,39 @@ GHEOF
     [ -s "$RESOLVED" ]
   done
 }
+
+# ── #3195: a curly apostrophe is three bytes, so one-character patterns miss it in C ──
+
+@test "locale (#3195): a decline taken back with either apostrophe stays open" {
+  local LC_ALL b
+  for LC_ALL in C C.UTF-8; do
+    for b in "Not changing this here. We'll do it." "Not changing this here. We’ll do it." \
+             "Not changing this here. I'll do it." "Not changing this here. I’ll do it." \
+             "Not changing this here. You're right." "Not changing this here. You’re right." \
+             "Not changing this here. You’re absolutely right."; do
+      _stays_open "$b" || { echo "locale: $LC_ALL"; return 1; }
+    done
+  done
+}
+
+@test "locale (#3195): a decline with either apostrophe closes" {
+  local LC_ALL b
+  for LC_ALL in C C.UTF-8; do
+    for b in "Won't fix." "Won’t fix." "Wont fix." \
+             "We're not changing this here." "We’re not changing this here." \
+             "Not changing this here. It’s covered by the cap." "Keeping this on purpose."; do
+      _closes "$b" || { echo "locale: $LC_ALL"; return 1; }
+    done
+  done
+}
+
+@test "locale (#3195): a negated no-change phrase with either apostrophe stays open" {
+  local LC_ALL n q
+  for LC_ALL in C C.UTF-8; do
+    for n in can couldn won wouldn shouldn isn aren wasn weren doesn don didn; do
+      for q in "'" "’" ""; do
+        _stays_open "I ${n}${q}t call this a false positive." || { echo "locale: $LC_ALL"; return 1; }
+      done
+    done
+  done
+}
