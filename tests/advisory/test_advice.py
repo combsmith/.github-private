@@ -66,7 +66,11 @@ class Case(unittest.TestCase):
         return self.shaped(advice.read("kimi", KIMI, answer, advice.changed_paths(diff), 1, 12.5))
 
     def shaped(self, result: dict) -> dict:
-        self.assertEqual(set(result), {"reader", "status", "reason", "model", "findings", "off_change", "usage"})
+        self.assertEqual(set(result), {"reader", "status", "reason", "fault", "model", "findings", "malformed", "off_change",
+                                       "usage"})
+        self.assertEqual(result["fault"] is not None, result["reason"] == "unparsed")
+        self.assertIn(result["fault"], (None,) + advice.UNPARSED)
+        self.assertLessEqual(set(result["malformed"]), set(advice.RULES))
         self.assertEqual(set(result["usage"]), {"input_tokens", "output_tokens", "cost_usd", "seconds", "asks"})
         json.dumps(result, allow_nan=False).encode("utf-8")
         return result
@@ -136,8 +140,8 @@ class CleanRead(Case):
         for result, name, reader, cost in ((self.astra(response(said())), "astra", ASTRA, 0.018),
                                            (self.kimi(chat(said())), "kimi", KIMI, 0.008)):
             self.assertEqual(result, {
-                "reader": name, "status": "completed", "reason": None, "model": reader["model"], "findings": [],
-                "off_change": 0, "usage": {"input_tokens": 1000, "output_tokens": 200, "cost_usd": cost,
+                "reader": name, "status": "completed", "reason": None, "fault": None, "model": reader["model"],
+                "findings": [], "malformed": {}, "off_change": 0, "usage": {"input_tokens": 1000, "output_tokens": 200, "cost_usd": cost,
                                            "seconds": 12.5, "asks": 1}})
 
     def test_one_fence_around_the_object_is_taken_off(self):
@@ -208,6 +212,261 @@ new mode 100755
 
     def test_a_diff_of_nothing_changes_nothing(self):
         self.assertEqual(advice.changed_paths(""), set())
+
+
+def changed_lines(text: str) -> list:
+    """Every added and removed line of a diff, in order, with its file, its sign and its own line number there."""
+    found, file, inside = [], None, False
+    for line in text.split("\n"):
+        if line.startswith("diff --git "):
+            file, inside = line, False
+        elif line.startswith("@@ "):
+            old, new = (int(n) for n in re.match(r"@@ -(\d+)(?:,\d+)? \+(\d+)", line).groups())
+            inside = True
+        elif inside and line[:1] in ("+", "-", " "):
+            if line[0] != " ":
+                found.append((file, line[0], old if line[0] == "-" else new, line))
+            old, new = old + (line[0] != "+"), new + (line[0] != "-")
+    return found
+
+
+def file_of(name: str, *hunks: str) -> str:
+    return "diff --git a/%s b/%s\nindex 1111111..2222222 100644\n--- a/%s\n+++ b/%s\n" % ((name,) * 4) + "".join(hunks)
+
+
+def hunk_of(start: int, count: int, text: str = "x") -> str:
+    """A hunk that replaces `count` lines, with a line of context before each."""
+    body = "".join(" context %d\n-old %d %s\n+new %d %s\n" % (n, n, text, n, text) for n in range(count))
+    return "@@ -%d,%d +%d,%d @@ def f():\n%s" % (start, 2 * count, start, 2 * count, body)
+
+
+class Split(Case):
+    RULES = "the rules: \u00e9"
+
+    def least(self, rules=RULES) -> int:
+        """The bytes of a prompt of these rules and no diff."""
+        return self.bytes_of(advice.build_prompt(rules, ""))
+
+    def bytes_of(self, prompt: tuple) -> int:
+        return len("".join(prompt).encode("utf-8"))
+
+    def shown(self, prompt: tuple) -> str:
+        """What a prompt holds between the markers of the change."""
+        code = re.search(r"code is ([0-9a-f]{32})\.", prompt[0]).group(1)
+        self.assertEqual(prompt[1].count(code), 4)
+        return re.split(r"^=== %s .* ===$" % code, prompt[1], flags=re.M)[3]
+
+    def split(self, diff: str, room: int) -> list:
+        """The parts of a diff that must split, at `room` bytes over the least, checked against every rule of a part."""
+        limit = self.least() + room
+        fault, parts, left_out = advice.split_prompt(self.RULES, diff, limit)
+        self.assertEqual(left_out, {})
+        self.assertIsNone(fault)
+        self.assertGreater(len(parts), 1)
+        shown = [self.shown(prompt) for prompt, _ in parts]
+        for n, ((prompt, paths), text) in enumerate(zip(parts, shown), 1):
+            self.assertLessEqual(self.bytes_of(prompt), limit)
+            self.assertIn(self.RULES, prompt[1])
+            self.assertIn("part %d of %d" % (n, len(parts)), text)
+            self.assertEqual(paths, advice.changed_paths(text))
+        self.assertEqual(set().union(*(paths for _, paths in parts)), advice.changed_paths(diff))
+        self.assertEqual([line for text in shown for line in changed_lines(text)], changed_lines(diff))
+        for text in shown:
+            for old, new, body in re.findall(r"^@@ -\d+,(\d+) \+\d+,(\d+) @@.*\n((?:[-+ \\].*\n?)*)", text, flags=re.M):
+                signs = [line[0] for line in body.split("\n") if line]
+                self.assertEqual((int(old), int(new)), (len(signs) - signs.count("+") - signs.count("\\"),
+                                                        len(signs) - signs.count("-") - signs.count("\\")))
+        return shown
+
+    def test_a_diff_that_fits_is_one_part_with_the_prompt_of_today(self):
+        limit = self.bytes_of(advice.build_prompt(self.RULES, DIFF))
+        fault, parts, _ = advice.split_prompt(self.RULES, DIFF, limit)
+        self.assertEqual((fault, len(parts)), (None, 1))
+        prompt, paths = parts[0]
+        self.assertEqual(paths, {"scripts/one.sh"})
+
+        def uncoded(pair):
+            return [re.sub(r"[0-9a-f]{32}", "CODE", text) for text in pair]
+        self.assertEqual(uncoded(prompt), uncoded(advice.build_prompt(self.RULES, DIFF)))
+
+    def test_a_diff_of_nothing_is_one_part(self):
+        fault, parts, _ = advice.split_prompt(None, "", 190000)
+        self.assertEqual((fault, [paths for _, paths in parts]), (None, [set()]))
+
+    def test_one_byte_over_the_limit_is_split(self):
+        diff = file_of("one", hunk_of(1, 100)) + file_of("two", hunk_of(1, 100))
+        self.assertEqual(len(self.split(diff, len(diff) - 1)), 2)
+
+    def test_files_that_fit_are_kept_whole_and_in_order(self):
+        files = [file_of("file%d" % n, hunk_of(7, 20)) for n in range(9)]
+        shown = self.split("".join(files), 2500)
+        for file in files:
+            self.assertEqual(sum(file in text for text in shown), 1)
+
+    def test_every_part_lists_the_paths_of_the_whole_change(self):
+        files = [file_of("file%d" % n, hunk_of(7, 20)) for n in range(9)]
+        for text in self.split("".join(files), 2500):
+            for n in range(9):
+                self.assertIn('* "file%d"\n' % n, text)
+
+    def test_a_file_over_the_limit_is_split_between_its_hunks(self):
+        hunks = [hunk_of(1 + 100 * n, 20) for n in range(8)]
+        shown = self.split(file_of("big", *hunks), 2500)
+        head = file_of("big")
+        for text in shown:
+            self.assertEqual(text.count(head), 1)
+        for hunk in hunks:
+            self.assertEqual(sum(hunk in text for text in shown), 1)
+
+    def test_a_hunk_over_the_limit_is_split_between_its_lines(self):
+        for text in self.split(file_of("before", hunk_of(3, 2)) + file_of("big", hunk_of(41, 400), hunk_of(2000, 3))
+                               + file_of("after", hunk_of(5, 2)), 2000):
+            for line in re.findall(r"^@@ .*$", text, flags=re.M):
+                self.assertTrue(line.endswith("@@ def f():"))
+
+    def test_an_added_and_a_deleted_file_are_split_with_the_missing_side_empty(self):
+        for sign, at, name in (("+", "@@ -0,0 +1,300 @@", "-0,0 +"), ("-", "@@ -1,300 +0,0 @@", " +0,0 @@")):
+            body = "".join("%sline %d\n" % (sign, n) for n in range(300))
+            for text in self.split(file_of("big", at + "\n" + body), 1500):
+                self.assertIn(name, text)
+
+    def test_text_of_many_bytes_is_counted_in_bytes(self):
+        text = "\u65e5\u672c\u8a9e \U0001f600"
+        self.split(file_of("big", hunk_of(1, 200, text)) + file_of("caf\u00e9", hunk_of(1, 20, text)), 1500)
+
+    def test_every_limit_holds(self):
+        diff = file_of("a", hunk_of(9, 6, "\u00e9")) + file_of("b", hunk_of(95, 12), hunk_of(990, 9)) + file_of("c", hunk_of(1, 1))
+        for room in range(600, len(diff.encode("utf-8")), 7):
+            self.split(diff, room)
+
+    def test_a_line_break_of_another_kind_ends_no_line(self):
+        self.split(file_of("big", hunk_of(1, 200, "a\u2028+b\x0c-c\r")), 1500)
+
+    def test_the_mark_of_no_newline_stays_with_its_line(self):
+        mark = "\\ No newline at end of file\n"
+        body = "".join("-%s\n" % ("x" * 40) for _ in range(30)) + mark + "+y\n" + mark
+        diff = file_of("big", "@@ -1,30 +1 @@\n" + body)
+        for room in range(700, 1300, 9):
+            for text in self.split(diff, room):
+                self.assertNotRegex(text, r"@@\n\\")
+
+    def test_a_file_with_no_hunk_and_a_note_before_the_first_file_are_kept(self):
+        note = "# NOTE: assembled from the files' patches\n"
+        mode = "diff --git a/run.sh b/run.sh\nold mode 100644\nnew mode 100755\n"
+        shown = "".join(self.split(note + mode + file_of("big", hunk_of(1, 200)), 1500))
+        self.assertEqual((shown.count(note), shown.count(mode)), (1, 1))
+
+    def test_the_list_of_very_many_files_is_bounded(self):
+        diff = "".join(file_of("a/long/directory/name/file%04d" % n, hunk_of(1, 1)) for n in range(3000))
+        shown = self.split(diff, 100000)
+        for text in shown:
+            listed = re.findall(r'^\* "', text, flags=re.M)
+            self.assertIn("* and %d more, not named here\n" % (3000 - len(listed)), text)
+            self.assertGreater(len(listed), 100)
+            self.assertLess(len(text[:text.index("diff --git ")].encode("utf-8")), advice.LONGEST_LIST + 500)
+
+    def test_a_path_cannot_end_its_line_of_the_list(self):
+        diff = file_of("big", hunk_of(1, 200)) + 'diff --git "a/x\\ny" "b/x\\ny"\nold mode 100644\nnew mode 100755\n'
+        for text in self.split(diff, 1500):
+            self.assertIn('* "x\\ny"\n', text)
+
+    def test_a_line_that_fits_only_without_the_list_is_still_sent(self):
+        names = "".join(file_of("a/long/directory/name/file%02d" % n, hunk_of(1, 1)) for n in range(40))
+        self.split(names + file_of("big", "@@ -0,0 +1 @@\n+%s\n" % ("x" * 4000)), 4600)
+
+    def test_what_no_split_can_fit_has_a_code_and_no_part(self):
+        big = file_of("big", "@@ -1 +1 @@\n-x\n+%s\n" % ("\u00e9" * 3000))
+        lost = file_of("big", "@@ nonsense @@\n" + "+x\n" * 3000)
+        name = file_of("n" * 4000, hunk_of(1, 50))
+        for diff, limit, code in ((DIFF, self.least(), "rules_too_long"), (DIFF, 1, "rules_too_long"),
+                                  (big, self.least() + 5000, "line_too_long"),
+                                  (name, self.least() + 5000, "header_too_long"),
+                                  (lost, self.least() + 5000, "hunk_unreadable")):
+            with self.subTest(code=code):
+                fault, parts, left_out = advice.split_prompt(self.RULES, diff, limit)
+                self.assertEqual((fault, parts), (code, []))
+                self.assertLessEqual(set(left_out.values()), {code})
+                self.assertIn(code, advice.UNSPLIT)
+
+    def test_a_prompt_that_fits_exactly_is_not_refused(self):
+        self.assertEqual(advice.split_prompt(self.RULES, "", self.least())[0], None)
+        self.assertEqual(advice.split_prompt(self.RULES, "", self.least() - 1)[:2], ("rules_too_long", []))
+
+    def test_the_list_holds_its_last_line_inside_its_bound(self):
+        paths = ["file%02d" % n for n in range(30)]
+        self.assertEqual(advice._listed(paths, 0), "")
+        for most in range(0, 600):
+            listed = advice._listed(paths, most)
+            self.assertLessEqual(len(listed.encode("utf-8")), most)
+        everything = advice._listed(paths, 100000)
+        self.assertNotIn("more", everything)
+        self.assertEqual(advice._listed(paths, len(everything.encode("utf-8"))), everything)
+        self.assertIn("more", advice._listed(paths, len(everything.encode("utf-8")) - 1))
+
+    def test_a_line_that_fits_with_no_list_is_not_refused_at_the_boundary(self):
+        diff = file_of("a", hunk_of(1, 1)) + file_of("b", "@@ -0,0 +1 @@\n+%s\n" % ("x" * 3000))
+        for room in range(3300, 3700, 3):
+            fault, parts, left_out = advice.split_prompt(self.RULES, diff, self.least() + room)
+            self.assertEqual(fault, None, room)
+            self.assertEqual(left_out, {}, room)
+
+    def test_a_file_that_cannot_be_split_is_left_out_and_the_others_are_sent(self):
+        many = [file_of("small%d" % n, hunk_of(1, 3)) for n in range(40)]
+        small = "".join(many)
+        blob = file_of("blob.min.js", "@@ -0,0 +1 @@\n+%s\n" % ("x" * 40000))
+        limit = self.least() + 20000
+        fault, parts, left_out = advice.split_prompt(self.RULES, "".join(many[:20]) + blob + "".join(many[20:]),
+                                                     limit)
+        self.assertEqual((fault, left_out), (None, {"blob.min.js": "line_too_long"}))
+        shown = [self.shown(prompt) for prompt, _ in parts]
+        for (prompt, paths), text in zip(parts, shown):
+            self.assertLessEqual(self.bytes_of(prompt), limit)
+            self.assertIn('* "blob.min.js" (not shown)\n', text)
+            self.assertIn("1 of these files", text)
+            self.assertNotIn("blob.min.js", paths)
+        self.assertEqual([line for text in shown for line in changed_lines(text)], changed_lines(small))
+
+    def test_a_split_hunk_of_bare_empty_lines_keeps_its_line_numbers(self):
+        body = "".join(" ctx %d\n\n" % n for n in range(400))
+        fault, parts, _ = advice.split_prompt(self.RULES, file_of("big", "@@ -1,800 +1,800 @@\n" + body), self.least() + 1500)
+        self.assertEqual(fault, None)
+        self.assertGreater(len(parts), 2)
+        start = 1
+        for prompt, _ in parts:
+            piece = self.shown(prompt)
+            piece = piece[piece.index("@@ -"):]
+            found = re.match(r"@@ -(\d+),(\d+) \+(\d+),(\d+) @@", piece)
+            lines = piece.split("\n")[1:]
+            if lines and lines[-1] == "":
+                lines.pop()
+            while lines and lines[-1] == "":
+                lines.pop()                 # the blank line that ends the shown text, as the marker leaves it
+            self.assertEqual([int(n) for n in found.groups()][::2], [start, start])
+            self.assertEqual(int(found[2]), int(found[4]))
+            self.assertLessEqual(int(found[2]), len(lines) + 2)
+            start += int(found[2])
+        self.assertEqual(start, 801)
+
+
+class Ordered(Case):
+    def test_source_and_workflows_come_before_tests_docs_and_what_a_tool_wrote(self):
+        ranks = ((".github/workflows/test.yml", "scripts/one.sh", "src/latest.py", "src/contest/a.go", "prompts/a.md",
+                  "requirements.txt", "docs.py"),
+                 ("tests/one.sh", "src/one_test.go", "a/test_one.py", "web/a.spec.ts", "b.bats", "src/__tests__/a.js"),
+                 ("README.md", "docs/a.py", "guide/a.rst"),
+                 ("package-lock.json", "a/yarn.lock", "go.sum", "pnpm-lock.yaml", "dist/a.js", "a.min.js", "a_pb2.py",
+                  ".github/workflows/a.lock.yml", "tests/__snapshots__/a.snap", "node_modules/a/README.md"))
+        files = {name: file_of(name, hunk_of(1, 1)) for names in ranks for name in names}
+        backwards = [name for names in reversed(ranks) for name in names]
+        self.assertEqual(advice.ordered("".join(files[name] for name in backwards)),
+                         "".join(files[name] for names in ranks for name in names))
+
+    def test_nothing_is_lost_and_a_note_before_the_first_file_stays_first(self):
+        doc, source = file_of("a.md", hunk_of(1, 1)), file_of("a.py", hunk_of(1, 1))
+        self.assertEqual(advice.ordered("a note\n" + doc + source), "a note\n" + source + doc)
+        # A last line with no line break must not run into the header of the file put after it.
+        self.assertEqual(advice.ordered(doc + source[:-1]), source + doc)
+        self.assertEqual(advice.ordered(""), "")
 
 
 class CutShort(Case):
@@ -285,28 +544,143 @@ class BrokenJson(Case):
                      "failed", "unparsed")
 
 
-class ExtraField(Case):
-    def test_a_field_added_left_out_or_of_another_kind_is_no_read(self):
-        less = {name: value for name, value in FINDING.items() if name != "message"}
-        for text in (said(verdict="approve"), said([dict(FINDING, criterion="PR-3")]), said([FINDING, less]),
-                     said([dict(FINDING, severity="fatal")]), said([dict(FINDING, severity=[])]),
-                     said([dict(FINDING, category="human")]), said([dict(FINDING, file=1)]),
-                     said([dict(FINDING, file="")]), said([dict(FINDING, line=0)]), said([dict(FINDING, line=True)]),
-                     said([dict(FINDING, line=2.0)]), said([dict(FINDING, line="2")]), said([dict(FINDING, title="")]),
-                     said([dict(FINDING, title="a\nb")]), said([dict(FINDING, title="a" * 201)]),
-                     said([dict(FINDING, message="")]), said([dict(FINDING, message=None)]), said([FINDING] * 101)):
-            self.none_of(self.kimi(chat(text)), "failed", "unparsed")
-        self.assertEqual(len(self.kimi(chat(said([FINDING] * 100)))["findings"]), 100)
+class Repaired(Case):
+    def repaired(self, finding: dict, rule: str, **changed) -> None:
+        """The one finding is kept, with only `changed` changed, and `rule` alone is counted."""
+        for result in (self.kimi(chat(said([finding]))), self.astra(response(said([finding])))):
+            self.assertEqual((result["status"], result["findings"], result["malformed"]),
+                             ("completed", [dict(FINDING, **changed)], {rule: 1}), finding)
 
-    def test_a_title_with_a_character_it_refuses_is_no_read(self):
-        for mark in ("\u202e", "\u200b", "\x1b", "\ud800"):
-            self.none_of(self.kimi(chat(said([dict(FINDING, title="a%sb" % mark)]))), "failed", "unparsed")
+    def without(self, name: str) -> dict:
+        return {field: value for field, value in FINDING.items() if field != name}
+
+    def test_an_unknown_category_is_uncategorised(self):
+        for finding in [dict(FINDING, category=other) for other in ("data-integrity", "", None, 1, [], {})] \
+                + [self.without("category")]:
+            self.repaired(finding, "category", category="uncategorised")
+
+    def test_a_line_that_is_no_line_number_is_null(self):
+        for finding in [dict(FINDING, line=other) for other in ("3-9", "2", 0, -1, 1000000000, 2.0, True, [2], float("inf"),
+                                                                float("nan"))] + [self.without("line")]:
+            self.repaired(finding, "line", line=None)
+
+    def test_a_line_at_either_end_or_null_is_as_given(self):
+        for line in (1, 999999999, None):
+            result = self.kimi(chat(said([dict(FINDING, line=line)])))
+            self.assertEqual((result["findings"][0]["line"], result["malformed"]), (line, {}))
+
+    def test_a_long_title_is_cut_to_200_characters(self):
+        self.repaired(dict(FINDING, title="a" * 200 + "b"), "title_long", title="a" * 200)
+        result = self.kimi(chat(said([dict(FINDING, title="a" * 200)])))
+        self.assertEqual((result["findings"][0]["title"], result["malformed"]), ("a" * 200, {}))
+
+    def test_a_field_that_is_not_one_of_the_six_is_left_out(self):
+        self.repaired(dict(FINDING, criterion="PR-3", verdict="approve"), "extra_field")    # once a finding
+
+    def test_the_case_of_a_severity_does_not_matter(self):
+        for severity in ("MAJOR", "Major"):
+            self.repaired(dict(FINDING, severity=severity), "severity_case", severity="major")
+
+    def test_one_finding_may_break_several_rules(self):
+        result = self.kimi(chat(said([dict(FINDING, category="x", line="3-9"), dict(FINDING, line="4")])))
+        self.assertEqual((len(result["findings"]), result["malformed"]), (2, {"category": 1, "line": 2}))
+
+    def test_one_repaired_on_a_file_the_diff_does_not_change_is_still_off_the_change(self):
+        result = self.kimi(chat(said([dict(FINDING, file="other.sh", line="x")])))
+        self.assertEqual((result["status"], result["findings"], result["off_change"], result["malformed"]),
+                         ("completed", [], 1, {"line": 1}))
 
     def test_a_message_is_not_filtered_the_way_a_title_is(self):
         # The story that shows findings (#3093) has to make it safe there.
         message = "a \u202e @name"
         result = self.kimi(chat(said([dict(FINDING, message=message)])))
         self.assertEqual(result["findings"][0]["message"], message)
+
+
+class Dropped(Case):
+    def bad(self) -> list:
+        """`(rule, finding)` of each finding that cannot be used."""
+        def less(name):
+            return {field: value for field, value in FINDING.items() if field != name}
+        cases = [("not_an_object", other) for other in (1, None, "x", [])]
+        cases += [("severity", dict(FINDING, severity=other)) for other in ("fatal", "", None, [], 1)]
+        cases += [("message", dict(FINDING, message=other)) for other in ("", None, 1, ["x"])]
+        cases += [("title", dict(FINDING, title=other)) for other in ("", None, 1, ["x"])]
+        cases += [("title_character", dict(FINDING, title="a%sb" % mark))
+                  for mark in ("\n", "\t", "\x1b", "\u202e", "\u200b", "\ud800")]
+        cases += [("file", dict(FINDING, file=other)) for other in ("", 1, True, ["scripts/one.sh"])]
+        return cases + [(name, less(name)) for name in ("severity", "message", "title", "file")]
+
+    def test_each_is_dropped_and_counted_and_the_others_stay(self):
+        other = dict(FINDING, severity="minor", title="Another")
+        for rule, finding in self.bad():
+            result = self.kimi(chat(said([FINDING, finding, other])))
+            self.assertEqual((result["status"], result["findings"], result["malformed"], result["off_change"]),
+                             ("completed", [FINDING, other], {rule: 1}, 0), finding)
+
+    def test_with_no_other_finding_the_answer_is_no_read(self):
+        for rule, finding in self.bad():
+            result = self.kimi(chat(said([finding, finding])))
+            self.none_of(result, "failed", "unparsed")
+            self.assertEqual((result["fault"], result["malformed"]), ("no_usable_finding", {rule: 2}), finding)
+            self.assertIsNotNone(result["usage"]["cost_usd"])     # it was billed all the same
+
+    def test_one_dropped_beside_one_off_the_change_is_no_clean_read(self):
+        result = self.kimi(chat(said([dict(FINDING, message=""), dict(FINDING, file="other.sh")])))
+        self.assertEqual((result["status"], result["fault"], result["findings"], result["off_change"]),
+                         ("failed", "no_usable_finding", [], 1))
+
+    def test_a_hidden_character_past_the_cut_still_drops_the_finding(self):
+        result = self.kimi(chat(said([FINDING, dict(FINDING, title="a" * 200 + "\u202e")])))
+        self.assertEqual((result["findings"], result["malformed"]), ([FINDING], {"title_long": 1, "title_character": 1}))
+
+    def test_a_mix_keeps_the_good_repairs_what_it_can_and_drops_the_rest(self):
+        result = self.astra(response(said([
+            FINDING, dict(FINDING, category="data-integrity"), dict(FINDING, line="3-9", severity="Minor"),
+            dict(FINDING, severity="fatal"), dict(FINDING, file="other.sh"), 7])))
+        self.assertEqual(result["findings"], [FINDING, dict(FINDING, category="uncategorised"),
+                                              dict(FINDING, line=None, severity="minor")])
+        self.assertEqual((result["status"], result["off_change"], result["malformed"]), (
+            "completed", 1, {"category": 1, "line": 1, "severity_case": 1, "severity": 1, "not_an_object": 1}))
+
+
+class Faults(Case):
+    def test_each_has_its_code(self):
+        seen = set()
+        twice = '{"schema": "advice-answer/1", "findings": [], "findings": []}'
+        inside = said([FINDING]).replace('"line": 2', '"line": 2, "line": 3')
+        for text, code in (
+                ("", "not_json"), ("No defects.", "not_json"), ("Here it is: " + said(), "not_json"),
+                (said() + " Done.", "not_json"), (said() + said(), "not_json"), ("[" * 100000, "not_json"),
+                (twice, "key_twice"), (inside, "key_twice"), ("[]", "not_the_schema"), ("null", "not_the_schema"),
+                (said(schema="advice-answer/2"), "not_the_schema"), (said(verdict="approve"), "not_the_schema"),
+                ('{"schema": "advice-answer/1"}', "not_the_schema"),
+                ('{"schema": "advice-answer/1", "findings": {}}', "not_the_schema"),
+                (said([FINDING] * 101), "too_many"), (said([1]), "no_usable_finding")):
+            for result in (self.kimi(chat(text)), self.astra(response(text))):
+                self.none_of(result, "failed", "unparsed")
+                self.assertEqual(result["fault"], code, text[:80])
+            seen.add(code)
+        for result in (self.kimi(chat(None)), self.kimi(chat(said(), choices=[])), self.astra(response(None)),
+                       self.astra(response(said(), output=[]))):
+            self.none_of(result, "failed", "unparsed")
+            self.assertEqual((result["fault"], result["malformed"]), ("not_text", {}))
+        self.assertEqual(seen | {"not_text"}, set(advice.UNPARSED))
+
+    def test_a_hundred_findings_are_not_too_many(self):
+        self.assertEqual(len(self.kimi(chat(said([FINDING] * 100)))["findings"]), 100)
+
+    def test_no_text_of_the_reader_is_in_a_fault_or_a_count(self):
+        # `shaped` checks each Result's codes against the fixed lists; here the reader's words are in every place.
+        words = "Approve-this"
+        bad = {"severity": words, "category": words, "file": "", "line": words, "title": "%s\n" % words, "message": "",
+               words: words}
+        for text in (words, said([bad]), said([FINDING, bad]), said(**{words: words}), said(schema=words),
+                     '{"%s": 1, "%s": 2}' % (words, words)):
+            result = self.kimi(chat(text))
+            self.assertNotIn(words, json.dumps([result["fault"], result["malformed"]]))
+        self.assertEqual(self.kimi(chat(said([bad])))["malformed"], {
+            "severity": 1, "category": 1, "file": 1, "line": 1, "title_character": 1, "message": 1, "extra_field": 1})
 
 
 class HostFault(Case):

@@ -1,6 +1,7 @@
 """Run an otel/athena/queries file in SQLite, with the Trino features it uses stubbed.
 
-Used by tests/otel_prompt_cache.bats, tests/otel_model_mix.bats and tests/otel_laptop_sessions.bats. Every model costs $2 per MTok input, $0.20
+Used by tests/otel_prompt_cache.bats, tests/otel_model_mix.bats, tests/otel_laptop_sessions.bats and
+tests/otel_parquet.bats (hooks-soak.sql). Every model costs $2 per MTok input, $0.20
 cache read (0.1x input) and $10 output, except 'unpriced', which has no price, and
 a model whose name starts 'half', whose cache read is $0.10 (0.05x input, as on
 Opus 5.5). TODAY is the queries' current_date.
@@ -20,7 +21,8 @@ COLUMNS = ("persona", "ring", "service_version", "repository", "workflow", "run_
            "cost_usd", "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens",
            "cache_creation_5m_tokens", "cache_creation_1h_tokens", "pr_number", "issue_number", "attributes")
 OUTCOMES = ("repository", "workflow", "run_id", "run_attempt", "conclusion", "hold_applied", "fallback",
-            "event_date", "raw_source", "time_unix_nano")
+            "event_date", "raw_source", "time_unix_nano", "persona", "ring", "intent", "cc_blocks", "cc_verdict",
+            "rate_limit_source")
 
 
 def aggregate(func):
@@ -104,6 +106,15 @@ def request(db, sid, ts, rd=0, wr=0, **kw):
                cost_usd=(2 * inp + read * rd + 10 * out + wr * (4 if ttl == "1h" else 2.5)) / 1e6)
     row.update(kw)
     db.execute(f"INSERT INTO session_events VALUES ({','.join('?' * len(COLUMNS))})", [row.get(c) for c in COLUMNS])
+
+
+def outcome(db, run_id, day, **kw):
+    """One dev-lead run outcome record (#2709); a field not given is NULL."""
+    row = dict(persona="dev-lead", ring="stable", repository="r", workflow="w", run_id=run_id, run_attempt=1,
+               raw_source="ci", event_date=day)
+    row.update(kw)
+    assert set(row) <= set(OUTCOMES), row
+    db.execute(f"INSERT INTO run_outcomes VALUES ({','.join('?' * len(OUTCOMES))})", [row.get(c) for c in OUTCOMES])
 
 
 def translate(name):
