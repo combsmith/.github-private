@@ -142,7 +142,7 @@ done < <(
 
 echo ""
 echo "=== Summary ==="
-echo "Skipped (already approved, held for a person, or marker not for the head): $skipped"
+echo "Skipped (already approved, held/unreadable, or marker mismatch): $skipped"
 echo "Approval reviews posted: $approved"
 echo "Auto-merge enabled: $automerge_enabled"
 echo "Failures: $failed"
