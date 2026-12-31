@@ -179,3 +179,48 @@ after" ]
   out="$(printf '%s\n' "a <!-- ${B}" FAKEKEYBODY1 "-->" after | redact_for_markdown)"
   no_key_material "$out"
 }
+
+# Never less than redact_secrets: a comment can sit between two tokens, and
+# removing it glues them, so the first token's rule ran on into the second
+# token's keyword (`bearer`, `_ya29`) and left the second token's value
+# unredacted. redact_secrets on the same text redacts both.
+@test "redact_for_markdown: two tokens a comment separates are both redacted, as redact_secrets does" {
+  in="ghp_FAKEFAKEFAKE<!-- x -->FAKEFAKEbearer FAKEBEARERFAKEBEARERFAKE1"
+  [[ "$(printf '%s\n' "$in" | redact_secrets)" != *FAKEBEARER* ]]
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *FAKEBEARER* ]]
+  in="sk-FAKEFAKEFAKE<!---->FAKEFAKE_ya29.FAKEOAUTHFAKEOAUTHFAKE"
+  [[ "$(printf '%s\n' "$in" | redact_secrets)" != *FAKEOAUTH* ]]
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *FAKEOAUTH* ]]
+  in="sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE<!-- c -->bearer FAKEBEARERFAKEBEARERFAKE2"
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *FAKEBEARER* ]]
+}
+
+@test "redact_for_markdown: text glued to a redaction marker after a comment goes with it" {
+  out="$(printf '%s\n' "x sk-FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL1234 y" | redact_for_markdown)"
+  [ "$out" = "x ***REDACTED-API-KEY*** y" ]
+}
+
+# A comment inside a key header (or its dashes) forms the header only once it is
+# removed; the token pass before the strip could eat its dashes, so this fails
+# closed to one marker. Cases from the security read of this fix.
+@test "redact_for_markdown: a key header a comment splits never lets the body through" {
+  for pre in "x ya29." "sk-FAKEFAKEFAKEFAKEFAKEFAKE" "Bearer fakefakefakefakefake" "AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFA"; do
+    for hdr in "${D}BEGIN RSA <!-- -->PRIVATE KEY${D}" "--<!-- -->---BEGIN RSA PRIVATE KEY${D}" "${D}BEGIN<!-- --> RSA PRIVATE KEY${D}"; do
+      out="$(printf '%s\n' "${pre}${hdr}" FAKEKEYBODY1 "$E" after | redact_for_markdown)"
+      no_key_material "$out"
+      [[ "$out" != *FAKEFAKE* && "$out" != *fakefake* ]]
+    done
+  done
+}
+
+@test "redact_for_markdown: keeps NUL-separated tokens apart and fails on a failed stage" {
+  out="$(printf 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE\0bearer FAKEBEARERFAKEBEARERFAKE3\n' | redact_for_markdown | tr -d '\0')"
+  [[ "$out" != *FAKEBEARER* ]]
+  redact_strip_html_comments() { return 1; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}

@@ -81,21 +81,52 @@ redact_private_key_blocks() {
 }
 
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
-# private-key blocks only, then strip HTML comments, then the full
-# redact_secrets. A key header hidden in a comment is still caught, and a token
-# a comment split is whole when the token rules see it (a first full pass would
-# redact only its first part and leave the rest after the mark).
+# private-key blocks only, then the full redact_secrets, then strip HTML
+# comments, then redact_secrets again, then drop any token-class run glued to a
+# marker. The first pass catches every whole key header.
+#
+# The full pass before the strip keeps this at least as strict as
+# redact_secrets on the key-block output: the strip only removes text, and the
+# steps after it only redact. Without it, a comment between two tokens glued
+# them once removed, and the first token's rule ran on into the second token's
+# keyword (`bearer`, `_ya29`) and left its value. A token a comment split is
+# caught by the second pass when its first part is below its rule's length,
+# and by the last step when the first part was already redacted and its rest
+# now follows the marker.
+#
+# A key header that only forms when a comment is removed (a comment inside the
+# header or its dashes) is the one case that order would miss: the full pass
+# could eat the header's dashes before the strip joined it. So when the
+# key-block output, comments stripped, still holds a header, the whole text
+# becomes one marker (fail closed). Temp files, not variables, carry the text,
+# so NUL bytes are not dropped (dropping them could glue two tokens).
 redact_for_markdown() {
-  redact_private_key_blocks | redact_strip_html_comments | redact_secrets
+  local d rc=0
+  d="$(mktemp -d)" || return 1
+  if redact_private_key_blocks > "$d/blocks" \
+    && redact_strip_html_comments < "$d/blocks" > "$d/stripped"; then
+    if LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' "$d/stripped"; then
+      printf '%s\n' '***REDACTED-PRIVATE-KEY***'
+    else
+      redact_secrets < "$d/blocks" | redact_strip_html_comments | redact_secrets \
+        | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g'
+      local st=("${PIPESTATUS[@]}")
+      [[ "${st[*]}" == "0 0 0 0" ]] || rc=1
+    fi
+  else
+    rc=1
+  fi
+  rm -f "$d/blocks" "$d/stripped"
+  rmdir "$d" 2>/dev/null || true
+  return "$rc"
 }
 
 # redact_strip_html_comments: remove every HTML comment from stdin → stdout in
 # one linear pass (from `<!--` to the first `-->` after it, across lines), then
 # escape each remaining `<!` as `&lt;!` (#2953). GitHub hides a comment when it
-# renders, so a token split by one reads whole to a person. Callers run
-# redact_secrets, then this, then redact_secrets again: the first pass sees a
-# key header that a comment would otherwise hide, the second a token the
-# comment had split. An unterminated `<!--` stays as visible, escaped text.
+# renders, so a token split by one reads whole to a person. Callers use it
+# through redact_for_markdown, which redacts before and after it. An
+# unterminated `<!--` stays as visible, escaped text.
 redact_strip_html_comments() {
   awk '
     { s = s (NR > 1 ? "\n" : "") $0 }
