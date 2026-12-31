@@ -877,6 +877,19 @@ _send_hook_records() {
     '{"arrayValue":{"values":[{"stringValue":"Stop"}]}}'
 }
 
+@test "collector: hook keys are checked in every scope, not only on log records (#3172)" {
+  _require_collector
+  # _send_attrs puts the attribute on the resource, a log record and metric datapoints
+  _send_attrs '[{"key":"total_duration_ms","value":{"stringValue":"HOOKSECRET"}},{"key":"hook_event","value":{"stringValue":"HOOKSECRET"}}]'
+  [ "$(_case_key_count total_duration_ms)" = "0" ]
+  [ "$(_case_key_count hook_event)" = "0" ]
+  run grep -F HOOKSECRET "$CASE_DIR/otel-logs.jsonl" "$CASE_DIR/otel-metrics.jsonl"
+  [ "$status" -eq 1 ]
+  _send_attrs '[{"key":"hook_event","value":{"stringValue":"Stop"}},{"key":"total_duration_ms","value":{"stringValue":"205"}}]'
+  [ "$(_case_key_count hook_event)" = "4" ]
+  [ "$(_case_key_count total_duration_ms)" = "4" ]
+}
+
 @test "collector → shipper: hook_execution_complete keeps every documented hook event and its duration (#3172)" {
   _require_collector
   local names zip="${BATS_TEST_TMPDIR}/hook.zip" out="${BATS_TEST_TMPDIR}/hook-shipped"
