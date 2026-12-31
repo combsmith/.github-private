@@ -21,6 +21,9 @@ case "$args" in
   *"--json comments"*) printf '%s\n' "<!-- pr-review-agent v1 sha=$SHA decision=approved risk=LOW -->" ;;
   *"--json reviews"*) echo 0 ;;
   *"--json headRefOid"*) echo "$HEAD_SHA" ;;
+  *"--json labels"*)
+    [ "${LABELS_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
+    echo "${HELD:-false}" ;;
   *"--json autoMerge"*) echo "unknown JSON field: autoMerge" >&2; exit 1 ;;
   "api repos/combsmith/example/pulls/7")
     [ "${PR_READ_FAIL:-0}" = 1 ] && { echo "HTTP 502" >&2; exit 1; }
@@ -116,4 +119,22 @@ STUB
   echo "$output" >&2
   [[ "$output" == *"merge queue"* ]]
   run ! grep -q "^pr merge" "$CALLS"
+}
+
+@test "#3158: does not approve or arm auto-merge on a PR labelled needs-human-review" {
+  export HELD=true
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [ ! -e "$POST_INPUT" ]
+  [[ "$output" == *"needs-human-review"* ]]
+  run ! grep -q "^pr merge" "$CALLS"
+}
+
+@test "#3158: does not approve when the labels cannot be read" {
+  export LABELS_FAIL=1
+  run bash "$SCRIPT" false
+  echo "$output" >&2
+  [ "$status" -eq 0 ]
+  [ ! -e "$POST_INPUT" ]
 }

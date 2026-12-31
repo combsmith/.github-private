@@ -18,6 +18,9 @@ source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/pr-merge-gate.sh"
 # just removed it at (the re-enqueue stop, lib/merge-queue-state.sh).
 # shellcheck source=scripts/lib/merge-queue-state.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-state.sh"
+# mq_dequeue_if_unapproved: remove a queued PR once no approval stands (#2174).
+# shellcheck source=scripts/lib/merge-queue-dequeue.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/merge-queue-dequeue.sh"
 
 # Default to dry-run (true) unless explicitly set to false
 DRY_RUN="${1:-true}"
@@ -36,6 +39,44 @@ approved=0
 failed=0
 automerge_enabled=0
 skipped=0
+
+# True (rc 0) when the PR carries needs-human-review or its labels are unreadable.
+pr_is_held() {
+  local held
+  held=$(gh pr view "$1" --json labels --jq '[.labels[].name] | any(. == "needs-human-review")' 2>/dev/null || true)
+  [[ "$held" != "false" ]]
+}
+
+# Withdraw an approval posted just now on a PR that turned out to be held: dismiss the
+# review, disarm auto-merge, and dequeue the PR if the approval had queued it. Every
+# step is attempted even when an earlier one fails; any failure counts as one failure.
+# Args: repo pr_num pr_url review_id
+withdraw_approval() {
+  local repo="$1" pr_num="$2" pr_url="$3" review_id="$4" bad=0 out active
+  if [[ -n "$review_id" ]]; then
+    gh api -X PUT "repos/$repo/pulls/$pr_num/reviews/$review_id/dismissals" \
+      -f message="Automated approval withdrawn: needs-human-review present after the approval was posted" >/dev/null 2>&1 ||
+      { echo "    ✗ could not dismiss review $review_id — a maintainer must dismiss it"; bad=1; }
+  else
+    echo "    ✗ no review id returned — a maintainer must dismiss the approval"
+    bad=1
+  fi
+  if ! out=$(gh pr merge "$pr_url" --disable-auto 2>&1); then
+    # gh also fails when auto-merge was already off; only a still-active (or unreadable)
+    # auto-merge is a real failure.
+    active=$(gh pr view "$pr_url" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo unknown)
+    if [[ "$active" != "false" ]]; then
+      echo "    ✗ could not disable auto-merge: $out"
+      bad=1
+    fi
+  fi
+  mq_dequeue_if_unapproved "$pr_url" || true
+  approved=$((approved - 1))
+  skipped=$((skipped + 1))
+  if [[ "$bad" -ne 0 ]]; then
+    failed=$((failed + 1))
+  fi
+}
 
 # Build list of all repos
 while IFS= read -r repo; do
@@ -60,6 +101,14 @@ while IFS= read -r repo; do
     comment=$(gh pr view "$pr_url" --json comments --jq '.comments[] | select(.body | contains("pr-review-agent") and contains("decision=approved")) | .body' 2>/dev/null | tail -1 || true)
     [[ -z "$comment" ]] && continue
 
+    # Never approve a PR that waits for a person: auto-merge would act on it at once.
+    # Unreadable labels count as held (#3158).
+    if pr_is_held "$pr_url"; then
+      echo "  - PR #$pr_num - labelled needs-human-review, or its labels could not be read — skipping"
+      skipped=$((skipped + 1))
+      continue
+    fi
+
     echo "  → PR #$pr_num - posting approval review..."
     if [[ "$DRY_RUN" = "true" ]]; then
       echo "    [DRY RUN] Would post approval review"
@@ -73,10 +122,27 @@ while IFS= read -r repo; do
         skipped=$((skipped + 1))
         continue
       fi
-      if jq -n --arg sha "$head_sha" --arg body "$comment" '{event: "APPROVE", commit_id: $sha, body: $body}' |
-        gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - >/dev/null 2>&1; then
+      # Re-check the hold right before the write: a label added since the first read
+      # must not receive an approval.
+      if pr_is_held "$pr_url"; then
+        echo "    - labelled needs-human-review (or labels unreadable) just before approving — skipping"
+        skipped=$((skipped + 1))
+        continue
+      fi
+      review_resp=$(jq -n --arg sha "$head_sha" --arg body "$comment" '{event: "APPROVE", commit_id: $sha, body: $body}' |
+        gh api -X POST "repos/$repo/pulls/$pr_num/reviews" --input - 2>/dev/null) && post_ok=true || { post_rc=$?; post_ok=false; }
+      if [[ "$post_ok" = "true" ]]; then
         echo "    ✓ Posted approval review"
         approved=$((approved + 1))
+
+        # A hold added after the pre-write check: withdraw the approval and disarm any
+        # auto-merge that is already armed, so GitHub cannot merge on it.
+        if pr_is_held "$pr_url"; then
+          echo "    - labelled needs-human-review (or labels unreadable) after approving — withdrawing the approval and disarming auto-merge"
+          review_id=$(jq -r '.id // empty' <<<"$review_resp" 2>/dev/null || true)
+          withdraw_approval "$repo" "$pr_num" "$pr_url" "$review_id"
+          continue
+        fi
 
         # One PR read: is auto-merge on (the REST auto_merge object), and is the
         # base the default branch? Never into another base: GitHub would merge it
@@ -85,7 +151,10 @@ while IFS= read -r repo; do
         automerge=$(jq -r 'if type == "object" then (.auto_merge != null | tostring) else "unknown" end' <<<"${pr_json:-null}" 2>/dev/null || echo unknown)
         if [[ "$automerge" != "true" ]]; then
           mq_rc=0
-          if ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
+          if pr_is_held "$pr_url"; then
+            echo "    - labelled needs-human-review after approving — withdrawing the approval, not enabling auto-merge"
+            withdraw_approval "$repo" "$pr_num" "$pr_url" "$(jq -r '.id // empty' <<<"$review_resp" 2>/dev/null || true)"
+          elif ! auto_merge_base_gate "$pr_json" "$pr_num" >/dev/null; then
             echo "    - base is not the default branch (or unreadable) — not enabling auto-merge (#3012)"
           else
             mq_auto_merge_gate "$repo" "$pr_num" "$head_sha" || mq_rc=$?
@@ -103,7 +172,7 @@ while IFS= read -r repo; do
           fi
         fi
       else
-        rc=$?
+        rc=${post_rc:-1}
         echo "    ✗ Failed to post approval review (exit code $rc)"
         failed=$((failed + 1))
       fi
@@ -118,7 +187,7 @@ done < <(
 
 echo ""
 echo "=== Summary ==="
-echo "Already have approval reviews: $skipped"
+echo "Skipped (already approved, held/unreadable, or marker mismatch): $skipped"
 echo "Approval reviews posted: $approved"
 echo "Auto-merge enabled: $automerge_enabled"
 echo "Failures: $failed"

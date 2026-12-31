@@ -161,8 +161,12 @@ and **Copilot**.
 
 4. **Post-review actions** — after the review is posted, the action tier takes
    additional actions depending on the decision:
-   - **If approved:** removes the `needs-human-review` label if present, and
-     rebases the branch if it's behind base. The PR remains open for manual merge
+   - **If approved:** submits the approval only while the PR does not carry
+     `needs-human-review` (#3158), and rebases the branch if it's behind base.
+     An `@mention` run, or a rate-limit-only hold (#1550), first clears a hold
+     that automation set, and puts it back if no approval lands. Any other
+     hold, or labels that cannot be read, means no approval. A hold that lands
+     during the write withdraws it. The PR remains open for manual merge
      by the author or maintainers.
    - **If escalated + AI delegation enabled:** posts a follow-up comment
      with specific fix instructions. An AI agent watches for these comments,
@@ -177,14 +181,15 @@ and **Copilot**.
      `>= MAX_REVIEW_CYCLES` (default 3), the cascade is skipped entirely;
      the script posts a single human-escalation comment marked
      `<!-- pr-review-agent escalation -->`, adds `needs-human-review`, and
-     re-requests don-petry. Subsequent runs no-op while the escalation marker
-     AND the `needs-human-review` label are both present. This prevents
+     re-requests don-petry. Subsequent runs no-op while the
+     `needs-human-review` label is present, whoever set it (#3158). This prevents
      infinite review loops on PRs that aren't converging, without punishing
      PRs that converge (approve) and then legitimately evolve (issue #467).
      Re-engagement paths: remove the `needs-human-review` label (cascade
      resumes on the next run with a fresh cycle budget), or mention the bot —
      mention-triggered runs (`FORCE_REVIEW=true`) bypass the escalation pause
-     and the cap, and drop the label so the cascade stays engaged.
+     and the cap, and drop a label that automation set. A label a person set
+     stays until a person removes it, and no approval is posted before then.
 
 5. **Idempotency + iterative review cycles** — every posted review starts with
    an HTML marker on line 1:

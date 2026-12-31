@@ -265,6 +265,10 @@ fi
 # re-arm), so an un-flagged or code-change fix-request cannot be re-armed by a
 # body edit (AC3).
 METADATA_ONLY=$(jq -r '.metadata_only // false' "$VERDICT_JSON")
+# carried_forward (#1865): an earlier approval re-issued with no model review.
+CARRIED_FORWARD=$(jq -r '.carried_forward // false' "$VERDICT_JSON")
+APPROVAL_KIND="approval"
+[[ "$CARRIED_FORWARD" != "true" ]] || APPROVAL_KIND="carried-forward approval"
 
 # Tier 4 "adjudicate" (#2495). review-one-pr.sh attaches a structured
 # `.adjudication` record when Fable adjudicated a verdict that would have gone to
@@ -572,7 +576,7 @@ HOLD_AT_DECISION="unknown"
 HOLD_EVENT_AT_DECISION=""
 record_hold_at_decision() {
   local pr_url="$1" attempt boundary ev at
-  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]]; then
+  if [[ "$CARRIED_FORWARD" = "true" ]]; then
     HOLD_AT_DECISION="false"
     return 0
   fi
@@ -606,6 +610,9 @@ record_hold_at_decision() {
 #   2 the hold stays because something could not be read: who set it, the live head, or
 #     which hold was there at the decision. Reporting success would hide a stale hold (#1754).
 CHECKED_HOLD_EVENT=""
+# Set once this run attempts to remove the hold; restore_hold_without_approval only
+# puts back a label this run tried to remove, never one a person removed.
+HOLD_REMOVAL_ATTEMPTED=false
 hold_removable() {
   local pr_url="$1" event live_head rc=0
   event=$(latest_hold_event "$pr_url") || rc=$?
@@ -686,16 +693,59 @@ clear_automated_hold_label() {
     [[ "$rc" -eq 1 ]] && return 0
     if [[ "$rc" -eq 0 ]]; then
       removal_attempted=true
+      # Caller-owned state, set BEFORE the call so a timed-out removal that still
+      # takes effect stays restorable by the EXIT trap.
+      HOLD_REMOVAL_ATTEMPTED=true
       gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
       present=$(read_hold_label "$pr_url") || present="unknown"
       if [[ "$present" = "false" ]]; then
         hold_unchanged_since_check "$pr_url" || return 1
         return 0
       fi
+      # The label is confirmed still there: this removal did nothing, so a later
+      # removal by a person must not be read as ours and put back.
+      [[ "$present" != "true" ]] || HOLD_REMOVAL_ATTEMPTED=false
     fi
     [ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ] && sleep "$LABEL_RETRY_DELAY"
   done
   return 1
+}
+
+# read_hold_state <pr_url> — print "true", "false" or "unknown" for the hold label,
+# retrying a failed read so one API blip does not throw a finished review away.
+read_hold_state() {
+  local attempt out
+  for attempt in $(seq 1 "$LABEL_MAX_ATTEMPTS"); do
+    if out=$(read_hold_label "$1") && [[ "$out" = "true" || "$out" = "false" ]]; then
+      printf '%s' "$out"
+      return 0
+    fi
+    [[ "$attempt" -lt "$LABEL_MAX_ATTEMPTS" ]] && sleep "$LABEL_RETRY_DELAY"
+  done
+  printf 'unknown'
+}
+
+# approval_may_clear_hold — may this run's approval answer the hold? Only when a
+# person mentioned the bot (FORCE_REVIEW), or when review-one-pr.sh found the hold is
+# rate-limit-only, which no reviewer decided (#1550). hold_removable still decides
+# whether this particular hold can go: a person's hold never does.
+approval_may_clear_hold() {
+  [[ "$CARRIED_FORWARD" != "true" ]] || return 1
+  [[ "${FORCE_REVIEW:-false}" = "true" || "${HOLD_RATE_LIMIT_ONLY:-false}" = "true" ]]
+}
+
+# restore_hold_without_approval — EXIT trap, set once this run starts clearing a hold
+# for an approval. If the run ends with no standing approval, the PR still waits for a
+# person: put the label back.
+APPROVAL_STANDS=false
+restore_hold_without_approval() {
+  local rc=$?
+  if [[ "$APPROVAL_STANDS" != "true" ]] && [[ "$HOLD_REMOVAL_ATTEMPTED" = "true" ]] \
+     && ! ensure_hold_label_present "$PR_URL"; then
+    echo "::error::$PR_URL has no approval from this run, and needs-human-review could not be put back — a maintainer must add it (#3158)"
+    rc=1
+  fi
+  exit "$rc"
 }
 
 [[ "$DRY_RUN" = "true" ]] || record_hold_at_decision "$PR_URL"
@@ -812,11 +862,27 @@ if [[ "$DECISION" = "approve" ]]; then
     exit 100
   fi
 
-  # A carried-forward approval skipped the cascade, so nothing else re-checks the hold:
-  # read it again right before submitting. An unreadable label fails closed (#3060).
-  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]] \
-     && [[ "$(read_hold_label "$PR_URL" 2>/dev/null || echo unknown)" != "false" ]]; then
-    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) — not submitting the carried-forward approval (exit 100) (#3060)"
+  # No approval is submitted while the PR carries needs-human-review (#3060, #3158):
+  # auto-merge would act on it at once. A hold this run may answer is cleared, and
+  # confirmed gone, first. An unreadable label fails closed.
+  HOLD_STATE=$(read_hold_state "$PR_URL")
+  if [[ "$HOLD_STATE" = "true" ]] && approval_may_clear_hold; then
+    trap restore_hold_without_approval EXIT
+    if ! clear_automated_hold_label "$PR_URL"; then
+      echo "::error::approve: could not confirm needs-human-review removed from $PR_URL — not submitting the approval (#1754, #3158)"
+      exit 1
+    fi
+    HOLD_STATE=$(read_hold_state "$PR_URL")
+  fi
+  if [[ "$HOLD_STATE" != "false" ]]; then
+    HOLD_WHY="it carries needs-human-review" HOLD_REASON="human-escalated"
+    if [[ "$HOLD_STATE" != "true" ]]; then
+      HOLD_WHY="its labels could not be read, so needs-human-review cannot be ruled out" HOLD_REASON="labels-unreadable"
+    fi
+    echo "::warning::$PR_URL: $HOLD_WHY — not submitting the $APPROVAL_KIND (exit 100) (#3060, #3158)"
+    # The verdict line review-batch.sh reads the skip reason from (#2545).
+    jq -cn --arg pr "$PR_URL" --arg sha "$PR_HEAD_SHA" --arg reason "$HOLD_REASON" \
+      '{pr:$pr, sha:$sha, decision:"skip", reason:$reason}'
     exit 100
   fi
 
@@ -873,13 +939,12 @@ if [[ "$DECISION" = "approve" ]]; then
     exit 1
   fi
 
-  # A hold set between the pre-submit read and the write must not stand beside a
-  # carried-forward approval: read it again and withdraw the approval if present or
-  # unreadable. This narrows the window; the review write takes no label condition.
-  if [[ "$(jq -r '.carried_forward // false' "$VERDICT_JSON")" = "true" ]] \
-     && [[ "$(read_hold_label "$PR_URL" 2>/dev/null || echo unknown)" != "false" ]]; then
-    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) after the carried-forward approval was posted — withdrawing it (exit 100) (#3060)"
-    withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "needs-human-review present after the carried-forward approval was posted" || exit 1
+  # A hold set between the pre-submit read and the write must not stand beside the
+  # approval: read it again and withdraw the approval if present or unreadable. This
+  # narrows the window; the review write takes no label condition.
+  if [[ "$(read_hold_state "$PR_URL")" != "false" ]]; then
+    echo "::warning::$PR_URL carries needs-human-review (or its labels could not be read) after the $APPROVAL_KIND was posted — withdrawing it (exit 100) (#3060, #3158)"
+    withdraw_unbound_approval "$PR_URL" "$REVIEW_ID" "needs-human-review present, or labels unreadable, after the $APPROVAL_KIND was posted" || exit 1
     exit 100
   fi
 
@@ -951,6 +1016,8 @@ if [[ "$DECISION" = "approve" ]]; then
       ;;
   esac
 
+  APPROVAL_STANDS=true
+
   # Dismiss prior agent reviews / collapse prior agent comments now that the
   # newest review has landed. Best-effort: failures here don't break the run.
   mark_prior_agent_items_obsolete "$PR_URL"
@@ -970,23 +1037,11 @@ if [[ "$DECISION" = "approve" ]]; then
     echo "::warning::approval unverified on $PR_URL — NOT posting the deferred partial-evidence announcement; the state file is retained for a later sweep to re-verify (#1874 AC3 / #1875)"
   fi
 
-  # Clean up an automation-set hold label, confirming the removal (a stale label
-  # would keep review-one-pr.sh on hold while this run reports success, #1754).
-  # Before the branch update below: that moves the head, and the cleanup keeps the
-  # hold once the head is no longer the reviewed commit (#3060).
-  HOLD_CLEANUP_OK=true
-  clear_automated_hold_label "$PR_URL" || HOLD_CLEANUP_OK=false
-
   # Bring a BEHIND branch up to date, unless its base has a merge queue (or its
   # rules cannot be read): under a queue the update is not needed, and as a push
   # by the approving account it can cost the approval just posted. Best-effort;
   # never fails the run.
   update_behind_branch_after_approval "$PR_URL" "$PR_HEAD_SHA" || true
-
-  if [[ "$HOLD_CLEANUP_OK" != "true" ]]; then
-    echo "::error::approve: could not confirm needs-human-review removed from $PR_URL — failing rather than reporting a false success (#1754)"
-    exit 1
-  fi
 
   echo "Review posted"
 
