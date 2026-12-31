@@ -386,7 +386,14 @@ after" ]
 }
 
 @test "redact_for_markdown: a failed count fails the run with no output" {
-  wc() { return 1; }
+  # The first two wc calls (the '-->' counts before the key check) succeed; the
+  # delimiter counts after them fail. wc runs in a subshell, so count in a file.
+  : > "$BATS_TEST_TMPDIR/wc-calls"
+  wc() {
+    echo x >> "$BATS_TEST_TMPDIR/wc-calls"
+    (( $(command wc -l < "$BATS_TEST_TMPDIR/wc-calls") > 2 )) && return 1
+    command wc "$@"
+  }
   run redact_for_markdown < <(printf '%s\n' 'x Bearer FAKEFAKEFAKE<!--' "-->FAKEFAKEFAKE2 ${B}K${E}" "$E" 'y -->tail')
   [ "$status" -ne 0 ]
   [ -z "$output" ]
