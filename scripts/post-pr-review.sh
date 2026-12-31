@@ -560,6 +560,9 @@ record_hold_at_decision() {
 #   2 the hold stays because something could not be read: who set it, the live head, or
 #     which hold was there at the decision. Reporting success would hide a stale hold (#1754).
 CHECKED_HOLD_EVENT=""
+# Set once this run attempts to remove the hold; restore_hold_without_approval only
+# puts back a label this run tried to remove, never one a person removed.
+HOLD_REMOVAL_ATTEMPTED=false
 hold_removable() {
   local pr_url="$1" event live_head rc=0
   event=$(latest_hold_event "$pr_url") || rc=$?
@@ -640,6 +643,9 @@ clear_automated_hold_label() {
     [[ "$rc" -eq 1 ]] && return 0
     if [[ "$rc" -eq 0 ]]; then
       removal_attempted=true
+      # Caller-owned state, set BEFORE the call so a timed-out removal that still
+      # takes effect stays restorable by the EXIT trap.
+      HOLD_REMOVAL_ATTEMPTED=true
       gh pr edit "$pr_url" --remove-label needs-human-review >/dev/null 2>&1 || true
       present=$(read_hold_label "$pr_url") || present="unknown"
       if [[ "$present" = "false" ]]; then
@@ -681,7 +687,8 @@ approval_may_clear_hold() {
 APPROVAL_STANDS=false
 restore_hold_without_approval() {
   local rc=$?
-  if [[ "$APPROVAL_STANDS" != "true" ]] && ! ensure_hold_label_present "$PR_URL"; then
+  if [[ "$APPROVAL_STANDS" != "true" ]] && [[ "$HOLD_REMOVAL_ATTEMPTED" = "true" ]] \
+     && ! ensure_hold_label_present "$PR_URL"; then
     echo "::error::$PR_URL has no approval from this run, and needs-human-review could not be put back — a maintainer must add it (#3158)"
     rc=1
   fi
