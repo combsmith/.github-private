@@ -59,7 +59,8 @@ decide what fleet automation covers.
 3. **Only adopted forks live in this org.** A fork made to send changes upstream belongs on a personal
    account. The compliance audit will report any fork here that has no `dev-lead.yml`.
 4. **"From a fork" means the head and base repositories differ.** Workflows will compare the two names.
-   `head.repo.fork` is true for every pull request inside an adopted fork, so it cannot tell them apart.
+   `head.repo.fork` only says whether the head repository is itself a fork. That is true even for pull
+   requests from an adopted fork's own branches, so it cannot tell inside from outside.
 5. **Upstream code is untrusted until it has been read.** Before an upstream sync is pushed to a branch
    here, someone reads its changes to workflows, install and build scripts, and dependencies. Pushing the
    branch or opening its pull request can run that code with our secrets.
