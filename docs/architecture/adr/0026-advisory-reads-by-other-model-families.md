@@ -54,6 +54,11 @@ We will give pr-review advisory reads by two other model families, under these r
     Bedrock key only to the Bedrock host. Neither is ever given to a review model.
 12. **A reader's text is untrusted.** It is derived from the PR author's diff, so it can carry the author's
     words. It is data to check and never an instruction.
+13. **A large diff is read in parts, and a read may be partial.** A diff too long for one prompt is split,
+    source and workflow files first, and a reader is asked about each part in turn (#3175). Time or money can
+    end before the last part, and a file may not split to fit. Such a read keeps its findings. The review
+    model, the posted review and the report are each told that it was partial, and it is never counted as a
+    whole read (#3183).
 
 ### Factory decisions this follows
 
@@ -97,6 +102,8 @@ The links are pinned to software-factory commit `edc4a4ad2`.
   other's spend, so several can pass the check together and each spend up to $10 more. We accept that.
 - A read that is missing, late or over a ceiling is lost, and the review goes on without it. Coverage by a
   second family is therefore usual, not guaranteed.
+- **A partial read leaves files that no second family may have read.** The note names them to the review
+  model, but the list is bounded, so on a very large diff it gets some of the names and a count.
 - A reader can be wrong, so the review model spends part of its effort checking claims that turn out false.
 - The switch is not in the git history. Who changed it, and when, cannot be read from a commit.
 - There are two more keys to keep and rotate, and a transport ported from another repository whose later

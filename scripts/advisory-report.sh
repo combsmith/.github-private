@@ -18,6 +18,10 @@
 #   - A read is one reader on one review, however many requests it took. It was asked if
 #     a request was sent, or may have been: a killed step leaves no Result, and its
 #     cost.json holds the worst case. A reader with no usable Result is `no_result`.
+#   - A read is partial where its Result is `incomplete` and one or more of the change's parts
+#     were read (#3175). It is not `Completed`: it is `partial` under "Not completed", and
+#     "Partial reads" gives the parts read, the parts there were, and the reasons. A Result
+#     from before #3175 has no parts, and is never partial.
 #   - A cost is the one in cost.json. Where the vendor gave none that is the worst case,
 #     and "At worst case" counts such reads. Averages are over the reads asked.
 #   - "Badly formed answers" gives each reader's faults (why an answer was `unparsed`) and how
@@ -84,6 +88,8 @@ READ_JQ='
     and (.fault | . == null or str("\\A[a-z_]{1,40}\\z"))
     and (.malformed | . == null or (type == "object" and (to_entries
          | all((.key | str("\\A[a-z_]{1,40}\\z")) and (.value | amount and . == floor)))))
+    and (.parts | . == null or (type == "object" and (.count | amount and . == floor) and (.read | amount and . == floor)
+         and .read <= .count and (.not_read | type == "array" and all(type == "string"))))
     and (.findings | type) == "array" and (.findings | all(finding_ok))
     and (.usage | type) == "object" and (.usage.asks | amount) and (.usage.seconds | amount)
     and (.usage.cost_usd | . == null or amount);
@@ -94,6 +100,8 @@ READ_JQ='
   select(length == 1) | .[0] | select(type == "object")
   | if $reader == "" then select(cost_ok) | {kind: "cost", path, final, readers}
     else select(result_ok) | {kind: "result", reader, status, reason, usage, malformed: (.malformed // {}),
+                              partial: (if .status == "incomplete" and (.parts.read // 0) > 0
+                                        then .parts | {count, read} else null end),
                               fault: (if .reason == "unparsed" then .fault // "not_recorded" else null end),
                               findings: [.findings[] | {severity, file, line, title}]} end
   | . + {artifact: $artifact, day: $day, repo: $repo, number: $number, sha: $sha}'
@@ -172,7 +180,7 @@ SUMMARY_JQ='
                  asked: (if $said then $said.usage.asks > 0 else $paid.asks > 0 or $paid.cost_usd > 0 end),
                  cost: $paid.cost_usd,
                  worst: ($paid != null and $paid.cost_usd > 0 and ($c.final != true or $said.usage.cost_usd == null)),
-                 seconds: $said.usage.seconds, fault: $said.fault, malformed: ($said.malformed // {}),
+                 partial: $said.partial, seconds: $said.usage.seconds, fault: $said.fault, malformed: ($said.malformed // {}),
                  findings: ($said.findings // [])}]})) as $reviews
   | {
       ignored: (map(select(.kind == "ignored")) | length),
@@ -180,9 +188,12 @@ SUMMARY_JQ='
       unpaid: ($reviews | map(select(.cost == null)) | length),
       readers: ([$reviews[].reads[]] | group_by(.reader) | map(
         map(select(.asked)) as $asked | [$asked[].cost | numbers] as $costs | [$asked[].seconds | numbers] as $times
-        | [.[].findings[].severity] as $found
+        | [.[].findings[].severity] as $found | map(select(.partial)) as $partial
         | {reader: .[0].reader, asked: ($asked | length), completed: ($asked | map(select(.reason == null)) | length),
-           reasons: ([$asked[].reason | strings] | tally), unasked: ([.[] | select(.asked | not) | .reason // "none"] | tally),
+           reasons: ([$asked[] | if .partial then "partial" else .reason | strings end] | tally),
+           partial: ($partial | length), parts_read: ([$partial[].partial.read] | add),
+           parts: ([$partial[].partial.count] | add), partial_reasons: ([$partial[].reason] | tally),
+           unasked: ([.[] | select(.asked | not) | .reason // "none"] | tally),
            average_cost: ($costs | mean), highest_cost: ($costs | max), worst: ($asked | map(select(.worst)) | length),
            average_time: ($times | mean), longest_time: ($times | max),
            faults: ([.[].fault | strings] | tally),
@@ -250,7 +261,7 @@ _rows() { jq -r --arg sep "$SEP" "$1 | map(. // \"\" | tostring) | join(\$sep)" 
 render_advisory_report() {
   local summary="$1" rows="$2" days="$3" read_count="$4" unread="$5"
   local ignored bad bad_in unpaid name asked done_ reasons unasked avg high worst avg_s long_s
-  local day azure bedrock single deep unknown blocking major minor info faults malformed severity url sha place title mark
+  local day azure bedrock single deep unknown blocking major minor info faults malformed partial parts_read parts severity url sha place title mark
   IFS="$SEP" read -r ignored bad bad_in unpaid < <(
     _rows '[.ignored, .bad.files, (.bad.artifacts | map(tostring) | join(", ")), .unpaid]' "$summary")
 
@@ -284,7 +295,14 @@ render_advisory_report() {
                                 .average_time, .longest_time]' "$summary")
   printf '\nCosts and times are over the reads asked. "At worst case" counts the reads whose cost is not known and stands at the most it can be.\n\n'
 
-  printf '### Findings by severity\n\n| Reader | Blocking | Major | Minor | Info |\n|---|---:|---:|---:|---:|\n'
+  printf '### Partial reads\n\nA large diff is read in parts. In these reads some parts were read and others were not, or a file fitted in no part.\n\n'
+  printf '| Reader | Partial reads | Parts read | Why the rest was not |\n|---|---:|---:|---|\n'
+  while IFS="$SEP" read -r name partial parts_read parts reasons; do
+    if [[ "$partial" -eq 0 ]]; then parts_read='–'; else parts_read="$parts_read of $parts"; fi
+    printf '| `%s` | %s | %s | %s |\n' "$name" "$partial" "$parts_read" "$reasons"
+  done < <(_rows '.readers[] | [.reader, .partial, .parts_read, .parts, .partial_reasons]' "$summary")
+
+  printf '\n### Findings by severity\n\n| Reader | Blocking | Major | Minor | Info |\n|---|---:|---:|---:|---:|\n'
   while IFS="$SEP" read -r name blocking major minor info; do
     printf '| `%s` | %s | %s | %s | %s |\n' "$name" "$blocking" "$major" "$minor" "$info"
   done < <(_rows '.readers[] | [.reader] + .found' "$summary")

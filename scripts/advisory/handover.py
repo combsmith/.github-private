@@ -7,7 +7,9 @@
 
 DIR holds one review's Results, as scripts/advisory/advise.py wrote them. It may be missing: then nobody read.
 
-claims  writes the completed Results' findings into FILE, as JSON. With no completed Result it writes no file.
+claims  writes the findings of the reads that completed, or were partial, into FILE, as JSON. With none it writes no
+        file. Beside a partial read's findings stands `partial`: {parts, parts_read, not_read, more_not_read}, the last
+        two a bounded list of the paths it did not read whole and the count of those the list leaves out (#3183).
         Control, bidirectional and zero-width characters are removed; a line break or a tab becomes a space.
 settle  removes from a tier's verdict each `adopted_from` that names no reader of this change. With --earlier, a
         finding that lost its `adopted_from` between the two tiers gets it back, where file, line and category name
@@ -17,7 +19,9 @@ credit  makes the verdict ready to post. It settles it, turns each {{first-raise
         copied as it stands (see copied()), and adds the line that says who read the change. An adopted finding the
         text does not credit is named under that line.
 
-A reader's name counts only if the config holds it and its read completed: another reader raised nothing.
+A reader's name counts only if the config holds it and its read completed or was partial: another reader raised nothing.
+A read is partial where its Result is `incomplete` and its `parts` say that one was read. A Result from before #3175 has
+no `parts`, and is a whole read or none.
 
 What a reader wrote comes from the PR author's diff at one remove (ADR-0026, rule 12), and a verdict is a model's text.
 So what this file adds to a post is its own words, the config's names, and the codes advice.py defines.
@@ -49,6 +53,9 @@ MENTION = re.compile(OUTSIDE + r"(?<![/.@-])@[A-Za-z0-9]")
 REMOVED = "(an advisory reader's words, removed)"
 # A shorter text is also what a reviewer would write unprompted. One that mentions somebody always counts.
 LEAST_TEXT = 40
+# The paths a partial read's note names at the most, and the characters of each.
+MOST_PATHS = 50
+LONGEST_PATH = 200
 
 
 # ── The Results ──────────────────────────────────────────────────────────────
@@ -86,24 +93,50 @@ def results_in(folder: pathlib.Path) -> dict:
             if result is not None or (isinstance(costs, dict) and name in costs)}
 
 
-def completed(results: dict) -> dict:
-    """`{name: findings}` of the reads that completed, their texts cleaned."""
+def partial(result: dict | None) -> dict | None:
+    """A partial read's `parts`, or None for a whole read, for none, and for parts of another shape."""
+    parts = result.get("parts") if result is not None and result.get("status") == "incomplete" else None
+    if not isinstance(parts, dict) or not isinstance(parts.get("not_read"), list):
+        return None
+    count, read = parts.get("count"), parts.get("read")
+    return parts if type(count) is int and type(read) is int and 1 <= read <= count else None
+
+
+def note_of(parts: dict) -> dict:
+    """What the review model is told of a partial read. The paths are the PR author's text: cleaned, and bounded."""
+    paths = [cleaned(path) for path in parts["not_read"] if isinstance(path, str)]
+    named = [path if len(path) <= LONGEST_PATH else path[:LONGEST_PATH] + "\u2026" for path in paths[:MOST_PATHS]]
+    return {"parts": parts["count"], "parts_read": parts["read"], "not_read": named,
+            "more_not_read": len(parts["not_read"]) - len(named)}
+
+
+def given(results: dict) -> dict:
+    """`{name: findings}` of the reads that completed or were partial, their texts cleaned."""
     return {name: [{field: cleaned(said[field]) for field in FIELDS if field in said}
                    for said in result.get("findings") or [] if isinstance(said, dict)]
-            for name, result in results.items() if result is not None and result.get("status") == "completed"}
+            for name, result in results.items()
+            if result is not None and (result.get("status") == "completed" or partial(result))}
 
 
 def line_of(results: dict, readers: dict) -> str:
-    """The one line that says who read the change, and why each other reader did not."""
+    """The one line that says who read the change, who read a part of it, and why each other reader did not."""
     if not results:
         return "_Advisory reads: none was made for this change._"
-    missed = []
+    whole_reads, in_part, missed = [], [], []
     for name, result in results.items():
-        if name not in readers:
+        parts = partial(result)
+        if parts:
+            count, files = parts["count"], len(parts["not_read"])
+            in_part.append("%s (%d of %d part%s, %d file%s not read whole)"
+                           % (name, parts["read"], count, "" if count == 1 else "s", files, "" if files == 1 else "s"))
+        elif name in readers:
+            whole_reads.append(name)
+        else:
             reason = "no_result" if result is None else result.get("reason")
             missed.append("%s (%s)" % (name, reason if reason in advice.REASONS + ("no_result",) else "unknown"))
-    said = "%s read this change." % ", ".join(readers) if readers else "no reader read this change."
-    return "_Advisory reads: %s%s_" % (said, " Not read: %s." % ", ".join(missed) if missed else "")
+    said = "%s read %sthis change." % (", ".join(whole_reads) or "no reader", "all of " if in_part and not whole_reads else "")
+    return "_Advisory reads: %s%s%s_" % (said, " Read in part: %s." % ", ".join(in_part) if in_part else "",
+                                         " Not read: %s." % ", ".join(missed) if missed else "")
 
 
 # ── The verdict ──────────────────────────────────────────────────────────────
@@ -172,7 +205,7 @@ def place_of(finding: dict) -> str:
 
 
 def credit(verdict: dict, results: dict) -> None:
-    readers = completed(results)
+    readers = given(results)
     settle(verdict, readers)
     words = copied(readers)
     adopted = [each["adopted_from"] for each in findings_of(verdict) if "adopted_from" in each]
@@ -271,10 +304,13 @@ def main(argv: list) -> int:
     if (args.out if args.act == "claims" else args.verdict) is None:
         ap.error("%s needs %s" % (args.act, "--out" if args.act == "claims" else "--verdict"))
     results = results_in(args.results)
-    readers = completed(results)
+    readers = given(results)
     if args.act == "claims":
         if readers:
-            reads = [{"reader": name, "findings": findings} for name, findings in readers.items()]
+            reads = []
+            for name, findings in readers.items():
+                parts = partial(results[name])
+                reads.append({"reader": name, **({"partial": note_of(parts)} if parts else {}), "findings": findings})
             args.out.write_text(json.dumps({"reads": reads}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return 0
     verdict = object_in(args.verdict)

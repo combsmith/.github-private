@@ -52,6 +52,18 @@
                 "pattern": "^[a-z0-9]+$",
                 "description": "A reader's name in config/advisory-readers.json."
               },
+              "partial": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["parts", "parts_read", "not_read", "more_not_read"],
+                "description": "Only where the reader read some parts of the change and not all (#3183).",
+                "properties": {
+                  "parts": { "type": "integer", "minimum": 1 },
+                  "parts_read": { "type": "integer", "minimum": 1 },
+                  "not_read": { "type": "array", "maxItems": 50, "items": { "type": "string" } },
+                  "more_not_read": { "type": "integer", "minimum": 0 }
+                }
+              },
               "findings": {
                 "type": "array",
                 "items": {
