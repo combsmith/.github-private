@@ -1264,6 +1264,22 @@ LIST
   [[ "$output" == *"The findings could not be listed"* ]]
 }
 
+@test "#3224: an unreadable verdict sets ESCALATION_WITHHELD, as no finding text is posted" {
+  printf '%s' '{"decision":"escalate","findings":[{"message":"m"}]}' > "$TEST_DIR/v.json"
+  run bash -c 'cd "$1"; source scripts/lib/redact.sh; source scripts/lib/escalation-findings.sh
+    jq() { return 5; }; escalation_findings "$2" 2>/dev/null; printf "%s\n" "$ESCALATION_WITHHELD"' _ "$BATS_TEST_DIRNAME/.." "$TEST_DIR/v.json"
+  [ "$status" -eq 0 ]
+  [ "$output" = "true" ]
+}
+
+@test "#3224: a key header split over two lines in the summary withholds the finding texts" {
+  local hdr="${FOOTERLESS_HDR/PRIVATE KEY/PRIVATE
+KEY}"
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' ".summary = \"s $hdr\\nKEYBODY\""
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
 @test "#3224: the summary is cleaned like a finding: comments, hidden characters, open fence" {
   local a="${FAKE_TOKEN:0:12}" b="${FAKE_TOKEN:12}"
   local f="$TEST_DIR/verdict.json"

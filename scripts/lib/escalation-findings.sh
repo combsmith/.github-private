@@ -66,11 +66,14 @@ _ESCALATION_FINDINGS_JQ='
 # Every text of the verdict that a comment could quote: the body, the summary, the findings and the
 # first-raised record. One per record, ended by \u001e. Only those that could hold a private-key
 # header: the letters alone are compared, so hidden characters and HTML comments cannot hide one.
+# The text is checked cleaned and on one line, as a finding is posted: redact_secrets works line by
+# line, so a header split over two lines would otherwise pass while the summary keeps its key body.
 # shellcheck disable=SC2016  # jq program text
 _ESCALATION_KEY_TEXTS_JQ='
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
   | select(gsub("<!--.*?-->"; ""; "s") | ascii_upcase | gsub("[^A-Z]"; "") | contains("PRIVATEKEY"))
-  | gsub("[\\u0000\\u001e]"; "") + "\u001e"'
+  | gsub("<!--.*?-->"; ""; "s") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ") | gsub("[\\p{Cc}\\p{Cf}]"; "")
+  | . + "\u001e"'
 
 # _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
 #   with no footer. 2 when the verdict could not be read.
@@ -91,10 +94,10 @@ _escalation_key_withheld() {
 #   text is posted, only a line that says so. When the findings cannot be read, a line says that.
 escalation_findings() {
   local index level place reader message where list="" listed="" total=0 shown=0 out rc=0
-  ESCALATION_FINDINGS="" ESCALATION_LISTED="[]" ESCALATION_WITHHELD=false
+  ESCALATION_FINDINGS="" ESCALATION_LISTED="[]" ESCALATION_WITHHELD=false ESCALATION_KEY_WITHHELD=false
   _escalation_key_withheld "$1" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    ESCALATION_WITHHELD=true
+    ESCALATION_WITHHELD=true ESCALATION_KEY_WITHHELD=true
   elif [[ "$rc" -ne 1 ]]; then
     _escalation_unreadable
     return 0
@@ -132,11 +135,12 @@ escalation_findings() {
 }
 
 _escalation_withheld() {
-  ESCALATION_WITHHELD=true ESCALATION_LISTED="[]"
+  ESCALATION_WITHHELD=true ESCALATION_KEY_WITHHELD=true ESCALATION_LISTED="[]"
   ESCALATION_FINDINGS="### Findings"$'\n\n'"_The findings are withheld from this comment: the review quoted a private-key header with no footer, so no finding text is posted here. A human must read them from the reviewer's verdict in the run._"
 }
 
 _escalation_unreadable() {
+  ESCALATION_WITHHELD=true
   echo "::warning::escalation: the verdict's findings could not be read, so the comment lists none (#3224)" >&2
   ESCALATION_LISTED="[]"
   ESCALATION_FINDINGS="### Findings"$'\n\n'"_The findings could not be listed: the verdict could not be read. A human must read them from the reviewer's verdict in the run._"
@@ -164,6 +168,12 @@ _escalation_fence_closer() {
 #   fence it leaves open is closed, so the list after it is not shown as code.
 escalation_summary() {
   local line text closer
+  # A header split over lines escapes the line-based redaction, so when the verdict quotes one the
+  # summary is not posted either.
+  if [[ "${ESCALATION_KEY_WITHHELD:-false}" == "true" ]]; then
+    printf '%s' "_The summary is withheld from this comment: the review quoted a private-key header with no footer. A human must read it from the reviewer's verdict in the run._"
+    return 0
+  fi
   text="$(jq -r '(.summary // "" | tostring) as $s | ((.first_raised.line? | strings) // "") as $l
          | (if $l != "" then $s | rtrimstr("\n\n" + $l) else $s end)
          | gsub("[\\p{Cf}\\x00-\\x08\\x0b-\\x1f\\x7f]"; "")' "$1" \
