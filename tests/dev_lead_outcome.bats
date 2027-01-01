@@ -34,7 +34,8 @@ setup() {
   unset GITHUB_ACTIONS GITHUB_REPOSITORY GITHUB_WORKFLOW GITHUB_WORKFLOW_REF GITHUB_REF \
     GITHUB_RUN_ID GITHUB_RUN_ATTEMPT PR_NUMBER ISSUE_NUMBER OTEL_SOURCE OTEL_PERSONA \
     OTEL_JOB_WORKFLOW_REF TOKEN_LOG_FILE ENGINE_FALLBACK_LOG_FILE ENGINE_INVOCATION_LOG_FILE \
-    HOLD_LABEL_APPLIED_FILE ENGINE_STAGE_LOG_FILE DEV_LEAD_JOB_STARTED_AT
+    HOLD_LABEL_APPLIED_FILE ENGINE_STAGE_LOG_FILE DEV_LEAD_JOB_STARTED_AT \
+    ENGINE_RATE_LIMIT_SOURCE_FILE CLAIM_CORRECTION_OUTCOME_FILE
 }
 
 teardown() {
@@ -647,6 +648,7 @@ _writer() {
     PATH="$bin:$PATH" AI_ENGINES=claude REVIEW_ENGINE=claude DEV_LEAD_DRY_RUN=false \
     DEV_LEAD_SIDECAR_DIR="$BATS_TEST_TMPDIR" ACTION_TIMEOUT_SEC="${BUDGET:-2700}" \
     bash -c 'cd "$1/cwd"; source "$2/scripts/engine.sh"; export ENGINE_PID=$$
+      [ -z "${WRITER_TWICE:-}" ] || run_writer_with_fallback "$1/prompt" fix-issue || true
       run_writer_with_fallback "$1/prompt" fix-issue' _ "$BATS_TEST_TMPDIR" "$REPO_ROOT"
 }
 
@@ -832,6 +834,55 @@ PY
     'source "$1/scripts/engine.sh" 2>/dev/null; _engine_child bash -c "echo \${ENGINE_STAGE_LOG_FILE-unset}"' _ "$REPO_ROOT"
   [ "$status" -eq 0 ]
   [ "${lines[-1]}" = "unset" ]
+}
+
+# ---------------------------------------------------------------------------
+# rate_limit_source agrees with fallback_reason (#3209)
+# ---------------------------------------------------------------------------
+
+# What the dev-lead sessions did: they ran this repository's bats suites, whose
+# fixtures reached the run's own sidecars through the inherited environment.
+@test "session isolation: engine code the model runs does not reach the run's outcome record (#3209)" {
+  _workdir
+  _writer "bash -c '
+    source $REPO_ROOT/scripts/engine.sh
+    source $REPO_ROOT/scripts/lib/hold-label.sh
+    source $REPO_ROOT/scripts/lib/claim-correction.sh
+    _note_engine_fallback claude rate-limited
+    _note_engine_fallback gemini rate-limited
+    _note_rate_limit_source regex
+    mark_hold_applied
+    cc_note_verdict fix-reviews applied
+    echo ran > $BATS_TEST_TMPDIR/session-ran'"
+  [ "$status" -eq 0 ]
+  [ -e "$BATS_TEST_TMPDIR/session-ran" ]
+  _outcome success
+  [ "$(_field "$REC" '[.engines_used, .fallback, .fallback_reason, .rate_limit_source, .hold_applied, .cc_verdict]')" \
+    = '["claude",false,null,null,false,null]' ] || { echo "$REC"; false; }
+}
+
+# The chain reads the envelope's HTTP 500 as a server error; run_writer's scan of
+# the whole transcript then calls it a rate limit.
+@test "rate_limit_source: a rate limit only the transcript scan sees is recorded as regex (#3209)" {
+  _workdir
+  export CLAUDE_DETECT_REFUSAL=1  # JSON envelopes, as a job with a token ledger has
+  _writer 'echo "{\"type\":\"result\",\"is_error\":true,\"api_error_status\":500,\"result\":\"weekly limit\"}"; exit 1'
+  [ "$status" -eq 2 ] || { echo "$status $output"; false; }
+  _outcome success
+  [ "$(_field "$REC" '[.fallback_reason, .rate_limit_source]')" = '["claude:rate-limited","regex"]' ] || { echo "$REC"; false; }
+}
+
+@test "rate_limit_source: the transcript scan and the exhaustion skip add no second line (#3209)" {
+  _workdir
+  export CALLS="$BATS_TEST_TMPDIR/calls"
+  WRITER_TWICE=1 _writer 'echo regex >> "$CALLS"; echo "rate limit exceeded"; exit 1'
+  [ "$status" -eq 2 ] || { echo "$status $output"; false; }
+  [ "$(cat "$ENGINE_FALLBACK_LOG_FILE")" = "$(printf 'claude\trate-limited\nclaude\trate-limited')" ]
+  # one line per throttled CLI call, and nothing more
+  [ -s "$CALLS" ]
+  diff "$CALLS" "$ENGINE_RATE_LIMIT_SOURCE_FILE"
+  _outcome success
+  [ "$(_field "$REC" '[.fallback_reason, .rate_limit_source]')" = '["claude:rate-limited","regex"]' ] || { echo "$REC"; false; }
 }
 
 @test "termination wiring: the job start is noted first, and the step's limit is the job's timeout-minutes" {

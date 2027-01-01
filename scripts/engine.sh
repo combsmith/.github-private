@@ -890,6 +890,11 @@ is_transient_failure() {
 # _ENGINE_USAGE_OUT (this call's usage sidecar, which nested engine code would
 # overwrite). TOKEN_WORKFLOW stays: a label, it writes nothing without a path.
 #
+# The sidecars behind the run's outcome record (scripts/lib/dev-lead-outcome.sh) are
+# removed for the same reason, all of them: with only some hidden, the suites a session
+# ran wrote `claude:rate-limited` into the real run's fallback file while its
+# rate-limit source stayed empty (#3209).
+#
 # In the review model sandbox the CLI starts as the unprivileged model user with a
 # reset environment instead (scripts/lib/model-sandbox.sh).
 #
@@ -908,6 +913,7 @@ _engine_child() {
   fi
   env -u TOKEN_LOG_FILE -u GEMINI_LEDGER_FILE -u _ENGINE_USAGE_OUT \
     -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_RATE_LIMIT_SOURCE_FILE -u ENGINE_STAGE_LOG_FILE -u _ENGINE_STAGE_CLI_FILE \
+    -u ENGINE_FALLBACK_LOG_FILE -u HOLD_LABEL_APPLIED_FILE -u CLAIM_CORRECTION_OUTCOME_FILE \
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "$@"
 }
 
@@ -1404,6 +1410,17 @@ _claude_hop_credential_unusable() {
 _note_rate_limit_source() {
   [[ -n "${1:-}" ]] && [[ -n "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]] || return 0
   printf '%s\n' "$1" 2>/dev/null >> "$ENGINE_RATE_LIMIT_SOURCE_FILE" || true
+}
+
+# _rate_limit_source_lines
+# Prints how many lines ENGINE_RATE_LIMIT_SOURCE_FILE holds, 0 when it is unset or
+# unreadable. run_writer compares it before and after a chain (#3209).
+_rate_limit_source_lines() {
+  local n=0
+  if [[ -r "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]]; then
+    n="$(wc -l 2>/dev/null < "$ENGINE_RATE_LIMIT_SOURCE_FILE")" || n=0
+  fi
+  printf '%s' "$((n))"
 }
 
 # _claude_log_hop <model> <rc> <class> <stdout_file> <stderr_file> [source]
@@ -2407,6 +2424,8 @@ run_writer() {
   # the engine subshell via export.
   [[ -n "$_tmp" ]] && local -x _ENGINE_USAGE_OUT="${_tmp}.usage"
 
+  local _rl_lines
+  _rl_lines="$(_rate_limit_source_lines)"
   _t_start="$(_now_ms)"
   case "$REVIEW_ENGINE" in
     claude)
@@ -2531,6 +2550,12 @@ run_writer() {
   # Runs AFTER the persist/summary block above so a rate-limited session is also
   # captured to the run summary; reads the raw capture ($_tmp) left intact above.
   if [[ "$rc" -ne 0 ]] && [[ -n "$_tmp" ]] && is_rate_limited_files "$_tmp"; then
+    # This scan can call a hop rate-limited that the chain classed otherwise (an
+    # HTTP 500 whose text names a limit). Then the chain noted no source, so note
+    # the regex here; never a second line for a hop it did note (#3209).
+    if [[ "$REVIEW_ENGINE" = "claude" ]] && [[ "$(_rate_limit_source_lines)" -eq "$_rl_lines" ]]; then
+      _note_rate_limit_source "regex"
+    fi
     parse_reset_time_files "$_tmp"
     rm -f "$_tmp"
     return 2

@@ -275,7 +275,7 @@ attributes, so it joins the session telemetry on `github.run_id`. Its attributes
 | `dev_lead.intent` | the run's intent, e.g. `fix-reviews` (#3114) | the classify step's output |
 | `dev_lead.cc_blocks` | int: how many times the claim-correction Stop hook blocked in a fix-reviews pass. Absent when the hook did not run (off, no Claude hop served, or no heartbeat), so 0 always means "ran and never blocked" | `CLAIM_CORRECTION_OUTCOME_FILE` (`scripts/lib/claim-correction.sh`) |
 | `dev_lead.cc_verdict` | the fix-reviews terminal status, with the hook on or off: `applied`, `partial`, `not-applied`, `no-changes`, `blocked` (hard blockers or an unresolved thread left a retry marker) or `failed` (the pass exited non-zero, or a push guard refused it). Absent when the pass posted no status, for example when every engine was rate-limited | the same file |
-| `dev_lead.rate_limit_source` | `structured`, `regex` or `both`: what classified the run's first rate-limited Claude hop | `ENGINE_RATE_LIMIT_SOURCE_FILE` (`scripts/engine.sh`) |
+| `dev_lead.rate_limit_source` | `structured`, `regex` or `both`: what classified the run's first rate-limited Claude hop. Absent beside a `claude:rate-limited` fallback when nothing classified a hop's error: the headroom check skipped Claude before any call, or the CLI itself exited 2 | `ENGINE_RATE_LIMIT_SOURCE_FILE` (`scripts/engine.sh`) |
 | `dev_lead.termination` | how the last engine stage ended: `completed`, `timeout`, `killed`, `error` or `job_timeout` ([definitions](./athena/README.md#how-a-run-ended)). A stage timeout is escalated gracefully, so `dev_lead.conclusion` can be `success` beside `timeout` (#3151) | `ENGINE_STAGE_LOG_FILE` (`scripts/engine.sh`, each writer call's start, budget and exit code), with the job's status, start and `timeout-minutes` |
 | `dev_lead.stage_tier` | the tier whose budget bounded that stage. Every dev-lead stage runs under `ACTION_TIMEOUT_SEC`, so `action`, whatever model tier it used | the same file |
 | `dev_lead.stage_budget_sec` | int: that budget, in seconds | the same file |
@@ -288,6 +288,11 @@ The push job writes a second record with the same `github.run_id` and
 `conclusion`. So group by run before counting runs. The push job starts and flushes the
 collector with the dispatch job's own steps, sends the record from "Record push outcome",
 and uploads the output as `otel-<run_id>-<attempt>-push`.
+
+**Records from before #3209 can carry test fixtures.** A dev-lead session inherited the
+fallback, hold and claim-correction files, so the bats suites it ran in this repository
+wrote to them. In those records `fallback`, `fallback_reason`, `hold_applied` and
+`cc_verdict` may not describe the run. The fix applies to a ring once its channel tag has it.
 
 `scripts/lib/dev-lead-outcome.sh` builds the record (pure). An input the step
 cannot know (a missing or malformed value, or the hold of a run that handed off to
