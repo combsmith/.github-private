@@ -254,7 +254,7 @@ if [ "$*" = "pr view $PR_URL --json headRefOid" ]; then
   printf '%s\n' "$*" >> "$GH_LOG"
   echo head-check >> "$ADVISE_LOG"
   sha="$(head -n 1 "$HEADS")"
-  if [ "$(wc -l < "$HEADS")" -gt 1 ]; then sed -i 1d "$HEADS"; fi
+  if [ "$(wc -l < "$HEADS")" -gt 1 ]; then tail -n +2 "$HEADS" > "$HEADS.tmp" && mv "$HEADS.tmp" "$HEADS"; fi
   [ "$sha" != fail ] || exit 1
   printf '{"headRefOid":"%s"}' "$sha"
   exit 0
