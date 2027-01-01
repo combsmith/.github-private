@@ -1046,3 +1046,37 @@ PY
   jq -e --slurpfile result "$OUT/advice.kimi.json" '.reads[0].findings == $result[0].findings' "$SEEN/claims.deep"
   cmp "$TEST_DIR/one.prompt" "$SEEN/tier.deep"
 }
+
+# ── The findings list of a human escalation (#3224) ──────────────────────────
+
+@test "escalation: a reader's copied words are removed from the list, and the finding is credited there" {
+  export READER_FINDINGS='[{"title":"T","message":"The loop on line seven never ends when the list is empty."}]'
+  say single-review-verdict escalate HIGH '[{"severity":"major","category":"logic","file":"a.sh","line":7,"adopted_from":"kimi",
+    "message":"Mine. The loop on line seven never ends when the list is empty."},
+    "The loop on line seven never ends when the list is empty."]' x
+  review "$CLEARED" on
+  grep -qxF -- "- **major** \`a.sh:7\`: Mine. (an advisory reader's words, removed) _(first raised by the advisory reader kimi)_" "$POSTED"
+  grep -qxF -- "- **unrated**: (an advisory reader's words, removed)" "$POSTED"
+  ! grep -q 'never ends' "$POSTED" || false
+  # The line names no place that the list credits.
+  grep -qF "$LINE" "$POSTED"
+  ! grep 'First raised by an advisory reader' "$POSTED" | grep -q 'a\.sh' || false
+}
+
+@test "escalation: the line names only the adopted findings that the list leaves out" {
+  say single-review-verdict escalate HIGH "$(jq -cn '[{severity:"info", category:"c", file:"out.sh", line:9, message:"m", adopted_from:"kimi"}]
+    + [range(20) | {severity:"major", category:"c", file:"in\(.).sh", line:1, message:"m", adopted_from:"kimi"}]')" x
+  review "$CLEARED" on
+  [ "$(grep -c '^- .*first raised by the advisory reader kimi' "$POSTED")" -eq 20 ]
+  grep -qxF '_1 more finding was left out of this list._' "$POSTED"
+  grep -qxF '_First raised by an advisory reader: `out.sh:9` (kimi)._' "$POSTED"
+}
+
+@test "escalation: a fix-request and an approval are as they were, without the list" {
+  say single-review-verdict approve LOW '[{"severity":"minor","category":"logic","file":"a.sh","line":7,"message":"m","adopted_from":"kimi"}]' '### Findings
+- mine'
+  review "$CLEARED" on
+  approved
+  posted_body | grep -qxF '_First raised by an advisory reader: `a.sh:7` (kimi)._'
+  ! grep -q '\*\*minor\*\* `a.sh:7`' "$POSTED" || false
+}

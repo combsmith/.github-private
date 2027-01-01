@@ -56,6 +56,9 @@ source "$POST_PR_SCRIPT_DIR/lib/adjudicate.sh"
 # on a public PR, so they are scrubbed of credential-shaped text before posting.
 # shellcheck source=lib/redact.sh
 source "$POST_PR_SCRIPT_DIR/lib/redact.sh"
+# The findings list of the human-escalation comment (#3224); it needs redact.sh.
+# shellcheck source=lib/escalation-findings.sh
+source "$POST_PR_SCRIPT_DIR/lib/escalation-findings.sh"
 
 # The account this run acts as and the secret holding its PAT — named in the
 # #1874 loud-failure diagnostic so a stranded approval points straight at the
@@ -1221,9 +1224,11 @@ $BODY_WITHOUT_OLD_MARKER"
     fi
 
     # AC2 (#1754): leave a visible artifact, not just a label. Upsert a single
-    # marker-keyed comment stating the escalation, the cycle it happened at, and
-    # why. Updated in place on re-escalation so it never becomes sweep noise.
-    ESC_SUMMARY=$(jq -r '.summary // ""' "$VERDICT_JSON" | redact_secrets)
+    # marker-keyed comment stating the escalation, the cycle it happened at, why,
+    # and what the findings are (#3224). Updated in place on re-escalation so it
+    # never becomes sweep noise.
+    escalation_findings "$VERDICT_JSON"
+    ESC_SUMMARY=$(escalation_summary "$VERDICT_JSON")
     # Stamp a fresh reset timestamp on every (re-)escalation. The comment is
     # PATCHed in place, so its createdAt is frozen at the FIRST escalation; a
     # later in-place re-escalation would otherwise keep the original reset time
@@ -1240,7 +1245,7 @@ $BODY_WITHOUT_OLD_MARKER"
       ESC_ADJ_SECTION=$'\n\n'"$ADJ_NOTE"
     fi
     if [[ "$BODY_WITHHELD" = "true" ]]; then
-      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR."
+      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR${ESCALATION_FINDINGS:+: the list above may be incomplete}."
     fi
     ESC_BODY=$(cat <<ESC_END
 $ESCALATION_COMMENT_MARKER
@@ -1251,7 +1256,9 @@ The automated review cascade escalated this PR to a human reviewer at review cyc
 
 Why: the cascade could neither approve the PR nor auto-request fixes, so it requested human review via CODEOWNERS and set the \`needs-human-review\` label. A human should review the PR, or remove the \`needs-human-review\` label to re-engage the automated cascade.${ESC_SUMMARY:+
 
-**Reviewer summary:** $ESC_SUMMARY}$ESC_ADJ_SECTION
+**Reviewer summary:** $ESC_SUMMARY}${ESCALATION_FINDINGS:+
+
+$ESCALATION_FINDINGS}$ESC_ADJ_SECTION
 
 _This note is updated in place on re-escalation; it is not re-posted._
 ESC_END

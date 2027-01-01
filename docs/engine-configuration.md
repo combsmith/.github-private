@@ -595,6 +595,11 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   removed. A reader's title, or a sentence of any of its texts, copied as it stands is removed too, if it has 40 characters or
   more or mentions somebody (`@name`). A single word, such as a path or a variable, stays. When tier 4 replaces the verdict, the
   line stays and the credits go, since the findings are then tier 4's.
+- **What an escalation to a human lists (#3224).** With the reads on or off, the human-escalation comment has a
+  "Findings" list from the verdict (`scripts/lib/escalation-findings.sh`): level, file and line, message and the
+  reader's credit, the most serious first, at most 20, then how many were left out. The texts are redacted, cut
+  to a length and mention nobody. The line "First raised by an advisory reader" then names only the findings
+  that the list does not credit.
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 90 minutes, which all PRs in the job share.
@@ -626,7 +631,7 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   match: pr-review's posted review of the same commit names the same file within 5 lines. Its
   human-escalation comment counts as a review of the commit it names. That comment is edited in place,
   so for an earlier commit the mark is "not known", with a note when the comment was rewritten. It holds
-  a summary only, so where it is the only post for the commit and does not name the place, the mark is
+  a summary and at most 20 findings, so where it is the only post for the commit and does not name the place, the mark is
   "not known", not "no". It posts
   nothing. For a caller repository, set `GITHUB_REPOSITORY`.
 - **Code.** `scripts/lib/advisory-reads.sh` and `scripts/advisory/` (`handover.py` for the mode `on`).

@@ -19,7 +19,8 @@ settle  removes from a tier's verdict each `adopted_from` that names no reader o
 credit  makes the verdict ready to post. It settles it, turns each {{first-raised-by:NAME}} the review model wrote
         into a credit or, with no finding adopted from NAME, into nothing. It removes a reader's title or sentence
         copied as it stands (see copied()), and adds the line that says who read the change. An adopted finding the
-        text does not credit is named under that line.
+        text does not credit is named under that line. For an escalation, `first_raised` records that naming, for
+        scripts/lib/escalation-findings.sh to shorten it by what the comment's list credits (#3224).
 
 A reader's name counts only if the config holds it and its read completed or was partial: another reader raised nothing.
 A read is partial where its Result is `incomplete` and its `parts` say that one was read. A Result from before #3175 has
@@ -216,6 +217,7 @@ def place_of(finding: dict) -> str:
 def credit(verdict: dict, results: dict) -> None:
     readers = given(results)
     settle(verdict, readers)
+    verdict.pop("first_raised", None)   # this file's own to write
     words = copied(readers)
     adopted = [each["adopted_from"] for each in findings_of(verdict) if "adopted_from" in each]
     credited: list = []
@@ -239,12 +241,14 @@ def credit(verdict: dict, results: dict) -> None:
             end = marker.end()
         return out + own(text[end:])
 
-    # Only .body (or .summary, for an escalation) is posted, never a finding's fields: a marker
-    # in a finding credits nobody the reader can see, so it must not count.
+    # A marker in a finding's fields must not count: .body and .summary do not show them, and the list
+    # in an escalation's comment takes its credits from adopted_from (#3224).
     for each in findings_of(verdict):
         for field in ("title", "message", "description"):
             if isinstance(each.get(field), str):
                 each[field] = own(each[field])
+    if isinstance(verdict.get("findings"), list):
+        verdict["findings"] = [own(each) if isinstance(each, str) else each for each in verdict["findings"]]
     credited.clear()
     note = line_of(results, readers)
 
@@ -272,9 +276,16 @@ def credit(verdict: dict, results: dict) -> None:
     summary = verdict.get("summary")
     if isinstance(summary, str):
         if verdict.get("decision") == "escalate":
-            # an escalation to a human posts the summary, not the body
+            # an escalation to a human posts the summary and a list of the findings, not the body
             out, short = render(summary, own)
-            verdict["summary"] = out + "\n\n" + note + uncredited(short)
+            line = uncredited(short)
+            verdict["summary"] = out + "\n\n" + note + line
+            if line:
+                # post-pr-review.sh lists the findings, and takes from the line those its list credits (#3224)
+                verdict["first_raised"] = {"line": line.strip(), "findings": [
+                    {"index": index, "text": "%s (%s)" % (place_of(each), each["adopted_from"])}
+                    for index, each in enumerate(verdict["findings"])
+                    if isinstance(each, dict) and each.get("adopted_from") in short]}
         else:
             verdict["summary"] = own(summary)
     body = verdict.get("body")
