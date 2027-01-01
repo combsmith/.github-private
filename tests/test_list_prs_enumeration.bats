@@ -28,7 +28,7 @@
 # private repo named <repo>-ghsa-xxxx-xxxx-xxxx with issues off. The review
 # can't complete there, so the sweep re-dispatched its PR every tick and each
 # pr-review-trigger.yml run failed. Such a repo is left out of enumeration
-# (same test as dev-lead-retry.sh list_repos_for_org) and the exclusion logged.
+# (lib/fleet-repos.sh, shared with dev-lead-retry.sh) and the exclusion logged.
 #
 # Run with: bats tests/test_list_prs_enumeration.bats
 
@@ -53,8 +53,7 @@ setup() {
 sub="$1 $2"
 case "$sub" in
   "repo list")
-    # list-prs.sh asks for JSON (nameWithOwner,isPrivate,hasIssuesEnabled) and
-    # filters it itself. <owner>.json is served as-is; a plain <owner>.txt of
+    # lib/fleet-repos.sh asks for JSON and filters it itself. <owner>.json is served as-is; a plain <owner>.txt of
     # names becomes ordinary repos (public, issues enabled).
     owner="$3"
     if [ -f "$REPO_LIST_DIR/${owner}.json" ]; then
@@ -219,6 +218,20 @@ write_repos() {
 
   run_list_prs
   grep -qx 'https://github.com/combsmith/.github-private-ghsa-vxf5-2jf3-4jxr/pull/1' "$OUT"
+}
+
+@test "an archived repo's PRs are excluded from the pool and the repo is logged" {
+  write_repos combsmith '[
+    {"nameWithOwner":"combsmith/.github-private","isArchived":false,"isPrivate":false,"hasIssuesEnabled":true},
+    {"nameWithOwner":"combsmith/retired","isArchived":true,"isPrivate":false,"hasIssuesEnabled":true}]'
+  write_prs "combsmith/.github-private" "$MAIN_PR"
+  write_prs "combsmith/retired" \
+    '[{"url":"https://github.com/combsmith/retired/pull/1","author":{"login":"don-petry"},"createdAt":"2026-10-31T00:00:00Z","isDraft":false}]'
+
+  run_list_prs
+  grep -qx 'https://github.com/combsmith/.github-private/pull/1710' "$OUT"
+  ! grep -q 'retired' "$OUT" || false
+  grep -q '::notice::.*combsmith/retired.*archived' "$ERR"
 }
 
 @test "a failing gh repo list fails the run instead of reading as an empty namespace" {
