@@ -598,6 +598,9 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 90 minutes, which all PRs in the job share.
+- **Not for a head that has moved (#3225).** The PR's head is checked just before the reads and again after
+  them. If it has moved, the run ends with the verdict `skip` and the reason `head-moved-stale-context`; before
+  the reads, that means no reader is asked. A head that cannot be read stops nothing.
 - **Skipped when time is short.** No reader is asked unless the job has time left for the reads'
   limit (`ADVISORY_READS_TIMEOUT_SEC`, 1560 s), the review model's limit (`DEEP_TIMEOUT_SEC`, 2400 s
   on both paths) and a margin of 300 s. A job deadline that is missing or not a whole number skips

@@ -239,6 +239,90 @@ prompts() { (cd "$SEEN" && ls | grep '^prompt'); }
   [ "$(jq -s 'map(select(.tier == "advisory")) | length' "$TOKEN_LOG_FILE")" -eq 2 ]
 }
 
+# ── A head that moves (#3225) ────────────────────────────────────────────────
+
+# head_checks_answer <sha or "fail">...: what each freshness check in turn reads as the live head; the last
+# answer repeats. Only that check asks for headRefOid alone and without --jq. Each one is noted in ADVISE_LOG,
+# so the log shows where it ran.
+head_checks_answer() {
+  export PREFETCH_CONTEXT_ENABLED=true HEADS="$TEST_DIR/heads"
+  printf '%s\n' "$@" > "$HEADS"
+  [ -e "$TEST_DIR/bin/gh.rest" ] || mv "$TEST_DIR/bin/gh" "$TEST_DIR/bin/gh.rest"
+  cat > "$TEST_DIR/bin/gh" <<'STUB'
+#!/bin/bash
+if [ "$*" = "pr view $PR_URL --json headRefOid" ]; then
+  printf '%s\n' "$*" >> "$GH_LOG"
+  echo head-check >> "$ADVISE_LOG"
+  sha="$(head -n 1 "$HEADS")"
+  if [ "$(wc -l < "$HEADS")" -gt 1 ]; then tail -n +2 "$HEADS" > "$HEADS.tmp" && mv "$HEADS.tmp" "$HEADS"; fi
+  [ "$sha" != fail ] || exit 1
+  printf '{"headRefOid":"%s"}' "$sha"
+  exit 0
+fi
+exec "$(dirname "$0")/gh.rest" "$@"
+STUB
+  chmod +x "$TEST_DIR/bin/gh"
+}
+
+MOVED=1111111111111111111111111111111111111111
+
+# skipped_as_moved: nothing was posted, and the verdict is the one the check after the reads has always given.
+skipped_as_moved() {
+  [ "$status" -eq 100 ]
+  [ ! -s "$POSTED" ]
+  [ "$(grep '^{"pr":' <<< "$output" | jq -c '[.sha, .decision, .reason]')" = "[\"$FIXED_SHA\",\"skip\",\"head-moved-stale-context\"]" ]
+}
+
+@test "head: one that moved before the reads asks no reader, and the run is skipped (#3225)" {
+  for mode in shadow on; do
+    : > "$ADVISE_LOG"
+    head_checks_answer "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check')" ]
+    [ ! -e "$ADVISORY_READS_DIR" ]
+  done
+}
+
+@test "head: one that moved during the reads is skipped after them (#3225)" {
+  for mode in shadow on; do
+    : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+    head_checks_answer "$FIXED_SHA" "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nadvise single elsewhere\nhead-check')" ]
+  done
+}
+
+@test "head: one that the first check cannot read stops nothing, and the second check still counts (#3225)" {
+  head_checks_answer fail "$FIXED_SHA"
+  review "$CLEARED" shadow
+  approved
+  [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nadvise single elsewhere\nhead-check\nreview')" ]
+
+  : > "$POSTED"; : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+  head_checks_answer fail "$MOVED"
+  review "$CLEARED" shadow
+  skipped_as_moved
+  [ "$(asked)" = "advise single elsewhere" ]
+}
+
+@test "head: with the reads off it is checked once, as before (#3225)" {
+  for mode in "" off; do
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    head_checks_answer "$FIXED_SHA"
+    review "$CLEARED" "$mode"
+    approved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nreview')" ]
+
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    head_checks_answer "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check')" ]
+  done
+}
+
 # ── What the readers get ─────────────────────────────────────────────────────
 
 @test "reads: the full diff, the base branch's AGENTS.md and both keys" {
