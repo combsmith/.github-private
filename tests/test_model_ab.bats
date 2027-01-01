@@ -426,36 +426,50 @@ SH
   tri="$(jq -c '.sets[] | select(.skill=="triage")' <<<"$output")"
   [ "$(jq -c '[.candidate_cases[] | [.id, .pass, .score]]' <<<"$tri")" = '[["case-approve",true,1],["case-escalate",false,0]]' ]
   [ "$(jq -r '.candidate_cases[1].why' <<<"$tri")" = "expected escalate=true risk=HIGH, got escalate=false risk=LOW" ]
+  [ "$(jq -r '.candidate_cases[1].answer' <<<"$tri")" = '{"escalate":false,"risk":"LOW"}' ]
   [ "$(jq -c '[.incumbent_cases[] | has("why")]' <<<"$tri")" = '[false,false]' ]
   deep="$(jq -c '.sets[] | select(.skill=="deep-review")' <<<"$output")"
   [ "$(jq -r '.candidate_cases[0] | "\(.id) \(.score) \(.why)"' <<<"$deep")" = "deep-approve 0.3 weak" ]
   jq -e '.candidate_cases[0].answer | contains("model-half")' <<<"$deep"
 }
 
-@test "an unreadable judge and a failed judge call are told apart from a wrong answer" {
+@test "an unreadable judge, one without a reason and a failed judge call are told apart" {
   printf '#!/usr/bin/env bash\necho "I would say it is fine"\n' > "$TMP/judge_prose.sh"
-  printf '#!/usr/bin/env bash\nexit 7\n' > "$TMP/judge_down.sh"
+  printf '#!/usr/bin/env bash\necho "{\\"score\\": 0}"\n' > "$TMP/judge_terse.sh"
+  # the call fails for one case, and the other one is judged: the arm is still scored
+  printf '#!/usr/bin/env bash\n! grep -q "\\"decision\\":\\"approve\\"" "$1" || exit 7\necho "{\\"score\\": 0}"\n' > "$TMP/judge_flaky.sh"
   chmod +x "$TMP"/judge_*.sh
   EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_prose.sh" \
     run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
   [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "the answer of the judge could not be read" ]
-  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_down.sh" \
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_terse.sh" \
     run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
-  [ "$status" -eq 2 ]
-  [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "a call failed (exit 7), so nothing was judged" ]
+  [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "the judge gave no reason" ]
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_flaky.sh" \
+    run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
+  [ "$(jq -c '[.sets[0].candidate_cases[].why]' <<<"$output")" = '["a call failed (exit 7), so nothing was judged","the judge gave no reason"]' ]
 }
 
-@test "a credential in a model's text does not reach the evidence, nor does a long answer" {
+@test "an un-scored arm has no case results" {
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+    run --separate-stderr bash "$AB" model-throttle model-perfect deep-review
+  [ "$status" -eq 2 ]
+  [ "$(jq -c '.sets[0] | [.candidate_cases, (.incumbent_cases | length)]' <<<"$output")" = '[null,2]' ]
+}
+
+@test "a credential in a model's text does not reach the evidence, nor does a long text" {
   local token="ghp_$(printf 'a%.0s' {1..36})"
   cat > "$TMP/judge_leak.sh" <<SH
 #!/usr/bin/env bash
 echo '{"score": 0, "reason": "saw $token\\nin the diff $(printf 'x%.0s' {1..600})"}'
 SH
-  chmod +x "$TMP/judge_leak.sh"
-  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_leak.sh" \
+  printf '#!/usr/bin/env bash\necho "%s %s"\n' "$token" "$(printf 'y%.0s' {1..600})" > "$TMP/gen_leak.sh"
+  chmod +x "$TMP/judge_leak.sh" "$TMP/gen_leak.sh"
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$TMP/gen_leak.sh" EVAL_JUDGE_CMD="$TMP/judge_leak.sh" \
     run --separate-stderr bash "$AB" model-half model-half2 deep-review
   [[ "$output" != *"$token"* ]] || false
   jq -e '.sets[0].candidate_cases[0].why | startswith("saw ***REDACTED-GH-TOKEN*** in the diff") and length == 400' <<<"$output"
+  jq -e '.sets[0].candidate_cases[0].answer | startswith("***REDACTED-GH-TOKEN*** y") and length == 400' <<<"$output"
 }
 
 @test "a key header in a model's text costs the text, not the cases or the verdict" {
@@ -466,4 +480,5 @@ SH
   [ "$status" -eq 0 ]
   [[ "$output" != *"PRIVATE KEY"* ]] || false
   [ "$(jq -c '[.sets[0].candidate_cases[] | [.id, .pass]]' <<<"$output")" = '[["deep-approve",false],["deep-escalate",false]]' ]
+  [ "$(jq -c '[.sets[0].candidate_cases[] | has("why") or has("answer")]' <<<"$output")" = '[false,false]' ]
 }

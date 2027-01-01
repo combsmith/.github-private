@@ -232,23 +232,26 @@ confusion_counts() {
   printf '%s\n' "${counts:-null}"
 }
 
-# case_results <report_json> — print one line of JSON: every case the arm was scored on, as
+# case_results <scored> <report_json> — print one line of JSON: every case of a scored arm, as
 # {id, pass, score}, and for a failed one `why` and the start of the answer (#2132). A
 # verdict without them cannot be checked: the totals do not say which case failed, or
-# whether the model or the judge got it wrong. null for an unreadable report. Always
+# whether the model or the judge got it wrong. null for an un-scored arm, whose cases say
+# nothing about the model, and for an unreadable report. Always
 # returns 0: this is evidence only and must never affect the verdict. The text is written
 # by a model and ends up in a public log, so it is redacted, before it is cut short.
 case_results() {
   local rows clean
+  [[ "$1" = true ]] || { echo null; return 0; }
   rows="$(jq -c '.cases | if type == "array" then .[] else error("no cases") end
     | (.engine_rc // 0) as $rc
     | {id, pass, score}
       + if .pass then {} else
           {why: (if $rc != 0 then "a call failed (exit \($rc)), so nothing was judged"
-                 elif has("judge") then (.judge.reason? // "the answer of the judge could not be read")
+                 elif has("judge") then (if .judge == null then "the answer of the judge could not be read"
+                                         else (.judge.reason // "the judge gave no reason") end)
                  elif .actual == null then "the answer could not be read"
                  else "expected escalate=\(.expected.escalate) risk=\(.expected.risk), got escalate=\(.actual.escalate) risk=\(.actual.risk)" end | tostring),
-           answer: (.candidate // .raw_excerpt // "" | tostring)} end' <<<"$1" 2>/dev/null)" \
+           answer: (.candidate // .raw_excerpt // .actual // "" | tostring)} end' <<<"$2" 2>/dev/null)" \
     || { echo null; return 0; }
   clean="$(redact_secrets <<<"$rows" | jq -sc '
     def short: gsub("\\s+"; " ") | .[0:400];
@@ -300,8 +303,8 @@ for skill in "${SKILLS[@]}"; do
   c_conf="$(confusion_counts "$skill" "$c_scored" "$c_out")"
   i_conf="$(confusion_counts "$skill" "$i_scored" "$i_out")"
 
-  c_cases="$(case_results "$c_out")"
-  i_cases="$(case_results "$i_out")"
+  c_cases="$(case_results "$c_scored" "$c_out")"
+  i_cases="$(case_results "$i_scored" "$i_out")"
 
   set_objs+=("$(jq -n \
     --argjson ca "$c_cases" --argjson ia "$i_cases" \
