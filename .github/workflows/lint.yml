@@ -171,6 +171,7 @@ jobs:
             tests/test_spec_drift.bats \
             tests/test_spec_drift_eval.bats \
             tests/token_report.bats \
+            tests/token_report_listing.bats \
             tests/token_report_trust.bats \
             tests/canary_report.bats \
             tests/reviewer_report.bats \
