@@ -1417,7 +1417,7 @@ _note_rate_limit_source() {
 # unreadable. run_writer compares it before and after a chain (#3209).
 _rate_limit_source_lines() {
   local n=0
-  if [[ -r "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]]; then
+  if [[ -f "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" && -r "${ENGINE_RATE_LIMIT_SOURCE_FILE:-}" ]]; then
     n="$(wc -l 2>/dev/null < "$ENGINE_RATE_LIMIT_SOURCE_FILE")" || n=0
   fi
   printf '%s' "$((n))"
