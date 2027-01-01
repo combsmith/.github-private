@@ -274,13 +274,16 @@ $M" ]
 @test "redact_for_markdown: a failed last stage returns 1 with no output" {
   # The second strip call is the last stage's; it writes part of its text first.
   n=0
-  redact_strip_html_comments() { n=$((n + 1)); if (( n > 1 )); then printf 'PARTIAL\n'; return 1; fi; cat; }
+  redact_strip_html_comments() { n=$((n + 1)); if (( n > 1 )); then cat > /dev/null; printf 'PARTIAL\n'; return 1; fi; cat; }
   run redact_for_markdown <<<"text"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
   # The glue-drop sed at the end of that stage.
-  sed() { case "$*" in *'REDACTED[A-Z-]'*) printf 'PARTIAL\n'; return 1 ;; esac; command sed "$@"; }
+  # Each mock reads its input first: one that exits without reading gives the
+  # stage before it a broken pipe, and where SIGPIPE is ignored (GitHub Actions)
+  # that stage writes an error that `run` captures.
+  sed() { case "$*" in *'REDACTED[A-Z-]'*) cat > /dev/null; printf 'PARTIAL\n'; return 1 ;; esac; command sed "$@"; }
   run redact_for_markdown <<<"text"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
@@ -289,7 +292,7 @@ $M" ]
   # The redact_secrets in the middle of that stage (its second call).
   eval "real_$(declare -f redact_secrets)"
   m=0
-  redact_secrets() { m=$((m + 1)); if (( m > 1 )); then printf 'PARTIAL\n'; return 1; fi; real_redact_secrets; }
+  redact_secrets() { m=$((m + 1)); if (( m > 1 )); then cat > /dev/null; printf 'PARTIAL\n'; return 1; fi; real_redact_secrets; }
   run redact_for_markdown <<<"text"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
