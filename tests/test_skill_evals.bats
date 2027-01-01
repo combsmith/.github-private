@@ -1241,6 +1241,42 @@ CASES
   done
 }
 
+@test "claims: the same-defect case shows and tests what its template uses, and its diff adds up (#3205)" {
+  local id=deep-severity-same-defect-twice
+  for skill in pr-review deep-review; do
+    jq -c --arg id "$id" 'select(.id == $id)' "$ROOT/evals/$skill/holdout/cases.jsonl" >"$TMP/$skill.case"
+  done
+  diff "$TMP/pr-review.case" "$TMP/deep-review.case"
+  python3 - "$TMP/deep-review.case" <<'PY'
+import json, re, sys
+
+text = json.load(open(sys.argv[1]))["input"]
+listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
+assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed)
+
+diff = text.split("\nDiff:\n", 1)[1].split("\n\nCI: ", 1)[0]
+counted, added = {}, {}
+for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+    path = re.match(r"a/(\S+) b/\1\n", part)[1]
+    plus = minus = 0
+    for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
+        header, *lines = hunk.rstrip("\n").split("\n")
+        old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
+        signs = [line[:1] for line in lines]
+        assert set(signs) <= {" ", "+", "-"}, (path, header)
+        assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (path, header)
+        plus, minus = plus + signs.count("+"), minus + signs.count("-")
+        added[path] = added.get(path, "") + "".join(line[1:] + "\n" for line in lines if line[:1] == "+")
+    counted[path] = (plus, minus)
+assert counted == listed, (counted, listed)
+
+assert "age(comment.seconds_old)" in added["templates/comment.html"]
+assert 'pages.globals["age"] = age' in added.get("src/comments.py", ""), "the template gets no age()"
+assert "def seconds_old(self):" in added["src/comments.py"], "a comment has no seconds_old"
+assert "show(Comment(" in added["tests/test_comments.py"], "no test renders the template"
+PY
+}
+
 @test "claims: no case shows a reader's severity, and the rubric quotes no case (#3201)" {
   local rubric
   rubric="$(tr -s '\n ' ' ' < "$ROOT/prompts/pr-review/severity-rubric.md")"
