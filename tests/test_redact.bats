@@ -298,11 +298,13 @@ $M" ]
   [ -z "$output" ]
 }
 
+# Stdout is opened read-only, so every write to it fails. A closed stdout is not
+# used: a file the function opens can take fd 1, and then writes succeed.
 @test "redact_for_markdown: a failed write returns 1, on the marker path and the text path" {
-  run bash -c 'source "$1"; printf "%s\n" "x ${2}BEGIN RSA <!-- -->PRIVATE KEY${2}" | redact_for_markdown >&-' _ \
+  run bash -c 'source "$1"; printf "%s\n" "x ${2}BEGIN RSA <!-- -->PRIVATE KEY${2}" | redact_for_markdown 1</dev/null' _ \
     "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh" "$D"
   [ "$status" -ne 0 ]
-  run bash -c 'source "$1"; printf "%s\n" "plain text" | redact_for_markdown >&-' _ \
+  run bash -c 'source "$1"; printf "%s\n" "plain text" | redact_for_markdown 1</dev/null' _ \
     "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
   [ "$status" -ne 0 ]
 }
