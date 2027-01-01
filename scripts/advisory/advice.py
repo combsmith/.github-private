@@ -31,6 +31,7 @@ import json
 import pathlib
 import re
 import secrets
+import unicodedata
 
 INSTRUCTION = pathlib.Path(__file__).resolve().parents[2] / "prompts" / "pr-review" / "advisory-reader.md"
 # The markers hold a code made anew for each prompt, so a line of the diff cannot pass for one.
@@ -415,6 +416,13 @@ def _once(pairs: list) -> dict:
     return dict(pairs)
 
 
+def _vanishes(text: str) -> bool:
+    """Whether `handover.cleaned` would leave nothing of a text: each of its characters is one it removes."""
+    return all(unicodedata.category(char) in ("Cc", "Cf", "Cs") and char not in "\n\r\t"
+               or char == "\u034f" or "\ufe00" <= char <= "\ufe0f" or "\U000e0100" <= char <= "\U000e01ef"
+               for char in text)
+
+
 def _finding(said) -> tuple:
     """`(finding, broken)`: one finding with its seven fields, repaired where it can be, or None where it cannot be used;
     and the codes of RULES it broke. A field left out is as one of a wrong value."""
@@ -445,8 +453,8 @@ def _finding(said) -> tuple:
             finding["title"] = title[:LONGEST_TITLE]
     for name in TEXTS:
         text = finding[name]
-        if not isinstance(text, str) or text == "":
-            broken.add(name)
+        if not isinstance(text, str) or text == "" or (name != "message" and _vanishes(text)):
+            broken.add(name)     # an effect or a condition that is empty once cleaned is empty
         elif name != "message" and len(text) > LONGEST_TEXT:
             broken.add(name + "_long")
             finding[name] = text[:LONGEST_TEXT - 1] + "\u2026"     # a condition cut short must not read as whole

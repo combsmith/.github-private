@@ -988,6 +988,7 @@ posted_line() {
 @test "partial: the eval cases' schemas accept the claims file as it is written" {
   partial kimi '.findings[0] += {category: "functional", message: "m", effect: "e", condition: "c"}'
   handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads[0].findings[0] | .effect == "e" and .condition == "c"' "$TEST_DIR/claims.json"
   for skill in pr-review deep-review; do
     python3 - "$REPO_ROOT/evals/$skill/case.schema.json" "$TEST_DIR/claims.json" <<'PY'
 import json, sys

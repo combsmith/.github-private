@@ -601,6 +601,14 @@ class Repaired(Case):
             result = self.kimi(chat(said([dict(FINDING, **{name: "a" * most})])))
             self.assertEqual((result["findings"][0][name], result["malformed"]), ("a" * most, {}))
 
+    def test_an_effect_or_condition_that_is_empty_once_cleaned_is_dropped(self):
+        for name in ("effect", "condition"):
+            for text in ("\u202e", "\u200b\u001b", "\ufe0f"):
+                result = self.kimi(chat(said([dict(FINDING, **{name: text}), FINDING])))
+                self.assertEqual((result["findings"], result["malformed"]), ([FINDING], {name: 1}), text)
+            kept = self.kimi(chat(said([dict(FINDING, **{name: "a\u202eb"})])))
+            self.assertEqual((len(kept["findings"]), kept["malformed"]), (1, {}))
+
     def test_one_finding_may_break_several_rules(self):
         result = self.kimi(chat(said([dict(FINDING, category="x", line="3-9"), dict(FINDING, line="4")])))
         self.assertEqual((len(result["findings"]), result["malformed"]), (2, {"category": 1, "line": 2}))

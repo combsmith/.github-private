@@ -160,8 +160,10 @@ three_reviews() {
   three_reviews
   report --days 3
   [ "$status" -eq 0 ]
-  has '| `astra` | 2 |'
-  has '| `kimi` | 0 |'
+  local table
+  table="$(sed -n '/^### Findings by reader/,/^### Badly formed/p' <<< "$output")"
+  grep -qxF '| `astra` | 2 |' <<< "$table"
+  grep -qxF '| `kimi` | 0 |' <<< "$table"
   hasnt everity
 }
 
