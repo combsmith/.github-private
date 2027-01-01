@@ -442,12 +442,15 @@ SH
   EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_prose.sh" \
     run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
   [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "the answer of the judge could not be read" ]
+  jq -e '.sets[0].candidate_cases[0].answer' <<<"$output"
   EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_terse.sh" \
     run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
   [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "the judge gave no reason" ]
+  jq -e '.sets[0].candidate_cases[0].answer' <<<"$output"
   EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_flaky.sh" \
     run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
   [ "$(jq -c '[.sets[0].candidate_cases[].why]' <<<"$output")" = '["a call failed (exit 7), so nothing was judged","the judge gave no reason"]' ]
+  jq -e '.sets[0].candidate_cases[] | .answer' <<<"$output"
 }
 
 @test "an un-scored arm has no case results" {
@@ -481,4 +484,5 @@ SH
   [[ "$output" != *"PRIVATE KEY"* ]] || false
   [ "$(jq -c '[.sets[0].candidate_cases[] | [.id, .pass]]' <<<"$output")" = '[["deep-approve",false],["deep-escalate",false]]' ]
   [ "$(jq -c '[.sets[0].candidate_cases[] | has("why") or has("answer")]' <<<"$output")" = '[false,false]' ]
+  jq -e '.sets[0].candidate_cases[] | (has("why") | not) and (has("answer") | not)' <<<"$output"
 }

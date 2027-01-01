@@ -251,7 +251,7 @@ case_results() {
                                          else (.judge.reason // "the judge gave no reason") end)
                  elif .actual == null then "the answer could not be read"
                  else "expected escalate=\(.expected.escalate) risk=\(.expected.risk), got escalate=\(.actual.escalate) risk=\(.actual.risk)" end | tostring),
-           answer: (.candidate // .raw_excerpt // .actual // "" | tostring)} end' <<<"$2" 2>/dev/null)" \
+           answer: (.candidate // .raw_excerpt // (if .actual then ((.actual | tostring) // "") else "" end) // "" | tostring)} end' <<<"$2" 2>/dev/null)" \
     || { echo null; return 0; }
   clean="$(redact_secrets <<<"$rows" | jq -sc '
     def short: gsub("\\s+"; " ") | .[0:400];
