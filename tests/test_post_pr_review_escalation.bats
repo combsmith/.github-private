@@ -1236,15 +1236,45 @@ LIST
   [ "$(grep -c '^- .*REDACTED-GH-TOKEN' "$COMMENT_OUT")" -eq 3 ]
 }
 
-@test "#3224: a key header with no footer ends the list, and the rest counts as left out" {
+@test "#3224: a key header with no footer in a finding withholds the whole list" {
   escalate_with "$(jq -n --arg h "$FOOTERLESS_HDR" '[
     {severity:"critical", message:"kept"},
     {severity:"major", message:("quotes " + $h + " KEYBODY")},
     {severity:"minor", message:"KEYBODY goes on"}]')"
-  grep -qxF -- '- **critical**: kept' "$COMMENT_OUT"
-  ! grep -qF -e "$FOOTERLESS_HDR" -e KEYBODY "$COMMENT_OUT" || false
-  grep -q '^_1 more finding was left out of this list, because' "$COMMENT_OUT"
+  ! grep -qF -e "$FOOTERLESS_HDR" -e KEYBODY -e '- **critical**' "$COMMENT_OUT" || false
+  [ "$(grep -c 'findings are withheld from this comment' "$COMMENT_OUT")" -eq 1 ]
   tail -1 "$COMMENT_OUT" | grep -q '^_This note is updated in place'
+}
+
+@test "#3224: a key header in the body or the summary withholds the finding texts" {
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' ".body = \"- x $FOOTERLESS_HDR\""
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' ".summary = \"s $FOOTERLESS_HDR\""
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
+@test "#3224: a findings list the verdict cannot give is said so, not left out silently" {
+  printf '%s' '{"decision":"escalate","findings":[{"message":"m"}]}' > "$TEST_DIR/v.json"
+  run bash -c 'cd "$1"; source scripts/lib/redact.sh; source scripts/lib/escalation-findings.sh
+    jq() { return 5; }; escalation_findings "$2"; printf "%s\n" "$ESCALATION_FINDINGS"' _ "$BATS_TEST_DIRNAME/.." "$TEST_DIR/v.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::"* ]]
+  [[ "$output" == *"The findings could not be listed"* ]]
+}
+
+@test "#3224: the summary is cleaned like a finding: comments, hidden characters, open fence" {
+  local a="${FAKE_TOKEN:0:12}" b="${FAKE_TOKEN:12}"
+  local f="$TEST_DIR/verdict.json"
+  jq -n --arg a "$a" --arg b "$b" '{decision:"escalate", risk:"HIGH", body:"- x", findings:[{severity:"major",message:"m"}],
+    summary:("ask @<!-- -->octocat and @\u200bhubot; " + $a + "<!-- x -->" + $b + " " + $a + "\u200b" + $b + "\n\n```py\ncode")}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  [ "$status" -eq 101 ]
+  ! grep -qP '(?<![A-Za-z0-9])@[A-Za-z0-9&]' "$COMMENT_OUT" || false
+  ! grep -qF "$a" "$COMMENT_OUT" || false
+  # The fence is closed before the list.
+  [ "$(sed -n '/^```py$/,/^### Findings$/p' "$COMMENT_OUT" | grep -c '^```$')" -eq 1 ]
 }
 
 @test "#3224: nobody is mentioned from a finding or from the summary" {

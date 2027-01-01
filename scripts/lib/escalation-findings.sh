@@ -63,57 +63,119 @@ _ESCALATION_FINDINGS_JQ='
   | sort_by(.level | rank)
   | .[] | .index, .level, (if .place == "" then "" else .place + .line end), .reader, .message'
 
+# Every text of the verdict that a comment could quote: the body, the summary, the findings and the
+# first-raised record. One per record, ended by \u001e. Only those that could hold a private-key
+# header: the letters alone are compared, so hidden characters and HTML comments cannot hide one.
+# shellcheck disable=SC2016  # jq program text
+_ESCALATION_KEY_TEXTS_JQ='
+  [.body?, .summary?, .findings?, .first_raised?] | .. | strings
+  | select(gsub("<!--.*?-->"; ""; "s") | ascii_upcase | gsub("[^A-Z]"; "") | contains("PRIVATEKEY"))
+  | gsub("[\\u0000\\u001e]"; "") + "\u001e"'
+
+# _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
+#   with no footer. 2 when the verdict could not be read.
+_escalation_key_withheld() {
+  local texts text
+  texts="$(jq -j "$_ESCALATION_KEY_TEXTS_JQ" "$1" 2>/dev/null)" || return 2
+  while IFS= read -r -d $'\x1e' text; do
+    _escalation_redact "$text" || return 0
+  done <<<"$texts"
+  return 1
+}
+
 # escalation_findings <verdict_file>
 #   ESCALATION_FINDINGS  the section, or empty when the verdict has no findings;
-#   ESCALATION_LISTED    the indices in .findings of those it lists, as a JSON array.
-#   A finding whose text redaction cut short is the last one listed: key text may go on in the next.
+#   ESCALATION_LISTED    the indices in .findings of those it lists, as a JSON array;
+#   ESCALATION_WITHHELD  true when no finding text is posted.
+#   When the body, the summary or any finding holds a private-key header with no footer, no finding
+#   text is posted, only a line that says so. When the findings cannot be read, a line says that.
 escalation_findings() {
-  local index level place reader message where list="" listed="" total=0 shown=0 cut=false why=""
-  ESCALATION_FINDINGS="" ESCALATION_LISTED="[]"
+  local index level place reader message where list="" listed="" total=0 shown=0 out rc=0
+  ESCALATION_FINDINGS="" ESCALATION_LISTED="[]" ESCALATION_WITHHELD=false
+  _escalation_key_withheld "$1" || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    ESCALATION_WITHHELD=true
+  elif [[ "$rc" -ne 1 ]]; then
+    _escalation_unreadable
+    return 0
+  fi
+  if [[ "$ESCALATION_WITHHELD" == "true" ]]; then
+    _escalation_withheld
+    return 0
+  fi
+  out="$(jq -r "$_ESCALATION_FINDINGS_JQ" "$1" 2>/dev/null)" || { _escalation_unreadable; return 0; }
   while IFS= read -r index && IFS= read -r level && IFS= read -r place \
         && IFS= read -r reader && IFS= read -r message; do
     total=$((total + 1))
-    [[ "$cut" == "false" && "$shown" -lt "$ESCALATION_MAX_FINDINGS" ]] || continue
+    [[ "$shown" -lt "$ESCALATION_MAX_FINDINGS" ]] || continue
     where=""
     if [[ -n "$place" ]]; then
-      _escalation_redact "$place" || cut=true
+      _escalation_redact "$place" || { _escalation_withheld; return 0; }
       where=" \`$(printf '%s' "$_ESC_TEXT" | tr '\n' ' ' | _escalation_cut "$ESCALATION_PLACE_CHARS")\`"
     fi
-    if [[ "$cut" == "true" ]]; then
-      message="_withheld_"
-    else
-      _escalation_redact "$message" || cut=true
-      message="$(printf '%s' "$_ESC_TEXT" | tr '\n' ' ' | escalation_neutralise_mentions \
-        | _escalation_cut "$ESCALATION_MESSAGE_CHARS")"
-    fi
+    _escalation_redact "$message" || { _escalation_withheld; return 0; }
+    message="$(printf '%s' "$_ESC_TEXT" | tr '\n' ' ' | escalation_neutralise_mentions \
+      | _escalation_cut "$ESCALATION_MESSAGE_CHARS")"
     list+="- **$level**$where: $message${reader:+ _(first raised by the advisory reader $reader)_}"$'\n'
     listed+="${listed:+,}$index"
     shown=$((shown + 1))
-  done < <(jq -r "$_ESCALATION_FINDINGS_JQ" "$1" 2>/dev/null || true)
+  done <<<"$out"
   [[ "$shown" -gt 0 ]] || return 0
   ESCALATION_LISTED="[$listed]"
   ESCALATION_FINDINGS="### Findings"$'\n\n'"${list%$'\n'}"
   [[ "$total" -gt "$shown" ]] || return 0
-  [[ "$cut" == "false" ]] || why=", because a finding quoted a private-key header with no footer"
   if [[ $((total - shown)) -eq 1 ]]; then
-    ESCALATION_FINDINGS+=$'\n\n'"_1 more finding was left out of this list$why._"
+    ESCALATION_FINDINGS+=$'\n\n'"_1 more finding was left out of this list._"
   else
-    ESCALATION_FINDINGS+=$'\n\n'"_$((total - shown)) more findings were left out of this list$why._"
+    ESCALATION_FINDINGS+=$'\n\n'"_$((total - shown)) more findings were left out of this list._"
   fi
+}
+
+_escalation_withheld() {
+  ESCALATION_WITHHELD=true ESCALATION_LISTED="[]"
+  ESCALATION_FINDINGS="### Findings"$'\n\n'"_The findings are withheld from this comment: the review quoted a private-key header with no footer, so no finding text is posted here. A human must read them from the reviewer's verdict in the run._"
+}
+
+_escalation_unreadable() {
+  echo "::warning::escalation: the verdict's findings could not be read, so the comment lists none (#3224)" >&2
+  ESCALATION_LISTED="[]"
+  ESCALATION_FINDINGS="### Findings"$'\n\n'"_The findings could not be listed: the verdict could not be read. A human must read them from the reviewer's verdict in the run._"
+}
+
+# _escalation_fence_closer — stdin → stdout: the line that closes a code fence the text leaves open,
+# or nothing. The first line is not looked at: the comment puts text before it.
+_escalation_fence_closer() {
+  awk '
+    NR > 1 && match($0, /^ {0,3}(`{3,}|~{3,})/) {
+      t = substr($0, 1, RLENGTH); sub(/^ +/, "", t); c = substr(t, 1, 1); n = length(t)
+      rest = substr($0, RLENGTH + 1)
+      if (open == "") {
+        if (!(c == "`" && index(rest, "`"))) { open = c; len = n }
+      } else if (c == open && n >= len && rest ~ /^[ \t]*$/) { open = "" }
+    }
+    END { if (open != "") { s = ""; for (i = 0; i < len; i++) s = s open; print s } }'
 }
 
 # escalation_summary <verdict_file> — the summary as the comment shows it. Call it after
 #   escalation_findings. handover.py ends the summary with a line that names the adopted findings
 #   it does not credit, and records that line as .first_raised; here the line is made anew, to name
-#   only those that the list does not credit either.
+#   only those that the list does not credit either. The summary is cleaned like a finding's text
+#   (hidden characters out, line breaks kept), redacted, robbed of its mentions and cut; a code
+#   fence it leaves open is closed, so the list after it is not shown as code.
 escalation_summary() {
-  local line
-  jq -r '(.summary // "" | tostring) as $s | ((.first_raised.line? | strings) // "") as $l
-         | if $l != "" then $s | rtrimstr("\n\n" + $l) else $s end' "$1" \
-    | redact_for_markdown | escalation_neutralise_mentions | _escalation_cut "$ESCALATION_SUMMARY_CHARS"
+  local line text closer
+  text="$(jq -r '(.summary // "" | tostring) as $s | ((.first_raised.line? | strings) // "") as $l
+         | (if $l != "" then $s | rtrimstr("\n\n" + $l) else $s end)
+         | gsub("[\\p{Cf}\\x00-\\x08\\x0b-\\x1f\\x7f]"; "")' "$1" \
+    | redact_for_markdown | escalation_neutralise_mentions | _escalation_cut "$ESCALATION_SUMMARY_CHARS")"
+  printf '%s' "$text"
+  closer="$(printf '%s\n' "$text" | _escalation_fence_closer)"
+  [[ -z "$closer" ]] || printf '\n%s' "$closer"
+  [[ "$ESCALATION_WITHHELD" != "true" ]] || return 0
   line="$(jq -r --argjson listed "$ESCALATION_LISTED" --argjson most "$ESCALATION_MAX_FINDINGS" '
     .first_raised | objects | .findings | arrays
-    | map(select(.index as $i | $listed | index($i) | not) | .text | tostring | .[:300]) as $left
+    | map(select(.index as $i | $listed | index($i) | not) | .text | tostring | .[:300]
+          | gsub("[\\p{Cf}\\x00-\\x1f\\x7f]"; "")) as $left
     | "_First raised by an advisory reader: "
       + (if $left == [] then "only findings that the list below credits"
          else ($left[:$most] | join(", "))

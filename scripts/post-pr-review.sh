@@ -1245,7 +1245,7 @@ $BODY_WITHOUT_OLD_MARKER"
       ESC_ADJ_SECTION=$'\n\n'"$ADJ_NOTE"
     fi
     if [[ "$BODY_WITHHELD" = "true" ]]; then
-      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR${ESCALATION_FINDINGS:+: the list above may be incomplete}."
+      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR${ESCALATION_FINDINGS:+$([[ "$ESCALATION_WITHHELD" == "true" ]] || echo ": the list above may be incomplete")}."
     fi
     ESC_BODY=$(cat <<ESC_END
 $ESCALATION_COMMENT_MARKER
