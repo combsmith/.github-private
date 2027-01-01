@@ -550,6 +550,12 @@ not engines: `AI_ENGINES` and the model lists do not affect them.
 
 As with shadow triage, a called workflow reads the **caller's** variables and secrets.
 
+- **Turning them off.** `gh variable set PR_REVIEW_ADVISORY_READS --body off --repo combsmith/.github-private`,
+  or `--body shadow` to keep recording (and paying for) the reads. It counts for runs that start
+  afterwards; a run already going keeps the value it started with, for every PR it reviews. Reviews go on
+  without the reads. `gh variable set PR_REVIEW_ADVISORY_DAY_USD --body 0 --repo combsmith/.github-private`
+  stops the spending too, for runs that start afterwards: no reader is asked, and the reads are recorded as
+  not made (`budget`). Delete that variable to get the config's ceiling back.
 - **Keys.** `ADVISORY_AZURE_KEY` and `ADVISORY_BEDROCK_KEY`. A reader without its key is not asked.
 - **Which readers, and how hard.** The path is the one triage chose. The effort is `critical` when
   triage says risk `HIGH` or type `security`, otherwise `elsewhere`.
