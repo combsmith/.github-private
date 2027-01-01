@@ -235,3 +235,37 @@ after" ]
   out="$(set -o pipefail; printf '%s\n' "plain text" | redact_for_markdown)"
   [ "$out" = "plain text" ]
 }
+
+# A grep error (exit 2 or more) on either `-->` count fails the run with no
+# output, whatever the caller's pipefail; callers such as dev-lead-pr-body.sh
+# source this without it. No match (exit 1) is a count of 0.
+@test "redact_for_markdown: a grep error on a delimiter count fails closed, with and without pipefail" {
+  in="ghp_FAKE<!-- sk-FAKEFAKEFAKEFAKEFAKEFAKE-->TAILTAILTAILTAILTAIL22 end"
+  for f in blocks tokens; do
+    for po in +o -o; do
+      out="$(set "$po" pipefail
+        FAIL_ON="$f"
+        grep() { case " $* " in *" -- --> "*"/$FAIL_ON "*) return 2 ;; esac; command grep "$@"; }
+        printf '%s\n' "$in" | redact_for_markdown)" && rc=0 || rc=$?
+      [ "$rc" -ne 0 ]
+      [ -z "$out" ]
+    done
+  done
+  out="$(set +o pipefail; printf '%s\n' "plain text" | redact_for_markdown)"
+  [ "$out" = "plain text" ]
+}
+
+@test "redact_for_markdown: a failed last stage returns 1 with no output" {
+  # The second strip call is the last stage's; it writes part of its text first.
+  n=0
+  redact_strip_html_comments() { n=$((n + 1)); if (( n > 1 )); then printf 'PARTIAL\n'; return 1; fi; cat; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  # The glue-drop sed at the end of that stage.
+  sed() { case "$*" in *'REDACTED[A-Z-]'*) printf 'PARTIAL\n'; return 1 ;; esac; command sed "$@"; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}

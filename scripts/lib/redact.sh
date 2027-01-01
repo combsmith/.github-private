@@ -114,23 +114,31 @@ redact_for_markdown() {
     && redact_secrets < "$d/blocks" > "$d/tokens"; then
     hdr=0
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' "$d/stripped" || hdr=$?
-    # grep exits 1 on no match; only an error (2) fails, under pipefail too.
-    n1="$({ LC_ALL=C grep -ao -- '-->' "$d/blocks" || (( $? == 1 )); } | wc -l)" || rc=1
-    n2="$({ LC_ALL=C grep -ao -- '-->' "$d/tokens" || (( $? == 1 )); } | wc -l)" || rc=1
+    # grep exits 1 on no match; only an error (2) fails. No pipeline, so the
+    # error is seen with or without pipefail.
+    LC_ALL=C grep -ao -- '-->' "$d/blocks" > "$d/n1" || (( $? == 1 )) || rc=1
+    LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
+    n1="$(wc -l < "$d/n1")" || rc=1
+    n2="$(wc -l < "$d/n2")" || rc=1
     if (( rc != 0 || hdr > 1 )); then
       rc=1
     elif (( hdr == 0 || n2 < n1 )); then
       printf '%s\n' '***REDACTED-PRIVATE-KEY***'
     else
+      # Into a file first, so a failed stage prints nothing.
       redact_strip_html_comments < "$d/tokens" | redact_secrets \
-        | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g'
+        | sed -E 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' > "$d/out"
       local st=("${PIPESTATUS[@]}")
-      [[ "${st[*]}" == "0 0 0" ]] || rc=1
+      if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
+        cat "$d/out" || rc=1
+      else
+        rc=1
+      fi
     fi
   else
     rc=1
   fi
-  rm -f "$d/blocks" "$d/stripped" "$d/tokens"
+  rm -f "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out"
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }
