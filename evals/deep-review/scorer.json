@@ -1,5 +1,6 @@
 {
   "mode": "llm-judge",
   "judge_prompt": "judge.md",
-  "pass_threshold": 0.7
+  "pass_threshold": 0.7,
+  "engine": "review"
 }

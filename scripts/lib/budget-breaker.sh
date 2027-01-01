@@ -41,7 +41,7 @@
 #   bb_collect <org> [<org>...]
 #     READ-ONLY network. Lists each organisation's repositories and prints the
 #     observation array for the current window. It is these two, composed:
-#       bb_list_repos <org>                 one "owner/name" per line (non-forks)
+#       bb_list_repos <org>                 one "owner/name" per line (fleet-repos.sh)
 #       bb_collect_observations <repo>...   the observation array for those repos
 #     A collector that could read nothing prints nothing and returns 1, so its
 #     output fed to bb_decide can only yield "none", never "trip".
@@ -107,12 +107,15 @@
 #     so a wrong credential must not look like a quiet fleet.
 #
 # Sourced (`# shellcheck source=scripts/lib/budget-breaker.sh`). At source time
-# it only sources lib/rate-limit-markers.sh (definitions only).
+# it only sources lib/rate-limit-markers.sh and lib/fleet-repos.sh (definitions only).
 
 # Marker prefixes + the reset capture, shared with scripts/dev-lead-retry.sh.
 # Resolved at source time: a caller may run by a relative path and cd later (#2152).
 # shellcheck source=scripts/lib/rate-limit-markers.sh
 source "$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)/rate-limit-markers.sh"
+# The repositories the fleet serves (ADR-0027): fleet_repos.
+# shellcheck source=scripts/lib/fleet-repos.sh
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" >/dev/null && pwd)/fleet-repos.sh"
 
 # The pause-source value that marks a pause as this breaker's own.
 BUDGET_BREAKER_PAUSE_SOURCE="rate-limit-observed"
@@ -320,16 +323,15 @@ bb_observations_from_comments() {
 }
 
 # ---------------------------------------------------------------------------
-# bb_list_repos <org> — one "owner/name" per line, forks excluded (the same set
-# dev-lead-retry.sh scans). Returns 1 with a warning when the list cannot be
-# read or is empty: an empty list is far more likely a credential problem than
-# an empty organisation.
+# bb_list_repos <org> — one "owner/name" per line, the same set dev-lead-retry.sh
+# scans (lib/fleet-repos.sh, ADR-0027). Returns 1 with a warning when the list
+# cannot be read or is empty: an empty list is far more likely a credential
+# problem than an empty organisation.
 # ---------------------------------------------------------------------------
 bb_list_repos() {
   local org="${1:-}" out
   [[ -n "$org" ]] || { bb_warn "bb_list_repos: no organisation given"; return 1; }
-  if ! out=$(gh repo list "$org" --limit 1000 --json nameWithOwner,isFork \
-      --jq '.[] | select(.isFork == false) | .nameWithOwner' 2>/dev/null); then
+  if ! out=$(fleet_repos "$org"); then
     bb_warn "cannot list repositories for ${org}"
     return 1
   fi
@@ -387,7 +389,7 @@ bb_collect_observations() {
 
 # ---------------------------------------------------------------------------
 # bb_collect <org> [<org>...] — READ-ONLY. The observation array for every
-# non-fork repository of the given organisations, for the current window.
+# repository bb_list_repos gives for the organisations, for the current window.
 # An organisation that cannot be listed is a `::warning::` (from bb_list_repos)
 # and is skipped; if none yields a repository, prints nothing and returns 1.
 # ---------------------------------------------------------------------------

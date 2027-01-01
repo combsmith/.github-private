@@ -143,11 +143,12 @@ prefetch_review_extras() {
 
 # assert_prefetch_context_fresh <pr_url> [out_dir]
 #
-#   HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Run ONCE just
-#   before the agentic tiers (deep / audit / single) consume the pre-fed
-#   context, this cheaply re-checks the PR's CURRENT head SHA against the SHA
-#   prefetch_pr_context stamped on the pre-fed files — closing the window where a
-#   force-push / new push mid-run could otherwise let a tier review stale code.
+#   HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Run just before
+#   the agentic tiers (deep / audit / single) consume the pre-fed context, and
+#   before the advisory reads when they are on (#3225), this cheaply re-checks the
+#   PR's CURRENT head SHA against the SHA prefetch_pr_context stamped on the
+#   pre-fed files — closing the window where a force-push / new push mid-run could
+#   otherwise let a tier review stale code.
 #
 #   Fetch discipline (AC #4): bounded to a SINGLE lightweight
 #   `gh pr view --json headRefOid` — never a full metadata/diff re-fetch.

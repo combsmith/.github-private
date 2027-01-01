@@ -205,6 +205,28 @@ and **Copilot**.
    knows the PR has new commits since the last review and runs the cascade
    again — handling iterative review cycles cleanly.
 
+## Advisory reads
+
+Between triage and the review model, models of two other families can read the PR:
+Kimi on every review, Astra only on the deep path. They only suggest. The review model
+checks each claim against the code and sets the severity of what it confirms. If a read
+fails or is skipped, for example because the job has too little time left, the review goes
+on without it.
+
+- **Switch.** The repository variable `PR_REVIEW_ADVISORY_READS`: `off` (also when unset)
+  asks nobody, `shadow` records the reads without telling the review model, and `on` gives
+  them to it. It has been `on` in this repository since 2027-01-01. A repository that
+  calls the reusable workflow sets its own.
+- **Ceilings.** One per review and one per day, in
+  [`config/advisory-readers.json`](../../config/advisory-readers.json). The repository
+  variable `PR_REVIEW_ADVISORY_DAY_USD` replaces the day's without a release.
+- **Secrets.** `ADVISORY_AZURE_KEY` and `ADVISORY_BEDROCK_KEY`. A reader without its key
+  is not asked.
+
+For the rest, including how to turn the reads off in a hurry, see
+[Advisory reads](../engine-configuration.md#advisory-reads-other-model-families-opt-in)
+in the engine configuration.
+
 ## Interaction contract
 
 pr-review pairs a **Class 1 event fast-path** (the `pr-review-trigger.yml` caller stub) with a

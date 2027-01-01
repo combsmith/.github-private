@@ -180,7 +180,7 @@ trap hold_label_exit_guard EXIT
 if [[ -n "${PR_NUMBER:-}" ]] && [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]] \
    && [[ "$DEV_LEAD_PHASE" != "push" ]] \
    && enforce_pr_budget "$PR_NUMBER" "$REPO"; then
-  echo "::warning::PR #${PR_NUMBER} automation budget exhausted — skipping ${INTENT_TYPE}"
+  echo "::warning::PR #${PR_NUMBER} automation budget exhausted or unreadable — skipping ${INTENT_TYPE}"
   exit 0
 fi
 

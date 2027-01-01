@@ -550,6 +550,12 @@ not engines: `AI_ENGINES` and the model lists do not affect them.
 
 As with shadow triage, a called workflow reads the **caller's** variables and secrets.
 
+- **Turning them off.** `gh variable set PR_REVIEW_ADVISORY_READS --body off --repo combsmith/.github-private`,
+  or `--body shadow` to keep recording (and paying for) the reads. It counts for runs that start
+  afterwards; a run already going keeps the value it started with, for every PR it reviews. Reviews go on
+  without the reads. `gh variable set PR_REVIEW_ADVISORY_DAY_USD --body 0 --repo combsmith/.github-private`
+  stops the spending too, for runs that start afterwards: no reader is asked, and the reads are recorded as
+  not made (`budget`). Delete that variable to get the config's ceiling back.
 - **Keys.** `ADVISORY_AZURE_KEY` and `ADVISORY_BEDROCK_KEY`. A reader without its key is not asked.
 - **Which readers, and how hard.** The path is the one triage chose. The effort is `critical` when
   triage says risk `HIGH` or type `security`, otherwise `elsewhere`.
@@ -581,8 +587,9 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` and `severity-rubric.md` appended; synthesis,
   audit and action get `advisory-adopted.md`, and not the file. With neither, every prompt
   is what it is with the reads off. The rubber duck and tier 4 are told nothing.
-- **Who sets the severity (#3201).** The review model, not the reader. The file leaves out each finding's
-  `severity`; the stored Result and the report keep it. After its own review the model puts all the claims it
+- **Who sets the severity (#3201).** The review model, not the reader. A reader is asked for no severity but for
+  two short texts the rubric needs: `effect`, what goes wrong, and `condition`, everything that must happen for it (#3202).
+  The file holds both. A `severity` in a Result stored before that is left out of it. After its own review the model puts all the claims it
   confirmed through `prompts/pr-review/severity-rubric.md` together: effect, conditions, and whether the change
   states or handles it. This is in the same call. It sets a finding's severity only; the risk
   taxonomy, the gates and the decision rules are unchanged. If the block or the rubric cannot be read, the
@@ -591,12 +598,15 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   parts read, the parts there were and the count of files not read whole), and the reason code of each that
   did not. A finding the review model confirmed and took from a reader has `adopted_from`, and the post
   credits that reader. The name counts only if it is in the config and that read completed or was partial; any other is
-  removed. A reader's title or sentence copied as it stands is removed too, if it has 40 characters or
+  removed. A reader's title, or a sentence of any of its texts, copied as it stands is removed too, if it has 40 characters or
   more or mentions somebody (`@name`). A single word, such as a path or a variable, stays. When tier 4 replaces the verdict, the
   line stays and the credits go, since the findings are then tier 4's.
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 90 minutes, which all PRs in the job share.
+- **Not for a head that has moved (#3225).** The PR's head is checked just before the reads and again after
+  them. If it has moved, the run ends with the verdict `skip` and the reason `head-moved-stale-context`; before
+  the reads, that means no reader is asked. A head that cannot be read stops nothing.
 - **Skipped when time is short.** No reader is asked unless the job has time left for the reads'
   limit (`ADVISORY_READS_TIMEOUT_SEC`, 1560 s), the review model's limit (`DEEP_TIMEOUT_SEC`, 2400 s
   on both paths) and a margin of 300 s. A job deadline that is missing or not a whole number skips
@@ -609,8 +619,8 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   `cost.json` then holds the worst case.
 - **A badly formed answer.** Each finding is read by itself (`scripts/advisory/advice.py`). Repaired: an
   unknown `category` becomes `uncategorised`; a `line` that is not a whole number from 1 to 999999999
-  becomes null; a title is cut to 200 characters; a field that is not one of the six is left out;
-  `severity` may be in any case. Dropped: a finding with no known severity, no message, no title, a control
+  becomes null; a title is cut to 200 characters, and an effect or a condition to 500, the last of them an ellipsis; a field that is
+  not one of the seven, such as `severity`, is left out. Dropped: a finding with no message, effect, condition or title, a control
   or hidden character in its title, or a `file` that is neither a path nor null. The Result's `malformed`
   counts the findings that broke each rule, and one finding can break several.
 - **An answer that is no read** is `unparsed`, and the Result's `fault` says why: `not_text` (the host's
@@ -620,7 +630,8 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   report show `fault` and `malformed`, which hold fixed codes and counts, never a reader's words.
 - **The report.** `GH_TOKEN=<token> bash scripts/advisory-report.sh --days 7` (at most 30) prints, from
   this repository's artifacts, what each reader cost, how long it took, how many reads were partial, what it
-  found and what was badly formed, the spend per day, and each `blocking` or `major` finding with whether pr-review raised it too. That mark is a text
+  found and what was badly formed, the spend per day, and each finding with its condition and whether pr-review raised it too. A finding
+  stored before #3202 has a severity and no condition: the report says "not recorded". That mark is a text
   match: pr-review's posted review of the same commit names the same file within 5 lines. Its
   human-escalation comment counts as a review of the commit it names. That comment is edited in place,
   so for an earlier commit the mark is "not known", with a note when the comment was rewritten. It holds

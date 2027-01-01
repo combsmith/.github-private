@@ -28,7 +28,7 @@ rule() {
   rule FakeMarker
 }
 
-@test "advice: the instruction asks for the six fields the parser takes" {
+@test "advice: the instruction asks for the seven fields the parser takes, and for no severity" {
   rule Instruction
 }
 
@@ -106,6 +106,19 @@ names |= {"." * n.level + (n.module or "") for n in ast.walk(tree) if isinstance
 other = sorted(names - {"__future__", "json", "pathlib", "re", "secrets"})
 print("not expected:", other)
 sys.exit(1 if other or not names else 0)
+PYTHON
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
+
+@test "advice: _vanishes agrees with handover.cleaned on every code point" {
+  run python3 -B - "$REPO_ROOT/scripts/advisory" <<'PYTHON'
+import sys
+sys.path.insert(0, sys.argv[1])
+import advice, handover
+bad = [hex(i) for i in range(0x110000) if advice._vanishes(chr(i)) != (handover.cleaned(chr(i)) == "")]
+print("disagree on:", bad[:20])
+sys.exit(1 if bad else 0)
 PYTHON
   echo "$output"
   [ "$status" -eq 0 ]

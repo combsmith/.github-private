@@ -40,8 +40,10 @@
 #                      built on missing data.
 #   COLLECT_REPOS  — optional "<owner/repo>[:<default_branch>]" list, one per line: read
 #                      only these instead of discovering every repository (#2127).
-#   COLLECT_ATTEMPTS — tries per listing, download and run look-up (default 1), with
-#                      COLLECT_RETRY_DELAY seconds between them (default 5).
+#   COLLECT_ATTEMPTS — tries per listing page, download and run look-up (default 1),
+#                      with COLLECT_RETRY_DELAY seconds between them (default 5). Above 1,
+#                      what still failed is listed or read once more at the end of that step,
+#                      after 12 times that delay.
 #   COLLECT_CONCURRENCY — max concurrent artifact listings/downloads (default 8). The
 #                      bulk of collection wall-clock is serial network I/O, so bounded
 #                      parallelism is what keeps the run inside the job timeout.
@@ -632,6 +634,17 @@ _gh_timeout() {
   fi
 }
 
+# _gh_fail_reason <exit code> <stderr file> — why a gh call failed, in a few words.
+# Never the message itself: a failed download names a signed storage URL, and these
+# logs are public.
+_gh_fail_reason() {
+  local code
+  if [[ "$1" -eq 124 ]]; then echo "timed out"; return 0; fi
+  code="$(grep -oE 'HTTP [0-9]{3}' "$2" 2>/dev/null | head -n 1)" || code=""
+  if grep -qi 'rate limit' "$2" 2>/dev/null; then echo "${code:+$code, }rate limit"
+  else echo "${code:-exit $1, no HTTP status}"; fi
+}
+
 # _extract_zip <zip_file> <dest_dir>
 # Extracts a zip using unzip when available, else a python3 fallback (CI runners
 # have unzip; the fallback keeps the script runnable in minimal environments).
@@ -669,11 +682,22 @@ PY
 #            from cannot be told: not trusted, AND counted as a failed read, since
 #            it may hold real usage
 # <run_id> is `workflow_run.id`, or `-`.
+#
+# Read page by page, each under its own timeout, and only as far back as the window:
+# one `--paginate` call walks every artifact the repository still holds, which for a
+# busy one takes longer than the timeout, every time. The listing is only roughly
+# newest first, so it ends at a page that is older than the window as a whole.
 _list_repo_artifacts() {
-  local repo="${1%%:*}" default_branch="" arts out try=1
+  local repo="${1%%:*}" default_branch="" arts="" out try=1 page=1 body lines rc why err
   [[ "$1" == *:* ]] && default_branch="${1#*:}"
-  until arts="$(_gh_timeout api "repos/${repo}/actions/artifacts" --paginate 2>/dev/null \
-    | jq -r --arg cutoff "$CUTOFF" --arg def "$default_branch" \
+  err="${COLLECT_LIST_DIR%/*}/list-err.${repo//\//_}"
+  while :; do
+    rc=0 why=""
+    [[ "$page" -gt 1000 ]] \
+      || body="$(_gh_timeout api "repos/${repo}/actions/artifacts?per_page=100&page=${page}" 2>"$err")" || rc=$?
+    if [[ "$page" -gt 1000 ]]; then why="it does not end"; try="${COLLECT_ATTEMPTS:-1}"
+    elif [[ "$rc" -ne 0 ]]; then why="$(_gh_fail_reason "$rc" "$err")"
+    elif ! lines="$(jq -r --arg cutoff "$CUTOFF" --arg def "$default_branch" \
     '.artifacts[] | select(.name | startswith("token-usage-")) | select(.expired == false) | select(.created_at >= $cutoff)
      | (.workflow_run // {}) as $w
      | (($w.id | type) == "number" and ($w.repository_id | type) == "number"
@@ -685,12 +709,21 @@ _list_repo_artifacts() {
           elif $def != "" and $w.head_branch == $def then "default"
           else "branch" end),
          (if ($w.id | type) == "number" then ($w.id | tostring) else "-" end) ]
-     | join(" ")')"; do
-    if [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]]; then sleep "${COLLECT_RETRY_DELAY:-5}"; continue; fi
-    echo "WARN: could not fetch artifacts for ${repo} — skipping (check actions:read permission or timed out)" >&2
-    [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/list.${repo//\//_}" 2>/dev/null
-    return 0
+     | join(" ")' <<< "$body" 2>/dev/null)" \
+      || ! jq -e '(.artifacts | type) == "array"' <<< "$body" >/dev/null 2>&1; then why="not a listing"; fi
+    if [[ -n "$why" ]]; then
+      if [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]]; then sleep "${COLLECT_RETRY_DELAY:-5}"; continue; fi
+      echo "WARN: could not fetch artifacts for ${repo} (page ${page}: ${why}) — skipping (check actions:read permission or timed out)" >&2
+      [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/list.${repo//\//_}" 2>/dev/null
+      return 0
+    fi
+    [[ -z "$lines" ]] || arts+="$lines"$'\n'
+    jq -e --arg cutoff "$CUTOFF" '(.artifacts | length) == 100 and any(.artifacts[]; .created_at >= $cutoff)' \
+      <<< "$body" >/dev/null || break
+    page=$((page + 1)) try=1
   done
+  # An artifact uploaded meanwhile pushes another one onto the next page: once each.
+  arts="$(awk 'NF && !seen[$0]++' <<< "$arts")"
   [[ -n "$arts" ]] || return 0
   out="$(mktemp "${COLLECT_LIST_DIR}/list.XXXXXX")" || {
     echo "WARN: failed to create temporary file in ${COLLECT_LIST_DIR} — skipping ${repo}" >&2
@@ -767,15 +800,17 @@ _lookup_run() {
 # that only wants the records, such as canary_report.sh) the stamp says untrusted.
 _collect_one_artifact() {
   local repo="$1" id="$2" origin="${3:-foreign}" run_id="${4:--}"
-  local zip="$COLLECT_WORKDIR/a-$id.zip" ex="$COLLECT_WORKDIR/x-$id" try=1
+  local zip="$COLLECT_WORKDIR/a-$id.zip" ex="$COLLECT_WORKDIR/x-$id" try=1 rc why
   mkdir -p "$ex"
-  until _gh_timeout api "repos/${repo}/actions/artifacts/${id}/zip" > "$zip" 2>/dev/null; do
+  while rc=0; _gh_timeout api "repos/${repo}/actions/artifacts/${id}/zip" > "$zip" 2>"$zip.err" || rc=$?; [[ "$rc" -ne 0 ]]; do
     if [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]]; then sleep "${COLLECT_RETRY_DELAY:-5}"; continue; fi
-    echo "WARN: artifact ${id} from ${repo} — download failed or timed out; skipping (report may be incomplete)" >&2
+    why="$(_gh_fail_reason "$rc" "$zip.err")"
+    echo "WARN: artifact ${id} from ${repo} — download failed or timed out (${why}); skipping (report may be incomplete)" >&2
     [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/artifact.${id}" 2>/dev/null
-    rm -rf "$zip" "$ex"
+    rm -rf "$zip" "$zip.err" "$ex"
     return 0
   done
+  rm -f "$zip.err"
   if ! _extract_zip "$zip" "$ex" 2>/dev/null; then
     echo "WARN: artifact ${id} from ${repo} — extraction failed; skipping (report may be incomplete)" >&2
     [[ -n "${COLLECT_FAILED_DIR:-}" ]] && : > "${COLLECT_FAILED_DIR}/artifact.${id}" 2>/dev/null
@@ -893,34 +928,69 @@ collect_org_jsonl() {
   export COLLECT_FAILED_DIR="$workdir/failed" COLLECT_LOOKUP_DIR="$workdir/lookups"
   mkdir -p "$COLLECT_LIST_DIR" "$COLLECT_MARKER_DIR" "$COLLECT_FAILED_DIR" "$COLLECT_LOOKUP_DIR"
   export -f _list_repo_artifacts _collect_one_artifact _artifact_run_trusted _gh_timeout _extract_zip
-  export -f _run_verdict_file _lookup_run
+  export -f _run_verdict_file _lookup_run _gh_fail_reason
 
   # Pass 1 — list artifacts across all repos in parallel (one worker per repo).
   # pipefail in the worker so a failed `gh | jq` listing surfaces as the WARN path
   # rather than being masked by jq's success on empty input.
-  printf '%s\n' "$repos_raw" \
-    | xargs -P "$COLLECT_CONCURRENCY" -I {} \
-        bash -c 'set -o pipefail; _list_repo_artifacts "$1"' _ {} \
-    || true
+  # A caller that needs everything gets a second listing of the ones that failed.
+  local todo="$repos_raw" round entry failed _r
+  for round in 1 2; do
+    printf '%s\n' "$todo" \
+      | xargs -P "$COLLECT_CONCURRENCY" -I {} \
+          bash -c 'set -o pipefail; _list_repo_artifacts "$1"' _ {} \
+      || true
+    [[ "$round" -eq 1 && "${COLLECT_ATTEMPTS:-1}" -gt 1 ]] || break
+    failed=""
+    while IFS= read -r entry; do
+      _r="${entry%%:*}"
+      [[ ! -e "$COLLECT_FAILED_DIR/list.${_r//\//_}" ]] || failed+="$entry"$'\n'
+    done <<< "$todo"
+    [[ -n "$failed" ]] || break
+    todo="${failed%$'\n'}"
+    echo "NOTE: listing $(awk 'END { print NR }' <<< "$todo") repositories that failed once more" >&2
+    sleep "$(( COLLECT_RETRY_DELAY * 12 ))"
+    rm -f "$COLLECT_FAILED_DIR"/list.*
+  done
 
   # Pass 2 — download + extract each "<repo> <id> <origin> <run_id>" entry in
   # parallel. Only whole four-field lines go to xargs, which reads them four words
   # at a time: one short line would shift every entry after it.
   local worklist="$workdir/worklist"
   find "$COLLECT_LIST_DIR" -type f -exec cat {} + 2>/dev/null | awk 'NF == 4' > "$worklist" || true
-  if [[ -s "$worklist" ]]; then
+  # Downloads also fail in bursts, longer than the tries of one artifact take. So a
+  # caller that needs everything gets a second read of what failed, and only of that.
+  # A loop and not a function: the RETURN trap above would fire for it under functrace.
+  local lookups="$workdir/lookup-list" again="$workdir/worklist-again" list id _o run
+  for list in "$worklist" "$again"; do
+    if [[ "$list" == "$again" ]]; then
+      [[ "${COLLECT_ATTEMPTS:-1}" -gt 1 ]] || break
+      find "$COLLECT_FAILED_DIR" -type f \( -name 'artifact.*' -o -name 'lookup.*' \) | sed 's/.*\.//' > "$workdir/failed-ids" || true
+      awk 'FILENAME == ARGV[1] { bad[$1]; next } ($2 in bad) && $3 != "unknown"' "$workdir/failed-ids" "$worklist" > "$again" || true
+      [[ -s "$again" ]] || break
+      echo "NOTE: reading $(awk 'END { print NR }' "$again") artifact(s) that failed once more" >&2
+      sleep "$(( COLLECT_RETRY_DELAY * 12 ))"
+      # Without its stored verdict a run is asked about again.
+      while read -r _r id _o run; do
+        rm -f "$COLLECT_FAILED_DIR/artifact.$id" "$COLLECT_FAILED_DIR/lookup.$id"
+        ! grep -qx 2 "$COLLECT_LOOKUP_DIR/${_r//\//_}.$run" 2>/dev/null || rm -f "$COLLECT_LOOKUP_DIR/${_r//\//_}.$run"
+      done < "$again"
+    fi
+    [[ -s "$list" ]] || break
     # First the run look-ups the `branch` entries need, one per run: a re-run
-    # attempt uploads another artifact under the same run id.
-    local lookups="$workdir/lookup-list"
-    awk '$3 == "branch" { print $1, $4 }' "$worklist" | sort -u > "$lookups" || true
+    # attempt uploads another artifact under the same run id. The second read keeps
+    # the answers it has.
+    awk '$3 == "branch" { print $1, $4 }' "$list" | sort -u | while read -r _r run; do
+      [[ -s "$COLLECT_LOOKUP_DIR/${_r//\//_}.$run" ]] || printf '%s %s\n' "$_r" "$run"
+    done > "$lookups" || true
     if [[ -s "$lookups" ]]; then
       xargs -P "$COLLECT_CONCURRENCY" -n 2 bash -c '_lookup_run "$1" "$2"' _ < "$lookups" \
         || true
     fi
     xargs -P "$COLLECT_CONCURRENCY" -n 4 \
-      bash -c '_collect_one_artifact "$1" "$2" "$3" "$4"' _ < "$worklist" \
+      bash -c '_collect_one_artifact "$1" "$2" "$3" "$4"' _ < "$list" \
       || true
-  fi
+  done
 
   local artifact_count
   artifact_count="$(find "$COLLECT_MARKER_DIR" -type f | wc -l | tr -d ' ')"

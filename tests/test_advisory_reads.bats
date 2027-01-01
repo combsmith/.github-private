@@ -239,6 +239,90 @@ prompts() { (cd "$SEEN" && ls | grep '^prompt'); }
   [ "$(jq -s 'map(select(.tier == "advisory")) | length' "$TOKEN_LOG_FILE")" -eq 2 ]
 }
 
+# ── A head that moves (#3225) ────────────────────────────────────────────────
+
+# head_checks_answer <sha or "fail">...: what each freshness check in turn reads as the live head; the last
+# answer repeats. Only that check asks for headRefOid alone and without --jq. Each one is noted in ADVISE_LOG,
+# so the log shows where it ran.
+head_checks_answer() {
+  export PREFETCH_CONTEXT_ENABLED=true HEADS="$TEST_DIR/heads"
+  printf '%s\n' "$@" > "$HEADS"
+  [ -e "$TEST_DIR/bin/gh.rest" ] || mv "$TEST_DIR/bin/gh" "$TEST_DIR/bin/gh.rest"
+  cat > "$TEST_DIR/bin/gh" <<'STUB'
+#!/bin/bash
+if [ "$*" = "pr view $PR_URL --json headRefOid" ]; then
+  printf '%s\n' "$*" >> "$GH_LOG"
+  echo head-check >> "$ADVISE_LOG"
+  sha="$(head -n 1 "$HEADS")"
+  if [ "$(wc -l < "$HEADS")" -gt 1 ]; then tail -n +2 "$HEADS" > "$HEADS.tmp" && mv "$HEADS.tmp" "$HEADS"; fi
+  [ "$sha" != fail ] || exit 1
+  printf '{"headRefOid":"%s"}' "$sha"
+  exit 0
+fi
+exec "$(dirname "$0")/gh.rest" "$@"
+STUB
+  chmod +x "$TEST_DIR/bin/gh"
+}
+
+MOVED=1111111111111111111111111111111111111111
+
+# skipped_as_moved: nothing was posted, and the verdict is the one the check after the reads has always given.
+skipped_as_moved() {
+  [ "$status" -eq 100 ]
+  [ ! -s "$POSTED" ]
+  [ "$(grep '^{"pr":' <<< "$output" | jq -c '[.sha, .decision, .reason]')" = "[\"$FIXED_SHA\",\"skip\",\"head-moved-stale-context\"]" ]
+}
+
+@test "head: one that moved before the reads asks no reader, and the run is skipped (#3225)" {
+  for mode in shadow on; do
+    : > "$ADVISE_LOG"
+    head_checks_answer "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check')" ]
+    [ ! -e "$ADVISORY_READS_DIR" ]
+  done
+}
+
+@test "head: one that moved during the reads is skipped after them (#3225)" {
+  for mode in shadow on; do
+    : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+    head_checks_answer "$FIXED_SHA" "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nadvise single elsewhere\nhead-check')" ]
+  done
+}
+
+@test "head: one that the first check cannot read stops nothing, and the second check still counts (#3225)" {
+  head_checks_answer fail "$FIXED_SHA"
+  review "$CLEARED" shadow
+  approved
+  [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nadvise single elsewhere\nhead-check\nreview')" ]
+
+  : > "$POSTED"; : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+  head_checks_answer fail "$MOVED"
+  review "$CLEARED" shadow
+  skipped_as_moved
+  [ "$(asked)" = "advise single elsewhere" ]
+}
+
+@test "head: with the reads off it is checked once, as before (#3225)" {
+  for mode in "" off; do
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    head_checks_answer "$FIXED_SHA"
+    review "$CLEARED" "$mode"
+    approved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nreview')" ]
+
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    head_checks_answer "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check')" ]
+  done
+}
+
 # ── What the readers get ─────────────────────────────────────────────────────
 
 @test "reads: the full diff, the base branch's AGENTS.md and both keys" {
@@ -502,13 +586,28 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
   [ ! -e "$SEEN/claims.single-review-verdict" ]
 }
 
-@test "claims: the file has no severity, and the stored Result keeps it (#3201)" {
+@test "claims: a stored Result with a severity is handed over without it (#3201)" {
   export READER_FINDINGS='[{"severity":"blocking","category":"security","file":"x","line":3,"title":"T","message":"m"}]'
   review "$CLEARED" on
   approved
   jq -e '.reads == [{reader: "kimi", findings: [{category: "security", file: "x", line: 3, title: "T", message: "m"}]}]' \
     "$SEEN/claims.single-review-verdict"
   jq -e '.findings[0].severity == "blocking"' "$OUT/advice.kimi.json"
+}
+
+@test "claims: the review model gets each finding's effect and condition, cleaned (#3202)" {
+  export READER_FINDINGS='[{"category":"security","file":"x","line":3,"title":"T","message":"m","effect":"a\u202eb\u001b[31mc\u200bd\nnext","condition":"e\u2066f\ufeff\tg"}]'
+  review "$CLEARED" on
+  approved
+  jq -e '.reads[0].findings == [{category: "security", file: "x", line: 3, title: "T", message: "m",
+    effect: "ab[31mcd next", condition: "ef g"}]' "$SEEN/claims.single-review-verdict"
+}
+
+@test "claims: the shared block says that effect and condition are claims to check too (#3202)" {
+  text="$(tr -s '\n ' ' ' < "$REPO_ROOT/$CLAIMS")"
+  for rule in '`effect`' '`condition`' 'answer the rubric from the code'; do
+    [[ "$text" == *"$rule"* ]]
+  done
 }
 
 @test "claims: with no completed Result the prompts are today's and the line gives each reason" {
@@ -762,6 +861,8 @@ import handover
 GONE = handover.REMOVED
 LONG = "The loop on line seven never ends when the list is empty."
 TITLE = "Retry loop never ends when the upstream list is empty"
+CUT = "The loop on line seven never ends when the list is empty and the retr\u2026"
+CUTAT = "Ping @octocat now, for the loop never end\u2026"
 NAME = "ADVISORY_READS_TIMEOUT_SEC_FOR_EACH_READER_OF_A_CHANGE"
 PATH = "scripts/lib/a-directory/with-a-long-name/advisory-reads.sh"
 table = [  # what it shows, the reader's field, its text, the review's text, the review's text as posted
@@ -781,8 +882,18 @@ table = [  # what it shows, the reader's field, its text, the review's text, the
     ("a copied title", "title", TITLE, "**major**: %s." % TITLE, "**major**: %s." % GONE),
     ("a copied sentence, spaced otherwise", "message", "Look. " + LONG, "See: " + LONG.replace(" ", " \n "), "See: " + GONE),
     ("a copied sentence in backticks", "message", LONG, "`%s`" % LONG, "`%s`" % GONE),
+    ("a copied effect", "effect", LONG, "See: " + LONG, "See: " + GONE),
+    ("a copied condition", "condition", "Rare. " + LONG, "See: " + LONG, "See: " + GONE),
+    ("a mention in an effect", "effect", "Ping @octocat!", "Ping @octocat!", GONE),
+    ("a mention in a condition", "condition", "Ping @octocat!", "Ping @octocat!", GONE),
+    ("the condition the instruction words", "condition", "Ordinary use is enough.", "Ordinary use is enough.", None),
     ("only a part of the sentence", "message", LONG, "The loop on line seven never ends", None),
     ("a title that ends inside a word", "title", TITLE, TITLE + "ish", None),
+    ("a cut text, repeated whole", "effect", CUT, "See: " + CUT, "See: " + GONE),
+    ("a cut text, repeated without its ellipsis", "effect", CUT, "See: " + CUT[:-1], "See: " + GONE),
+    ("a cut text, repeated with a full stop", "condition", CUT, "See: " + CUT[:-1] + ".", "See: " + GONE + "."),
+    ("a cut text, its last word finished", "effect", CUT, "See: " + CUT[:-1] + "ing in the loop", "See: " + GONE + "ing in the loop"),
+    ("a cut text with a mention", "effect", CUTAT, "See: " + CUTAT[:-1], "See: " + GONE),
     ("short sentences", "message", "No tests here. No docs here. No types here.", "No tests here. No docs here. No types here.", None),
     ("a variable", "title", NAME, "raise %s to 60" % NAME, None),
     ("a path", "message", PATH, "in `%s`" % PATH, None),
@@ -966,8 +1077,9 @@ posted_line() {
 }
 
 @test "partial: the eval cases' schemas accept the claims file as it is written" {
-  partial kimi '.findings[0] += {severity: "major", category: "functional", message: "m"}'
+  partial kimi '.findings[0] += {category: "functional", message: "m", effect: "e", condition: "c"}'
   handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads[0].findings[0] | .effect == "e" and .condition == "c"' "$TEST_DIR/claims.json"
   for skill in pr-review deep-review; do
     python3 - "$REPO_ROOT/evals/$skill/case.schema.json" "$TEST_DIR/claims.json" <<'PY'
 import json, sys
@@ -976,4 +1088,45 @@ schema, claims = (json.load(open(path)) for path in sys.argv[1:])
 jsonschema.validate(claims, schema["properties"]["advisory_reads"])
 PY
   done
+}
+
+# ── A long list (#3222) ──────────────────────────────────────────────────────
+
+@test "claims: 100 findings with texts of full length are all handed over, and the prompt stays as with one (#3222)" {
+  review "$ESCALATED" on
+  approved
+  [ "$(jq '.reads[0].findings | length' "$SEEN/claims.deep")" -eq 1 ]
+  cp "$SEEN/tier.deep" "$TEST_DIR/one.prompt"
+
+  # The same commit again, as after an engine fallback, now with as much as one answer may hold. The list goes into
+  # the stored Result: it is too long for READER_FINDINGS, since Linux limits one variable to 128 KiB.
+  python3 - "$REPO_ROOT/scripts/advisory" "$OUT/advice.kimi.json" <<'PY'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import advice
+
+
+def text(number, what, length):
+    return ('%s %d says "a\\b" \u00e9 ' % (what, number) * length)[:length - 1] + "."
+
+
+with open(sys.argv[2], encoding="utf-8") as f:
+    result = json.load(f)
+result["findings"] = [
+    dict(category="functional", file="src/%d.sh" % number, line=number, title=text(number, "title", advice.LONGEST_TITLE),
+         **{name: text(number, name, advice.LONGEST_TEXT) for name in advice.TEXTS})
+    for number in range(1, advice.MOST + 1)]
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(result, f)
+PY
+  rm -f "$SEEN"/claims.* "$SEEN"/tier.*; : > "$POSTED"
+  review "$ESCALATED" on
+  approved
+  [ "$(asked | wc -l)" -eq 1 ]
+
+  jq -e '.reads | length == 1 and (.[0].findings | length == 100 and all(.[];
+    (.title | length) == 200 and ([.message, .effect, .condition] | all(length == 500))))' "$SEEN/claims.deep"
+  jq -e --slurpfile result "$OUT/advice.kimi.json" '.reads[0].findings == $result[0].findings' "$SEEN/claims.deep"
+  cmp "$TEST_DIR/one.prompt" "$SEEN/tier.deep"
 }

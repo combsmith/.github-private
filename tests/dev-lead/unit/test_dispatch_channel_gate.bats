@@ -362,7 +362,7 @@ _v1_target() {
 # ── main() wiring ────────────────────────────────────────────────────────────
 
 @test "main: with the gate on, every repo is still scanned" {
-  export REPO_LIST_JSON='["combsmith/.github-private","combsmith/broodly"]'
+  export REPO_LIST_JSON='[{"nameWithOwner":"combsmith/.github-private"},{"nameWithOwner":"combsmith/broodly"}]'
   scan_repo() { echo "SCANNED $1"; }
   SWEEP_AGENT_REF=dev-lead/v139-ring0 run main
   [ "$status" -eq 0 ]
@@ -372,7 +372,7 @@ _v1_target() {
 }
 
 @test "main: SWEEP_AGENT_REF unset → gate off, logged" {
-  export REPO_LIST_JSON='["combsmith/a"]'
+  export REPO_LIST_JSON='[{"nameWithOwner":"combsmith/a"}]'
   scan_repo() { echo "SCANNED $1"; }
   run main
   [ "$status" -eq 0 ]
@@ -381,7 +381,7 @@ _v1_target() {
 }
 
 @test "main: an invalid SWEEP_AGENT_REF fails the sweep before any scan" {
-  export REPO_LIST_JSON='["combsmith/a"]'
+  export REPO_LIST_JSON='[{"nameWithOwner":"combsmith/a"}]'
   scan_repo() { echo "SCANNED $1"; }
   SWEEP_AGENT_REF='dev-lead/v139-canary' run main
   [ "$status" -ne 0 ]

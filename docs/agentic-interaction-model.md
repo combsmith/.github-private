@@ -564,10 +564,38 @@ The ceiling is therefore the **existing** two controls, and they remain authorit
 
 1. **The per-PR automation budget** — `MAX_PR_AUTOMATION_CYCLES=50` in
    `scripts/lib/pr-automation-budget.sh`. It counts agent-authored commits + review cycles +
-   acks **since the last human interaction** (action-counting, not failure-counting; per-PR,
-   not per-worker — §7 rules 3, 4). On exhaustion it stops all automated writes, adds
+   acks **since the last maintainer interaction** (action-counting, not failure-counting;
+   per-PR, not per-worker — §7 rules 3, 4). On exhaustion it stops all automated writes, adds
    `needs-human-review`, disables auto-merge, and posts one deduped escalation. Re-engagement
-   is **human-gated** (§7 rule 2); `FORCE_REVIEW` does not bypass it.
+   is **human-gated** (§7 rule 2); `FORCE_REVIEW` does not bypass it. When the PR's events
+   cannot be read (a GitHub API error), the callers stop as well, without escalating (#2967).
+
+   **Who may reset (#2591, #2967).** A maintainer, here, is an account with write, maintain
+   or admin permission on the repository. Only a maintainer's event resets the budget:
+   - a comment or review with no automation marker, whose `author_association` is `OWNER`,
+     `MEMBER` or `COLLABORATOR` and whose author has write access, which the gather step
+     reads from `repos/{repo}/collaborators/{login}/permission` (one API call, latest
+     candidate first, at most five per gather). GitHub reports `COLLABORATOR` for a read or
+     triage collaborator and `MEMBER` for any org member, so the association alone does not
+     decide it;
+   - a commit, only when the PR's head branch is in this repository (a push there needs write
+     access) and its login has write access. A maintainer's push to a fork's branch does not
+     reset, nor does a commit carrying a `Dev-Lead-Stamp` trailer (dev-lead's own, made under
+     the owner's login), nor one dated after the check: a commit's date is its author's to
+     set, so such a commit is capped at the time of the check, counts if automated, and never
+     resets.
+
+   Everything else neither counts nor resets: an outside account, an unknown or missing
+   association, a failed permission lookup, a login that is not a GitHub login. Removing
+   `needs-human-review` alone does not reset the budget, because label events are not read;
+   once a maintainer has acted, removing it resumes automation.
+
+   `author_association` is reported as the reading credential sees it. The fleet reads with
+   an org member's personal access token (`GH_PAT_DON_PETRY`, `DON_PETRY_BOT_GH_PAT`), which
+   sees a private member as `MEMBER`. The workflow token (`github.token`), a last-resort
+   fallback in some workflows, may read a private member as `CONTRIBUTOR` and may not be able
+   to read the permission endpoint. Either way the maintainer's activity does not reset (fail
+   closed), and the run log's `[budget]` lines name the refused events.
 
    Who is "automated" is decided by login (`*[bot]` or `AUTOMATION_BOT_LOGINS`), with two
    corrections (#2224). On a PR authored by `dependabot[bot]`, the merge pipeline's own
@@ -575,11 +603,12 @@ The ceiling is therefore the **existing** two controls, and they remain authorit
    re-approvals) neither count nor reset: a push to `main` causes them, not an agent
    answering an agent. And a comment or review that carries one of our automation markers
    is an agent event whatever login posted it: it counts and it never resets, because
-   dev-lead, the personas and auto-rebase post as the owner account. **Known limit:** a
+   dev-lead, the personas and auto-rebase post as the owner account. A commit with a
+   `Dev-Lead-Stamp` trailer is treated the same way (#2967). **Known limit:** an unstamped
    commit, an unmarked comment or a review with no marker in its body that an agent makes
-   under the owner account still reads as a human interaction and resets the budget. That
-   includes review-thread replies: the reply text (`/pulls/{pr}/comments`) is not read, but
-   each reply arrives as a review with an empty body, and that review is collected.
+   under the owner account still reads as a maintainer interaction and resets the budget.
+   That includes review-thread replies: the reply text (`/pulls/{pr}/comments`) is not read,
+   but each reply arrives as a review with an empty body, and that review is collected.
 
    The cap of 50 is set from measurement so that only extreme cases trip it (#2224). Across
    332 agent-authored PRs (2026-09-10 to 2026-10-10, plus those still open), the peak count

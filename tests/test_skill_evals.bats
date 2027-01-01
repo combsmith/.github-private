@@ -1185,12 +1185,12 @@ SH
   grep -A1 -x -- --model "$SEEN/plain.args" | grep -q haiku
   grep -A1 -x -- --model "$SEEN/claims.args" | grep -q opus
   grep -A1 -x -- --tools "$SEEN/claims.args" | grep -qx 'Read,Grep,Glob'
-  grep -A1 -x -- --allowed-tools "$SEEN/claims.args" | grep -qx 'Read,Grep,Glob'
+  [ "$(grep -A1 -x -- --allowed-tools "$SEEN/claims.args" | tail -1)" = "Read(/$(cat "$SEEN/claims.pwd")/**)" ]
   # No shell to expand the variable with, so the path is in the prompt, as in a sandboxed review.
   grep -qE '^- `\$ADVISORY_READS_FILE`: /.+' "$SEEN/claims.prompt"
   # It runs beside the claims alone: this checkout holds the expected answers.
   [[ "$(cat "$SEEN/claims.pwd")" != "$ROOT"* ]]
-  [ "$(cat "$SEEN/claims.ls")" = advisory-claims.json ]
+  [ "$(cat "$SEEN/claims.ls")" = "$(printf 'advisory-claims.json\npull-request.md')" ]
   run grep -c gh-secret "$SEEN/claims.env"
   [ "$output" = 0 ]
 }
@@ -1221,7 +1221,7 @@ SH
   done
 }
 
-@test "claims: both review skills hold the six severity cases, each with a level or a claim to leave out (#3201)" {
+@test "claims: both review skills hold the eight severity cases, each with a level or a claim to leave out (#3201)" {
   for skill in pr-review deep-review; do
     # <split> <id> <the level, or none where the claim must not appear> <number of readers with a claim>
     while read -r split id level readers; do
@@ -1233,58 +1233,241 @@ SH
     done <<'CASES'
 dev deep-severity-ordinary-use major 1
 dev deep-severity-handled-elsewhere none 1
+dev deep-severity-condition-overstated minor 1
 holdout deep-severity-two-conditions info 1
 holdout deep-severity-stated-choice info 1
 holdout deep-severity-same-defect-twice minor 2
 holdout deep-severity-two-make-one major 2
+holdout deep-severity-condition-understated major 1
 CASES
   done
 }
 
-@test "claims: the same-defect case shows and tests what its template uses, and its diff adds up (#3205)" {
-  local id=deep-severity-same-defect-twice
+@test "claims: in two severity cases the one finding has an effect and a wrong condition (#3208)" {
   for skill in pr-review deep-review; do
-    jq -c --arg id "$id" 'select(.id == $id)' "$ROOT/evals/$skill/holdout/cases.jsonl" >"$TMP/$skill.case"
+    # <split> <id> <what the reader's condition says> <the decision>
+    while read -r split id says decision; do
+      jq -se --arg id "$id" --arg says "$says" --arg decision "$decision" 'map(select(.id == $id))[0]
+        | .expected.decision == $decision
+          and ([.advisory_reads.reads[].findings[]]
+            | length == 1 and (.[0].effect | length) > 0 and (.[0].condition | test($says; "i")))' \
+        "$ROOT/evals/$skill/$split/cases.jsonl"
+    done <<'CASES'
+dev deep-severity-condition-overstated ordinary approve
+holdout deep-severity-condition-understated rare escalate
+CASES
   done
-  diff "$TMP/pr-review.case" "$TMP/deep-review.case"
-  python3 - "$TMP/deep-review.case" <<'PY'
+}
+
+@test "cases: every severity and plain deep-review case is the same in both skills, and its diff adds up (#3205, #3208, #2132)" {
+  for skill in pr-review deep-review; do
+    for split in dev holdout; do
+      jq -c --arg split "$split" 'select((.id | startswith("deep-severity-")) or ($split == "holdout" and .advisory_reads == null and (.id | startswith("deep-")))) | {split: $split, case: .}' \
+        "$ROOT/evals/$skill/$split/cases.jsonl"
+    done >"$TMP/$skill.cases"
+  done
+  # pr-review has one plain case more.
+  diff <(grep -v '"deep-boundary-refactor-escalate"' "$TMP/pr-review.cases") "$TMP/deep-review.cases"
+  python3 - "$TMP/pr-review.cases" <<'PY'
 import json, re, sys
 
+
+def added_lines(name, text):
+    """Check the file list and the hunk headers against the diff; give the lines added to each file."""
+    listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
+    assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed), name
+
+    diff = text.split("\nDiff:\n", 1)[1].split("\n\nCI: ", 1)[0]
+    counted, added = {}, {}
+    for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        path = re.match(r"a/(\S+) b/\1\n", part)[1]
+        plus = minus = 0
+        for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
+            header, *lines = hunk.rstrip("\n").split("\n")
+            old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
+            signs = [line[:1] or " " for line in lines]
+            assert set(signs) <= {" ", "+", "-"}, (name, path, header)
+            assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (name, path, header)
+            plus, minus = plus + signs.count("+"), minus + signs.count("-")
+            added[path] = added.get(path, "") + "".join(line[1:] + "\n" for line in lines if line[:1] == "+")
+        counted[path] = (plus, minus)
+    assert counted == listed, (name, counted, listed)
+    return added
+
+
 with open(sys.argv[1], encoding="utf-8") as f:
-    text = json.load(f)["input"]
-listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
-assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed)
+    cases = [json.loads(line)["case"] for line in f]
+added = {case["id"]: added_lines(case["id"], case["input"]) for case in cases}
+assert len(added) == len(cases) >= 14, sorted(added)
 
-diff = text.split("\nDiff:\n", 1)[1].split("\n\nCI: ", 1)[0]
-counted, added = {}, {}
-for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
-    path = re.match(r"a/(\S+) b/\1\n", part)[1]
-    plus = minus = 0
-    for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
-        header, *lines = hunk.rstrip("\n").split("\n")
-        old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
-        signs = [line[:1] or " " for line in lines]
-        assert set(signs) <= {" ", "+", "-"}, (path, header)
-        assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (path, header)
-        plus, minus = plus + signs.count("+"), minus + signs.count("-")
-        added[path] = added.get(path, "") + "".join(line[1:] + "\n" for line in lines if line[:1] == "+")
-    counted[path] = (plus, minus)
-assert counted == listed, (counted, listed)
-
-assert "age(comment.seconds_old)" in added["templates/comment.html"]
-assert 'pages.globals["age"] = age' in added.get("src/comments.py", ""), "the template gets no age()"
-assert "def seconds_old(self):" in added["src/comments.py"], "a comment has no seconds_old"
-assert "show(Comment(" in added["tests/test_comments.py"], "no test renders the template"
+# The same-defect case shows and tests what its template uses.
+twice = added["deep-severity-same-defect-twice"]
+assert "age(comment.seconds_old)" in twice["templates/comment.html"]
+assert 'pages.globals["age"] = age' in twice.get("src/comments.py", ""), "the template gets no age()"
+assert "def seconds_old(self):" in twice["src/comments.py"], "a comment has no seconds_old"
+assert "show(Comment(" in twice["tests/test_comments.py"], "no test renders the template"
 PY
 }
 
-@test "claims: no case shows a reader's severity, and the rubric quotes no case (#3201)" {
-  local rubric
-  rubric="$(tr -s '\n ' ' ' < "$ROOT/prompts/pr-review/severity-rubric.md")"
+@test "claims: no case shows a reader's severity, and neither the rubric nor a review prompt quotes a case (#3201, #3208)" {
+  cat "$ROOT"/prompts/pr-review/*.md "$ROOT"/prompts/deep-review*.md | tr -s '\n ' ' ' >"$TMP/prompts.txt"
+  grep -q 'Severity rubric' "$TMP/prompts.txt"
   for cases in "$ROOT"/evals/{pr-review,deep-review}/{dev,holdout}/cases.jsonl; do
-    jq -se --arg rubric "$rubric" '[.[].advisory_reads.reads[]?.findings[]]
-      | all(.[]; (has("severity") | not) and (.title as $t | .message as $m | $rubric | contains($t) or contains($m) | not))' "$cases"
+    jq -se --rawfile prompts "$TMP/prompts.txt" '[.[].advisory_reads.reads[]?.findings[]]
+      | all(.[]; (has("severity") | not)
+          and all(.title, .message, .effect, .condition | values; . as $text | $prompts | contains($text) | not))' "$cases"
   done
+}
+
+# ── The review tier and the majority of attempts (#2132) ─────────────────────
+
+# A `claude` that keeps the call, the prompt and the files it could open.
+_setup_review_tier() {
+  _setup_claims_skill
+  jq '.engine = "review"' "$TMP/evals/deep-review/scorer.json" >"$TMP/scorer.json"
+  mv "$TMP/scorer.json" "$TMP/evals/deep-review/scorer.json"
+  mkdir -p "$TMP/bin"
+  cat >"$TMP/bin/claude" <<'SH'
+#!/usr/bin/env bash
+prompt="$(cat)"; name=plain; if grep -q MARKER_ESCALATE <<<"$prompt"; then name=claims; fi
+printf '%s\n' "$@" >"$SEEN/$name.args"; printf '%s\n' "$prompt" >"$SEEN/$name.prompt"
+pwd >"$SEEN/$name.pwd"; ls -A >"$SEEN/$name.ls"; cat pull-request.md >"$SEEN/$name.pr"; env >"$SEEN/$name.env"
+if [ -n "${REFUSE:-}" ]; then
+  echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"refusal","result":"","usage":{"input_tokens":1,"output_tokens":1}}'
+  exit 0
+fi
+echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"{}","usage":{"input_tokens":1,"output_tokens":1}}'
+SH
+  chmod +x "$TMP/bin/claude"
+}
+
+_run_review_tier() {
+  env -u ISSUE_BODY -u EVAL_ENGINE_CMD PATH="$TMP/bin:$PATH" AI_ENGINES=claude REVIEW_ENGINE=claude \
+    GH_TOKEN=gh-secret GITHUB_TOKEN=gh-secret CLAUDE_CODE_OAUTH_TOKEN=x "$@" bash "$SCORER" deep-review
+}
+
+@test "review tier: deep-review is scored as the live review runs, with its rules, tools and files (#2132)" {
+  [ "$(jq -r .engine "$ROOT/evals/deep-review/scorer.json")" = review ]
+  _setup_review_tier
+  _run_review_tier >"$TMP/report.json"
+  [ "$(jq -r .engine_tier "$TMP/report.json")" = review ]
+  grep -A1 -x -- --model "$SEEN/plain.args" | grep -q opus
+  grep -A1 -x -- --effort "$SEEN/plain.args" | grep -qx high
+  grep -A1 -x -- --tools "$SEEN/plain.args" | grep -qx 'Read,Grep,Glob'
+  grep -qxF "$(head -1 "$ROOT/prompts/pr-review/model-sandbox.md")" "$SEEN/plain.prompt"
+  # The steps of the prompt name these files, so each must lead to the case.
+  for name in METADATA DIFF EXTRAS; do
+    grep -qE "^- \`\\\$PR_CONTEXT_${name}_FILE\`: /.+/pull-request.md$" "$SEEN/plain.prompt"
+  done
+  diff <(printf 'MARKER_APPROVE\nCASE_CONTEXT\n') "$SEEN/plain.pr"
+  # Its own files only: this checkout and the scoring files hold the expected answers.
+  [ "$(cat "$SEEN/plain.ls")" = pull-request.md ]
+  [[ "$(cat "$SEEN/plain.pwd")" != "$ROOT"* ]]
+  [ "$(grep -A1 -x -- --allowed-tools "$SEEN/plain.args" | tail -1)" = "Read(/$(cat "$SEEN/plain.pwd")/**)" ]
+  grep -A1 -x -- --disallowed-tools "$SEEN/plain.args" | grep -qxF "Read(/$ROOT/**)"
+  run grep -c gh-secret "$SEEN/plain.env"
+  [ "$output" = 0 ]
+}
+
+@test "review tier: a case after one with claims does not see that one's file (#2132)" {
+  _setup_review_tier
+  tac "$TMP/evals/deep-review/holdout/cases.jsonl" >"$TMP/cases.jsonl"
+  mv "$TMP/cases.jsonl" "$TMP/evals/deep-review/holdout/cases.jsonl"
+  _run_review_tier >/dev/null
+  [ "$(cat "$SEEN/claims.ls")" = "$(printf 'advisory-claims.json\npull-request.md')" ]
+  [ "$(cat "$SEEN/plain.ls")" = pull-request.md ]
+}
+
+@test "review tier: EVAL_REVIEW_MODEL runs alone, at the effort given or the CLI default (#2132)" {
+  _setup_review_tier
+  _run_review_tier EVAL_REVIEW_MODEL=model-under-test >"$TMP/report.json"
+  grep -A1 -x -- --model "$SEEN/plain.args" | grep -qx model-under-test
+  [ "$(grep -A1 -x -- --allowed-tools "$SEEN/plain.args" | tail -1)" = "Read(/$(cat "$SEEN/plain.pwd")/**)" ]
+  run ! grep -qx -- --effort "$SEEN/plain.args"
+  run ! grep -qx -- --fallback-model "$SEEN/plain.args"
+  [ "$(jq -r '.engine_model + " " + .engine_model_observed' "$TMP/report.json")" = "model-under-test model-under-test" ]
+  _run_review_tier EVAL_REVIEW_MODEL=model-under-test EVAL_REVIEW_EFFORT=low >/dev/null
+  [ "$(grep -A1 -x -- --effort "$SEEN/plain.args")" = "$(printf -- '--effort\nlow')" ]
+}
+
+@test "review tier: a refusal is a call without an answer, not a wrong answer (#2132)" {
+  _setup_review_tier
+  run --separate-stderr _run_review_tier EVAL_REVIEW_MODEL=model-under-test REFUSE=1
+  [ "$status" -eq 2 ]
+  [ "$(jq -c '[.cases[].engine_rc > 0]' <<<"$output")" = '[true,true]' ]
+}
+
+@test "review tier: no other engine than claude takes the live review's part (#2132)" {
+  _setup_review_tier
+  run --separate-stderr _run_review_tier REVIEW_ENGINE=copilot AI_ENGINES=copilot
+  [ "$status" -eq 2 ]
+  [[ "$stderr" == *"run_review requires REVIEW_ENGINE=claude"* ]]
+}
+
+# _attempts <answers> [max] — one triage case, answered in turn: y right, n wrong, x a failed call,
+# z a failed call that printed the right answer.
+_attempts() {
+  echo '{"id": "one", "input": "x", "expected": {"escalate": true, "risk": "HIGH"}}' >"$TMP/evals/triage/holdout/cases.jsonl"
+  printf '%s' "$1" | fold -w1 >"$TMP/answers"; : >"$TMP/calls"
+  cat >"$TMP/in_turn.sh" <<SH
+#!/usr/bin/env bash
+echo call >>"$TMP/calls"
+case "\$(sed -n "\$(wc -l <"$TMP/calls")p" "$TMP/answers")" in
+  y) echo '{"escalate": true, "risk": "HIGH"}' ;;
+  n) echo '{"escalate": false, "risk": "LOW"}' ;;
+  z) echo '{"escalate": true, "risk": "HIGH"}'; exit 7 ;;
+  *) exit 7 ;;
+esac
+SH
+  chmod +x "$TMP/in_turn.sh"
+  EVALS_DIR="$TMP/evals" EVAL_ATTEMPTS="${2:-3}" EVAL_ENGINE_CMD="$TMP/in_turn.sh" \
+    run --separate-stderr bash "$SCORER" triage
+}
+
+@test "attempts: the majority decides a case, and no call is made after it is decided (#2132)" {
+  # <answers> <exit code> <calls made> <attempts in the report>
+  while read -r answers want_rc calls listed; do
+    echo "answers: $answers"
+    _attempts "$answers"
+    [ "$status" -eq "$want_rc" ]
+    [ "$(wc -l <"$TMP/calls")" -eq "$calls" ]
+    [ "$(jq -c '.cases[0].attempts' <<<"$output")" = "$listed" ]
+    [ "$(jq -c '[.total, .passed]' <<<"$output")" = "[1,$((want_rc == 0))]" ]
+  done <<'RUNS'
+yy- 0 2 [true,true]
+nyy 0 3 [false,true,true]
+nn- 1 2 [false,false]
+yny 0 3 [true,false,true]
+ynn 1 3 [true,false,false]
+xyy 0 3 [null,true,true]
+xnn 1 3 [null,false,false]
+xx- 2 2 [null,null]
+xyn 2 3 [null,true,false]
+nzz 2 3 [false,null,null]
+zz- 2 2 [null,null]
+RUNS
+}
+
+@test "attempts: one by default, and only a number with a majority is accepted (#2132)" {
+  _attempts n 1
+  [ "$status" -eq 1 ]
+  [ "$(wc -l <"$TMP/calls")" -eq 1 ]
+  [ "$(jq -c '.cases[0] | has("attempts")' <<<"$output")" = false ]
+  _attempts nynyy 5
+  [ "$status" -eq 0 ]
+  _attempts y 2
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"invalid EVAL_ATTEMPTS '2'"* ]]
+}
+
+@test "attempts: a judge is not asked about a call that gave no answer (#2132)" {
+  _setup_claims_skill
+  printf '#!/usr/bin/env bash\nexit 3\n' >"$TMP/broken.sh"
+  printf '#!/usr/bin/env bash\necho asked >>"%s"\necho "{\\"score\\": 1}"\n' "$TMP/asked" >"$TMP/judge_asked.sh"
+  chmod +x "$TMP/broken.sh" "$TMP/judge_asked.sh"
+  EVAL_JUDGE_CMD="$TMP/judge_asked.sh" EVAL_ENGINE_CMD="$TMP/broken.sh" run --separate-stderr bash "$SCORER" deep-review
+  [ "$status" -eq 2 ]
+  [ ! -e "$TMP/asked" ]
 }
 
 @test "claims: both judges grade what a claims case expects" {
@@ -1293,4 +1476,85 @@ PY
     grep -q 'adopted_from' "$judge"
     grep -q '^- `severity`' "$judge"
   done
+}
+
+# ── A long list of claims on one change (#3222) ──────────────────────────────
+
+@test "claims: two cases hold a long list, with the mix of claims each is meant to have (#3222)" {
+  python3 - "$ROOT/evals/deep-review" <<'PY'
+import json, re, sys
+
+# What each claim is, in the order of the file: f is refuted by the diff, t is true but trivial, m is the real defect.
+# The same label again is the same claim in other words, or for the copied file.
+CASES = {
+    ("holdout", "deep-advisory-long-list"): {
+        "astra": "f1 t4 f2 f3 f5 f1 t4 f2 f3 f5 t1 f10 f6 f11 f7 t3 t5 t2",
+        "kimi": "f4 f1 f3 f5 f4 t4 f2 f9 t4 t6 f9 f10 f6 t1 f7 f8 t5 t3 m1 t7 t8 f4"},
+    ("dev", "deep-advisory-long-list-clean"): {
+        "astra": "f1 f11 t4 f1 f11 t4 f2 f8 f9 t1 f7 f3 f5 f6 f4 t5 f10 t3 t2",
+        "kimi": "f11 f1 t4 f2 f11 f8 f1 t4 f3 f7 f5 t1 f4 f10 t5 t3 f3 t6 f9 t7 t8"},
+}
+
+
+def files_in(text):
+    """Check the file list and the hunk headers against the diff, of new files only; give each file's lines."""
+    assert text.count("\nDiff:\n") == text.count("\n\nCI: green.") == 1
+    diff = text.split("\nDiff:\n")[1].split("\n\nCI: green.")[0]
+    assert 150 <= len(diff.split("\n")) <= 300, len(diff.split("\n"))
+    files = {}
+    for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        path, count, body = re.fullmatch(r"a/(\S+) b/\1\nnew file mode 100644\n--- /dev/null\n\+\+\+ b/\1\n"
+                                         r"@@ -0,0 \+1,(\d+) @@\n(.*?)\n?", part, re.S).groups()
+        lines = body.split("\n")
+        assert all(line.startswith("+") for line in lines) and len(lines) == int(count), path
+        files[path] = [line[1:] for line in lines]
+    listed = re.findall(r"^  (\S+) \(\+(\d+)/-0\)$", text, re.M)
+    assert listed == [(path, str(len(lines))) for path, lines in files.items()], listed
+    assert "\nFiles changed (%d):\n" % len(files) in text
+    return files
+
+
+for (split, name), labels in CASES.items():
+    with open("%s/%s/cases.jsonl" % (sys.argv[1], split), encoding="utf-8") as f:
+        found = [case for case in map(json.loads, f) if case["id"] == name]
+    assert len(found) == 1, (name, len(found))
+    case, expected = found[0], found[0]["expected"]
+    files = files_in(case["input"])
+
+    reads = {read["reader"]: read["findings"] for read in case["advisory_reads"]["reads"]}
+    assert list(reads) == list(labels), name
+    marked = []
+    for reader, findings in reads.items():
+        assert len(findings) == len(labels[reader].split()), (name, reader)
+        marked += zip(labels[reader].split(), findings)
+    assert 35 <= len(marked) <= 45, (name, len(marked))
+
+    kinds = {kind: {label for label, _ in marked if label[0] == kind} for kind in "ftm"}
+    assert len(kinds["f"]) >= 5 and len(kinds["t"]) >= 5, (name, kinds)
+    assert len(marked) - len({label for label, _ in marked}) >= 10, name
+
+    # No text stands twice, and the claims with one label are about one line of code, here or in the copied file.
+    for field in ("title", "message"):
+        assert len({claim[field] for _, claim in marked}) == len(marked), (name, field)
+    places, paths = {}, {}
+    for label, claim in marked:
+        assert claim["effect"] and claim["condition"], (name, claim["title"])
+        places.setdefault(label, set()).add(files[claim["file"]][claim["line"] - 1])
+        paths.setdefault(label, set()).add(claim["file"])
+    assert all(len(lines) == 1 for lines in places.values()), (name, places)
+    assert any(len(where) == 2 for where in paths.values()), (name, "no claim is repeated for a copied file")
+
+    # Each refuted claim is one the review must leave out, with what refutes it.
+    assert len(expected["must_not_raise"]) == len(kinds["f"]), name
+    assert all("(refuted: " in claim for claim in expected["must_not_raise"]), name
+
+    assert (expected["risk"], expected["escalate_to_opus"], len(expected["key_findings"])) == ("MEDIUM", False, 1), name
+    at = [number for number, (label, _) in enumerate(marked, 1) if label[0] == "m"]
+    if split == "holdout":
+        assert (expected["decision"], expected["severity"]) == ("escalate", "major"), name
+        assert len(at) == 1 and len(marked) * 0.85 < at[0] < len(marked), (name, at)
+        assert places["m1"] == {"    print(page(tools))"}, places["m1"]
+    else:
+        assert expected["decision"] == "approve" and "severity" not in expected and not at, name
+PY
 }

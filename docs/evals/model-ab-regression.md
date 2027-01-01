@@ -15,7 +15,7 @@ at its incumbent file; only the generator **model** varies between the two arms.
 held-out scorer [`scripts/evals/run-eval.sh`](../../scripts/evals/run-eval.sh)
 once per `(model, set)` arm, reads the two aggregate scores, and applies a `>=`
 non-regression bar per set. It reuses the existing `evals/{triage,deep-review}/holdout`
-sets — no new eval infrastructure and no change to the scorer.
+sets.
 
 ```
 scripts/evals/model-ab.sh <candidate_model> <incumbent_model> [skill ...]
@@ -58,8 +58,8 @@ AB_CANDIDATE_EFFORT=high AB_INCUMBENT_EFFORT=high \
 ```
 
 `model-ab.yml` exposes the same settings as the `candidate_effort` and
-`incumbent_effort` inputs. The workflow bounds each call at 180 seconds, and a
-call that overruns is `infra`, so a slow high-effort run shows up as un-scored
+`incumbent_effort` inputs. The workflow bounds each call at 180 seconds (240 for a
+deep-review answer), and a call that overruns is `infra`, so a slow high-effort run shows up as un-scored
 rather than as a regression.
 
 The triage set has 5 cases, so do **not** pick an effort by best score. Among the
@@ -73,11 +73,18 @@ In production, triage opts in to an effort through `CLAUDE_TRIAGE_EFFORT`, which
 
 - **Generator pinned per arm.** `CLAUDE_TRIAGE_MODEL_CHAIN=<arm_model>` (a
   single-id chain) is exported into the `run-eval.sh` subprocess, so `run_triage`
-  routes to exactly that model. deep-review's generator also runs through
-  `run_triage`, so pinning the triage chain pins the deep-review generator too.
-- **No cases with advisory claims.** They need a tool to open the claims file, so they
-  run on the live reviewer's model, which no arm sets. `EVAL_ADVISORY_CASES=skip`
-  leaves them out of both arms (#3156).
+  routes to exactly that model. For a set with `engine: review`, `EVAL_REVIEW_MODEL`
+  and `EVAL_REVIEW_EFFORT` do the same.
+- **deep-review runs as the live review does.** Its set declares `engine: review`: the
+  review sandbox's rules, the tools `Read`, `Grep` and `Glob`, and the pull request in a
+  file, in a directory that holds nothing else. See
+  [`evals/README.md`](../../evals/README.md#the-engine-that-scores-a-set).
+- **The majority decides a case.** Each case is tried until two of three attempts agree
+  (`AB_ATTEMPTS`, 3), in both arms. A single attempt let one unlucky answer decide a
+  whole comparison. The bar itself is the same: `>=` on every set.
+- **No cases with advisory claims.** They test how the reviewer handles the claims of
+  other models, and would nearly triple the cost. `EVAL_ADVISORY_CASES=skip` leaves them
+  out of both arms (#3156).
 - **Judge held fixed.** deep-review is `llm-judge` mode (`pass_threshold 0.7`), so
   its score depends on both the generator **and** the judge. The comparator wraps
   `EVAL_JUDGE_CMD` in a shim that re-pins the chain to `AB_JUDGE_MODEL` before
@@ -102,11 +109,19 @@ The comparator emits one JSON evidence object and exits:
 Infra-vs-quality mirrors `run-eval.sh` (#920): a per-arm exit of `2` means the
 model never answered (every model in the fallback chain throttled, or a hard
 error), so that set is `infra` — re-run the throttled cycle rather than counting
-it. Only exits `0`/`1` are scored results.
+it. Only exits `0`/`1` are scored results. In a scored arm, a case whose calls failed
+counts as failed. Where the verdict would change if such cases had passed, the set is
+`infra` as well (`non_regression: null`).
 
 Each `sets[]` entry carries `candidate_score`, `incumbent_score`, both arms'
 `*_rc` / `*_scored`, the `non_regression` flag, and the per-set `outcome`
-(`pass` / `regression` / `infra`). The top level records `candidate_effort` and
+(`pass` / `regression` / `infra`). `candidate_cases` and `incumbent_cases` list
+every case of a scored arm (`id`, `pass`, `score`, and `attempts`: each one as `true`,
+`false`, or `null` for a failed call), and are `null` for an un-scored one. A failed case also has `why` (the
+judge's reason, or what was expected and what came back) and `answer` (the start of the
+model's answer), both redacted and cut to 400 characters. Read them before you act on a
+regression: with few cases, one wrong answer of the model or of the judge decides it.
+The top level records `attempts_per_case`, `candidate_effort` and
 `incumbent_effort` (`null` means the CLI default).
 
 ### Triage false-approves and false-escalates
@@ -124,6 +139,16 @@ Both are `null` for other sets and for an un-scored arm. The counts never change
 the verdict or the exit code. The routing-tier rule in
 [`config/model-rollout-policy.yml`](../../config/model-rollout-policy.yml) judges
 them: a candidate's false-approves may not exceed the incumbent's.
+
+## Results from before the review tier (#2132)
+
+Until January 2027 the deep-review set ran through `run_triage`, without tools, on cases
+that mostly described a diff instead of showing it, and with one attempt per case. A
+careful model then answered that it could not review the change. The two comparisons of
+`claude-sonnet-5-6` with `claude-sonnet-5-5` (runs 53152456131 and 53169316972) ended that
+way. Both models gave such answers, and the verdict turned on how often. Those scores stay
+on record, but do not compare them, or any earlier deep-review score, with later ones: the
+ids and the expected answers of the cases are the same, the inputs are not.
 
 ## Candidate preflight
 
@@ -242,7 +267,7 @@ Gemini records take the same steps (#2131), with these differences:
 What to know when reading a result:
 
 - **`dev-lead` and `security-lead` run without tools.** They are persona sets, which a manual dispatch refuses
-  unless `toolless_persona_sets` is on. Every set runs through `run_triage` with the arm's model pinned, so the
+  unless `toolless_persona_sets` is on. They run through `run_triage` with the arm's model pinned, so the
   two models are compared fairly, but the live persona is not scored. They also have only 2 and 4 cases. A pass
   there is weak evidence, and the comment says so.
 - **A confirmed false approve** is a run where the candidate approved while the incumbent and the deep review

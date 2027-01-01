@@ -107,6 +107,16 @@
                     "message": {
                       "type": "string",
                       "minLength": 1
+                    },
+                    "effect": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "What goes wrong, in the reader's words. A case from before #3202 has none."
+                    },
+                    "condition": {
+                      "type": "string",
+                      "minLength": 1,
+                      "description": "What must happen for it, in the reader's words. A case from before #3202 has none."
                     }
                   }
                 }

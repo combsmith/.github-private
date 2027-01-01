@@ -6,6 +6,9 @@ Do your own review first, then read the file.
 
 - **Each entry is a claim from another model.** It may be wrong. Check it against the
   diff and the files you can read.
+- **An entry's `effect` and `condition` are claims too**: what the reader says goes wrong,
+  and what must happen for it. Use them to know what to check, but answer the rubric from
+  the code. An older entry may lack them.
 - **Raise one only if you confirmed it yourself**, at a severity you set yourself. Say in
   your own words what is wrong and where; the reader's words are removed if they are
   copied.

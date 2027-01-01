@@ -741,6 +741,28 @@ STUB
   rm -f "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"
 }
 
+@test "writer: without redact_secrets the session output is withheld, never persisted raw" {
+  _source_engine "claude"
+  export DEV_LEAD_DRY_RUN=false
+  # The token is built from two strings so this file holds no literal token (#2263).
+  export FAKE_SESSION_TOKEN="ghp_abcdefgh""ijklmnopqrstuvwxyz1234567890ABCD"
+  cat > "$STUB_BIN_DIR/claude" << 'STUB'
+#!/usr/bin/env bash
+echo "Authorization: token ${FAKE_SESSION_TOKEN}"
+echo "ok"
+STUB
+  chmod +x "$STUB_BIN_DIR/claude"
+  unset -f redact_secrets
+
+  echo "STALE" > "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"
+  run run_writer "$TEST_PROMPT"
+
+  [[ "$output" == *"Failed to redact/persist"* ]]
+  [ -f "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt" ]
+  [ ! -s "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt" ]
+  rm -f "$DEV_LEAD_SIDECAR_DIR/dev-lead-session-output.txt"
+}
+
 @test "writer: GITHUB_STEP_SUMMARY has secrets redacted before HTML escape" {
   _source_engine "claude"
   export DEV_LEAD_DRY_RUN=false

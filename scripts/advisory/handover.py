@@ -11,7 +11,8 @@ claims  writes the findings of the reads that completed, or were partial, into F
         file. Beside a partial read's findings stands `partial`: {parts, parts_read, not_read, more_not_read}, the last
         two a bounded list of the paths it did not read whole and the count of those the list leaves out (#3183).
         Control, bidirectional and zero-width characters are removed; a line break or a tab becomes a space.
-        A finding's `severity` is left out: the review model rates it (#3201). The Result keeps it.
+        A finding holds what FIELDS names. A Result from before #3202 has a `severity`, left out since the review model
+        rates a finding (#3201), and no `effect` or `condition`.
 settle  removes from a tier's verdict each `adopted_from` that names no reader of this change. With --earlier, a
         finding that lost its `adopted_from` between the two tiers gets it back, where file, line and category name
         one finding in each.
@@ -44,7 +45,7 @@ sys.dont_write_bytecode = True  # leave no __pycache__ beside the scripts
 import advice  # noqa: E402  (beside this file)
 
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "advisory-readers.json"
-FIELDS = ("category", "file", "line", "title", "message")
+FIELDS = ("category", "file", "line", "title", "message", "effect", "condition")
 CREDIT = re.compile(r"[ \t]*\{\{first-raised-by:([^{}]*)\}\}")
 MARKER = re.compile(r"\s*<!-- pr-review-agent v1 [^>]*-->")
 # Not inside a longer word: `checkout@v4` names nobody. An underscore before the @ is part of a word only if a letter or
@@ -170,32 +171,39 @@ def settle(verdict: dict, readers: dict, earlier: dict | None = None) -> None:
                 each.setdefault("adopted_from", name)
 
 
-def whole(text: str) -> str:
-    """A pattern for the text as it stands, however its words are spaced, that never starts or ends inside a word."""
+def whole(text: str, cut: bool = False) -> str:
+    """A pattern for the text as it stands, however its words are spaced, that never starts or ends inside a word.
+
+    A text that was cut short (`cut`) may end inside a word, which the review finishes: no guard at its end.
+    """
     before = OUTSIDE + ("(?<!/)" if text[0] == "@" else "") if re.match(r"[\w@]", text) else ""
-    after = r"(?![^\W_]|[_-]+[^\W_])" if re.search(r"\w$", text) else ""
+    after = r"(?![^\W_]|[_-]+[^\W_])" if not cut and re.search(r"\w$", text) else ""
     return before + r"\s+".join(map(re.escape, text.split())) + after
 
 
 def copied(readers: dict) -> re.Pattern | None:
-    """What matches a reader's title, or a sentence of its title or message, that a review must not repeat.
+    """What matches a reader's title, or a sentence of any of its texts, that a review must not repeat.
 
     That is prose of LEAST_TEXT characters or more, or a text of any length that mentions somebody. A single word is
     not prose: it names a path, a variable or a function, which the review may name too.
     """
-    texts = set()
+    texts, stems = set(), set()
     for findings in readers.values():
         for said in findings:
-            for field in ("title", "message"):
+            for field in ("title",) + advice.TEXTS:
                 if not isinstance(said.get(field), str):
                     continue
                 text = " ".join(said[field].split())
                 parts = re.split(r"(?<=[.!?])\s+", text)
                 texts.update(parts + [text] if field == "title" else parts)
-    texts = {text for text in texts if MENTION.search(text) or (len(text) >= LEAST_TEXT and " " in text)}
-    if not texts:
+    # A text cut short ends in an ellipsis (see advice.py): the review repeats it without that, or finishes its word.
+    stems = {text[:-1].rstrip() for text in texts if text.endswith("\u2026")} - {""}
+    keep = lambda text: MENTION.search(text) or (len(text) >= LEAST_TEXT and " " in text)
+    texts, stems = {text for text in texts if keep(text)}, {text for text in stems if keep(text)} - texts
+    if not texts and not stems:
         return None
-    return re.compile("|".join(map(whole, sorted(texts, key=lambda text: (-len(text), text)))))
+    every = [(text, False) for text in texts] + [(text, True) for text in stems]
+    return re.compile("|".join(whole(text, cut) for text, cut in sorted(every, key=lambda each: (-len(each[0]), each[0]))))
 
 
 def place_of(finding: dict) -> str:

@@ -491,7 +491,7 @@ case "$*" in
   "variable list"*) for f in "$T"/vars/*; do [ ! -e "$f" ] || jq -n --arg n "${f##*/}" --rawfile v "$f" '{name: $n, value: $v}'; done | jq -s . ;;
   "variable set"*)  printf '%s' "$(arg --body "$@")" > "$T/vars/$3" ;;
   "variable delete"*) rm "$T/vars/$3" ;;
-  *"/actions/artifacts --paginate"*) if [ -e "$T/art-list.json" ]; then cat "$T/art-list.json"; else echo '{"artifacts":[]}'; fi ;;
+  *"/actions/artifacts?per_page="*) if [ -e "$T/art-list.json" ]; then cat "$T/art-list.json"; else echo '{"artifacts":[]}'; fi ;;
   *"/actions/artifacts/"*"/zip"*)
     # one line in zip-fails is one download that fails
     if [ -s "$T/zip-fails" ]; then tail -n +2 "$T/zip-fails" > "$T/z"; mv "$T/z" "$T/zip-fails"; exit 1; fi
@@ -578,9 +578,38 @@ _gemini() {
   grep -q 'actions/runs/900' "$T/result.md"
   grep -q '\$0.20 of \$25.00' "$T/result.md"
   grep -q '`dev-lead` has only 2 cases.*canary' "$T/result.md"
+  ! grep -q '`deep-review` has only' "$T/result.md" || false
   # and a finished record is left alone
   run bash "$SCRIPT"
   [ "$(jq length "$T/comments.json")" -eq 3 ]
+}
+
+@test "script: a regression names the failed cases, and counts the scored ones" {
+  _sonnet
+  run bash "$SCRIPT"
+  _finish failure regression '.sets = [
+    {skill: "dev-lead", candidate_score: 1, incumbent_score: 1, candidate_scored: true, incumbent_scored: true},
+    {skill: "deep-review", candidate_score: 0.5, incumbent_score: 1, candidate_scored: true, incumbent_scored: true,
+     candidate_cases: [{id: "deep-a", pass: true, score: 1}, {id: "deep-b", pass: false, score: 0.3, why: "said `approve` <!-- x --> @octocat\n| a ghp_'"$(printf 'a%.0s' {1..36})"'", answer: "{}"}],
+     incumbent_cases: [{id: "deep-a", pass: true, score: 1}, {id: "deep-b", pass: true, score: 1}]}]'
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_steps)" = '["ab-dispatch","ab-result:regression","pause"]' ]
+  jq -r '.[1].body' "$T/comments.json" > "$T/result.md"
+  # two cases were scored; the file has more, which this A/B leaves out
+  grep -qxF '| `deep-review` | 2 | 0.5 | 1 |' "$T/result.md"
+  grep -qxF '| `dev-lead` | 2 | 1 | 1 |' "$T/result.md"
+  grep -q '^- Candidate, `deep-b`, score 0.3: `said approve <!-- x --> @octocat | a \*\*\*REDACTED-GH-TOKEN\*\*\*`$' "$T/result.md"
+  [ "$(grep -c '^- ' "$T/result.md")" -eq 1 ]
+}
+
+@test "the result text warns of a weak pass by the cases that were scored, not those in the file" {
+  _ab accept '.sets = [{skill: "deep-review", candidate_score: 1, incumbent_score: 1, candidate_cases: null,
+    incumbent_cases: [{id: "a", pass: true, score: 1}, {id: "b", pass: true, score: 1}]}]'
+  run mg_ab_text '{"result":"pass","reason":"r","effort":"","sets":["deep-review"]}' "$T/evidence.json" '{"deep-review":13}' 5 "spend"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"| \`deep-review\` | 2 | 1 | 1 |"* ]] || false
+  [[ "$output" == *"\`deep-review\` has only 2 cases, so this pass is weak evidence"* ]] || false
 }
 
 @test "script: the spend of an A/B counts the incumbent and the judge too" {

@@ -484,19 +484,80 @@ _repo() {
     '{nameWithOwner: $n, isFork: $f, isPrivate: $p, hasIssuesEnabled: $i}'
 }
 
-@test "list_repos_for_org: GHSA temporary private forks and real forks are left out" {
+@test "list_repos_for_org: GHSA temporary private forks are left out, an adopted fork is scanned" {
   _real_jq_gh_stub
   REPOS_RAW=$(jq -sc '.' <<< "$(_repo TalkTerm false false true)
 $(_repo TalkTerm-ghsa-pc5f-cw67-7cmm false true false)
 $(_repo .github-private false false true)
 $(_repo .github-private-ghsa-rw84-v39h-45cp false true false)
-$(_repo upstream-copy true false true)")
+$(_repo adopted-fork true false true)")
   export REPOS_RAW
 
-  run list_repos_for_org combsmith
+  run --separate-stderr list_repos_for_org combsmith
 
   [ "$status" -eq 0 ]
-  [ "$output" = '["combsmith/TalkTerm","combsmith/.github-private"]' ]
+  [ "$output" = '["combsmith/TalkTerm","combsmith/.github-private","combsmith/adopted-fork"]' ]
+}
+
+@test "sweep: an adopted fork is scanned like any other repository" {
+  _real_jq_gh_stub
+  REPOS_RAW=$(jq -sc '.' <<< "$(_repo app false false true)
+$(_repo adopted-fork true false true)")
+  export REPOS_RAW DISPATCH_DELAY_SEC=0 TARGET_ORG=combsmith DELEGATION_ORGS=""
+  unset SWEEP_AGENT_REF
+
+  run bash "$RETRY_SCRIPT"
+
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"[retry] scanning 2 repo(s)"* ]]
+  [[ "$output" == *"[retry] scanning combsmith/adopted-fork..."* ]]
+}
+
+@test "sweep: a repository list that cannot be read fails the run, dry run or not" {
+  printf '#!/usr/bin/env bash\nexit 1\n' > "$MOCK_BIN/gh"
+  chmod +x "$MOCK_BIN/gh"
+  export DISPATCH_DELAY_SEC=0 TARGET_ORG=combsmith DELEGATION_ORGS=""
+  unset SWEEP_AGENT_REF
+  local dry
+  for dry in false true; do
+    DRY_RUN=$dry run bash "$RETRY_SCRIPT"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"::error::"* ]]
+    [[ "$output" != *"[retry] done at"* ]]
+  done
+}
+
+@test "sweep: an empty repository list fails a live run and only warns in a dry run" {
+  _real_jq_gh_stub
+  export REPOS_RAW='[]' DISPATCH_DELAY_SEC=0 TARGET_ORG=combsmith DELEGATION_ORGS=""
+  unset SWEEP_AGENT_REF
+
+  DRY_RUN=false run bash "$RETRY_SCRIPT"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::Aborting: scanning 0 repos"* ]]
+  [[ "$output" != *"[retry] done at"* ]]
+
+  DRY_RUN=true run bash "$RETRY_SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"::warning::No repos found for org 'combsmith'"* ]]
+  [[ "$output" == *"[retry] scanning 0 repo(s)"* ]]
+}
+
+@test "sweep: one unreadable DELEGATION_ORGS entry fails the run before any scan" {
+  cat > "$MOCK_BIN/gh" <<'GHEOF'
+#!/usr/bin/env bash
+[ "$1 $2 $3" = "repo list combsmith" ] || exit 1
+echo '[{"nameWithOwner":"combsmith/app"}]'
+GHEOF
+  chmod +x "$MOCK_BIN/gh"
+  export DISPATCH_DELAY_SEC=0 TARGET_ORG=combsmith DELEGATION_ORGS="other-org"
+  unset SWEEP_AGENT_REF
+
+  run bash "$RETRY_SCRIPT"
+
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"::error::"*"'other-org'"* ]]
+  [[ "$output" != *"scanning combsmith/app"* ]]
 }
 
 @test "list_repos_for_org: a GHSA-shaped name alone never leaves a repo out" {

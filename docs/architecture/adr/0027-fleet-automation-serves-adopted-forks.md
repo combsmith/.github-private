@@ -2,10 +2,7 @@
 
 ## Status
 
-proposed
-
-The maintainer decides this record in the pull request that carries it (issue
-[#3185](https://github.com/combsmith/.github-private/issues/3185)).
+accepted
 
 ## Context
 

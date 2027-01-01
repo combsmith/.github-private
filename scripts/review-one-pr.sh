@@ -1287,11 +1287,13 @@ ESCALATION_END
 fi
 
 # Per-PR automation budget (#926): bound TOTAL automated activity on this PR over
-# its lifetime — agent commits + review cycles + acks since the last human
+# its lifetime — agent commits + review cycles + acks since the last maintainer
 # interaction. Unlike the cycle cap, FORCE_REVIEW does NOT bypass this: the self-
 # mention ack that defeated every other guard must not be able to re-arm it. Only
-# a human interaction resets the budget. On exhaustion enforce_pr_budget escalates
-# once (deduped comment + needs-human-review + auto-merge off) and we stop.
+# a maintainer interaction (from an owner, member or collaborator with write
+# access) resets the budget. An unreadable budget stops the run without escalating.
+# On exhaustion enforce_pr_budget escalates once (deduped comment + needs-human-review
+# + auto-merge off) and we stop.
 if [[ "${DRY_RUN:-false}" != "true" ]]; then
   PR_BUDGET_NUMBER=$(echo "$PR_URL" | sed -E 's|.*/pull/([0-9]+).*|\1|')
   PR_BUDGET_REPO=$(echo "$PR_URL" | sed -E 's|https://github.com/([^/]+/[^/]+)/pull/.*|\1|')
@@ -1299,8 +1301,15 @@ if [[ "${DRY_RUN:-false}" != "true" ]]; then
   # created the escalation: that run exits 101 (counted `escalated`, #1754 AC1);
   # later runs that only find the budget already exhausted are holds and keep 100.
   if enforce_pr_budget "$PR_BUDGET_NUMBER" "$PR_BUDGET_REPO"; then
+    # An unreadable budget stops the run too (fail closed, #2967), but nothing
+    # was escalated: say so, and let the next run re-check.
+    if [[ "${PR_AUTOMATION_BUDGET_UNREADABLE:-false}" = "true" ]]; then
+      echo "    cap: per-PR automation budget unreadable — halting automated review (not escalated)"
+      emit_verdict error automation-budget-unreadable "the PR's commits, comments and reviews become readable (a GitHub API error); the next run re-checks"
+      exit 100
+    fi
     echo "    cap: per-PR automation budget exhausted — halting automated review (escalated to human)"
-    emit_verdict escalate automation-budget-exhausted "a human interaction (comment or approval) resets the per-PR automation budget"
+    emit_verdict escalate automation-budget-exhausted "only a maintainer (an owner, member or collaborator with write access) can reset the per-PR automation budget"
     if [[ "${PR_AUTOMATION_NEWLY_ESCALATED:-false}" != "true" ]]; then
       exit 100
     fi
@@ -1318,7 +1327,7 @@ elif [[ "${PR_REVIEW_DIAGNOSE:-false}" = "true" ]]; then
     exit 100
   fi
   if pr_budget_exhausted "$_diag_events"; then
-    emit_verdict escalate automation-budget-exhausted "a human interaction (comment or approval) resets the per-PR automation budget"
+    emit_verdict escalate automation-budget-exhausted "only a maintainer (an owner, member or collaborator with write access) can reset the per-PR automation budget"
     exit 100
   fi
 fi
@@ -1775,34 +1784,38 @@ if [[ "$TRIAGE_REFUSED" = "true" ]]; then _shadow_incumbent=""; fi
 ( triage_shadow_run "$TRIAGE_PROMPT_FILE" "$_shadow_incumbent" ) || true
 unset _shadow_incumbent
 
-# Advisory reads (#3089): other model families read the PR here, before the review model.
-# Whatever happens in there, the review goes on as it would have. It can take minutes, so
-# it runs before the head check below, which then covers the wait.
-if advisory_reads_enabled; then
-  advisory_reads_run "$PR_URL" "$PR_HEAD_SHA" "$PR_BASE_REF" "$TRIAGE_RESULT" "$_advisory_diff" || true
-  [[ -z "$_advisory_diff" ]] || rm -f "$_advisory_diff"
-  advisory_reads_hand_over "$PR_URL" "$PR_HEAD_SHA" /tmp/cascade/advisory-reads.json
-fi
-
-# HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106). Just before the
-# agentic tiers (single / deep / audit) consume the Story 2 pre-fed context,
-# cheaply re-check the PR's CURRENT head SHA against the SHA that prefetch
+# skip_if_head_moved — HEAD-SHA freshness safeguard (epic #1101, Story 5 / #1106).
+# Cheaply re-check the PR's CURRENT head SHA against the SHA that prefetch
 # stamped on the pre-fed files — a single `gh pr view --json headRefOid`. When
 # PREFETCH_CONTEXT_ENABLED is off this is a byte-identical no-op (no gh call). If
 # HEAD moved (force-push / new push mid-run), the stale pre-fed context is
 # invalidated and we take the skip sentinel (exit 100) so the scheduler re-runs
 # at the new SHA — never reviewing stale code. The idempotency marker prevents a
-# duplicate review on the retry.
-if [[ "${PREFETCH_CONTEXT_ENABLED:-false}" = "true" ]]; then
-  _freshness_rc=0
-  assert_prefetch_context_fresh "$PR_URL" "/tmp/cascade" || _freshness_rc=$?
-  if [[ "$_freshness_rc" = "100" ]]; then
+# duplicate review on the retry. A head that cannot be read stops nothing.
+skip_if_head_moved() {
+  local freshness_rc=0
+  [[ "${PREFETCH_CONTEXT_ENABLED:-false}" = "true" ]] || return 0
+  assert_prefetch_context_fresh "$PR_URL" "/tmp/cascade" || freshness_rc=$?
+  if [[ "$freshness_rc" = "100" ]]; then
     echo "    HEAD moved since context prefetch — discarding stale pre-fed context and skipping (will retry at new SHA)"
     emit_verdict skip head-moved-stale-context "the next run observes a head SHA that stays stable through the prefetch window (no concurrent push mid-run)"
     exit 100
   fi
-  unset _freshness_rc
+}
+
+# Advisory reads (#3089): other model families read the PR here, before the review model.
+# Whatever happens in there, the review goes on as it would have. The reads cost money and
+# can take minutes, so the head is checked before them (#3225), and again below, which
+# covers the wait.
+if advisory_reads_enabled; then
+  skip_if_head_moved
+  advisory_reads_run "$PR_URL" "$PR_HEAD_SHA" "$PR_BASE_REF" "$TRIAGE_RESULT" "$_advisory_diff" || true
+  [[ -z "$_advisory_diff" ]] || rm -f "$_advisory_diff"
+  advisory_reads_hand_over "$PR_URL" "$PR_HEAD_SHA" /tmp/cascade/advisory-reads.json
 fi
+
+# Just before the agentic tiers (single / deep / audit) consume the Story 2 pre-fed context.
+skip_if_head_moved
 
 # If triage says no concerns → use single-review prompt for quick confirmation
 if [[ "$TRIAGE_ESCALATE" = "false" ]]; then
