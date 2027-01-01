@@ -261,8 +261,8 @@ REVIEW_RULES='- **This run.** The pull request is in one file, which takes the p
 # run_review <prompt_file> — the live PR review, without its host: the sandbox's rules and
 # read-only tools, and the case in a file. It has no shell to expand a variable with, so
 # the prompt is rendered as for a sandboxed review, which names the paths. It runs beside
-# the files of its case and nothing else, since this checkout holds the expected answers,
-# and without the GitHub credentials (as run_persona).
+# the files of its case and nothing else, and may not read this checkout, since it holds the
+# expected answers. It runs without the GitHub credentials (as run_persona).
 # With EVAL_REVIEW_MODEL it runs on that model alone. That is no tier of engine.sh, which
 # would add the tier's fallback models and effort; else it is the deep tier.
 run_review() (
@@ -278,7 +278,8 @@ run_review() (
   export PR_CONTEXT_DIFF_FILE="$PR_CONTEXT_METADATA_FILE" PR_CONTEXT_EXTRAS_FILE="$PR_CONTEXT_METADATA_FILE"
   model_sandbox_render_prompt "$1" "$work_rendered" "$REVIEW_RULES" || exit 1
   cd "$case_dir" || exit 1
-  _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS")
+  # A rule for Read holds for Grep and Glob too; an absolute path starts with "//".
+  _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS" --disallowed-tools "Read(/$REPO_ROOT/**)")
   if [[ -z "${EVAL_REVIEW_MODEL:-}" ]]; then
     run_agentic "$work_rendered" "$ENGINE_DEEP_MODEL" deep "$MODEL_SANDBOX_TOOLS" skip-mcp
     exit
@@ -332,7 +333,8 @@ score_case() {
 
 # decide_case — the case's result from the attempts so far (one JSON line each, on
 # $attempts_file), or nothing while it is still open. The result is the first attempt of
-# the side with the majority; with no majority possible, the first failed call.
+# the side with the majority; with no majority possible, the first failed call, which is
+# no pass whatever it printed.
 decide_case() {
   jq -sc --argjson max "$EVAL_ATTEMPTS" '
     def side: if (.engine_rc // 0) != 0 then null else .pass end;
@@ -340,7 +342,7 @@ decide_case() {
     | ([true, false, null] | map(. as $s | [$all[] | select(side == $s)])) as [$passed, $missed, $broken]
     | (if ($passed | length) >= $need then $passed[0]
        elif ($missed | length) >= $need then $missed[0]
-       elif ($broken | length) > $max - $need or ($all | length) >= $max then $broken[0]
+       elif ($broken | length) > $max - $need or ($all | length) >= $max then $broken[0] + {pass: false, score: 0}
        else empty end)
       + (if $max == 1 then {} else {attempts: ($all | map(side))} end)' "$attempts_file"
 }

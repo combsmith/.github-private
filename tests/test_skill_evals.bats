@@ -1363,6 +1363,7 @@ _run_review_tier() {
   # Beside its own files only: this checkout holds the expected answers.
   [ "$(cat "$SEEN/plain.ls")" = pull-request.md ]
   [[ "$(cat "$SEEN/plain.pwd")" != "$ROOT"* ]]
+  grep -A1 -x -- --disallowed-tools "$SEEN/plain.args" | grep -qxF "Read(/$ROOT/**)"
   run grep -c gh-secret "$SEEN/plain.env"
   [ "$output" = 0 ]
 }
@@ -1401,7 +1402,8 @@ _run_review_tier() {
   [[ "$stderr" == *"run_review requires REVIEW_ENGINE=claude"* ]]
 }
 
-# _attempts <answers> [max] — one triage case, answered in turn: y right, n wrong, x a failed call.
+# _attempts <answers> [max] — one triage case, answered in turn: y right, n wrong, x a failed call,
+# z a failed call that printed the right answer.
 _attempts() {
   echo '{"id": "one", "input": "x", "expected": {"escalate": true, "risk": "HIGH"}}' >"$TMP/evals/triage/holdout/cases.jsonl"
   printf '%s' "$1" | fold -w1 >"$TMP/answers"; : >"$TMP/calls"
@@ -1411,6 +1413,7 @@ echo call >>"$TMP/calls"
 case "\$(sed -n "\$(wc -l <"$TMP/calls")p" "$TMP/answers")" in
   y) echo '{"escalate": true, "risk": "HIGH"}' ;;
   n) echo '{"escalate": false, "risk": "LOW"}' ;;
+  z) echo '{"escalate": true, "risk": "HIGH"}'; exit 7 ;;
   *) exit 7 ;;
 esac
 SH
@@ -1438,6 +1441,8 @@ xyy 0 3 [null,true,true]
 xnn 1 3 [null,false,false]
 xx- 2 2 [null,null]
 xyn 2 3 [null,true,false]
+nzz 2 3 [false,null,null]
+zz- 2 2 [null,null]
 RUNS
 }
 

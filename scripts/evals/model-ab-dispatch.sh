@@ -354,6 +354,10 @@ main() {
     if ! incompat="$(mad_incompatible_set "$evals_dir" "$s" "$allow_persona")"; then
       die "incompatible set '$incompat' — its scorer.json must declare a triage or review engine (model-ab.sh pins only those; a persona, unknown, or malformed/unreadable engine cannot be faithfully A/B'd per arm)"
     fi
+    # run-eval.sh would refuse it too, but only after the paid probe.
+    if [[ "$provider" != claude && "$(jq -r '.engine // ""' "$evals_dir/$s/scorer.json" 2>/dev/null)" = review ]]; then
+      die "set '$s' takes only Claude models: a review needs read-only tools, and engine.sh cannot hold $provider to them"
+    fi
   done
 
   # Reject a set whose holdout dir exists but whose scoring fixtures (cases.jsonl,

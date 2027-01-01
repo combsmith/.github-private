@@ -304,6 +304,14 @@ _calls() { cat "$COUNTER"; }
   [ "$status" -eq 0 ]
 }
 
+@test "a review set is refused for Gemini before the paid probe, and taken for Claude (#2132)" {
+  run bash "$DISPATCH" --validate-only --provider gemini --candidate gemini-a --incumbent gemini-b --sets deep-review --evals-dir "$ROOT/evals"
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"set 'deep-review' takes only Claude models"* ]]
+  run bash "$DISPATCH" --validate-only --candidate claude-a --incumbent claude-b --sets deep-review --evals-dir "$ROOT/evals"
+  [ "$status" -eq 0 ]
+}
+
 @test "mad_incompatible_set rejects an unknown or malformed engine (not just persona) (#1952)" {
   # shellcheck source=/dev/null
   source "$DISPATCH"
