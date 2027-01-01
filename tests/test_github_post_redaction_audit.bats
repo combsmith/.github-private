@@ -44,6 +44,7 @@ REDACTS=(
   scripts/dev-lead-fix-reviews.sh
   scripts/initiative-planner/lib/mutations.sh
   scripts/lib/persona-runner.sh
+  scripts/model-gates.sh
   scripts/post-pr-review.sh
 )
 
@@ -62,7 +63,7 @@ OTHER_ROUTE_REDACTS=(
 
 # Added from main after #2830's audit (checked 2026-12-30): templated bot text
 # only. auto-merge.sh and merge-queue-state.sh post fixed dev-lead notices; the
-# model-*.sh scripts call no model and post texts built from policy, scores and
+# other model-*.sh scripts call no model and post texts built from policy, scores and
 # provider model lists (scripts/lib/model-*.sh).
 EXEMPT=(
   scripts/dev-lead-fix-ci.sh
@@ -80,7 +81,6 @@ EXEMPT=(
   scripts/lib/pr-automation-budget.sh
   scripts/lib/verify-approval-review.sh
   scripts/model-detection.sh
-  scripts/model-gates.sh
   scripts/model-price-pr.sh
   scripts/model-promote.sh
   scripts/model-watch.sh

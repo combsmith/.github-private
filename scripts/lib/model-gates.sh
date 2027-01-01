@@ -293,13 +293,21 @@ mg_spend() {
 mg_ab_text() {
   local evidence=null
   [[ -z "$2" ]] || evidence="$(jq -c . "$2" 2>/dev/null)" || evidence=null
-  jq -nr --argjson ev "$1" --argjson e "${evidence:-null}" --argjson n "$3" --argjson usual "$4" --arg spend "$5" '
+  jq -nr --argjson ev "$1" --argjson e "${evidence:-null}" --argjson files "$3" --argjson usual "$4" --arg spend "$5" '
+    # The evidence says how many cases were scored: an A/B leaves some of a file out.
+    ($files + ([$e.sets[]? | {(.skill): ((.candidate_cases // .incumbent_cases // empty) | length)}] | add // {})) as $n
+    # A code span, so that text a model wrote cannot mention anyone or add markup.
+    | def span: tostring | gsub("[`\\s]+"; " ") | "`\(.)`";
+    def failed($arm): (.[$arm + "_cases"] // [])[] | select(.pass | not)
+      | "- \($arm | sub("^c"; "C") | sub("^i"; "I")), \(.id | span), score \(.score): \(.why // "no reason on record" | span)";
     def word: {pass: "pass", regression: "regression", infra: "no verdict (infra)", not_run: "skipped"}[.];
     "**Held-out A/B: \($ev.result | word).** \($ev.reason).", "",
     "Run: \($ev.run_url // "none found"). Effort: \(if $ev.effort == "" then "CLI default" else $ev.effort end)."
       + (if $e.judge_model then " Judge: `\($e.judge_model)`." else "" end),
     (if ($e.sets | type) == "array" then "", "| Set | Cases | Candidate | Incumbent |", "|---|---:|---:|---:|",
       ($e.sets[] | "| `\(.skill)` | \($n[.skill] // "?") | \(.candidate_score // "not scored") | \(.incumbent_score // "not scored") |"),
+      ($e.sets[] | [failed("candidate"), failed("incumbent")] as $f | select($f != [])
+       | "", "Failed cases of `\(.skill)`, with the reason. The start of each answer is in the evidence of the run.", "", $f[]),
       ($e.sets[] | select(.skill == "triage")
        | "", "| Triage | False approves | False escalates | No decision |", "|---|---:|---:|---:|",
          (["Candidate", .candidate_confusion], ["Incumbent", .incumbent_confusion]
