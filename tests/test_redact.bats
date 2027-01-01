@@ -180,6 +180,9 @@ after" ]
   [[ "$out" != *FAKEFIRST* ]] && [[ "$out" != *FAKESECOND* ]]
   out="$(printf '%s\n' "x sk-FAKEFIRST<!-- s -->sk-FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
   [[ "$out" != *FAKEFIRST* ]] && [[ "$out" != *FAKESECOND* ]]
+  # The review's case: a first part at its rule's length is gone too.
+  out="$(printf '%s\n' "x ghp_PREFIX123456789012<!-- -->ghp_FAKEFAKEFAKEFAKEFAKEFAKE y" | redact_for_markdown)"
+  [ "$out" = "x ***REDACTED-GH-TOKEN*** y" ]
 }
 
 @test "redact_for_markdown: a key header hidden in a comment is still redacted (#2953)" {
