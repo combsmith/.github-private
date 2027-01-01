@@ -28,7 +28,7 @@ rule() {
   rule FakeMarker
 }
 
-@test "advice: the instruction asks for the six fields the parser takes" {
+@test "advice: the instruction asks for the seven fields the parser takes, and for no severity" {
   rule Instruction
 }
 

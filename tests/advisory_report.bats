@@ -78,12 +78,15 @@ cost() {
      cost_usd: ([$readers[].cost_usd] | add), readers: $readers}' > "$1/cost.json"
 }
 
-# finding <severity> <file|null> <line|null> <title>
+# finding <condition> <file|null> <line|null> <title>
 finding() {
-  jq -nc --arg s "$1" --arg f "$2" --argjson l "$3" --arg t "$4" '
-    [{severity: $s, category: "functional", file: (if $f == "null" then null else $f end), line: $l,
-      title: $t, message: "SECRET-MESSAGE-BODY"}]'
+  jq -nc --arg c "$1" --arg f "$2" --argjson l "$3" --arg t "$4" '
+    [{category: "functional", file: (if $f == "null" then null else $f end), line: $l,
+      title: $t, message: "SECRET-MESSAGE-BODY", effect: "SECRET-EFFECT-BODY", condition: $c}]'
 }
+
+# rated <severity> <file|null> <line|null> <title> — a finding as it was stored before #3202.
+rated() { finding x "${@:2}" | jq -c --arg s "$1" 'map(del(.effect, .condition) + {severity: $s})'; }
 
 # posted <reviews|comments> <pr> <login> <sha> <text> — what is posted on a PR.
 posted() {
@@ -124,7 +127,7 @@ hasnt() { if grep -qF -- "$1" <<< "$output"; then echo "present: $1"; echo "$out
 three_reviews() {
   local d
   d="$(review_dir 1 7 "$SHA_A")"
-  result "$d" astra completed null 1 200 1.004 "$(jq -nc --argjson a "$(finding minor x 1 t)" --argjson b "$(finding info x 1 t)" '$a + $b')"
+  result "$d" astra completed null 1 200 1.004 "$(jq -nc --argjson a "$(rated minor x 1 t)" --argjson b "$(finding c x 1 t)" '$a + $b')"
   result "$d" kimi incomplete rate_limited 2 30 null
   result "$d" kimiazure completed null 1 90 0.5
   cost "$d" deep true '{"astra": {"family": "azure", "asks": 1, "cost_usd": 1.004}, "kimi": {"family": "bedrock", "asks": 2, "cost_usd": 0}, "kimiazure": {"family": "azure", "asks": 1, "cost_usd": 0.5}}'
@@ -153,12 +156,13 @@ three_reviews() {
   has '| `kimiazure` | 1 | 1 (100%) | – | `not_called` 1 | $0.50 | $0.50 | 0 | 90 s | 90 s |'
 }
 
-@test "per reader: findings by severity" {
+@test "per reader: the count of findings, of old and new Results" {
   three_reviews
   report --days 3
   [ "$status" -eq 0 ]
-  has '| `astra` | 0 | 0 | 1 | 1 |'
-  has '| `kimi` | 0 | 0 | 0 | 0 |'
+  has '| `astra` | 2 |'
+  has '| `kimi` | 0 |'
+  hasnt everity
 }
 
 @test "per day: spend by host family and reviews by path" {
@@ -169,29 +173,49 @@ three_reviews() {
   has "| $TODAY | \$3.00 | \$2.24 | \$5.24 | 1 | 1 | 0 |"
 }
 
-@test "a major finding is listed with its PR link, file, line and title, and no message body" {
-  one_finding "$(finding major src/a.sh 40 'The loop never ends')"
+@test "a finding is listed with its PR link, file, line, title and condition, and no message or effect" {
+  one_finding "$(finding 'The list is empty.' src/a.sh 40 'The loop never ends')"
   posted reviews 7 donpetry-bot "$SHA_A" 'Nothing here.'
   report
   [ "$status" -eq 0 ]
   has 'https://github.com/o/.r/pull/7'
   has '`src/a.sh:40`'
   has '`The loop never ends`'
+  has 'condition: `The list is empty.`'
   has 'also raised by pr-review: **no**'
-  hasnt SECRET-MESSAGE-BODY
+  hasnt SECRET-
 }
 
-@test "minor and info findings are counted, not listed" {
-  one_finding "$(finding minor src/a.sh 40 'A small matter')"
+@test "every finding of a stored Result with a severity is listed, its condition not recorded" {
+  local all='[]' severity
+  for severity in blocking major minor info; do
+    all="$(jq -nc --argjson a "$all" --argjson b "$(rated "$severity" src/a.sh 40 "Was $severity")" '$a + $b')"
+  done
+  one_finding "$all"
   report
   [ "$status" -eq 0 ]
-  hasnt 'A small matter'
-  has 'No `blocking` or `major` finding.'
+  hasnt 'could not be read'
+  for severity in blocking major minor info; do has "\`Was $severity\` — condition: not recorded"; done
+}
+
+@test "no finding says so" {
+  one_finding '[]'
+  report
+  [ "$status" -eq 0 ]
+  has 'No finding.'
+}
+
+@test "a hostile condition stays inside one code span on one line" {
+  # shellcheck disable=SC2016  # Markdown, not a command
+  one_finding "$(finding $'``` @octocat\n\n# <img src=x>\u202e' src/a.sh 4 t)"
+  report
+  [ "$status" -eq 0 ]
+  has 'condition: ```` ``` @octocat # <img src=x>? ````'
 }
 
 @test "also raised: the same file within 5 lines, and not at 6" {
   local at
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   for at in 35 45; do
     posted reviews 7 donpetry-bot "$SHA_A" "- **major** (\`src/a.sh:$at\`): it"
     report
@@ -206,7 +230,7 @@ three_reviews() {
 
 @test "also raised: a range, a link, words, and a finding posted as JSON" {
   local text
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   for text in '`src/a.sh:10-36`' 'src/a.sh#L10-L36' '`src/a.sh`, lines 10-36' '`src/a.sh` (line 41)' \
               '{"message":"m","file":"src/a.sh","line":41}' \
               "https://github.com/o/.r/blob/$SHA_A/src/a.sh#L41"; do
@@ -218,7 +242,7 @@ three_reviews() {
 
 @test "also raised: another file whose name holds this one's does not count" {
   local text
-  one_finding "$(finding blocking a.sh 40 t)"
+  one_finding "$(finding c a.sh 40 t)"
   for text in 'src/a.sh:40' 'a.sh.bak:40' 'aa.sh:40' 'axsh:40'; do
     posted reviews 7 donpetry-bot "$SHA_A" "$text"
     report
@@ -227,7 +251,7 @@ three_reviews() {
 }
 
 @test "also raised: only pr-review's own review of the same commit counts" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   posted reviews 7 donpetry-bot "$SHA_B" 'src/a.sh:40'
   report
   has 'also raised by pr-review: **not known** (it posted no review of this commit)'
@@ -237,7 +261,7 @@ three_reviews() {
 }
 
 @test "also raised: an escalation of the commit is compared as a review is" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:45`.'
   report
   [ "$status" -eq 0 ]
@@ -256,7 +280,7 @@ three_reviews() {
 }
 
 @test "also raised: two escalations on one PR, each for its own commit, are each read for theirs" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   escalated 7 donpetry-bot "$SHA_A" 'It breaks at `src/a.sh:40`.'
   local first
   first="$(cat "$FIX/comments.7")"
@@ -277,7 +301,7 @@ three_reviews() {
 }
 
 @test "also raised: an escalation of another commit does not count, whatever its summary names" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   escalated 7 donpetry-bot "$SHA_B" "Unlike (risk: LOW, reviewed commit \`$SHA_A\`), src/a.sh:40 breaks."
   report
   [ "$status" -eq 0 ]
@@ -285,7 +309,7 @@ three_reviews() {
 }
 
 @test "also raised: an escalation that was replaced is said to be" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   escalated 7 donpetry-bot "$SHA_B" 'src/a.sh:40' 2026-01-01T12:00:00Z
   report
   [ "$status" -eq 0 ]
@@ -297,7 +321,7 @@ three_reviews() {
 }
 
 @test "also raised: an escalation by another account is ignored" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   escalated 7 somebody "$SHA_A" 'src/a.sh:40'
   report
   [ "$status" -eq 0 ]
@@ -319,7 +343,7 @@ three_reviews() {
 }
 
 @test "also raised: reviews that cannot be read are not a no" {
-  one_finding "$(finding blocking src/a.sh 40 t)"
+  one_finding "$(finding c src/a.sh 40 t)"
   posted reviews 7 donpetry-bot "$SHA_A" 'src/a.sh:40'
   touch "$FIX/fail.comments.7"
   report
@@ -328,7 +352,7 @@ three_reviews() {
 }
 
 @test "a finding with no file or no line is listed and says it cannot be compared" {
-  one_finding "$(jq -nc --argjson a "$(finding major null null 'No place')" --argjson b "$(finding major src/a.sh null 'No line')" '$a + $b')"
+  one_finding "$(jq -nc --argjson a "$(finding c null null 'No place')" --argjson b "$(finding c src/a.sh null 'No line')" '$a + $b')"
   posted reviews 7 donpetry-bot "$SHA_A" 'src/a.sh:40'
   report
   [ "$status" -eq 0 ]
@@ -339,7 +363,7 @@ three_reviews() {
 
 @test "a hostile title stays inside one code span on one line" {
   # shellcheck disable=SC2016  # Markdown, not a command
-  one_finding "$(finding major 'src/a`b.sh' 4 '``` @octocat | <img src=x> [a](http://e.x) \')"
+  one_finding "$(finding c 'src/a`b.sh' 4 '``` @octocat | <img src=x> [a](http://e.x) \')"
   report
   [ "$status" -eq 0 ]
   has '```` ``` @octocat | <img src=x> [a](http://e.x) \ ````'
@@ -347,7 +371,7 @@ three_reviews() {
 }
 
 @test "a control or bidi character in a file name is shown as ?" {
-  one_finding "$(finding major $'src/a\nb\u202ec.sh' 4 t)"
+  one_finding "$(finding c $'src/a\nb\u202ec.sh' 4 t)"
   report
   [ "$status" -eq 0 ]
   has '`src/a?b?c.sh:4`'
@@ -407,7 +431,7 @@ three_reviews() {
 }
 
 @test "a Result of another shape does not reach the report" {
-  one_finding "$(finding wrecking src/a.sh 4 'Injected title')"
+  one_finding "$(rated wrecking src/a.sh 4 'Injected title')"
   report
   [ "$status" -eq 0 ]
   hasnt 'Injected title'
@@ -572,7 +596,7 @@ mark_result() {
 }
 
 @test "an artifact from a fork's run is ignored and counted" {
-  one_finding "$(finding major src/a.sh 4 'From a fork')"
+  one_finding "$(finding c src/a.sh 4 'From a fork')"
   jq '.artifacts[0].workflow_run.head_repository_id = 2' "$FIX/artifacts" > "$FIX/x"
   mv "$FIX/x" "$FIX/artifacts"
   report
@@ -612,7 +636,7 @@ mark_result() {
 }
 
 @test "it only reads: no request but GETs" {
-  one_finding "$(finding major src/a.sh 4 t)"
+  one_finding "$(finding c src/a.sh 4 t)"
   report
   [ "$status" -eq 0 ]
   ! grep -qE -- '(-X|--method|-f|-F|--input|comment|create)( |$)' "$FIX/gh.log" || false

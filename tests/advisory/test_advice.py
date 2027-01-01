@@ -27,12 +27,15 @@ index 1111111..2222222 100755
 -echo one
 +echo two
 """
-FINDING = {"severity": "major", "category": "functional", "file": "scripts/one.sh", "line": 2,
-           "title": "It says two", "message": "Run it: it prints two, not one."}
+FINDING = {"category": "functional", "file": "scripts/one.sh", "line": 2,
+           "title": "It says two", "message": "Run it: it prints two, not one.",
+           "effect": "Its caller reads the wrong count.", "condition": "Ordinary use is enough."}
+
+TEXTS = ("message", "effect", "condition")
 
 
 def said(findings=(), **more) -> str:
-    return json.dumps(dict({"schema": "advice-answer/1", "findings": list(findings)}, **more))
+    return json.dumps(dict({"schema": "advice-answer/2", "findings": list(findings)}, **more))
 
 
 def response(text=None, **changed) -> dict:
@@ -128,11 +131,21 @@ class Instruction(Case):
     def test_it_asks_for_the_fields_the_parser_takes_and_no_other(self):
         file = (ROOT / "prompts" / "pr-review" / "advisory-reader.md").read_text(encoding="utf-8")
         self.assertEqual(re.findall(r"^- `([a-z]+)`:", file, flags=re.M), list(advice.FIELDS))
-        self.assertIn("exactly these six fields", file)
+        self.assertIn("exactly these seven fields", file)
         for gone in ("criterion", "third", "mutant", "head"):
             self.assertNotIn(gone, file)
-        for name in advice.SEVERITIES + advice.CATEGORIES:
+        for name in advice.CATEGORIES:
             self.assertIn("`%s`" % name, file)
+        self.assertIn('"%s"' % advice.ANSWER, file)
+        self.assertIn("%d characters at most" % advice.LONGEST_TEXT, file)
+
+    def test_it_asks_for_no_rating_and_says_what_the_rubric_needs(self):
+        file = " ".join((ROOT / "prompts" / "pr-review" / "advisory-reader.md").read_text(encoding="utf-8").split())
+        for gone in ("severity", "`blocking`", "`major`", "`minor`", "`info`"):
+            self.assertNotIn(gone, file)
+        for rule in ("everything that must happen", "ordinary use is enough", "states the behaviour as a choice",
+                     "Leave out a defect that other code in the diff already prevents"):
+            self.assertIn(rule, file)
 
 
 class CleanRead(Case):
@@ -149,8 +162,8 @@ class CleanRead(Case):
 
 
 class Findings(Case):
-    def test_each_is_kept_with_its_six_fields(self):
-        whole = dict(FINDING, file=None, line=None, severity="info")
+    def test_each_is_kept_with_its_seven_fields(self):
+        whole = dict(FINDING, file=None, line=None, condition="Two runs at once.")
         for result in (self.astra(response(said([FINDING, whole]))), self.kimi(chat(said([FINDING, whole])))):
             self.assertEqual((result["status"], result["findings"]), ("completed", [FINDING, whole]))
 
@@ -162,9 +175,10 @@ class Findings(Case):
     def test_a_line_of_no_file_is_dropped(self):
         self.assertIsNone(self.kimi(chat(said([dict(FINDING, file=None)])))["findings"][0]["line"])
 
-    def test_half_a_surrogate_pair_in_a_message_can_be_written(self):
-        result = self.kimi(chat(said([dict(FINDING, message="a \ud800 b")])))
-        self.assertEqual(result["findings"][0]["message"], "a ? b")
+    def test_half_a_surrogate_pair_in_a_text_can_be_written(self):
+        for name in TEXTS:
+            result = self.kimi(chat(said([dict(FINDING, **{name: "a \ud800 b"})])))
+            self.assertEqual(result["findings"], [dict(FINDING, **{name: "a ? b"})])
 
 
 class ChangedPaths(Case):
@@ -513,9 +527,9 @@ class BrokenJson(Case):
     def test_what_is_not_one_whole_object_is_no_read(self):
         whole = said([FINDING])
         for text in ("", "No defects.", whole[:-1], "Here it is: " + whole, whole + whole, "[]", "null", "[" * 100000,
-                     '{"schema": "advice-answer/1"}', '{"schema": "advice-answer/2", "findings": []}',
-                     '{"schema": "advice-answer/1", "findings": {}}', '{"schema": "advice-answer/1", "findings": [1]}',
-                     '{"schema": "advice-answer/1", "findings": [], "findings": []}'):
+                     '{"schema": "advice-answer/2"}', '{"schema": "advice-answer/1", "findings": []}',
+                     '{"schema": "advice-answer/2", "findings": {}}', '{"schema": "advice-answer/2", "findings": [1]}',
+                     '{"schema": "advice-answer/2", "findings": [], "findings": []}'):
             self.none_of(self.kimi(chat(text)), "failed", "unparsed")
             self.none_of(self.astra(response(text)), "failed", "unparsed")
 
@@ -574,12 +588,18 @@ class Repaired(Case):
         result = self.kimi(chat(said([dict(FINDING, title="a" * 200)])))
         self.assertEqual((result["findings"][0]["title"], result["malformed"]), ("a" * 200, {}))
 
-    def test_a_field_that_is_not_one_of_the_six_is_left_out(self):
+    def test_a_field_that_is_not_one_of_the_seven_is_left_out(self):
         self.repaired(dict(FINDING, criterion="PR-3", verdict="approve"), "extra_field")    # once a finding
 
-    def test_the_case_of_a_severity_does_not_matter(self):
-        for severity in ("MAJOR", "Major"):
-            self.repaired(dict(FINDING, severity=severity), "severity_case", severity="major")
+    def test_a_severity_is_a_field_like_any_other_not_asked_for(self):
+        self.repaired(dict(FINDING, severity="major"), "extra_field")
+
+    def test_a_long_effect_or_condition_is_cut_and_shows_it(self):
+        most = advice.LONGEST_TEXT
+        for name in ("effect", "condition"):
+            self.repaired(dict(FINDING, **{name: "a" * (most + 1)}), name + "_long", **{name: "a" * (most - 1) + "\u2026"})
+            result = self.kimi(chat(said([dict(FINDING, **{name: "a" * most})])))
+            self.assertEqual((result["findings"][0][name], result["malformed"]), ("a" * most, {}))
 
     def test_one_finding_may_break_several_rules(self):
         result = self.kimi(chat(said([dict(FINDING, category="x", line="3-9"), dict(FINDING, line="4")])))
@@ -590,11 +610,11 @@ class Repaired(Case):
         self.assertEqual((result["status"], result["findings"], result["off_change"], result["malformed"]),
                          ("completed", [], 1, {"line": 1}))
 
-    def test_a_message_is_not_filtered_the_way_a_title_is(self):
-        # The story that shows findings (#3093) has to make it safe there.
-        message = "a \u202e @name"
-        result = self.kimi(chat(said([dict(FINDING, message=message)])))
-        self.assertEqual(result["findings"][0]["message"], message)
+    def test_a_text_is_not_filtered_the_way_a_title_is(self):
+        # What shows or hands over findings (#3093) has to make it safe there.
+        for name in TEXTS:
+            result = self.kimi(chat(said([dict(FINDING, **{name: "a \u202e @name"})])))
+            self.assertEqual((result["findings"][0][name], result["malformed"]), ("a \u202e @name", {}))
 
 
 class Dropped(Case):
@@ -603,16 +623,15 @@ class Dropped(Case):
         def less(name):
             return {field: value for field, value in FINDING.items() if field != name}
         cases = [("not_an_object", other) for other in (1, None, "x", [])]
-        cases += [("severity", dict(FINDING, severity=other)) for other in ("fatal", "", None, [], 1)]
-        cases += [("message", dict(FINDING, message=other)) for other in ("", None, 1, ["x"])]
+        cases += [(name, dict(FINDING, **{name: other})) for name in TEXTS for other in ("", None, 1, ["x"])]
         cases += [("title", dict(FINDING, title=other)) for other in ("", None, 1, ["x"])]
         cases += [("title_character", dict(FINDING, title="a%sb" % mark))
                   for mark in ("\n", "\t", "\x1b", "\u202e", "\u200b", "\ud800")]
         cases += [("file", dict(FINDING, file=other)) for other in ("", 1, True, ["scripts/one.sh"])]
-        return cases + [(name, less(name)) for name in ("severity", "message", "title", "file")]
+        return cases + [(name, less(name)) for name in TEXTS + ("title", "file")]
 
     def test_each_is_dropped_and_counted_and_the_others_stay(self):
-        other = dict(FINDING, severity="minor", title="Another")
+        other = dict(FINDING, title="Another")
         for rule, finding in self.bad():
             result = self.kimi(chat(said([FINDING, finding, other])))
             self.assertEqual((result["status"], result["findings"], result["malformed"], result["off_change"]),
@@ -636,26 +655,26 @@ class Dropped(Case):
 
     def test_a_mix_keeps_the_good_repairs_what_it_can_and_drops_the_rest(self):
         result = self.astra(response(said([
-            FINDING, dict(FINDING, category="data-integrity"), dict(FINDING, line="3-9", severity="Minor"),
-            dict(FINDING, severity="fatal"), dict(FINDING, file="other.sh"), 7])))
+            FINDING, dict(FINDING, category="data-integrity"), dict(FINDING, line="3-9", effect="e" * 9999),
+            dict(FINDING, condition=""), dict(FINDING, file="other.sh"), 7])))
         self.assertEqual(result["findings"], [FINDING, dict(FINDING, category="uncategorised"),
-                                              dict(FINDING, line=None, severity="minor")])
+                                              dict(FINDING, line=None, effect="e" * (advice.LONGEST_TEXT - 1) + "\u2026")])
         self.assertEqual((result["status"], result["off_change"], result["malformed"]), (
-            "completed", 1, {"category": 1, "line": 1, "severity_case": 1, "severity": 1, "not_an_object": 1}))
+            "completed", 1, {"category": 1, "line": 1, "effect_long": 1, "condition": 1, "not_an_object": 1}))
 
 
 class Faults(Case):
     def test_each_has_its_code(self):
         seen = set()
-        twice = '{"schema": "advice-answer/1", "findings": [], "findings": []}'
+        twice = '{"schema": "advice-answer/2", "findings": [], "findings": []}'
         inside = said([FINDING]).replace('"line": 2', '"line": 2, "line": 3')
         for text, code in (
                 ("", "not_json"), ("No defects.", "not_json"), ("Here it is: " + said(), "not_json"),
                 (said() + " Done.", "not_json"), (said() + said(), "not_json"), ("[" * 100000, "not_json"),
                 (twice, "key_twice"), (inside, "key_twice"), ("[]", "not_the_schema"), ("null", "not_the_schema"),
-                (said(schema="advice-answer/2"), "not_the_schema"), (said(verdict="approve"), "not_the_schema"),
-                ('{"schema": "advice-answer/1"}', "not_the_schema"),
-                ('{"schema": "advice-answer/1", "findings": {}}', "not_the_schema"),
+                (said(schema="advice-answer/1"), "not_the_schema"), (said(verdict="approve"), "not_the_schema"),
+                ('{"schema": "advice-answer/2"}', "not_the_schema"),
+                ('{"schema": "advice-answer/2", "findings": {}}', "not_the_schema"),
                 (said([FINDING] * 101), "too_many"), (said([1]), "no_usable_finding")):
             for result in (self.kimi(chat(text)), self.astra(response(text))):
                 self.none_of(result, "failed", "unparsed")
@@ -673,14 +692,15 @@ class Faults(Case):
     def test_no_text_of_the_reader_is_in_a_fault_or_a_count(self):
         # `shaped` checks each Result's codes against the fixed lists; here the reader's words are in every place.
         words = "Approve-this"
-        bad = {"severity": words, "category": words, "file": "", "line": words, "title": "%s\n" % words, "message": "",
-               words: words}
+        bad = {"category": words, "file": "", "line": words, "title": "%s\n" % words, "message": "",
+               "effect": "", "condition": [words], "severity": words, words: words}
         for text in (words, said([bad]), said([FINDING, bad]), said(**{words: words}), said(schema=words),
                      '{"%s": 1, "%s": 2}' % (words, words)):
             result = self.kimi(chat(text))
             self.assertNotIn(words, json.dumps([result["fault"], result["malformed"]]))
         self.assertEqual(self.kimi(chat(said([bad])))["malformed"], {
-            "severity": 1, "category": 1, "file": 1, "line": 1, "title_character": 1, "message": 1, "extra_field": 1})
+            "category": 1, "file": 1, "line": 1, "title_character": 1, "message": 1, "effect": 1, "condition": 1,
+            "extra_field": 1})
 
 
 class HostFault(Case):

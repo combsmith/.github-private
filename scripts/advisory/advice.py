@@ -74,18 +74,19 @@ FAULTS = {"content_filter": "refused", "context_length_exceeded": "too_large", "
 # gives a key twice; it is not the object asked for; it has more than MOST findings; it has findings and none is usable.
 UNPARSED = ("not_text", "not_json", "key_twice", "not_the_schema", "too_many", "no_usable_finding")
 # The rules a finding may break. The first are repaired; one that breaks any of the others is dropped.
-REPAIRED = ("category", "line", "title_long", "extra_field", "severity_case")
-DROPPED = ("not_an_object", "severity", "message", "title", "title_character", "file")
+REPAIRED = ("category", "line", "title_long", "extra_field", "effect_long", "condition_long")
+DROPPED = ("not_an_object", "message", "effect", "condition", "title", "title_character", "file")
 RULES = REPAIRED + DROPPED
 
-ANSWER = "advice-answer/1"
-FIELDS = ("severity", "category", "file", "line", "title", "message")
-SEVERITIES = ("blocking", "major", "minor", "info")
+ANSWER = "advice-answer/2"
+FIELDS = ("category", "file", "line", "title", "message", "effect", "condition")
+TEXTS = ("message", "effect", "condition")
 CATEGORIES = ("functional", "security", "architecture", "delivery", "reliability", "requirements", "mechanical",
               "uncategorised")
 MOST = 100                  # the findings one answer may hold, as the instruction says
 LAST_LINE = 999999999
 LONGEST_TITLE = 200
+LONGEST_TEXT = 500          # of an effect or a condition, as the instruction says
 # One line: no control, no mark that hides or turns text, no half of a surrogate pair.
 TITLE = re.compile("[^\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb"
                    "\U000e0000-\U000e007f]+")
@@ -415,7 +416,7 @@ def _once(pairs: list) -> dict:
 
 
 def _finding(said) -> tuple:
-    """`(finding, broken)`: one finding with its six fields, repaired where it can be, or None where it cannot be used;
+    """`(finding, broken)`: one finding with its seven fields, repaired where it can be, or None where it cannot be used;
     and the codes of RULES it broke. A field left out is as one of a wrong value."""
     if not isinstance(said, dict):
         return None, {"not_an_object"}
@@ -423,17 +424,11 @@ def _finding(said) -> tuple:
     if set(said) - set(FIELDS):
         broken.add("extra_field")
 
-    severity = finding["severity"].lower() if isinstance(finding["severity"], str) else None
-    if severity not in SEVERITIES:
-        broken.add("severity")
-    elif severity != finding["severity"]:
-        broken.add("severity_case")
-        finding["severity"] = severity
     if finding["category"] not in CATEGORIES:
         broken.add("category")
         finding["category"] = "uncategorised"
 
-    file, line, title, message = (finding[name] for name in ("file", "line", "title", "message"))
+    file, line, title = (finding[name] for name in ("file", "line", "title"))
     if "file" not in said or not (file is None or (isinstance(file, str) and file != "")):
         broken.add("file")
     if "line" not in said or not (line is None or (type(line) is int and 1 <= line <= LAST_LINE)):
@@ -448,8 +443,13 @@ def _finding(said) -> tuple:
         if len(title) > LONGEST_TITLE:
             broken.add("title_long")
             finding["title"] = title[:LONGEST_TITLE]
-    if not isinstance(message, str) or message == "":
-        broken.add("message")
+    for name in TEXTS:
+        text = finding[name]
+        if not isinstance(text, str) or text == "":
+            broken.add(name)
+        elif name != "message" and len(text) > LONGEST_TEXT:
+            broken.add(name + "_long")
+            finding[name] = text[:LONGEST_TEXT - 1] + "\u2026"     # a condition cut short must not read as whole
     return (None if broken.intersection(DROPPED) else finding), broken
 
 
@@ -476,7 +476,8 @@ def _kept(finding: dict) -> dict:
     if finding["file"] is None:
         finding["line"] = None      # a line of no file names no place
     # JSON allows half a surrogate pair, which no UTF-8 file can hold: it is a "?".
-    finding["message"] = finding["message"].encode("utf-8", "replace").decode("utf-8")
+    for name in TEXTS:
+        finding[name] = finding[name].encode("utf-8", "replace").decode("utf-8")
     return finding
 
 

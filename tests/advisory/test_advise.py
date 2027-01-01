@@ -38,7 +38,7 @@ index 1111111..2222222 100755
 -echo one
 +echo two-in-the-diff
 """
-CLEAN = '{"schema": "advice-answer/1", "findings": []}'
+CLEAN = '{"schema": "advice-answer/2", "findings": []}'
 VENDOR = "the vendor's own words"
 
 
@@ -524,8 +524,9 @@ class KeysAndLog(Case):
             self.assertNotIn(held, written)
 
     def test_the_log_says_why_an_answer_was_unusable_and_what_was_malformed(self):
-        good = {"severity": "major", "category": "data-integrity", "file": None, "line": "3-9", "title": "T", "message": "M"}
-        text = json.dumps({"schema": "advice-answer/1", "findings": [good, dict(good, line=None), dict(good, title="")]})
+        good = {"category": "data-integrity", "file": None, "line": "3-9", "title": "T", "message": "M", "effect": "E",
+                "condition": "C"}
+        text = json.dumps({"schema": "advice-answer/2", "findings": [good, dict(good, line=None), dict(good, title="")]})
         self.run_it("deep", kimi=[chat(text=text)], astra=[response("completed", text="no JSON")])
         line = {line.split()[1]: line.split() for line in self.log.splitlines()}
         for word in ("status=completed", "findings=2", "malformed_category=3", "malformed_line=2", "malformed_title=1"):
@@ -573,8 +574,8 @@ def file_of(name: str, *lines: str) -> str:
 
 def said(*findings) -> str:
     """The text of an answer with a finding, `(file, title)`, for each."""
-    return json.dumps({"schema": "advice-answer/1", "findings": [
-        {"severity": "major", "category": "functional", "file": file, "line": 1, "title": title, "message": "M"}
+    return json.dumps({"schema": "advice-answer/2", "findings": [
+        {"category": "functional", "file": file, "line": 1, "title": title, "message": "M", "effect": "E", "condition": "C"}
         for file, title in findings]})
 
 
@@ -616,6 +617,7 @@ class Parts(Long):
         result = self.read_it(kimi=[chat(text=said(("src/2.py", "A"), ("other.py", "B"))), chat(),
                                     chat(text=said(("src/2.py", "C"), ("other.py", "D"), ("src/2.py", "")))])["kimi"]
         self.assertEqual([f["title"] for f in result["findings"]], ["A", "C"])
+        self.assertEqual([(f["effect"], f["condition"]) for f in result["findings"]], [("E", "C")] * 2)
         self.assertEqual((result["status"], result["reason"], result["off_change"], result["malformed"]),
                          ("completed", None, 2, {"title": 1}))
         usage = dict(result["usage"], seconds=0)
@@ -650,6 +652,7 @@ class Parts(Long):
             result = self.read_it(kimi=[chat(text=said(("src/0.py", "A"))), failed, chat(text=said(("src/2.py", "C")))])["kimi"]
             self.assertEqual(self.told("kimi"), [1, 2, 3])
             self.assertEqual([f["title"] for f in result["findings"]], ["A", "C"])
+            self.assertEqual([(f["effect"], f["condition"]) for f in result["findings"]], [("E", "C")] * 2)
             self.assertEqual((result["status"], result["reason"]), ("incomplete", reason))
             self.assertEqual(result["parts"], {"count": 3, "read": 2, "not_read": ["src/1.py"]})
         self.assertIn("parts=3 parts_read=2 files_not_read=1", self.log)
