@@ -169,7 +169,8 @@ O/' -e '}' \
 #     comments stripped.
 #   - a token run on into a comment's closing `-->`: the full pass eats its
 #     dashes, the comment then covers other text, and a token it split is not
-#     joined. Seen as fewer `-->` after the full pass than before it.
+#     joined. Seen as fewer `-->`, or a different count of `<!--`, after the
+#     full pass than before it.
 #   - a comment whose `<!--` or `-->` was on a line the key-block pass
 #     dropped: the comments then pair up differently, and the part of a token
 #     a comment split, or text one hid, would show. Seen as fewer `<!--` or
@@ -177,7 +178,8 @@ O/' -e '}' \
 #     key header.
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
-# output.
+# output, and a failed write of the output returns 1. Every failing step is
+# checked, so a caller's errexit cannot stop the function before its cleanup.
 redact_for_markdown() {
   local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh
   d="$(mktemp -d)" || return 1

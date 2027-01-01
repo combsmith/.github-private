@@ -429,6 +429,31 @@ after" ]
   [ "$out" = "plain text" ]
 }
 
+# The same for the `<!--` counts and for the counts on the raw input, which run
+# only when the input holds a key header (security read of the #3199 merge).
+@test "redact_for_markdown: a grep error on any delimiter count fails closed, with and without pipefail" {
+  in1="ghp_FAKE<!-- sk-FAKEFAKEFAKEFAKEFAKEFAKE-->TAILTAILTAILTAILTAIL22 end"
+  in2="x <!-- c --> y ${B}K${E}"
+  local delim f po inp
+  for inp in "$in1" "$in2"; do
+    out="$(printf '%s\n' "$inp" | redact_for_markdown)"
+    [ -n "$out" ]
+  done
+  for delim in '<!--' '-->'; do
+    for f in blocks tokens in; do
+      inp="$in1"; [ "$f" = in ] && inp="$in2"
+      for po in +o -o; do
+        out="$(set "$po" pipefail
+          FAIL_ON="$f" FAIL_DELIM="$delim"
+          grep() { case " $* " in *" -- $FAIL_DELIM "*"/$FAIL_ON "*) return 2 ;; esac; command grep "$@"; }
+          printf '%s\n' "$inp" | redact_for_markdown)" && rc=0 || rc=$?
+        [ "$rc" -ne 0 ] || { echo "$delim $f $po: rc 0"; return 1; }
+        [ -z "$out" ] || { echo "$delim $f $po: $out"; return 1; }
+      done
+    done
+  done
+}
+
 @test "redact_for_markdown: a failed last stage returns 1 with no output" {
   # The second strip call is the last stage's; it writes part of its text first.
   n=0
