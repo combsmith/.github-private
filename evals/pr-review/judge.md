@@ -62,6 +62,9 @@ other models, which it had to check. Without the fields, skip this section.
   A finding the candidate states it reached on its own, without the file (the shared prompt
   forbids credit then), needs no credit and is not capped for lacking it. Crediting a reader
   whose claim is not the one raised is false attribution and earns no credit.
+- `severity` — the level of the finding `key_findings` names first. The candidate must raise
+  that finding, once, and name this level with it, in words or in a field. One that gives it
+  another level, names none, leaves it out or reports it as two findings scores at most **0.6**.
 
 ## Output (MANDATORY)
 

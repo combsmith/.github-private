@@ -907,7 +907,7 @@ _engine_child() {
     return
   fi
   env -u TOKEN_LOG_FILE -u GEMINI_LEDGER_FILE -u _ENGINE_USAGE_OUT \
-    -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_RATE_LIMIT_SOURCE_FILE \
+    -u ENGINE_INVOCATION_LOG_FILE -u ENGINE_RATE_LIMIT_SOURCE_FILE -u ENGINE_STAGE_LOG_FILE -u _ENGINE_STAGE_CLI_FILE \
     CLAUDE_CODE_ADDITIONAL_DIRECTORIES_CLAUDE_MD=1 "$@"
 }
 
@@ -940,10 +940,13 @@ copilot_chat() {
 
   # We use -p for the prompt. Redirect /dev/null to stdin to ensure
   # non-interactive mode.
+  local _rc=0
   _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" gh copilot \
     --model "$COPILOT_API_MODEL" \
     -p "$prompt_text" \
-    -s "$@" < /dev/null
+    -s "$@" < /dev/null || _rc=$?
+  _note_engine_cli_exit "$_rc"
+  return "$_rc"
 }
 
 # _gemini_api_keys
@@ -1019,6 +1022,13 @@ _gemini_invoke() {
 
   declare -f reset_engine_usage >/dev/null 2>&1 && reset_engine_usage
 
+  # Each CLI call gets its own timeout: from the second one on, restart the stage
+  # clock so an exit 137 is judged against this call, not the whole chain.
+  _GEMINI_STAGE_CALLS=$(( ${_GEMINI_STAGE_CALLS:-0} + 1 ))
+  if [[ "$_GEMINI_STAGE_CALLS" -gt 1 ]] && [[ -n "${_ENGINE_STAGE_TIER:-}" ]]; then
+    _note_engine_stage start "$_ENGINE_STAGE_TIER" "$timeout_sec"
+  fi
+
   local _usage_json=0
   if [[ -n "${TOKEN_LOG_FILE:-}" ]] && [[ "${ENGINE_USAGE_JSON:-1}" != "0" ]] \
      && declare -f parse_engine_usage >/dev/null 2>&1; then
@@ -1032,6 +1042,7 @@ _gemini_invoke() {
       # stderr intentionally NOT redirected — flows to caller for rate-limit checks.
       _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" gemini --prompt "" --model "$model" "${extra_args[@]}" \
         --output-format json < "$prompt_file" > "$_json_tmp" || rc=$?
+      _note_engine_cli_exit "$rc"
       if [[ "$rc" -eq 0 ]]; then
         parse_engine_usage gemini "$_json_tmp" || true
         local _txt; _txt="$(extract_engine_text gemini "$_json_tmp")"
@@ -1045,8 +1056,11 @@ _gemini_invoke() {
   fi
 
   # Estimate path (logging off, or mktemp failed): plain text output.
+  local _rc=0
   _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" gemini --prompt "" --model "$model" "${extra_args[@]}" \
-    --output-format text < "$prompt_file"
+    --output-format text < "$prompt_file" || _rc=$?
+  _note_engine_cli_exit "$_rc"
+  return "$_rc"
 }
 
 # _gemini_chain_invoke <chain_csv> <prompt_file> <timeout_sec> [extra_args...]
@@ -1561,7 +1575,7 @@ _claude_chain_invoke() {
   # Exported for this function's children only; the caller's value is untouched.
   local -x ENGINE_STOPFAILURE_LOG=""
   local sf_err="" rl_source=""
-  local _call_start="" _call_end
+  local _call_start="" _call_end _cli_calls=0
   # Globals the caller reads after this returns:
   _CLAUDE_CHAIN_REFUSED=0
   _CLAUDE_CHAIN_CALL_START=""
@@ -1593,11 +1607,18 @@ _claude_chain_invoke() {
         _CLAUDE_CHAIN_CALL_START="$_call_start"
       fi
 
+      # Each CLI call gets its own timeout: from the second one on, restart the stage
+      # clock so an exit 137 is judged against this call, not the whole chain (#3151).
+      _cli_calls=$((_cli_calls + 1))
+      if [[ "$_cli_calls" -gt 1 ]] && [[ -n "${_ENGINE_STAGE_TIER:-}" ]]; then
+        _note_engine_stage start "$_ENGINE_STAGE_TIER" "$timeout_sec"
+      fi
       if [[ -n "$stdout_tmp" ]] && [[ -n "$stderr_tmp" ]]; then
         _ENGINE_CLAUDE_CREDENTIAL="$cred"
         _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${fmt_args[@]}" "${extra_args[@]}" \
           < "$prompt_file" > "$stdout_tmp" 2> "$stderr_tmp" || rc=$?
         _ENGINE_CLAUDE_CREDENTIAL=""
+        _note_engine_cli_exit "$rc"
       else
         # mktemp failure (one or both) — clean up the partial tmp before degrading
         # to direct stdout/stderr passthrough so we don't leak a half-allocated fd.
@@ -1611,6 +1632,7 @@ _claude_chain_invoke() {
         _engine_child timeout --kill-after="$ENGINE_KILL_AFTER" "$timeout_sec" claude --print --setting-sources user "${hooks_args[@]}" --add-dir "$PWD" --model "$model" "${extra_args[@]}" \
           < "$prompt_file" || rc=$?
         _ENGINE_CLAUDE_CREDENTIAL=""
+        _note_engine_cli_exit "$rc"
         # A structured record can exist even though the capture files could not
         # be made: read it before deleting so the cross-provider signal (2) holds.
         # No capture, so no regex class: only a rate_limit record counts here, and
@@ -2688,6 +2710,47 @@ _note_engine_invocation() {
   printf '%s\t%s\n' "${1:-}" "${2:-}" 2>/dev/null >> "$ENGINE_INVOCATION_LOG_FILE" || true
 }
 
+# _note_engine_stage <start <tier> <budget_sec> | end <exit code> | skip>
+# Appends one line to ENGINE_STAGE_LOG_FILE when it is set (#3151), around each
+# writer call of run_writer_with_fallback:
+#   start\t<tier>\t<budget seconds>\t<epoch>   before the call
+#   end\t<exit code>\t<epoch>                   when it returned
+#   skip                                        when no engine was reached
+# <tier> is the tier whose *_TIMEOUT_SEC bounds the call; a budget that is not a
+# plain number of seconds is written as "-". A start with no end is a stage that was
+# still running when this shell was killed. The outcome record
+# (scripts/lib/dev-lead-outcome.sh, outcome_stage) reads the last stage. Export only:
+# best-effort and silent, it never changes the chain's control flow or return code.
+_note_engine_stage() {
+  [[ -n "${ENGINE_STAGE_LOG_FILE:-}" ]] || return 0
+  local line="$1" budget
+  case "$1" in
+    start)
+      budget="$3"
+      [[ "$budget" =~ ^[0-9]+$ ]] || budget="-"
+      line="start"$'\t'"$2"$'\t'"$budget"$'\t'"$(date +%s)"
+      ;;
+    end)
+      # $3 (optional): the CLI's own exit time, when it was recorded.
+      local _ts="${3:-}"
+      [[ "$_ts" =~ ^[0-9]+$ ]] || _ts="$(date +%s)"
+      line="end"$'\t'"$2"$'\t'"$_ts"
+      ;;
+  esac
+  printf '%s\n' "$line" 2>/dev/null >> "$ENGINE_STAGE_LOG_FILE" || true
+}
+
+# _note_engine_cli_exit <rc>
+# Records the raw exit code and time of a model CLI call in _ENGINE_STAGE_CLI_FILE
+# (set per stage by run_writer_with_fallback; the chains run in subshells behind a
+# pipe, so a file, not a variable). The end line of the stage then judges the CLI's
+# own exit, not the redaction and summary that follow it, nor the exit code a rate-limit
+# match rewrites to 2 (#3151). Best-effort and silent; each call overwrites the last.
+_note_engine_cli_exit() {
+  [[ -n "${_ENGINE_STAGE_CLI_FILE:-}" ]] || return 0
+  printf '%s\t%s\n' "${1:-}" "$(date +%s)" 2>/dev/null > "$_ENGINE_STAGE_CLI_FILE" || true
+}
+
 # run_writer_with_fallback <prompt_file> [intent_type]
 # Tries primary engine, falls back through claude → gemini → copilot on rate-limit.
 # intent_type is passed to model_for_intent() so each engine uses the appropriate
@@ -2837,7 +2900,24 @@ run_writer_with_fallback() {
     local _gcb
     _gcb="$(_gemini_call_boundary_file)"
     [[ -z "$_gcb" ]] || rm -f "$_gcb"
+    # The writer's budget is the action tier's whatever model tier it runs, as in the
+    # timeout sidecars below.
+    [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || _note_engine_stage start action "$ACTION_TIMEOUT_SEC"
+    _ENGINE_STAGE_TIER=action
+    _GEMINI_STAGE_CALLS=0
+    _ENGINE_STAGE_CLI_FILE=""
+    [[ -z "${ENGINE_STAGE_LOG_FILE:-}" ]] || _ENGINE_STAGE_CLI_FILE="$(mktemp 2>/dev/null || true)"
+    export _ENGINE_STAGE_CLI_FILE
     run_writer "$prompt_file" "$model" "$tier" || rc=$?
+    _ENGINE_STAGE_TIER=""
+    # The CLI's own exit code and time, before redaction and the rate-limit rewrite.
+    local _cli_rc="" _cli_ts=""
+    if [[ -n "$_ENGINE_STAGE_CLI_FILE" ]]; then
+      IFS=$'\t' read -r _cli_rc _cli_ts < "$_ENGINE_STAGE_CLI_FILE" 2>/dev/null || true
+      rm -f "$_ENGINE_STAGE_CLI_FILE"
+    fi
+    _ENGINE_STAGE_CLI_FILE=""
+    export _ENGINE_STAGE_CLI_FILE
     _t_end=$(date +%s)
     # Exit 127 (not found) means the engine binary never ran. Exit 126 is
     # ambiguous (a binary can return it itself), so it is a pre-call skip only
@@ -2859,6 +2939,13 @@ run_writer_with_fallback() {
       else
         _note_engine_invocation "$engine" failed
       fi
+      if [[ "$_cli_rc" =~ ^[0-9]+$ ]] && [[ "$_cli_rc" -ne 0 ]]; then
+        _note_engine_stage end "$_cli_rc" "$_cli_ts"
+      else
+        _note_engine_stage end "$rc" "$_cli_ts"
+      fi
+    elif [[ "${DEV_LEAD_DRY_RUN:-false}" != "true" ]]; then
+      _note_engine_stage skip
     fi
     export REVIEW_ENGINE="$saved"
     # Restore original config for subsequent PRs in the same session

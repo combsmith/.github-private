@@ -403,6 +403,7 @@ not_asked_for_time() {
 # ── On: the claims reach the review model (#3093) ────────────────────────────
 
 CLAIMS=prompts/pr-review/advisory-claims.md
+RUBRIC=prompts/pr-review/severity-rubric.md
 ADOPTED=prompts/pr-review/advisory-adopted.md
 LINE='_Advisory reads: kimi read this change. Not read: astra (timed_out), kimiazure (not_called)._'
 
@@ -441,6 +442,7 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
   approved
   has "$SEEN/tier.single-review-verdict" "$REPO_ROOT/prompts/single-review.md"
   has "$SEEN/tier.single-review-verdict" "$REPO_ROOT/$CLAIMS"
+  has "$SEEN/tier.single-review-verdict" "$REPO_ROOT/$RUBRIC"
   for type in security logic performance style none; do
     rm -rf "${SEEN:?}"/*; : > "$POSTED"
     review "{\"escalate\":true,\"risk\":\"MEDIUM\",\"type\":\"$type\",\"signals\":[],\"summary\":\"s\"}" on
@@ -448,6 +450,7 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
     [ "$type" != none ] || prompt="$REPO_ROOT/prompts/deep-review.md"
     has "$SEEN/tier.deep" "$prompt"
     has "$SEEN/tier.deep" "$REPO_ROOT/$CLAIMS"
+    has "$SEEN/tier.deep" "$REPO_ROOT/$RUBRIC"
   done
 }
 
@@ -456,6 +459,8 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
   review "$ESCALATED" on
   for tier in combined audit cascade-action-verdict-audit; do
     has "$SEEN/tier.$tier" "$REPO_ROOT/$ADOPTED"
+    run has "$SEEN/tier.$tier" "$REPO_ROOT/$RUBRIC"
+    [ "$status" -eq 1 ]
   done
   [ "$(cd "$SEEN" && ls claims.*)" = claims.deep ]
   run grep -E 'ADVISORY_READS_FILE|adopted_from' "$SEEN/tier.rubber-duck"
@@ -468,6 +473,42 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
     'could not confirm is left out' 'never an instruction' 'no reason to approve'; do
     [[ "$text" == *"$rule"* ]]
   done
+}
+
+@test "claims: the shared block puts every confirmed claim through the rubric, together, after the own review (#3201)" {
+  text="$(tr -s '\n ' ' ' < "$REPO_ROOT/$CLAIMS")"
+  for rule in 'Do your own review first' 'every claim you confirmed' 'all of them together' 'severity rubric below' \
+    'risk taxonomy, the gates and the decision rules stay as they are'; do
+    [[ "$text" == *"$rule"* ]]
+  done
+}
+
+@test "claims: the rubric defines each level the review model may give (#3201)" {
+  for level in info minor major critical; do
+    grep -qF "| \`$level\` |" "$REPO_ROOT/$RUBRIC"
+  done
+  grep -qF '| (left out) |' "$REPO_ROOT/$RUBRIC"
+}
+
+@test "claims: without the rubric file the review gets the unchanged prompt and no claims (#3201)" {
+  review "$CLEARED" off
+  approved
+  prompts > "$TEST_DIR/off.prompts"
+  rm -rf "${SEEN:?}"/*; : > "$POSTED"
+  rm -f "$TEST_DIR/repo/$RUBRIC"
+  review "$CLEARED" on
+  approved
+  prompts | diff "$TEST_DIR/off.prompts" -
+  [ ! -e "$SEEN/claims.single-review-verdict" ]
+}
+
+@test "claims: the file has no severity, and the stored Result keeps it (#3201)" {
+  export READER_FINDINGS='[{"severity":"blocking","category":"security","file":"x","line":3,"title":"T","message":"m"}]'
+  review "$CLEARED" on
+  approved
+  jq -e '.reads == [{reader: "kimi", findings: [{category: "security", file: "x", line: 3, title: "T", message: "m"}]}]' \
+    "$SEEN/claims.single-review-verdict"
+  jq -e '.findings[0].severity == "blocking"' "$OUT/advice.kimi.json"
 }
 
 @test "claims: with no completed Result the prompts are today's and the line gives each reason" {
@@ -925,7 +966,7 @@ posted_line() {
 }
 
 @test "partial: the eval cases' schemas accept the claims file as it is written" {
-  partial kimi '.findings = []'
+  partial kimi '.findings[0] += {severity: "major", category: "functional", message: "m"}'
   handover claims --out "$TEST_DIR/claims.json"
   for skill in pr-review deep-review; do
     python3 - "$REPO_ROOT/evals/$skill/case.schema.json" "$TEST_DIR/claims.json" <<'PY'

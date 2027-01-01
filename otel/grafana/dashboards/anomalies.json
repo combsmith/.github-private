@@ -1,7 +1,7 @@
 {
   "uid": "otel-anomalies",
   "title": "Anomalies (OTel)",
-  "description": "Flagged CI runs (median and MAD outliers), tool loops and cost per successful outcome: the #2882 saved queries, shown exactly as they return (#2906, epic #2703). Those queries carry their own windows (14 days for outliers, 30 for the rest) and ignore the time picker. The change points and Isolation Forest runs the weekly anomaly report stores (otel_agent.anomaly_results, #2907) follow the time picker, by the date of the weekly run. Costs are list-price estimates, not billed amounts.",
+  "description": "Flagged CI runs (median and MAD outliers), tool loops and cost per successful outcome: the #2882 saved queries, shown exactly as they return (#2906, epic #2703). Those queries carry their own windows (14 days for outliers, 30 for the rest) and ignore the time picker. The change points and Isolation Forest runs the weekly anomaly report stores (otel_agent.anomaly_results, #2907) follow the time picker, by the date of the weekly run. So do the terminated runs at the top (#3151). Costs are list-price estimates, not billed amounts.",
   "tags": [
     "otel",
     "agents"
@@ -66,13 +66,113 @@
   ],
   "panels": [
     {
+      "id": 10,
+      "type": "table",
+      "title": "Terminated runs by tier and reason, latest first (run outcome records)",
+      "description": "Runs whose last engine stage was cut short (#3151), from the outcome record's termination: timeout (the stage ran out of its budget), killed (a signal, a cancelled run included) or job_timeout (the job reached timeout-minutes). conclusion often reads success, because a stage timeout is escalated gracefully. last_interaction is the run's last Claude event: several close together at the top are a run of timeouts in progress. The store is converted once a day, so today's runs are not here yet. same_reason_runs counts the runs in range with the same persona, tier and reason. Follows the time picker. Costs are list-price estimates, not billed amounts. A session_id opens the run's last session in the drill-down. Filtered by the Persona variable.",
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(cost|.*_cost|cost_.*)$/"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "currencyUSD"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byRegexp",
+              "options": "/^(from_ms|to_ms)$/"
+            },
+            "properties": [
+              {
+                "id": "custom.hidden",
+                "value": true
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "session_id"
+            },
+            "properties": [
+              {
+                "id": "links",
+                "value": [
+                  {
+                    "title": "Open in the session drill-down",
+                    "url": "/d/otel-session?var-session=${__data.fields.session_id}&var-prompt=all&from=${__data.fields.from_ms}&to=${__data.fields.to_ms}&var-source=$__all&var-persona=$__all"
+                  }
+                ]
+              },
+              {
+                "id": "custom.width",
+                "value": 110
+              }
+            ]
+          }
+        ]
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "format": 1,
+          "sqlFile": "otel/grafana/sql/anomaly-terminated-runs.sql"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "filterByValue",
+          "options": {
+            "type": "include",
+            "match": "all",
+            "filters": [
+              {
+                "fieldName": "persona",
+                "config": {
+                  "id": "regex",
+                  "options": {
+                    "value": "^${persona:regex}$"
+                  }
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "renameByRegex",
+          "options": {
+            "regex": "(.*)_usd$",
+            "renamePattern": "$1"
+          }
+        }
+      ]
+    },
+    {
       "id": 1,
       "type": "table",
       "title": "Flagged runs: far from their persona's normal range (saved query run-outliers-mad)",
       "description": "Each CI run in the last 14 days is scored twice: against its persona and run kind (baseline persona) and against its persona, ring and run kind (baseline persona_ring). run_kind is pr when the run has a pr_number, issue when it has only an issue_number, none otherwise; it keeps short PR runs and long issue runs of one persona apart (#2935). For cost_usd, model_turns, tool_calls, tool_failures, duration_min and max_context the robust z-score is on the log scale: 0.6745 * (ln(1 + value) - log_median) / log_mad. A run is flagged when any metric has |z_score| >= 5.0 (the query's z_threshold); one row per flagged metric, and flagged_metrics lists them all. No z-score for a group of fewer than 20 runs, a metric with fewer than 20 values, or a log MAD of 0. value, median and mad are in the metric's own unit (dollars for cost_usd); z_score is computed from log_median and log_mad, not from median and mad. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change. Filtered by the Persona variable.",
       "gridPos": {
         "x": 0,
-        "y": 0,
+        "y": 9,
         "w": 24,
         "h": 11
       },
@@ -132,7 +232,7 @@
       "description": "The persona + run_kind and persona + ring + run_kind groups with fewer than 20 CI runs in the last 14 days (run_kind: pr, issue or none). They get no z-score, so none of their runs can be flagged above (the #2882 rule); group_runs is the run count. Flags use |z_score| >= 5.0 (the query's z_threshold) over the log-scale median and MAD. Costs are list-price estimates, not billed amounts. Filtered by the Persona variable.",
       "gridPos": {
         "x": 0,
-        "y": 11,
+        "y": 20,
         "w": 24,
         "h": 7
       },
@@ -207,7 +307,7 @@
       "description": "Sessions (CI and laptop) whose last event is in the last 30 days and where a measure is at or above both its floor and its persona's p99: longest_same_tool_run floor 8 consecutive results of one tool, longest_failure_streak floor 4 consecutive failed tool results, retries_after_failure floor 6 model turns that call a tool again within 3 events of its failure. The p99 and the 20-session minimum (the #2882 rule) apply per persona and ingest source (CI or laptop): the p99 is taken over all sessions of the same persona and source in the window and is NULL when that group has fewer than 20 sessions. For example, 10 CI sessions and 10 laptop sessions of one persona each fall below 20 and get no p99; then the floor alone decides. A session that meets a floor but is below its persona's p99 is not listed. Most expensive first; cost is the session's model-turn cost. Costs are list-price estimates, not billed amounts. A session_id opens the session drill-down. Laptop sessions have no persona and show only when Persona is All.",
       "gridPos": {
         "x": 0,
-        "y": 18,
+        "y": 27,
         "w": 24,
         "h": 11
       },
@@ -295,7 +395,7 @@
       "description": "One row per persona. Filtered by the Persona variable. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
       "gridPos": {
         "x": 0,
-        "y": 29,
+        "y": 38,
         "w": 12,
         "h": 9
       },
@@ -384,7 +484,7 @@
       "description": "One row per persona and repository. Filtered by the Persona variable. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
       "gridPos": {
         "x": 12,
-        "y": 29,
+        "y": 38,
         "w": 12,
         "h": 9
       },
@@ -472,7 +572,7 @@
       "description": "One row per work item (the run's PR, else its issue) with a successful attempt; every persona's attempts on it count, so the Persona variable does not filter it. cost_to_first_success sums the first successful attempt and every one before it. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
       "gridPos": {
         "x": 0,
-        "y": 38,
+        "y": 47,
         "w": 12,
         "h": 10
       },
@@ -548,7 +648,7 @@
       "description": "One row per work item (the run's PR, else its issue) with no successful attempt in range: spend that has not yet produced an outcome. Every persona's attempts count, so the Persona variable does not filter it. CI run attempts whose last session event is in the last 30 days. successful = conclusion success and not held; held and failed attempts and fallbacks are counted apart; a run with no outcome record is none of these. cost_per_success = cost / successful_attempts, only for a group of at least 20 attempts (the #2882 rule); below that, counts and sums only. Private repositories fold into one 'private' row. Costs are list-price estimates, not billed amounts. unsettled = true: in the 7-day rewrite window, can still change.",
       "gridPos": {
         "x": 12,
-        "y": 38,
+        "y": 47,
         "w": 12,
         "h": 10
       },
@@ -625,7 +725,7 @@
       "description": "The change points scripts/otel/changepoints.py found in each weekly anomaly report's window (#2885, stored by #2907 in otel_agent.anomaly_results). change_date is the first day of the new level; level_before and level_after are the mean of the series on each side, in the series' unit (dollars for p50_cost_usd and p90_cost_usd, model turns for p90_model_turns, a share for the rates). version_or_ring_change lists every service_version or ring change within 2 days. The time picker selects the weekly runs by run_date; a change point found by more than one run is shown once, from the newest. Costs are list-price estimates, not billed amounts. Filtered by the Persona variable.",
       "gridPos": {
         "x": 0,
-        "y": 48,
+        "y": 57,
         "w": 24,
         "h": 9
       },
@@ -668,7 +768,7 @@
       "description": "Each persona's top runs by Isolation Forest anomaly score in each weekly anomaly report's window (#2888, stored by #2907 in otel_agent.anomaly_results): a candidate list to triage beside the MAD flags above, not a threshold. score: higher is more unusual (about 0.5 is ordinary). top_features: the three features furthest from the persona's median, as robust z-scores. The time picker selects the weekly runs by run_date; a run listed by more than one weekly run is shown once, from the newest. Costs are list-price estimates, not billed amounts. A session_id opens the run's first session in the drill-down. Filtered by the Persona variable.",
       "gridPos": {
         "x": 0,
-        "y": 57,
+        "y": 66,
         "w": 24,
         "h": 11
       },

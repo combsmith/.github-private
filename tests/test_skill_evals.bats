@@ -1161,10 +1161,11 @@ SH
   [ "$(jq .total <<<"$output")" -eq 2 ]
   [ ! -e "$SEEN/plain.reads" ]
   jq -e '. == {reads: [{reader: "kimi", findings: [{title: "CLAIM_TEXT"}]}]}' "$SEEN/claims.reads"
-  # The prompt, the shared block, then the case; without claims, the prompt and the case.
+  # The prompt, the shared block with the rubric, then the case; without claims, the prompt and the case.
   context() { printf '\n\n## Pre-fetched PR context\n\n%s\nCASE_CONTEXT\n' "$1"; }
   { cat "$ROOT/prompts/deep-review.md"; context MARKER_APPROVE; } | diff - "$SEEN/plain.prompt"
   { cat "$ROOT/prompts/deep-review.md"; printf '\n\n---\n\n'; cat "$ROOT/prompts/pr-review/advisory-claims.md"
+    printf '\n'; cat "$ROOT/prompts/pr-review/severity-rubric.md"
     context MARKER_ESCALATE; } | diff - "$SEEN/claims.prompt"
 }
 
@@ -1220,9 +1221,76 @@ SH
   done
 }
 
+@test "claims: both review skills hold the six severity cases, each with a level or a claim to leave out (#3201)" {
+  for skill in pr-review deep-review; do
+    # <split> <id> <the level, or none where the claim must not appear> <number of readers with a claim>
+    while read -r split id level readers; do
+      jq -se --arg id "$id" --arg level "$level" --argjson readers "$readers" 'map(select(.id == $id))
+        | length == 1 and (.[0]
+          | ([.advisory_reads.reads[] | select(.findings != [])] | length) == $readers
+          and if $level == "none" then (.expected | (has("severity") | not) and (.must_not_raise | length) == 1)
+              else .expected.severity == $level end)' "$ROOT/evals/$skill/$split/cases.jsonl"
+    done <<'CASES'
+dev deep-severity-ordinary-use major 1
+dev deep-severity-handled-elsewhere none 1
+holdout deep-severity-two-conditions info 1
+holdout deep-severity-stated-choice info 1
+holdout deep-severity-same-defect-twice minor 2
+holdout deep-severity-two-make-one major 2
+CASES
+  done
+}
+
+@test "claims: the same-defect case shows and tests what its template uses, and its diff adds up (#3205)" {
+  local id=deep-severity-same-defect-twice
+  for skill in pr-review deep-review; do
+    jq -c --arg id "$id" 'select(.id == $id)' "$ROOT/evals/$skill/holdout/cases.jsonl" >"$TMP/$skill.case"
+  done
+  diff "$TMP/pr-review.case" "$TMP/deep-review.case"
+  python3 - "$TMP/deep-review.case" <<'PY'
+import json, re, sys
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    text = json.load(f)["input"]
+listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
+assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed)
+
+diff = text.split("\nDiff:\n", 1)[1].split("\n\nCI: ", 1)[0]
+counted, added = {}, {}
+for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+    path = re.match(r"a/(\S+) b/\1\n", part)[1]
+    plus = minus = 0
+    for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
+        header, *lines = hunk.rstrip("\n").split("\n")
+        old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
+        signs = [line[:1] or " " for line in lines]
+        assert set(signs) <= {" ", "+", "-"}, (path, header)
+        assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (path, header)
+        plus, minus = plus + signs.count("+"), minus + signs.count("-")
+        added[path] = added.get(path, "") + "".join(line[1:] + "\n" for line in lines if line[:1] == "+")
+    counted[path] = (plus, minus)
+assert counted == listed, (counted, listed)
+
+assert "age(comment.seconds_old)" in added["templates/comment.html"]
+assert 'pages.globals["age"] = age' in added.get("src/comments.py", ""), "the template gets no age()"
+assert "def seconds_old(self):" in added["src/comments.py"], "a comment has no seconds_old"
+assert "show(Comment(" in added["tests/test_comments.py"], "no test renders the template"
+PY
+}
+
+@test "claims: no case shows a reader's severity, and the rubric quotes no case (#3201)" {
+  local rubric
+  rubric="$(tr -s '\n ' ' ' < "$ROOT/prompts/pr-review/severity-rubric.md")"
+  for cases in "$ROOT"/evals/{pr-review,deep-review}/{dev,holdout}/cases.jsonl; do
+    jq -se --arg rubric "$rubric" '[.[].advisory_reads.reads[]?.findings[]]
+      | all(.[]; (has("severity") | not) and (.title as $t | .message as $m | $rubric | contains($t) or contains($m) | not))' "$cases"
+  done
+}
+
 @test "claims: both judges grade what a claims case expects" {
   for judge in "$ROOT/evals/judge.md" "$ROOT/evals/pr-review/judge.md"; do
     grep -q 'must_not_raise' "$judge"
     grep -q 'adopted_from' "$judge"
+    grep -q '^- `severity`' "$judge"
   done
 }

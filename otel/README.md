@@ -108,7 +108,7 @@ stall a run (ADR-0019 decision 6), so the steps use these values:
 The `run` job of `.github/workflows/persona-runner-reusable.yml` (#2711) has the same
 steps, with `persona` set from its `persona` input, plus "Record persona run outcome"
 (`if: always()`), the #2709 outcome record with the dev-lead-only fields
-(`hold_applied`, `fallback`, `fallback_reason`) null. The same test file checks them.
+(`hold_applied`, `fallback`, `fallback_reason`, `termination`, `stage_*`) null. The same test file checks them.
 The central shipper below accepts persona runs under their own provenance rule (#2751):
 this repository only, `repository_dispatch`, default branch, exact caller
 `.github/workflows/persona-runner.yml`, with `persona-runner-reusable.yml` referenced.
@@ -276,6 +276,10 @@ attributes, so it joins the session telemetry on `github.run_id`. Its attributes
 | `dev_lead.cc_blocks` | int: how many times the claim-correction Stop hook blocked in a fix-reviews pass. Absent when the hook did not run (off, no Claude hop served, or no heartbeat), so 0 always means "ran and never blocked" | `CLAIM_CORRECTION_OUTCOME_FILE` (`scripts/lib/claim-correction.sh`) |
 | `dev_lead.cc_verdict` | the fix-reviews terminal status, with the hook on or off: `applied`, `partial`, `not-applied`, `no-changes`, `blocked` (hard blockers or an unresolved thread left a retry marker) or `failed` (the pass exited non-zero, or a push guard refused it). Absent when the pass posted no status, for example when every engine was rate-limited | the same file |
 | `dev_lead.rate_limit_source` | `structured`, `regex` or `both`: what classified the run's first rate-limited Claude hop | `ENGINE_RATE_LIMIT_SOURCE_FILE` (`scripts/engine.sh`) |
+| `dev_lead.termination` | how the last engine stage ended: `completed`, `timeout`, `killed`, `error` or `job_timeout` ([definitions](./athena/README.md#how-a-run-ended)). A stage timeout is escalated gracefully, so `dev_lead.conclusion` can be `success` beside `timeout` (#3151) | `ENGINE_STAGE_LOG_FILE` (`scripts/engine.sh`, each writer call's start, budget and exit code), with the job's status, start and `timeout-minutes` |
+| `dev_lead.stage_tier` | the tier whose budget bounded that stage. Every dev-lead stage runs under `ACTION_TIMEOUT_SEC`, so `action`, whatever model tier it used | the same file |
+| `dev_lead.stage_budget_sec` | int: that budget, in seconds | the same file |
+| `dev_lead.stage_elapsed_sec` | int: how long the stage ran, in seconds | the same file |
 
 **A handoff has two records (#3114).** The dispatch job cannot see the verdict of a
 pass it hands to the push job, so its record leaves `cc_blocks` and `cc_verdict` out.

@@ -215,10 +215,12 @@ jobs:
       TOKEN_WORKFLOW: dev-lead
       # Facts for the job-end outcome record (#2709), read by the "Record dev-lead
       # run outcome" step: engine.sh appends each engine its writer fallback passes
-      # over, and each engine it calls with the outcome (#2747); hold-label.sh
-      # touches the last file when a hold label lands.
+      # over, each engine it calls with the outcome (#2747), and each engine stage's
+      # start, budget and exit code (#3151); hold-label.sh touches the last file when
+      # a hold label lands.
       ENGINE_FALLBACK_LOG_FILE: /tmp/dev-lead-engine-fallback-${{ github.run_id }}.tsv
       ENGINE_INVOCATION_LOG_FILE: /tmp/dev-lead-engine-invocations-${{ github.run_id }}.tsv
+      ENGINE_STAGE_LOG_FILE: /tmp/dev-lead-engine-stages-${{ github.run_id }}.tsv
       HOLD_LABEL_APPLIED_FILE: /tmp/dev-lead-hold-applied-${{ github.run_id }}
       # What the canary hooks did (#3114): engine.sh appends the source of each
       # rate-limit decision (structured, regex or both); dev-lead-fix-reviews.sh
@@ -267,6 +269,12 @@ jobs:
             exit 1
           fi
           echo "engine token present — proceeding"
+
+      # Right after the token preflight (which must stay first), before any engine
+      # stage, so the outcome record can tell a stage that the job's own
+      # timeout-minutes ended from any other cancellation (#3151).
+      - name: Note the job start
+        run: echo "DEV_LEAD_JOB_STARTED_AT=$(date +%s)" >> "$GITHUB_ENV"
 
       - name: Checkout caller repo
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -952,6 +960,8 @@ jobs:
       # job status so far, whether a hold label landed, the engines the run called
       # (from engine.sh's invocation log and the token ledger) and whether the
       # writer fell back to another engine and why (from engine.sh). scripts/lib/dev-lead-outcome.sh builds it (pure).
+      # It also says how the last engine stage ended (#3151): a stage that ran out of
+      # its budget is escalated gracefully, so the job status alone reads success.
       # It goes to the collector as an OTLP log record with the story-4 resource
       # attributes, so it lands next to the session telemetry, and it is sent even
       # when no Claude session ran (a full fallback). It must run before the
@@ -974,6 +984,8 @@ jobs:
           PR_NUMBER: ${{ env.INTENT_PR_NUMBER }}
           ISSUE_NUMBER: ${{ env.INTENT_ISSUE_NUMBER }}
           JOB_STATUS: ${{ job.status }}
+          # This job's timeout-minutes, which no context exposes (a test keeps them equal).
+          JOB_TIMEOUT_MINUTES: '120'
           HANDOFF: ${{ steps.handoff.outputs.handoff }}
           RUN_INTENT: ${{ steps.intent.outputs.intent_type }}
         run: |
@@ -1007,13 +1019,20 @@ jobs:
           if [ "${HANDOFF:-}" != "true" ] && [ -r "${CLAIM_CORRECTION_OUTCOME_FILE:-}" ]; then
             mapfile -t cc < <(outcome_cc_args < "$CLAIM_CORRECTION_OUTCOME_FILE")
           fi
+          termination="" tier="" budget="" elapsed=""
+          if [ -n "${ENGINE_STAGE_LOG_FILE:-}" ] && [ -r "$ENGINE_STAGE_LOG_FILE" ]; then
+            IFS=$'\t' read -r termination tier budget elapsed <<< "$(outcome_stage "${JOB_STATUS:-}" "$(date +%s)" \
+              "${DEV_LEAD_JOB_STARTED_AT:-}" "$(( ${JOB_TIMEOUT_MINUTES:-0} * 60 ))" < "$ENGINE_STAGE_LOG_FILE")"
+          fi
           record="$(dev_lead_outcome_record \
             run_id="${GITHUB_RUN_ID:-}" run_attempt="${GITHUB_RUN_ATTEMPT:-}" \
             repository="${GITHUB_REPOSITORY:-}" pr_number="${PR_NUMBER:-}" \
             issue_number="${ISSUE_NUMBER:-}" conclusion="${JOB_STATUS:-}" \
             hold_applied="$hold" engines_used="$engines" \
             fallback="$fallback" fallback_reason="$reason" \
-            intent="${RUN_INTENT:-}" rate_limit_source="$rl_source" "${cc[@]}")"
+            intent="${RUN_INTENT:-}" rate_limit_source="$rl_source" \
+            termination="$termination" stage_tier="$tier" \
+            stage_budget_sec="$budget" stage_elapsed_sec="$elapsed" "${cc[@]}")"
           echo "dev-lead outcome: $record"
           pid="$(cat "$OTEL_DIR/collector.pid" 2>/dev/null || true)"
           if [[ ! "$pid" =~ ^[0-9]+$ ]] || ! kill -0 "$pid" 2>/dev/null; then

@@ -143,8 +143,10 @@ after" ]
   [ "$out" = "before
 $M
 after" ]
+  # No footer: the rest is dropped and one marker printed at the end (#2963).
   out="$(printf '%s\n' before "$PB" FAKEKEYBODY1 | redact_secrets)"
-  [ "$out" = "before" ]
+  [ "$out" = "before
+$M" ]
   out="$(printf '%s\n' "a ${PB}FAKEKEYBODY${PE} z" | redact_secrets)"
   [ "$out" = "a $M z" ]
 }

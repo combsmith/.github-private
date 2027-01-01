@@ -11,6 +11,7 @@ claims  writes the findings of the reads that completed, or were partial, into F
         file. Beside a partial read's findings stands `partial`: {parts, parts_read, not_read, more_not_read}, the last
         two a bounded list of the paths it did not read whole and the count of those the list leaves out (#3183).
         Control, bidirectional and zero-width characters are removed; a line break or a tab becomes a space.
+        A finding's `severity` is left out: the review model rates it (#3201). The Result keeps it.
 settle  removes from a tier's verdict each `adopted_from` that names no reader of this change. With --earlier, a
         finding that lost its `adopted_from` between the two tiers gets it back, where file, line and category name
         one finding in each.
@@ -43,7 +44,7 @@ sys.dont_write_bytecode = True  # leave no __pycache__ beside the scripts
 import advice  # noqa: E402  (beside this file)
 
 CONFIG = pathlib.Path(__file__).resolve().parents[2] / "config" / "advisory-readers.json"
-FIELDS = ("severity", "category", "file", "line", "title", "message")
+FIELDS = ("category", "file", "line", "title", "message")
 CREDIT = re.compile(r"[ \t]*\{\{first-raised-by:([^{}]*)\}\}")
 MARKER = re.compile(r"\s*<!-- pr-review-agent v1 [^>]*-->")
 # Not inside a longer word: `checkout@v4` names nobody. An underscore before the @ is part of a word only if a letter or

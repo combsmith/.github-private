@@ -18,51 +18,121 @@
 # OpenAI/Anthropic, AWS, Google OAuth, generic bearer tokens, and PEM private
 # keys.
 redact_secrets() {
-  # The PEM range (-----BEGIN ... -----END ...) uses sed's c\ range-change
-  # so the *entire* multiline block is replaced — header line alone leaves
-  # the key body lines intact and still leakable.
+  # The sk- rule has no word boundary, so it also catches a key run on from an
+  # escape or another token: `\nsk-`, `\tsk-`, `%0Ask-`, `KEY=sk-`. A whole
+  # kebab-case word is kept out of it (#2964), decided on the whole token: a
+  # run of the key rule's bytes ([A-Za-z0-9_-]) that
+  #   - starts the line or follows a byte other than those, `\` or a backtick
+  #     (so `\nsk-...` and `` `nsk-... `` are not words);
+  #   - is all lowercase ASCII letters in two or more hyphen-separated parts
+  #     (no digit, no capital, no `_`, no doubled or end hyphen);
+  #   - does not itself start with `sk-`.
+  # Any other token gets the sk- rule unchanged. The word is judged on the
+  # input as it came, before any rule runs (so before the key-header fence
+  # below too): the GitHub token and PAT rules run before the sk- rule (as they
+  # always have) and can leave a lowercase kebab-looking prefix, as
+  # `tokensk-<letters>ghp_...` would. Such a word has no `_`, capital or digit,
+  # so those two rules never change it or the bytes either side of it. It takes
+  # one pass per line (linear, no loop): the first three lines put a newline (a
+  # byte sed never has in a line) before each such word: after a separator,
+  # at the start of the line (on its own: `(^|...)` in one pattern is
+  # quadratic under GNU sed in a UTF-8 locale), and right after a word already
+  # marked, whose separator the first line used up; the sk- line then skips a
+  # marked word whole or turns a key into a newline; the next two lines
+  # drop the marks and turn each newline left into the key marker.
+  # The header fence below is a newline too. A word mark is told from it by
+  # the byte after the newline (a lowercase letter, where a fence has the
+  # header's `-`), so the sk- line and the unmark line never touch a fence.
+  # The marker line turns every newline left, fences included, into the key
+  # marker, and the line after it puts back the fence before each header. A
+  # key never runs into a header (the fence stops it), so the marker right
+  # before a header is always its fence; the test is not on the byte after a
+  # key, which a locale can fail to read. A replacement writes the newline as a
+  # real newline (POSIX); `\n` there is a GNU extension that older BSD sed
+  # reads as a plain `n`. `\n` in a pattern is POSIX.
+  #
+  # The PEM range (-----BEGIN ... -----END ...) deletes the *entire* multiline
+  # block — header line alone leaves the key body lines intact and still
+  # leakable. The range is sed's own, so the lines it deletes are always those
+  # between a header and the next footer line after it, or to the end of the
+  # input when no footer follows. The hold space says whether the previous
+  # line was in a still-open range: if so this line is not the header, and a
+  # footer on it ends the block, which becomes one marker line. A block still
+  # open at the last line also prints the marker (#2963).
   #
   # The range closes only on a footer with no further '-' after it, so a footer
   # line that also opens a second key keeps the range open (fail closed).
   #
-  # A header with no footer after it drops everything to the end of the input,
-  # with no marker. That is deliberate: it never lets key material through,
-  # whatever the line endings or layout. So a caller that appends a marker or
-  # key after model text must redact the model text BEFORE appending it, as
-  # initiative-planner/apply-plan.sh does (#2830). Do not narrow these rules:
+  # A header with no footer after it drops everything to the end of the input
+  # and leaves one marker line in its place (#2963). That is deliberate: it
+  # never lets key material through, whatever the line endings or layout. So a
+  # caller that appends a marker or key after model text must redact the model
+  # text BEFORE appending it, as initiative-planner/apply-plan.sh does (#2830),
+  # and a caller that needs to know the text was cut short appends an end line
+  # and checks that it is still the last line. Do not narrow these rules:
   # tests/test_redact.bats holds the cases from the #2953 security reads.
   #
   # A key header is fenced off from the token rules first (#2953 review). A
   # token rule whose class holds '-' (sk-, ya29., Bearer, AIza) run on into a
   # header ate its leading dashes, so the header no longer matched and the key
-  # body passed through. The first line puts a newline (a byte sed never has
+  # body passed through. The fence line puts a newline (a byte sed never has
   # in a line, and in no token class) before each header, so a token stops
   # there; the last line removes it. Only the header is fenced: a token run on
   # into a footer still breaks it and keeps the range open, as before (fail
   # closed). The rules otherwise run in their old order, so the output differs
   # from before only where a token touched a header. The one-line block takes
   # any token-class run glued to its header with it, as the token rule did
-  # when it counted the header's dashes. A replacement writes the newline as a
-  # backslash and a real newline (POSIX); `\n` in a pattern is POSIX.
+  # when it counted the header's dashes.
   #
   # The one-line rule matches complete blocks only: each body may not hold five
   # dashes in a row, so a match never starts at a header that has no footer
   # before the next header. That start is left for the range rule to open
   # (#2953). Complete blocks on one line, and the text between them, still
   # become one marker.
+  local lo='abcdefghijklmnopqrstuvwxyz'
+  local word="(([abcdefghijklmnopqrtuvwxyz][$lo]*|s|s[abcdefghijlmnopqrstuvwxyz][$lo]*|sk[$lo]+)(-[$lo]+)+)"
+  local before="[^-A-Za-z0-9_\\\`]" after="([^-A-Za-z0-9_]|\$)"
   sed -E \
+    -e "s/($before)$word$after/\\1\\
+\\2\\5/g" \
+    -e "s/^$word$after/\\
+\\1\\4/" \
+    -e "s/(\\n[$lo-]+$before)$word$after/\\1\\
+\\2\\5/g" \
     -e 's/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/\
 &/g' \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
-    -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
+    -e "s/(\\n[$lo][$lo-]*)|sk-(ant-)?[A-Za-z0-9_-]{20,}/\\1\\
+/g" \
+    -e "s/\\n([$lo][$lo-]*)\\n/\\1/g" \
+    -e 's/\n/***REDACTED-API-KEY***/g' \
+    -e 's/\*\*\*REDACTED-API-KEY\*\*\*(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----)/\
+\1/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
     -e 's/[Bb]earer [A-Za-z0-9._-]{20,}/Bearer ***REDACTED***/g' \
     -e 's/([Bb]earer )?[A-Za-z0-9._-]*\n(-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)(([^-]|-{1,4}[^-])*-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----([^-]|-{1,4}[^-])*-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----)*/***REDACTED-PRIVATE-KEY***/g' \
-    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/c\
+    -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----/,/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/{' \
+    -e 'x' \
+    -e '/^in$/{' \
+    -e 'x' \
+    -e '/-----END [A-Z ]*PRIVATE KEY( BLOCK)?-----[^-]*$/{' \
+    -e 'x' -e 's/.*//' -e 'x' \
+    -e 'c\
 ***REDACTED-PRIVATE-KEY***' \
+    -e '}' \
+    -e '$c\
+***REDACTED-PRIVATE-KEY***' \
+    -e 'd' \
+    -e '}' \
+    -e 's/.*/in/' \
+    -e 'x' \
+    -e '$c\
+***REDACTED-PRIVATE-KEY***' \
+    -e 'd' \
+    -e '}' \
     -e 's/\n//g'
 }
 

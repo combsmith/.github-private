@@ -66,7 +66,9 @@ contract** below. It is governed by its own `evals/spec-drift/case.schema.json`.
 model in the mode `on`, as `scripts/advisory/handover.py claims` writes it. The scorer
 hands it over with the review's own function (`advisory_reads_with`): the shared block
 after the prompt, and the path in `ADVISORY_READS_FILE`. `expected` may then name
-`adopted_from` (readers to credit) and `must_not_raise` (false claims). `deep-review` is
+`adopted_from` (readers to credit), `must_not_raise` (claims to leave out) and `severity`
+(#3201: the level the first of `key_findings` must get by
+`prompts/pr-review/severity-rubric.md`). The claims hold no severity, since the review model gets none. `deep-review` is
 scored on a tier without tools, which cannot open a file, so there these cases run on
 the live reviewer's model with read-only tools, and the report's `engine_model_observed`
 says `mixed:`. `model-ab.sh` leaves them out.

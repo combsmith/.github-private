@@ -261,6 +261,17 @@ _passed() { jq -nc --arg a "$1" --arg b "$2" '[{step: "canary", agent: "dev-lead
   [ "$(_watch '["next"]' '["next"]' 9 | jq -c .lost)" = '[]' ]
 }
 
+@test "watch: sweeps count from the merge, and after a lifted pause from the resume (#3194)" {
+  local old='{"step":"pause","at":"0"},{"step":"resumed","at":"1"}' m='{"step":"promotion-merged","merged_at":"2"}' p='{"step":"pause","at":"3"}' r='{"step":"resumed","at":"4"}'
+  _start() { mo_sweep_start <<<"[$1]" | jq -r '"\(.from) \(.resume)"'; }
+  [ "$(_start "$m")" = "2 false" ]
+  # what came before the merge says nothing about it
+  [ "$(_start "$old,$m")" = "2 false" ]
+  [ "$(_start "$m,$p")" = "2 true" ]
+  [ "$(_start "$m,$p,$r")" = "4 false" ]
+  [ "$(_start "$m,$p,$r,$p")" = "4 true" ]
+}
+
 @test "watch: each move is reported once, and the furthest channel is judged until it passes" {
   [ "$(_watch '["next","ring0"]' '["next"]' 1 '[{"step":"ring","agent":"dev-lead","channel":"next"}]' | jq -c '.arrived | map([.agent, .channel])')" = '[["dev-lead","ring0"],["pr-review","next"]]' ]
   [ "$(_watch '["next","ring0"]' '["next"]' 1 | jq -c '.judge | map(.channel)')" = '["ring0","next"]' ]
@@ -1045,6 +1056,89 @@ EOF
   jq -r '.[-1].body' "$T/comments-41.json" | grep -q 'already merged.*#2129'
   grep -q 'event=schedule' "$GH_LOG"
   _no_tag_write
+}
+
+# _sweep <time...> — successful scheduled sweeps of the Release Manager that began then.
+_sweep() {
+  local t
+  for t in "$@"; do
+    jq --arg t "$t" '. + [{created_at: $t, conclusion: "success"}]' "$T/sweeps.json" > "$T/s" && mv "$T/s" "$T/sweeps.json"
+  done
+}
+_lift() { jq 'map(.labels |= map(select(.name != "model-onboarding:paused")))' "$T/issues.json" > "$T/i" && mv "$T/i" "$T/issues.json"; }
+_pauses() { _steps | grep -o 'pause:infra_failure_after_retries' | wc -l; }
+
+# _lost — merged, and paused after two sweeps because no `next` holds the change.
+_lost() {
+  _run_setup
+  _merged
+  _sweep 2027-01-06T04:33:00Z 2027-01-06T08:33:00Z
+  run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_pauses)" -eq 1 ]
+  _paused
+}
+
+@test "script: after a lifted pause next gets two further sweeps, then the rollout pauses again (#3194)" {
+  _lost
+  _lift
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  ! _paused || false
+  [[ "$(_steps)" == *"pause:infra_failure_after_retries resumed decision:WAIT" ]]
+  # one more sweep is not enough, and the count does not start again at every run
+  _sweep 2027-01-08T12:33:00Z
+  MODEL_GATES_NOW=2027-01-08T12:40:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  ! _paused || false
+  [ "$(_steps | grep -o resumed | wc -l)" -eq 1 ]
+  _sweep 2027-01-08T16:33:00Z
+  MODEL_GATES_NOW=2027-01-08T16:40:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [ "$(_pauses)" -eq 2 ]
+  _paused
+  # the second lift gives the same time as the first
+  _lift
+  MODEL_GATES_NOW=2027-01-08T20:40:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  ! _paused || false
+  [ "$(_pauses)" -eq 2 ]
+}
+
+@test "script: sweeps that ran while the rollout was paused do not count after the lift (#3194)" {
+  _lost
+  _sweep 2027-01-08T12:33:00Z 2027-01-08T16:33:00Z 2027-01-08T20:33:00Z
+  MODEL_GATES_NOW=2027-01-08T20:40:00Z run bash "$SCRIPT"
+  [ "$status" -eq 0 ]
+  [[ "$(_steps)" == *"pause:infra_failure_after_retries" ]]
+  _lift
+  MODEL_GATES_NOW=2027-01-09T00:30:00Z run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  ! _paused || false
+  [ "$(_pauses)" -eq 1 ]
+}
+
+@test "script: a lifted pause goes on as usual when next holds the change by then (#3194)" {
+  _lost
+  touch "$T/on/dev-lead-v1-next" "$T/on/pr-review-v1-next"
+  _lift
+  run bash "$SCRIPT"
+  echo "$output"
+  [ "$status" -eq 0 ]
+  ! _paused || false
+  [[ "$(_steps)" == *"pause:infra_failure_after_retries ring:dev-lead/next ring:pr-review/next canary:"* ]]
+  [[ "$(_steps)" != *resumed* ]]
+}
+
+@test "script: a resume that could not be recorded fails the run and pauses nothing (#3194)" {
+  _lost
+  _lift
+  touch "$T/comment-fails"
+  run bash "$SCRIPT"
+  [ "$status" -eq 1 ]
+  ! _paused || false
 }
 
 @test "script: each ring move is recorded and judged; too few calls is insufficient" {
