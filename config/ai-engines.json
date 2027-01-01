@@ -2,6 +2,12 @@
   "$schema": "./ai-engines.schema.json",
   "version": 1,
   "models": {
+    "claude-sonnet-5-6": {
+      "provider": "claude",
+      "status": "active",
+      "rate_limit_group": "sonnet-5.5-5.6",
+      "notes": ["Added by model onboarding (#2988)."]
+    },
     "claude-haiku-4-5-20251001": {
       "provider": "claude",
       "status": "active",
@@ -113,7 +119,7 @@
       "copilot": ["openai/o4-mini"]
     },
     "action": {
-      "claude": ["claude-sonnet-5-5", "claude-sonnet-5"],
+      "claude": ["claude-sonnet-5-6", "claude-sonnet-5"],
       "gemini": ["gemini-3.8-flash", "gemini-3.1-pro-preview"],
       "copilot": ["openai/o4-mini"]
     },
@@ -123,7 +129,7 @@
       "copilot": ["openai/o4-mini"]
     },
     "duck": {
-      "claude": ["claude-sonnet-5-5"]
+      "claude": ["claude-sonnet-5-6"]
     },
     "fable": {
       "claude": ["claude-fable-5-2"]
