@@ -578,9 +578,15 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   paths, each truncated to 200 characters with an ellipsis if longer, and how many more there are.
 - **What `on` gives the review model.** The completed and the partial Results go into one file, whose path is
   `ADVISORY_READS_FILE`, without control, bidirectional and zero-width characters. The single and
-  deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` appended; synthesis,
+  deep prompts, specialists included, get `prompts/pr-review/advisory-claims.md` and `severity-rubric.md` appended; synthesis,
   audit and action get `advisory-adopted.md`, and not the file. With neither, every prompt
   is what it is with the reads off. The rubber duck and tier 4 are told nothing.
+- **Who sets the severity (#3201).** The review model, not the reader. The file leaves out each finding's
+  `severity`; the stored Result and the report keep it. After its own review the model puts all the claims it
+  confirmed through `prompts/pr-review/severity-rubric.md` together: effect, conditions, and whether the change
+  states or handles it. This is in the same call. It sets a finding's severity only; the risk
+  taxonomy, the gates and the decision rules are unchanged. If the block or the rubric cannot be read, the
+  review gets its unchanged prompt and no claims.
 - **What `on` posts.** One line says which readers read the change, which read it in part (with the
   parts read, the parts there were and the count of files not read whole), and the reason code of each that
   did not. A finding the review model confirmed and took from a reader has `adopted_from`, and the post

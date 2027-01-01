@@ -205,9 +205,10 @@ advisory_reads_hand_over() {
 # advisory_reads_with <claims|adopted> <run_fn> <prompt_file> [args...]
 #   Call <run_fn>, with prompts/pr-review/advisory-<claims|adopted>.md after the prompt when
 #   this review has claims, and with the prompt as it is otherwise. Only `claims`, the tier
-#   that reviews the diff, is given the file.
+#   that reviews the diff, is given the file, and severity-rubric.md to rate the claims by (#3201).
 advisory_reads_with() {
   local block="$1" run_fn="$2" prompt="$3" composed rc=0
+  local prompts="$_ADVISORY_READS_LIB_DIR/../../prompts/pr-review"
   shift 3
   if [[ -z "$_ADVISORY_READS_CLAIMS" ]]; then
     "$run_fn" "$prompt" "$@"
@@ -216,7 +217,8 @@ advisory_reads_with() {
   # An optional hand-over that cannot be composed degrades to the unchanged prompt.
   if ! composed="$(mktemp)" \
      || ! { cat "$prompt" && printf '\n\n---\n\n' \
-            && cat "$_ADVISORY_READS_LIB_DIR/../../prompts/pr-review/advisory-$block.md"; } > "$composed"; then
+            && cat "$prompts/advisory-$block.md" \
+            && if [[ "$block" == "claims" ]]; then printf '\n' && cat "$prompts/severity-rubric.md"; fi; } > "$composed"; then
     echo "::warning::[advisory] could not compose the advisory-$block prompt — the review goes on without it"
     [[ -z "${composed:-}" ]] || rm -f "$composed"
     "$run_fn" "$prompt" "$@" || rc=$?
