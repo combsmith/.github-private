@@ -777,6 +777,8 @@ import handover
 GONE = handover.REMOVED
 LONG = "The loop on line seven never ends when the list is empty."
 TITLE = "Retry loop never ends when the upstream list is empty"
+CUT = "The loop on line seven never ends when the list is empty and the retr\u2026"
+CUTAT = "Ping @octocat now, for the loop never end\u2026"
 NAME = "ADVISORY_READS_TIMEOUT_SEC_FOR_EACH_READER_OF_A_CHANGE"
 PATH = "scripts/lib/a-directory/with-a-long-name/advisory-reads.sh"
 table = [  # what it shows, the reader's field, its text, the review's text, the review's text as posted
@@ -803,6 +805,11 @@ table = [  # what it shows, the reader's field, its text, the review's text, the
     ("the condition the instruction words", "condition", "Ordinary use is enough.", "Ordinary use is enough.", None),
     ("only a part of the sentence", "message", LONG, "The loop on line seven never ends", None),
     ("a title that ends inside a word", "title", TITLE, TITLE + "ish", None),
+    ("a cut text, repeated whole", "effect", CUT, "See: " + CUT, "See: " + GONE),
+    ("a cut text, repeated without its ellipsis", "effect", CUT, "See: " + CUT[:-1], "See: " + GONE),
+    ("a cut text, repeated with a full stop", "condition", CUT, "See: " + CUT[:-1] + ".", "See: " + GONE + "."),
+    ("a cut text, its last word finished", "effect", CUT, "See: " + CUT[:-1] + "ing in the loop", "See: " + GONE + "ing in the loop"),
+    ("a cut text with a mention", "effect", CUTAT, "See: " + CUTAT[:-1], "See: " + GONE),
     ("short sentences", "message", "No tests here. No docs here. No types here.", "No tests here. No docs here. No types here.", None),
     ("a variable", "title", NAME, "raise %s to 60" % NAME, None),
     ("a path", "message", PATH, "in `%s`" % PATH, None),

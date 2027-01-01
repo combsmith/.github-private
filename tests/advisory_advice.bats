@@ -110,3 +110,16 @@ PYTHON
   echo "$output"
   [ "$status" -eq 0 ]
 }
+
+@test "advice: _vanishes agrees with handover.cleaned on every code point" {
+  run python3 -B - "$REPO_ROOT/scripts/advisory" <<'PYTHON'
+import sys
+sys.path.insert(0, sys.argv[1])
+import advice, handover
+bad = [hex(i) for i in range(0x110000) if advice._vanishes(chr(i)) != (handover.cleaned(chr(i)) == "")]
+print("disagree on:", bad[:20])
+sys.exit(1 if bad else 0)
+PYTHON
+  echo "$output"
+  [ "$status" -eq 0 ]
+}
