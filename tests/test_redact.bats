@@ -397,8 +397,8 @@ after" ]
 }
 
 @test "redact_for_markdown: a failed count fails the run with no output" {
-  # The first two wc calls (the '-->' counts before the key check) succeed; the
-  # delimiter counts after them fail. wc runs in a subshell, so count in a file.
+  # The first two wc calls (the '<!--' counts) succeed; the '-->' counts after
+  # them fail. wc runs in a subshell, so count in a file.
   : > "$BATS_TEST_TMPDIR/wc-calls"
   wc() {
     echo x >> "$BATS_TEST_TMPDIR/wc-calls"
@@ -503,4 +503,10 @@ after" ]
   [ "$status" -ne 0 ]
   [ -z "$output" ]
   [ -z "$(ls -A "$tmp")" ]
+}
+
+@test "redact_for_markdown: a Bearer prefix left before a Bearer marker after comment removal is dropped" {
+  out="$(printf '%s\n' 'Bearer FAKEFIRST<!-- c -->Bearer FAKEFAKEFAKEFAKEFAKEFAKE1' | redact_for_markdown)"
+  [[ "$out" != *FAKEFIRST* ]]
+  [[ "$out" == *"Bearer ***REDACTED***"* ]]
 }

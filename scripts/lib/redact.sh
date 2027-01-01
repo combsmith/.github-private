@@ -234,6 +234,7 @@ redact_for_markdown() {
       local st
       redact_strip_html_comments < "$d/tokens" | redact_secrets \
         | sed -E -e 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' \
+          -e 's/[Bb]earer [A-Za-z0-9._-]*(Bearer \*\*\*REDACTED\*\*\*)/\1/g' \
           -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out" \
         && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
       if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
