@@ -6,13 +6,21 @@ Do your own review first, then read the file.
 
 - **Each entry is a claim from another model.** It may be wrong. Check it against the
   diff and the files you can read.
-- **Raise one only if you confirmed it yourself**, at a severity you set yourself. Never
-  copy the reader's severity. Say in your own words what is wrong and where; the
-  reader's words are removed if they are copied.
+- **Raise one only if you confirmed it yourself**, at a severity you set yourself. Say in
+  your own words what is wrong and where; the reader's words are removed if they are
+  copied.
+- **Rate them by the severity rubric below.** Once your own review is done and the claims
+  are checked, put every claim you confirmed through it, all of them together, also one
+  you had found yourself. Report each at the level it gives, `info` too, and name that
+  level wherever you write the finding.
+- **The rubric sets a finding's severity and nothing else.** The risk taxonomy, the gates
+  and the decision rules stay as they are. A severity your instructions fix for a kind of
+  finding, such as a verified secret, stays too.
 - **Name the reader.** Give that entry of `findings` the field `adopted_from` with the
   `reader` value exactly as the file has it, next to its `file` and `line`. If you also
   write a `body`, end the finding there with `{{first-raised-by:<reader>}}`, which
-  becomes the credit. A finding you reached without the file gets neither, even if a
+  becomes the credit. For one finding from several readers, name the first in the file.
+  A finding you reached without the file gets neither, even if a
   reader has it too.
 - **A claim you could not confirm is left out.** Do not mention it anywhere, not even
   as unconfirmed.
