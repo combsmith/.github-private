@@ -170,16 +170,20 @@ after" ]
 
 @test "redact_for_markdown: a token split by a comment leaves no part behind, long and short first part (#2953)" {
   out="$(printf '%s\n' "x ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL1234 y" | redact_for_markdown)"
-  [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
+  [[ "$out" != *TAILTAIL* ]]
+  [[ "$out" != *ghp_FAKE* ]]
   out="$(printf '%s\n' "x ghp_FAKE<!-- x -->TAILTAILTAILTAILTAIL1234 y" | redact_for_markdown)"
-  [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
+  [[ "$out" != *TAILTAIL* ]]
+  [[ "$out" != *ghp_FAKE* ]]
 }
 
 @test "redact_for_markdown: a split token whose suffix is itself a token leaves no prefix behind" {
   out="$(printf '%s\n' "x ghp_FAKEFIRST<!-- s -->ghp_FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
-  [[ "$out" != *FAKEFIRST* ]] && [[ "$out" != *FAKESECOND* ]]
+  [[ "$out" != *FAKEFIRST* ]]
+  [[ "$out" != *FAKESECOND* ]]
   out="$(printf '%s\n' "x sk-FAKEFIRST<!-- s -->sk-FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
-  [[ "$out" != *FAKEFIRST* ]] && [[ "$out" != *FAKESECOND* ]]
+  [[ "$out" != *FAKEFIRST* ]]
+  [[ "$out" != *FAKESECOND* ]]
   # The review's case: a first part at its rule's length is gone too.
   out="$(printf '%s\n' "x ghp_PREFIX123456789012<!-- -->ghp_FAKEFAKEFAKEFAKEFAKEFAKE y" | redact_for_markdown)"
   [ "$out" = "x ***REDACTED-GH-TOKEN*** y" ]
@@ -275,6 +279,15 @@ after" ]
   source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
   # The glue-drop sed at the end of that stage.
   sed() { case "$*" in *'REDACTED[A-Z-]'*) printf 'PARTIAL\n'; return 1 ;; esac; command sed "$@"; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  unset -f sed
+  # The redact_secrets in the middle of that stage (its second call).
+  eval "real_$(declare -f redact_secrets)"
+  m=0
+  redact_secrets() { m=$((m + 1)); if (( m > 1 )); then printf 'PARTIAL\n'; return 1; fi; real_redact_secrets; }
   run redact_for_markdown <<<"text"
   [ "$status" -ne 0 ]
   [ -z "$output" ]
