@@ -215,7 +215,7 @@ redact_for_markdown() {
   else
     rc=1
   fi
-  rm -f "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out"
+  rm -f "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out" || rc=1
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }
