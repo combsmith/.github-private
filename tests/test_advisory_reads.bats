@@ -502,13 +502,28 @@ posted_body() { jq -Rrs 'split("\npr comment ")[0] | fromjson | .body' "$POSTED"
   [ ! -e "$SEEN/claims.single-review-verdict" ]
 }
 
-@test "claims: the file has no severity, and the stored Result keeps it (#3201)" {
+@test "claims: a stored Result with a severity is handed over without it (#3201)" {
   export READER_FINDINGS='[{"severity":"blocking","category":"security","file":"x","line":3,"title":"T","message":"m"}]'
   review "$CLEARED" on
   approved
   jq -e '.reads == [{reader: "kimi", findings: [{category: "security", file: "x", line: 3, title: "T", message: "m"}]}]' \
     "$SEEN/claims.single-review-verdict"
   jq -e '.findings[0].severity == "blocking"' "$OUT/advice.kimi.json"
+}
+
+@test "claims: the review model gets each finding's effect and condition, cleaned (#3202)" {
+  export READER_FINDINGS='[{"category":"security","file":"x","line":3,"title":"T","message":"m","effect":"a\u202eb\u001b[31mc\u200bd\nnext","condition":"e\u2066f\ufeff\tg"}]'
+  review "$CLEARED" on
+  approved
+  jq -e '.reads[0].findings == [{category: "security", file: "x", line: 3, title: "T", message: "m",
+    effect: "ab[31mcd next", condition: "ef g"}]' "$SEEN/claims.single-review-verdict"
+}
+
+@test "claims: the shared block says that effect and condition are claims to check too (#3202)" {
+  text="$(tr -s '\n ' ' ' < "$REPO_ROOT/$CLAIMS")"
+  for rule in '`effect`' '`condition`' 'answer the rubric from the code'; do
+    [[ "$text" == *"$rule"* ]]
+  done
 }
 
 @test "claims: with no completed Result the prompts are today's and the line gives each reason" {
@@ -762,6 +777,8 @@ import handover
 GONE = handover.REMOVED
 LONG = "The loop on line seven never ends when the list is empty."
 TITLE = "Retry loop never ends when the upstream list is empty"
+CUT = "The loop on line seven never ends when the list is empty and the retr\u2026"
+CUTAT = "Ping @octocat now, for the loop never end\u2026"
 NAME = "ADVISORY_READS_TIMEOUT_SEC_FOR_EACH_READER_OF_A_CHANGE"
 PATH = "scripts/lib/a-directory/with-a-long-name/advisory-reads.sh"
 table = [  # what it shows, the reader's field, its text, the review's text, the review's text as posted
@@ -781,8 +798,18 @@ table = [  # what it shows, the reader's field, its text, the review's text, the
     ("a copied title", "title", TITLE, "**major**: %s." % TITLE, "**major**: %s." % GONE),
     ("a copied sentence, spaced otherwise", "message", "Look. " + LONG, "See: " + LONG.replace(" ", " \n "), "See: " + GONE),
     ("a copied sentence in backticks", "message", LONG, "`%s`" % LONG, "`%s`" % GONE),
+    ("a copied effect", "effect", LONG, "See: " + LONG, "See: " + GONE),
+    ("a copied condition", "condition", "Rare. " + LONG, "See: " + LONG, "See: " + GONE),
+    ("a mention in an effect", "effect", "Ping @octocat!", "Ping @octocat!", GONE),
+    ("a mention in a condition", "condition", "Ping @octocat!", "Ping @octocat!", GONE),
+    ("the condition the instruction words", "condition", "Ordinary use is enough.", "Ordinary use is enough.", None),
     ("only a part of the sentence", "message", LONG, "The loop on line seven never ends", None),
     ("a title that ends inside a word", "title", TITLE, TITLE + "ish", None),
+    ("a cut text, repeated whole", "effect", CUT, "See: " + CUT, "See: " + GONE),
+    ("a cut text, repeated without its ellipsis", "effect", CUT, "See: " + CUT[:-1], "See: " + GONE),
+    ("a cut text, repeated with a full stop", "condition", CUT, "See: " + CUT[:-1] + ".", "See: " + GONE + "."),
+    ("a cut text, its last word finished", "effect", CUT, "See: " + CUT[:-1] + "ing in the loop", "See: " + GONE + "ing in the loop"),
+    ("a cut text with a mention", "effect", CUTAT, "See: " + CUTAT[:-1], "See: " + GONE),
     ("short sentences", "message", "No tests here. No docs here. No types here.", "No tests here. No docs here. No types here.", None),
     ("a variable", "title", NAME, "raise %s to 60" % NAME, None),
     ("a path", "message", PATH, "in `%s`" % PATH, None),
@@ -966,8 +993,9 @@ posted_line() {
 }
 
 @test "partial: the eval cases' schemas accept the claims file as it is written" {
-  partial kimi '.findings[0] += {severity: "major", category: "functional", message: "m"}'
+  partial kimi '.findings[0] += {category: "functional", message: "m", effect: "e", condition: "c"}'
   handover claims --out "$TEST_DIR/claims.json"
+  jq -e '.reads[0].findings[0] | .effect == "e" and .condition == "c"' "$TEST_DIR/claims.json"
   for skill in pr-review deep-review; do
     python3 - "$REPO_ROOT/evals/$skill/case.schema.json" "$TEST_DIR/claims.json" <<'PY'
 import json, sys

@@ -27,6 +27,8 @@
 #   - "Badly formed answers" gives each reader's faults (why an answer was `unparsed`) and how
 #     many findings broke each rule, repaired or dropped: the codes of scripts/advisory/advice.py.
 #     A Result from before #3159 has neither, and its fault is `not_recorded`.
+#   - Every finding is listed, with the condition its reader gave. One from before #3202 has a
+#     severity in its place, which is not shown, and its condition is "not recorded".
 #   - A day is the UTC day its artifact was created on, as the day's ceiling counts it.
 #   - "Also raised" is a text match. pr-review's findings exist only in the text it posts,
 #     so a finding counts as raised when a review or comment by BOT_USER with the marker of
@@ -40,8 +42,8 @@
 #
 # Nothing is dropped silently: artifacts and files that could not be read are counted, and
 # so are artifacts whose run is not trusted ("Trusted runs" in token_report.sh). Readers'
-# titles and file names are untrusted text, printed only inside a code span, where Markdown,
-# HTML and @mentions do nothing. Their messages are never printed.
+# titles, conditions and file names are untrusted text, printed only inside a code span, where
+# Markdown, HTML and @mentions do nothing. Their messages and effects are never printed.
 #
 # Exit codes: 0 report printed (also for an empty window) · 3 the artifacts could not be
 # listed · 64 usage.
@@ -74,12 +76,14 @@ _list_reads() {
 }
 
 # READ_JQ — one file of an artifact as a record, or nothing where its shape is not the one
-# advise.py writes. A finding's message is left behind here.
+# advise.py writes. The message and effect of a finding are left behind here.
 # shellcheck disable=SC2016,SC2089  # jq program text, exported whole
 READ_JQ='
   def str($re): type == "string" and test($re);
   def amount: type == "number" and . >= 0 and . <= 1000000;
-  def finding_ok: type == "object" and (.severity | IN("blocking", "major", "minor", "info"))
+  def finding_ok: type == "object"
+    and ((.condition | type == "string" and . != "")
+         or (.condition == null and (.severity | IN("blocking", "major", "minor", "info"))))
     and (.file | . == null or (type == "string" and . != ""))
     and (.line | . == null or (type == "number" and . >= 1 and . <= 999999999 and . == floor))
     and (.title | type == "string" and . != "");
@@ -103,7 +107,7 @@ READ_JQ='
                               partial: (if .status == "incomplete" and (.parts.read // 0) > 0
                                         then .parts | {count, read} else null end),
                               fault: (if .reason == "unparsed" then .fault // "not_recorded" else null end),
-                              findings: [.findings[] | {severity, file, line, title}]} end
+                              findings: [.findings[] | {condition, file, line, title}]} end
   | . + {artifact: $artifact, day: $day, repo: $repo, number: $number, sha: $sha}'
 
 # _read_one <id> <origin> <run id> <day> — reads one artifact into $READS_DIR/<id>.jsonl.
@@ -188,7 +192,7 @@ SUMMARY_JQ='
       unpaid: ($reviews | map(select(.cost == null)) | length),
       readers: ([$reviews[].reads[]] | group_by(.reader) | map(
         map(select(.asked)) as $asked | [$asked[].cost | numbers] as $costs | [$asked[].seconds | numbers] as $times
-        | [.[].findings[].severity] as $found | map(select(.partial)) as $partial
+        | map(select(.partial)) as $partial
         | {reader: .[0].reader, asked: ($asked | length), completed: ($asked | map(select(.reason == null)) | length),
            reasons: ([$asked[] | if .partial then "partial" else .reason | strings end] | tally),
            partial: ($partial | length), parts_read: ([$partial[].partial.read] | add),
@@ -199,19 +203,18 @@ SUMMARY_JQ='
            faults: ([.[].fault | strings] | tally),
            malformed: ([.[].malformed | to_entries[]] | group_by(.key) | map("`\(.[0].key)` \(map(.value) | add)")
                        | if . == [] then "–" else join(", ") end),
-           found: [("blocking", "major", "minor", "info") as $s | $found | count($s)]})),
+           found: ([.[].findings[]] | length)})),
       days: ($reviews | group_by(.day) | map(
         [.[].cost.readers // {} | .[]] as $paid | [.[].cost.path] as $paths
         | {day: .[0].day, azure: ([$paid[] | select(.family == "azure") | .cost_usd] | add // 0),
            bedrock: ([$paid[] | select(.family == "bedrock") | .cost_usd] | add // 0),
            single: ($paths | count("single")), deep: ($paths | count("deep")), unknown: ($paths | count(null))})),
       findings: ([$reviews[] | . as $r | .reads[] | .reader as $reader | .findings[]
-                  | select(.severity == "blocking" or .severity == "major")
                   | . + {reader: $reader, repo: $r.repo, number: $r.number, sha: $r.sha}]
-                 | sort_by(.severity, .repo, (.number | tonumber), .sha, .file, .line))
+                 | sort_by(.repo, (.number | tonumber), .sha, .file, .line))
     }'
 
-# FINDINGS_JQ — one row a finding: severity, reader, PR URL, commit, place, title, mark.
+# FINDINGS_JQ — one row a finding: reader, PR URL, commit, place, title, condition, mark.
 # shellcheck disable=SC2016  # jq program text
 FINDINGS_JQ='
   # Untrusted text as one code span: a fence longer than any run of backticks in it, and
@@ -236,8 +239,9 @@ FINDINGS_JQ='
   | [$mine[] | select(.escalation) | .body] as $escalations
   | ($reviews + $escalations) as $bodies
   | [$p.posted[]? | select(.replaced) | .shas[0][0:10]] as $replaced_by
-  | [.severity, .reader, "https://github.com/\(.repo)/pull/\(.number)", .sha[0:10],
+  | [.reader, "https://github.com/\(.repo)/pull/\(.number)", .sha[0:10],
      (if .file == null then "no file" else .file + (if .line then ":\(.line)" else "" end) | code end), (.title | code),
+     (if .condition == null then "not recorded" else .condition | gsub("\\s+"; " ") | code end),
      (if $p.ok != true then "**not known** (its reviews could not be read)"
       elif $bodies == [] and $replaced_by != [] then
         "**not known** (it posted no review of this commit, but an earlier escalation on this PR was replaced by the one of `\($replaced_by[-1])` and may have been of this commit)"
@@ -261,7 +265,7 @@ _rows() { jq -r --arg sep "$SEP" "$1 | map(. // \"\" | tostring) | join(\$sep)" 
 render_advisory_report() {
   local summary="$1" rows="$2" days="$3" read_count="$4" unread="$5"
   local ignored bad bad_in unpaid name asked done_ reasons unasked avg high worst avg_s long_s
-  local day azure bedrock single deep unknown blocking major minor info faults malformed partial parts_read parts severity url sha place title mark
+  local day azure bedrock single deep unknown found faults malformed partial parts_read parts url sha place title condition mark
   IFS="$SEP" read -r ignored bad bad_in unpaid < <(
     _rows '[.ignored, .bad.files, (.bad.artifacts | map(tostring) | join(", ")), .unpaid]' "$summary")
 
@@ -302,10 +306,10 @@ render_advisory_report() {
     printf '| `%s` | %s | %s | %s |\n' "$name" "$partial" "$parts_read" "$reasons"
   done < <(_rows '.readers[] | [.reader, .partial, .parts_read, .parts, .partial_reasons]' "$summary")
 
-  printf '\n### Findings by severity\n\n| Reader | Blocking | Major | Minor | Info |\n|---|---:|---:|---:|---:|\n'
-  while IFS="$SEP" read -r name blocking major minor info; do
-    printf '| `%s` | %s | %s | %s | %s |\n' "$name" "$blocking" "$major" "$minor" "$info"
-  done < <(_rows '.readers[] | [.reader] + .found' "$summary")
+  printf '\n### Findings by reader\n\n| Reader | Findings |\n|---|---:|\n'
+  while IFS="$SEP" read -r name found; do
+    printf '| `%s` | %s |\n' "$name" "$found"
+  done < <(_rows '.readers[] | [.reader, .found]' "$summary")
 
   printf '\n### Badly formed answers\n\n| Reader | Why an answer was `unparsed` | Findings repaired or dropped, by rule |\n|---|---|---|\n'
   while IFS="$SEP" read -r name faults malformed; do
@@ -319,15 +323,15 @@ render_advisory_report() {
       "$(_fmt_usd "$avg")" "$single" "$deep" "$unknown"
   done < <(_rows '.days[] | [.day, .azure, .bedrock, .azure + .bedrock, .single, .deep, .unknown]' "$summary")
 
-  printf '\n## Blocking and major findings\n\n'
+  printf '\n## Findings\n\n'
   if [[ ! -s "$rows" ]]; then
-    printf 'No `blocking` or `major` finding.\n'
+    printf 'No finding.\n'
     return 0
   fi
   printf '"Also raised" means that pr-review'"'"'s posted review of the same commit, or its escalation to a human that names that commit, names the same file within 5 lines.\n\n'
-  while IFS="$SEP" read -r severity name url sha place title mark; do
-    printf -- '- **%s**, `%s`, %s at `%s`, %s: %s — also raised by pr-review: %s\n' \
-      "$severity" "$name" "$url" "$sha" "$place" "$title" "$mark"
+  while IFS="$SEP" read -r name url sha place title condition mark; do
+    printf -- '- `%s`, %s at `%s`, %s: %s — condition: %s — also raised by pr-review: %s\n' \
+      "$name" "$url" "$sha" "$place" "$title" "$condition" "$mark"
   done < "$rows"
 }
 
