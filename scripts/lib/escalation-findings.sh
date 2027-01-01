@@ -110,7 +110,7 @@ escalation_summary() {
   local line
   jq -r '(.summary // "" | tostring) as $s | ((.first_raised.line? | strings) // "") as $l
          | if $l != "" then $s | rtrimstr("\n\n" + $l) else $s end' "$1" \
-    | redact_secrets | escalation_neutralise_mentions | _escalation_cut "$ESCALATION_SUMMARY_CHARS"
+    | redact_for_markdown | escalation_neutralise_mentions | _escalation_cut "$ESCALATION_SUMMARY_CHARS"
   line="$(jq -r --argjson listed "$ESCALATION_LISTED" --argjson most "$ESCALATION_MAX_FINDINGS" '
     .first_raised | objects | .findings | arrays
     | map(select(.index as $i | $listed | index($i) | not) | .text | tostring | .[:300]) as $left
@@ -118,6 +118,6 @@ escalation_summary() {
       + (if $left == [] then "only findings that the list below credits"
          else ($left[:$most] | join(", "))
            + (if ($left | length) > $most then ", and \(($left | length) - $most) more" else "" end) end)
-      + "._"' "$1" 2>/dev/null | redact_secrets | escalation_neutralise_mentions)" || line=""
+      + "._"' "$1" 2>/dev/null | redact_for_markdown | escalation_neutralise_mentions)" || line=""
   [[ -z "$line" ]] || printf '\n\n%s' "$line"
 }
