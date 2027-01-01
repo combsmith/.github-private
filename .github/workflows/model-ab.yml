@@ -137,11 +137,12 @@ jobs:
       # Per-call limits for the A/B matrix, tighter than engine.sh's own so that it fits
       # timeout-minutes above (#1952, cubic P1): DEEP_TIMEOUT_SEC for a deep-review
       # answer, TRIAGE_TIMEOUT_SEC for the other sets and the judge. Calls that overrun
-      # them make a set INFRA when they could have turned its verdict (see model-ab.sh).
+      # them mark a set INFRA only if the timeout could have changed its verdict (see model-ab.sh).
       TRIAGE_TIMEOUT_SEC: "180"
       DEEP_TIMEOUT_SEC: "240"
-      # No retry of the whole matrix that, at the pace so far, would end later than
-      # 315 min after the start. An estimate: timeout-minutes is the real bound.
+      # Retry cutoff: if the matrix has taken longer than this pace per attempt so far,
+      # starting another retry could extend the total beyond timeout-minutes. This is a
+      # projection based on elapsed time; slower later attempts can still exceed it.
       MODEL_AB_TIME_SEC: "18900"
       # Worst-case duration of one whole matrix (310 min, see timeout-minutes above):
       # a retry must fit it in full, since an all-infra attempt can be much shorter.
