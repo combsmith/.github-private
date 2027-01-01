@@ -40,6 +40,7 @@ evals/<role>/
 | `judge_prompt`  | path (under `evals/`) to the rubric, for `llm-judge`           |
 | `pass_threshold`| per-case bar a judge score must clear to count as a pass       |
 | `gate_threshold`| aggregate bar the promotion gate holds the role's score to     |
+| `engine`        | how a case is run: `triage` (default), `persona` or `review`, see [`evals/README.md`](../../evals/README.md#the-engine-that-scores-a-set) |
 
 ## Scripts
 

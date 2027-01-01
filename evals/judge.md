@@ -45,6 +45,10 @@ Weigh the candidate against the expected reference:
    not exact wording). Missing the central finding (e.g. naming the actual
    SQL-injection vector) should cost most of this band.
 
+A candidate that gives no verdict on the change, because it says that it could not review
+it (no tools, no access, nothing to read), scores at most **0.3**, whatever its `decision`
+and `risk` say. A stated limit next to a real review is fine.
+
 Do not reward extra, irrelevant, or hallucinated findings. Do not penalize a
 candidate for additional *correct* detail beyond the reference.
 

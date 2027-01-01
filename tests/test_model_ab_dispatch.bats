@@ -296,6 +296,14 @@ _calls() { cat "$COUNTER"; }
   [ "$status" -eq 0 ]
 }
 
+@test "a review-engine scorer.json is accepted: model-ab.sh pins its model too (#2132)" {
+  mkdir -p "$TMP/evals/reviewset"
+  echo '{"mode": "llm-judge", "engine": "review"}' >"$TMP/evals/reviewset/scorer.json"
+  source "$DISPATCH"
+  run mad_incompatible_set "$TMP/evals" reviewset
+  [ "$status" -eq 0 ]
+}
+
 @test "mad_incompatible_set rejects an unknown or malformed engine (not just persona) (#1952)" {
   # shellcheck source=/dev/null
   source "$DISPATCH"
@@ -515,6 +523,16 @@ SH
   # Each attempt's partial records were kept in a distinguishable per-attempt file.
   [ "$(jq -r '.attempt' <"$tok.attempt1")" = "1" ]
   [ "$(jq -r '.attempt' <"$tok.attempt2")" = "2" ]
+}
+
+@test "a retry that would not end in time is not started (#2132)" {
+  printf '#!/usr/bin/env bash\necho >>"%s"\nsleep 2\necho "{}"\nexit 2\n' "$TMP/tries" >"$TMP/slow.sh"
+  MODEL_AB_TIME_SEC=3 MODEL_AB_CMD="bash $TMP/slow.sh" \
+    run bash "$DISPATCH" --candidate c --incumbent i --sets triage --runs 3 --evals-dir "$TMP/evals"
+  [ "$status" -eq 2 ]
+  [ "$(wc -l <"$TMP/tries")" -eq 1 ]
+  [[ "$output" == *"no time for another one"* ]]
+  grep -qE '^ +MODEL_AB_TIME_SEC: "[0-9]+"$' "$ROOT/.github/workflows/model-ab.yml"
 }
 
 # ── retry policy: a deterministic hard error (exit 2, no JSON) is NOT retried ──

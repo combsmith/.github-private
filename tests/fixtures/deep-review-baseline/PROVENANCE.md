@@ -56,7 +56,7 @@ cost cap:
 `scripts/evals/run-eval.sh deep-review` scores the five held-out cases in
 `evals/deep-review/holdout/cases.jsonl` with the CODEOWNER-gated llm-judge
 (`evals/judge.md`, `pass_threshold` 0.7). It makes **live model calls** through
-the engine (`run_triage`), so it cannot be scored in an un-credentialed context:
+the engine (`run_review`), so it cannot be scored in an un-credentialed context:
 the dev-lead sandbox reports *"Not logged in"*, so every case is an infra failure
 and `run-eval.sh` exits 2 (un-scored, by design — a throttle must not open a false
 held-out regression, #920).

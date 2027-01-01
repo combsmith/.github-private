@@ -183,8 +183,8 @@ teardown() { rm -rf "$TMP"; }
   # The judge ran on EVERY case of BOTH arms — always on the fixed judge model,
   # never on either generator arm's model. This is the confound control.
   [ "$(sort -u "$JUDGE_MODEL_LOG")" = "claude-sonnet-4-6" ]
-  # And it actually ran (4 case-judgements: 2 cases x 2 arms).
-  [ "$(wc -l <"$JUDGE_MODEL_LOG")" -eq 4 ]
+  # And it actually ran (8 judgements: 2 cases x 2 arms x 2 attempts that agree).
+  [ "$(wc -l <"$JUDGE_MODEL_LOG")" -eq 8 ]
 }
 
 # --- held-out immutability -----------------------------------------------------
@@ -404,7 +404,88 @@ SH
   # the arms differ, so the pin reached both
   [ "$status" -eq 1 ]
   [ "$(jq -c '.sets[0] | [.candidate_score, .incumbent_score]' <<<"$output")" = '[0,1]' ]
-  grep -qF 'EVAL_ENGINE_CMD="${EVAL_ENGINE_CMD:-run_triage}"' "$AB"
+}
+
+# --- the live review's posture, attempts and failed calls (#2132) ------------------
+
+@test "a review set runs as the live review on each arm's own model, and the judge on its own (#2132)" {
+  jq '.engine = "review"' "$TMP/evals/deep-review/scorer.json" >"$TMP/scorer.json"
+  mv "$TMP/scorer.json" "$TMP/evals/deep-review/scorer.json"
+  mkdir -p "$TMP/bin"
+  cat >"$TMP/bin/claude" <<'SH'
+#!/usr/bin/env bash
+cat >/dev/null
+model="$(printf '%s\n' "$@" | grep -A1 -x -- --model | tail -1)"
+tools="$(printf '%s\n' "$@" | grep -A1 -x -- --tools | tail -1)"
+effort="$(printf '%s\n' "$@" | grep -A1 -x -- --effort | tail -1)"
+echo "$model ${tools:-none} ${effort:-default}" >>"$CALLS"
+echo '{"type":"result","subtype":"success","is_error":false,"stop_reason":"end_turn","result":"{\"score\": 1, \"escalate\": true, \"risk\": \"HIGH\"}","usage":{"input_tokens":1,"output_tokens":1}}'
+SH
+  chmod +x "$TMP/bin/claude"
+  export CALLS="$TMP/calls"
+  env -u ISSUE_BODY -u EVAL_ENGINE_CMD -u EVAL_JUDGE_CMD PATH="$TMP/bin:$PATH" AI_ENGINES=claude REVIEW_ENGINE=claude \
+    CLAUDE_CODE_OAUTH_TOKEN=x EVALS_DIR="$TMP/evals" AB_JUDGE_MODEL=model-judge AB_ATTEMPTS=1 AB_CANDIDATE_EFFORT=high \
+    bash "$AB" model-new model-old deep-review triage >"$TMP/evidence.json" || [ "$?" -eq 0 ]
+  # two cases of each set; triage stays without tools
+  [ "$(sort "$CALLS" | uniq -c | sed 's/^ *//')" = "$(printf '%s\n' \
+    '4 model-judge none default' \
+    '2 model-new Read,Grep,Glob high' '2 model-new none high' \
+    '2 model-old Read,Grep,Glob default' '2 model-old none default')" ]
+}
+
+@test "each case is tried until two of three attempts agree, in both arms, and the evidence says so (#2132)" {
+  # The candidate's first answer to each case is wrong, and the next ones are right.
+  cat >"$TMP/first_wrong.sh" <<SH
+#!/usr/bin/env bash
+name="\$(grep -o 'MARKER_[A-Z]*' "\$1").\$CLAUDE_TRIAGE_MODEL_CHAIN"
+if [[ "\$name" == *perfect-new* && ! -e "$TMP/\$name" ]]; then : >"$TMP/\$name"; echo no; exit 0; fi
+exec "$GEN_STUB" "\$1"
+SH
+  chmod +x "$TMP/first_wrong.sh"
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$TMP/first_wrong.sh" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+    run --separate-stderr bash "$AB" model-perfect-new model-perfect-old triage
+  [ "$status" -eq 0 ]
+  [ "$(jq -c .attempts_per_case <<<"$output")" = 3 ]
+  [ "$(jq -c '.sets[0] | [.candidate_cases[0].attempts, .incumbent_cases[0].attempts]' <<<"$output")" = '[[false,true,true],[true,true]]' ]
+  rm "$TMP"/MARKER_*
+  AB_ATTEMPTS=1 EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$TMP/first_wrong.sh" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+    run --separate-stderr bash "$AB" model-perfect-new model-perfect-old triage
+  [ "$status" -eq 1 ]
+  AB_ATTEMPTS=2 EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" run bash "$AB" model-a model-b triage
+  [ "$status" -eq 2 ]
+  [[ "$output" == *"invalid AB_ATTEMPTS"* ]]
+}
+
+@test "a failed call is no verdict when it could turn the result, and changes nothing when it could not (#2132)" {
+  # Three cases. y right, n wrong, x the call fails; one letter per case.
+  for id in a b c; do
+    echo "{\"id\": \"$id\", \"input\": \"CASE_$id\", \"expected\": {\"escalate\": true, \"risk\": \"HIGH\"}}"
+  done >"$TMP/evals/triage/holdout/cases.jsonl"
+  cat >"$TMP/letters.sh" <<'SH'
+#!/usr/bin/env bash
+case "$(grep -o 'CASE_[abc]$' "$1")" in CASE_a) at=0 ;; CASE_b) at=1 ;; *) at=2 ;; esac
+letters="${CLAUDE_TRIAGE_MODEL_CHAIN#*-}"
+case "${letters:at:1}" in
+  y) echo '{"escalate": true, "risk": "HIGH"}' ;;
+  n) echo '{"escalate": false, "risk": "LOW"}' ;;
+  *) exit 7 ;;
+esac
+SH
+  chmod +x "$TMP/letters.sh"
+  # <candidate> <incumbent> <exit code> <outcome>
+  while read -r candidate incumbent want_rc outcome; do
+    echo "$candidate against $incumbent"
+    EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$TMP/letters.sh" \
+      run --separate-stderr bash "$AB" "c-$candidate" "i-$incumbent" triage
+    [ "$status" -eq "$want_rc" ]
+    [ "$(jq -r '.sets[0].outcome' <<<"$output")" = "$outcome" ]
+  done <<'ARMS'
+ynx yyn 2 infra
+ynx yyy 1 regression
+ynn nxn 0 pass
+ynn ynx 2 infra
+yyn ynx 0 pass
+ARMS
 }
 
 @test "a case with advisory claims is left out: it does not run on the arm's model (#3156)" {
@@ -413,8 +494,8 @@ SH
   EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$JUDGE_STUB" \
     run --separate-stderr bash "$AB" model-a-perfect model-b-perfect deep-review
   [ "$status" -eq 0 ]
-  # Two cases in each of two arms, not three.
-  [ "$(wc -l <"$JUDGE_MODEL_LOG")" -eq 4 ]
+  # Two cases in each of two arms, not three, and two attempts that agree for each.
+  [ "$(wc -l <"$JUDGE_MODEL_LOG")" -eq 8 ]
 }
 
 # --- which case failed, and why (#2132) ------------------------------------------
