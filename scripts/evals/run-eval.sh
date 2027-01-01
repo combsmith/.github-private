@@ -266,9 +266,10 @@ REVIEW_RULES='- **This run.** The pull request is in one file, which takes the p
 # With EVAL_REVIEW_MODEL it runs on that model alone. That is no tier of engine.sh, which
 # would add the tier's fallback models and effort; else it is the deep tier.
 run_review() (
-  # Copilot has no limit on its tools, so it cannot run this.
-  if [[ "$REVIEW_ENGINE" != claude ]] && [[ "$REVIEW_ENGINE" != gemini || -z "${EVAL_REVIEW_MODEL:-}" ]]; then
-    echo "::error::run_review requires REVIEW_ENGINE=claude (or gemini with EVAL_REVIEW_MODEL); got '$REVIEW_ENGINE'" >&2
+  # Copilot and Gemini cannot limit their tools here (engine.sh runs Gemini with
+  # --approval-mode auto_edit and ignores the tool arguments), so neither can run this.
+  if [[ "$REVIEW_ENGINE" != claude ]]; then
+    echo "::error::run_review requires REVIEW_ENGINE=claude (read-only tools are not enforced for '$REVIEW_ENGINE')" >&2
     exit 1
   fi
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GITHUB_API_TOKEN GH_HOST OUTPUT_FILE

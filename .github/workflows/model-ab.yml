@@ -143,6 +143,9 @@ jobs:
       # No retry of the whole matrix that, at the pace so far, would end later than
       # 315 min after the start. An estimate: timeout-minutes is the real bound.
       MODEL_AB_TIME_SEC: "18900"
+      # Worst-case duration of one whole matrix (300 min, see timeout-minutes above):
+      # a retry must fit it in full, since an all-infra attempt can be much shorter.
+      MODEL_AB_MATRIX_MAX_SEC: "18000"
       # Every arm (both models, both sets) logs per-call token records to this
       # single JSONL, giving #1899 cost figures for both models on IDENTICAL inputs
       # (AC #3). engine.sh honors TOKEN_LOG_FILE; unset would be a silent no-op.

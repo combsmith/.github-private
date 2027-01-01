@@ -56,6 +56,8 @@ set -euo pipefail
 #   EVALS_DIR     held-out cases root (default: <repo>/evals); --evals-dir wins.
 #   MODEL_AB_TIME_SEC  a retry is not started when, at the pace so far, it would end
 #                 later than this many seconds after the start (default: no limit).
+#   MODEL_AB_MATRIX_MAX_SEC  worst-case seconds one whole matrix can take; a retry is
+#                 also not started unless that much fits before MODEL_AB_TIME_SEC.
 #
 # Exit codes (model-ab.sh's, propagated):
 #   0  accept — candidate did not regress on any set
@@ -445,7 +447,13 @@ main() {
     if [ "${scored_sets:-0}" -gt 0 ]; then
       break
     fi
-    if [[ -n "${MODEL_AB_TIME_SEC:-}" ]] && [[ $((SECONDS * (attempt + 1) / attempt)) -gt "$MODEL_AB_TIME_SEC" ]]; then
+    # The all-infra attempt can be far shorter than the next scored one, so the pace
+    # alone is no bound: reserve the worst-case matrix (MODEL_AB_MATRIX_MAX_SEC) too.
+    local projected=$((SECONDS * (attempt + 1) / attempt))
+    if [[ $((SECONDS + ${MODEL_AB_MATRIX_MAX_SEC:-0})) -gt "$projected" ]]; then
+      projected=$((SECONDS + ${MODEL_AB_MATRIX_MAX_SEC:-0}))
+    fi
+    if [[ -n "${MODEL_AB_TIME_SEC:-}" ]] && [[ "$projected" -gt "$MODEL_AB_TIME_SEC" ]]; then
       echo "::warning::model-ab-dispatch: attempt $attempt classed all-infra (exit 2) — no time for another one" >&2
       break
     fi
