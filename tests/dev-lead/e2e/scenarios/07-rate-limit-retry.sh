@@ -338,14 +338,14 @@ GHEOF
   # intent=human-pr and never find it, dispatching on every cron cycle forever.
   #
   # The gh stub simulates --jq pre-processing:
-  #   - repo list returns a JSON array of name strings (the --jq filter selects .nameWithOwner)
+  #   - repo list returns the raw listing (lib/fleet-repos.sh filters it itself)
   #   - pulls/<n> with --jq '.head.sha' returns just the SHA string
   #   - issues/<n>/comments with --jq '[.[].body]' returns an array of body strings
   cat > "${STUB_ENGINE_DIR}/gh" << 'GHEOF'
 #!/usr/bin/env bash
 case "$*" in
   *"repo list"*)
-    echo '["combsmith/test-repo"]' ;;
+    echo '[{"nameWithOwner":"combsmith/test-repo"}]' ;;
   *"pulls?state=open"*)
     echo '[{"number":99,"head":{"sha":"fff666ggg777"}}]' ;;
   *"pulls/99"*".head.sha"*)
@@ -400,7 +400,7 @@ GHEOF
 #!/usr/bin/env bash
 case "$*" in
   *"repo list"*)
-    echo '["combsmith/test-repo"]' ;;
+    echo '[{"nameWithOwner":"combsmith/test-repo"}]' ;;
   *"pulls?state=open"*)
     echo '[{"number":99,"head":{"sha":"fff666ggg777"}}]' ;;
   *"pulls/99"*".head.sha"*)
@@ -576,7 +576,7 @@ GHEOF
 #!/usr/bin/env bash
 case "$*" in
   *"repo list"*)
-    echo '["combsmith/test-repo"]' ;;
+    echo '[{"nameWithOwner":"combsmith/test-repo"}]' ;;
   *"pulls?state=open"*)
     echo '[{"number":88,"head":{"sha":"blk111blk222"}}]' ;;
   *"pulls/88"*".head.sha"*)
@@ -629,7 +629,7 @@ GHEOF
 #!/usr/bin/env bash
 case "$*" in
   *"repo list"*)
-    echo '["combsmith/test-repo"]' ;;
+    echo '[{"nameWithOwner":"combsmith/test-repo"}]' ;;
   *"pulls?state=open"*)
     echo '[{"number":77,"head":{"sha":"rl111rl222"}}]' ;;
   *"pulls/77"*".head.sha"*)

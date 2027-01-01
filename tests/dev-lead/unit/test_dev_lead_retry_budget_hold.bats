@@ -399,7 +399,7 @@ _assert_fail_open() {
 
 @test "once (#2139 AC3): main downloads the artifact once however many items are retried" {
   _publish "$(_record $((NOW_EPOCH - 600)) 40 100 "" 2026-10-12T16:00:00Z)"
-  printf '["combsmith/a","combsmith/b","combsmith/c"]' > "$MOCK_DIR/repos.json"
+  printf '[{"nameWithOwner":"combsmith/a"},{"nameWithOwner":"combsmith/b"},{"nameWithOwner":"combsmith/c"}]' > "$MOCK_DIR/repos.json"
   jq -n '[{number: 478, labels: [{name: "dev-lead"}], pull_request: null},
           {number: 479, labels: [{name: "dev-lead"}], pull_request: null}]' > "$MOCK_DIR/issues.json"
   _rate_limited_issue
@@ -414,7 +414,7 @@ _assert_fail_open() {
 }
 
 @test "once (#2139 AC3): with no hold, main still reads once and retries every item as today" {
-  printf '["combsmith/a","combsmith/b"]' > "$MOCK_DIR/repos.json"
+  printf '[{"nameWithOwner":"combsmith/a"},{"nameWithOwner":"combsmith/b"}]' > "$MOCK_DIR/repos.json"
   jq -n '[{number: 478, labels: [{name: "dev-lead"}], pull_request: null}]' > "$MOCK_DIR/issues.json"
   _rate_limited_issue
 
