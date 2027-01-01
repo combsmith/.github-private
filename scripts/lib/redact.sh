@@ -177,7 +177,8 @@ redact_private_key_blocks() {
 #     joined. Seen as fewer `-->` after the full pass than before it.
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
-# output.
+# output, and a failed write of the output returns 1. Every failing step is
+# checked, so a caller's errexit cannot stop the function before its cleanup.
 redact_for_markdown() {
   local d rc=0 n1 n2 hdr
   d="$(mktemp -d)" || return 1
@@ -195,13 +196,16 @@ redact_for_markdown() {
     if (( rc != 0 || hdr > 1 )); then
       rc=1
     elif (( hdr == 0 || n2 < n1 )); then
-      printf '%s\n' '***REDACTED-PRIVATE-KEY***'
+      printf '%s\n' '***REDACTED-PRIVATE-KEY***' || rc=1
     else
-      # Into a file first, so a failed stage prints nothing.
+      # Into a file first, so a failed stage prints nothing. The `&& ... ||`
+      # keeps a caller's errexit from leaving here before the check and the
+      # cleanup; PIPESTATUS is still the pipeline's on either branch.
+      local st
       redact_strip_html_comments < "$d/tokens" | redact_secrets \
         | sed -E -e 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' \
-          -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out"
-      local st=("${PIPESTATUS[@]}")
+          -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out" \
+        && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
       if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
         cat "$d/out" || rc=1
       else

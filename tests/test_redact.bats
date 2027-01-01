@@ -297,3 +297,25 @@ $M" ]
   [ "$status" -ne 0 ]
   [ -z "$output" ]
 }
+
+@test "redact_for_markdown: a failed write returns 1, on the marker path and the text path" {
+  run bash -c 'source "$1"; printf "%s\n" "x ${2}BEGIN RSA <!-- -->PRIVATE KEY${2}" | redact_for_markdown >&-' _ \
+    "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh" "$D"
+  [ "$status" -ne 0 ]
+  run bash -c 'source "$1"; printf "%s\n" "plain text" | redact_for_markdown >&-' _ \
+    "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  [ "$status" -ne 0 ]
+}
+
+@test "redact_for_markdown: under a caller's errexit a failed last stage still cleans up, with no output" {
+  tmp="$BATS_TEST_TMPDIR/rfm"
+  mkdir -p "$tmp"
+  run env TMPDIR="$tmp" bash -c 'set -euo pipefail; source "$1"
+    n=0
+    redact_strip_html_comments() { n=$((n + 1)); if (( n > 1 )); then cat > /dev/null; return 7; fi; cat; }
+    printf "%s\n" "text" | redact_for_markdown
+    echo NOT-REACHED' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [ -z "$(ls -A "$tmp")" ]
+}
