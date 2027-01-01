@@ -433,7 +433,7 @@ score_llm_judge() {
   # then compare as 0>=0 and the A/B falsely ACCEPTS the candidate (#1952, codex P1).
   # An engine call that failed left no answer to grade, so the judge is not asked.
   judge_raw=""
-  if [ "$eng_rc" -eq 0 ]; then
+  if [[ "$eng_rc" -eq 0 ]]; then
     judge_raw="$("$EVAL_JUDGE_CMD" "$work_judge")" || judge_rc=$?
   fi
 

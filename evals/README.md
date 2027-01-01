@@ -94,7 +94,7 @@ checks the line counts.
 | `review` | `deep-review` | `run_review`: the live review's model, effort, sandbox rules and read-only tools. The case is in the file that the prompt's steps lead to |
 
 A set must run with what its prompt tells the model to use. `EVAL_ATTEMPTS=3` lets the
-majority of attempts decide each case; a model A/B always does that.
+majority of attempts decide each case; a model A/B does that by default (`AB_ATTEMPTS`).
 
 ## Scorer mode and judge conventions (#1651 AC #5/#6)
 

@@ -445,7 +445,7 @@ main() {
     if [ "${scored_sets:-0}" -gt 0 ]; then
       break
     fi
-    if [[ -n "${MODEL_AB_TIME_SEC:-}" ]] && [ $((SECONDS * (attempt + 1) / attempt)) -gt "$MODEL_AB_TIME_SEC" ]; then
+    if [[ -n "${MODEL_AB_TIME_SEC:-}" ]] && [[ $((SECONDS * (attempt + 1) / attempt)) -gt "$MODEL_AB_TIME_SEC" ]]; then
       echo "::warning::model-ab-dispatch: attempt $attempt classed all-infra (exit 2) — no time for another one" >&2
       break
     fi

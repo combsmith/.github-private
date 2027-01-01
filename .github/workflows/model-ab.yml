@@ -136,11 +136,12 @@ jobs:
       PERSONA_FLAG: ${{ inputs.toolless_persona_sets && '--toolless-persona-sets' || '' }}
       # Per-call limits for the A/B matrix, tighter than engine.sh's own so that it fits
       # timeout-minutes above (#1952, cubic P1): DEEP_TIMEOUT_SEC for a deep-review
-      # answer, TRIAGE_TIMEOUT_SEC for the other sets and the judge. A call that
-      # overruns them classes INFRA (re-run), never a false regression.
+      # answer, TRIAGE_TIMEOUT_SEC for the other sets and the judge. Calls that overrun
+      # them make a set INFRA when they could have turned its verdict (see model-ab.sh).
       TRIAGE_TIMEOUT_SEC: "180"
       DEEP_TIMEOUT_SEC: "240"
-      # No retry of the whole matrix that would end later than 315 min after its start.
+      # No retry of the whole matrix that, at the pace so far, would end later than
+      # 315 min after the start. An estimate: timeout-minutes is the real bound.
       MODEL_AB_TIME_SEC: "18900"
       # Every arm (both models, both sets) logs per-call token records to this
       # single JSONL, giving #1899 cost figures for both models on IDENTICAL inputs
