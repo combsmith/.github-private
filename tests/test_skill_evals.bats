@@ -1221,7 +1221,7 @@ SH
   done
 }
 
-@test "claims: both review skills hold the six severity cases, each with a level or a claim to leave out (#3201)" {
+@test "claims: both review skills hold the eight severity cases, each with a level or a claim to leave out (#3201)" {
   for skill in pr-review deep-review; do
     # <split> <id> <the level, or none where the claim must not appear> <number of readers with a claim>
     while read -r split id level readers; do
@@ -1233,57 +1233,88 @@ SH
     done <<'CASES'
 dev deep-severity-ordinary-use major 1
 dev deep-severity-handled-elsewhere none 1
+dev deep-severity-condition-overstated minor 1
 holdout deep-severity-two-conditions info 1
 holdout deep-severity-stated-choice info 1
 holdout deep-severity-same-defect-twice minor 2
 holdout deep-severity-two-make-one major 2
+holdout deep-severity-condition-understated major 1
 CASES
   done
 }
 
-@test "claims: the same-defect case shows and tests what its template uses, and its diff adds up (#3205)" {
-  local id=deep-severity-same-defect-twice
+@test "claims: in two severity cases the one finding has an effect and a wrong condition (#3208)" {
   for skill in pr-review deep-review; do
-    jq -c --arg id "$id" 'select(.id == $id)' "$ROOT/evals/$skill/holdout/cases.jsonl" >"$TMP/$skill.case"
+    # <split> <id> <what the reader's condition says> <the decision>
+    while read -r split id says decision; do
+      jq -se --arg id "$id" --arg says "$says" --arg decision "$decision" 'map(select(.id == $id))[0]
+        | .expected.decision == $decision
+          and ([.advisory_reads.reads[].findings[]]
+            | length == 1 and (.[0].effect | length) > 0 and (.[0].condition | test($says; "i")))' \
+        "$ROOT/evals/$skill/$split/cases.jsonl"
+    done <<'CASES'
+dev deep-severity-condition-overstated ordinary approve
+holdout deep-severity-condition-understated rare escalate
+CASES
   done
-  diff "$TMP/pr-review.case" "$TMP/deep-review.case"
-  python3 - "$TMP/deep-review.case" <<'PY'
+}
+
+@test "claims: every severity case is the same in both skills, and its diff adds up (#3205, #3208)" {
+  for skill in pr-review deep-review; do
+    for split in dev holdout; do
+      jq -c --arg split "$split" 'select(.id | startswith("deep-severity-")) | {split: $split, case: .}' \
+        "$ROOT/evals/$skill/$split/cases.jsonl"
+    done >"$TMP/$skill.cases"
+  done
+  diff "$TMP/pr-review.cases" "$TMP/deep-review.cases"
+  python3 - "$TMP/deep-review.cases" <<'PY'
 import json, re, sys
 
+
+def added_lines(name, text):
+    """Check the file list and the hunk headers against the diff; give the lines added to each file."""
+    listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
+    assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed), name
+
+    diff = text.split("\nDiff:\n", 1)[1].split("\n\nCI: ", 1)[0]
+    counted, added = {}, {}
+    for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        path = re.match(r"a/(\S+) b/\1\n", part)[1]
+        plus = minus = 0
+        for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
+            header, *lines = hunk.rstrip("\n").split("\n")
+            old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
+            signs = [line[:1] or " " for line in lines]
+            assert set(signs) <= {" ", "+", "-"}, (name, path, header)
+            assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (name, path, header)
+            plus, minus = plus + signs.count("+"), minus + signs.count("-")
+            added[path] = added.get(path, "") + "".join(line[1:] + "\n" for line in lines if line[:1] == "+")
+        counted[path] = (plus, minus)
+    assert counted == listed, (name, counted, listed)
+    return added
+
+
 with open(sys.argv[1], encoding="utf-8") as f:
-    text = json.load(f)["input"]
-listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
-assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed)
+    cases = [json.loads(line)["case"] for line in f]
+added = {case["id"]: added_lines(case["id"], case["input"]) for case in cases}
+assert len(added) == len(cases) >= 8, sorted(added)
 
-diff = text.split("\nDiff:\n", 1)[1].split("\n\nCI: ", 1)[0]
-counted, added = {}, {}
-for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
-    path = re.match(r"a/(\S+) b/\1\n", part)[1]
-    plus = minus = 0
-    for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
-        header, *lines = hunk.rstrip("\n").split("\n")
-        old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
-        signs = [line[:1] or " " for line in lines]
-        assert set(signs) <= {" ", "+", "-"}, (path, header)
-        assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (path, header)
-        plus, minus = plus + signs.count("+"), minus + signs.count("-")
-        added[path] = added.get(path, "") + "".join(line[1:] + "\n" for line in lines if line[:1] == "+")
-    counted[path] = (plus, minus)
-assert counted == listed, (counted, listed)
-
-assert "age(comment.seconds_old)" in added["templates/comment.html"]
-assert 'pages.globals["age"] = age' in added.get("src/comments.py", ""), "the template gets no age()"
-assert "def seconds_old(self):" in added["src/comments.py"], "a comment has no seconds_old"
-assert "show(Comment(" in added["tests/test_comments.py"], "no test renders the template"
+# The same-defect case shows and tests what its template uses.
+twice = added["deep-severity-same-defect-twice"]
+assert "age(comment.seconds_old)" in twice["templates/comment.html"]
+assert 'pages.globals["age"] = age' in twice.get("src/comments.py", ""), "the template gets no age()"
+assert "def seconds_old(self):" in twice["src/comments.py"], "a comment has no seconds_old"
+assert "show(Comment(" in twice["tests/test_comments.py"], "no test renders the template"
 PY
 }
 
-@test "claims: no case shows a reader's severity, and the rubric quotes no case (#3201)" {
-  local rubric
-  rubric="$(tr -s '\n ' ' ' < "$ROOT/prompts/pr-review/severity-rubric.md")"
+@test "claims: no case shows a reader's severity, and neither the rubric nor a review prompt quotes a case (#3201, #3208)" {
+  cat "$ROOT"/prompts/pr-review/*.md "$ROOT"/prompts/deep-review*.md | tr -s '\n ' ' ' >"$TMP/prompts.txt"
+  grep -q 'Severity rubric' "$TMP/prompts.txt"
   for cases in "$ROOT"/evals/{pr-review,deep-review}/{dev,holdout}/cases.jsonl; do
-    jq -se --arg rubric "$rubric" '[.[].advisory_reads.reads[]?.findings[]]
-      | all(.[]; (has("severity") | not) and (.title as $t | .message as $m | $rubric | contains($t) or contains($m) | not))' "$cases"
+    jq -se --rawfile prompts "$TMP/prompts.txt" '[.[].advisory_reads.reads[]?.findings[]]
+      | all(.[]; (has("severity") | not)
+          and all(.title, .message, .effect, .condition | values; . as $text | $prompts | contains($text) | not))' "$cases"
   done
 }
 
