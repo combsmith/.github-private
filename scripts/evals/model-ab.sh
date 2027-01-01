@@ -98,6 +98,8 @@ INCUMBENT_EFFORT="${AB_INCUMBENT_EFFORT:-}"
 source "$SCRIPT_DIR/../lib/effort-levels.sh"
 # shellcheck source=../lib/model-provider.sh
 source "$SCRIPT_DIR/../lib/model-provider.sh"
+# shellcheck source=scripts/lib/redact.sh
+source "$SCRIPT_DIR/../lib/redact.sh"
 PROVIDER="${AB_PROVIDER:-claude}"
 
 die() {
@@ -230,6 +232,33 @@ confusion_counts() {
   printf '%s\n' "${counts:-null}"
 }
 
+# case_results <report_json> — print one line of JSON: every case the arm was scored on, as
+# {id, pass, score}, and for a failed one `why` and the start of the answer (#2132). A
+# verdict without them cannot be checked: the totals do not say which case failed, or
+# whether the model or the judge got it wrong. null for an unreadable report. Always
+# returns 0: this is evidence only and must never affect the verdict. The text is written
+# by a model and ends up in a public log, so it is redacted, before it is cut short.
+case_results() {
+  local rows clean
+  rows="$(jq -c '.cases | if type == "array" then .[] else error("no cases") end
+    | (.engine_rc // 0) as $rc
+    | {id, pass, score}
+      + if .pass then {} else
+          {why: (if $rc != 0 then "a call failed (exit \($rc)), so nothing was judged"
+                 elif has("judge") then (.judge.reason? // "the answer of the judge could not be read")
+                 elif .actual == null then "the answer could not be read"
+                 else "expected escalate=\(.expected.escalate) risk=\(.expected.risk), got escalate=\(.actual.escalate) risk=\(.actual.risk)" end | tostring),
+           answer: (.candidate // .raw_excerpt // "" | tostring)} end' <<<"$1" 2>/dev/null)" \
+    || { echo null; return 0; }
+  clean="$(redact_secrets <<<"$rows" | jq -sc '
+    def short: gsub("\\s+"; " ") | .[0:400];
+    map(if .pass then . else .why |= short | .answer |= short end)' 2>/dev/null)" || clean=""
+  # A redaction that swallowed part of the JSON costs the text, not the list of cases.
+  [[ "$(jq length <<<"${clean:-[]}")" = "$(jq -s length <<<"$rows")" ]] \
+    || clean="$(jq -sc 'map({id, pass, score})' <<<"$rows")"
+  printf '%s\n' "$clean"
+}
+
 before="$(_snapshot)"
 
 set_objs=()
@@ -271,7 +300,11 @@ for skill in "${SKILLS[@]}"; do
   c_conf="$(confusion_counts "$skill" "$c_scored" "$c_out")"
   i_conf="$(confusion_counts "$skill" "$i_scored" "$i_out")"
 
+  c_cases="$(case_results "$c_out")"
+  i_cases="$(case_results "$i_out")"
+
   set_objs+=("$(jq -n \
+    --argjson ca "$c_cases" --argjson ia "$i_cases" \
     --arg skill "$skill" \
     --argjson cs "$c_score" --argjson crc "$c_rc" --argjson csc "$c_scored" \
     --argjson is "$i_score" --argjson irc "$i_rc" --argjson isc "$i_scored" \
@@ -282,6 +315,7 @@ for skill in "${SKILLS[@]}"; do
       candidate_score:$cs, candidate_rc:$crc, candidate_scored:$csc,
       incumbent_score:$is, incumbent_rc:$irc, incumbent_scored:$isc,
       candidate_confusion:$cc, incumbent_confusion:$ic,
+      candidate_cases:$ca, incumbent_cases:$ia,
       non_regression:$nr, outcome:$outcome}')")
 done
 

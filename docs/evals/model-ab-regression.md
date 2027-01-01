@@ -106,7 +106,12 @@ it. Only exits `0`/`1` are scored results.
 
 Each `sets[]` entry carries `candidate_score`, `incumbent_score`, both arms'
 `*_rc` / `*_scored`, the `non_regression` flag, and the per-set `outcome`
-(`pass` / `regression` / `infra`). The top level records `candidate_effort` and
+(`pass` / `regression` / `infra`). `candidate_cases` and `incumbent_cases` list
+every case that was scored (`id`, `pass`, `score`). A failed case also has `why` (the
+judge's reason, or what was expected and what came back) and `answer` (the start of the
+model's answer), both redacted and cut to 400 characters. Read them before you act on a
+regression: with few cases, one wrong answer of the model or of the judge decides it.
+The top level records `candidate_effort` and
 `incumbent_effort` (`null` means the CLI default).
 
 ### Triage false-approves and false-escalates

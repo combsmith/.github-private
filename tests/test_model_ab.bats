@@ -416,3 +416,54 @@ SH
   # Two cases in each of two arms, not three.
   [ "$(wc -l <"$JUDGE_MODEL_LOG")" -eq 4 ]
 }
+
+# --- which case failed, and why (#2132) ------------------------------------------
+
+@test "the evidence names every scored case, and says why one failed" {
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$JUDGE_STUB" \
+    run --separate-stderr bash "$AB" model-half model-perfect triage deep-review
+  [ "$status" -eq 1 ]
+  tri="$(jq -c '.sets[] | select(.skill=="triage")' <<<"$output")"
+  [ "$(jq -c '[.candidate_cases[] | [.id, .pass, .score]]' <<<"$tri")" = '[["case-approve",true,1],["case-escalate",false,0]]' ]
+  [ "$(jq -r '.candidate_cases[1].why' <<<"$tri")" = "expected escalate=true risk=HIGH, got escalate=false risk=LOW" ]
+  [ "$(jq -c '[.incumbent_cases[] | has("why")]' <<<"$tri")" = '[false,false]' ]
+  deep="$(jq -c '.sets[] | select(.skill=="deep-review")' <<<"$output")"
+  [ "$(jq -r '.candidate_cases[0] | "\(.id) \(.score) \(.why)"' <<<"$deep")" = "deep-approve 0.3 weak" ]
+  jq -e '.candidate_cases[0].answer | contains("model-half")' <<<"$deep"
+}
+
+@test "an unreadable judge and a failed judge call are told apart from a wrong answer" {
+  printf '#!/usr/bin/env bash\necho "I would say it is fine"\n' > "$TMP/judge_prose.sh"
+  printf '#!/usr/bin/env bash\nexit 7\n' > "$TMP/judge_down.sh"
+  chmod +x "$TMP"/judge_*.sh
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_prose.sh" \
+    run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
+  [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "the answer of the judge could not be read" ]
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_down.sh" \
+    run --separate-stderr bash "$AB" model-perfect model-perfect2 deep-review
+  [ "$status" -eq 2 ]
+  [ "$(jq -r '.sets[0].candidate_cases[0].why' <<<"$output")" = "a call failed (exit 7), so nothing was judged" ]
+}
+
+@test "a credential in a model's text does not reach the evidence, nor does a long answer" {
+  local token="ghp_$(printf 'a%.0s' {1..36})"
+  cat > "$TMP/judge_leak.sh" <<SH
+#!/usr/bin/env bash
+echo '{"score": 0, "reason": "saw $token\\nin the diff $(printf 'x%.0s' {1..600})"}'
+SH
+  chmod +x "$TMP/judge_leak.sh"
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_leak.sh" \
+    run --separate-stderr bash "$AB" model-half model-half2 deep-review
+  [[ "$output" != *"$token"* ]] || false
+  jq -e '.sets[0].candidate_cases[0].why | startswith("saw ***REDACTED-GH-TOKEN*** in the diff") and length == 400' <<<"$output"
+}
+
+@test "a key header in a model's text costs the text, not the cases or the verdict" {
+  printf '#!/usr/bin/env bash\necho %q\n' '{"score": 0, "reason": "-----BEGIN PRIVATE KEY----- abc"}' > "$TMP/judge_key.sh"
+  chmod +x "$TMP/judge_key.sh"
+  EVALS_DIR="$TMP/evals" EVAL_ENGINE_CMD="$GEN_STUB" EVAL_JUDGE_CMD="$TMP/judge_key.sh" \
+    run --separate-stderr bash "$AB" model-half model-half2 deep-review
+  [ "$status" -eq 0 ]
+  [[ "$output" != *"PRIVATE KEY"* ]] || false
+  [ "$(jq -c '[.sets[0].candidate_cases[] | [.id, .pass]]' <<<"$output")" = '[["deep-approve",false],["deep-escalate",false]]' ]
+}
