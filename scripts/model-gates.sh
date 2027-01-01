@@ -42,6 +42,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # Also brings token_report.sh: artifact collection, trust stamps and pricing.
 # shellcheck source=scripts/triage_shadow_report.sh
 source "$ROOT/scripts/triage_shadow_report.sh"
+# shellcheck source=scripts/lib/redact.sh
+source "$ROOT/scripts/lib/redact.sh"
 # shellcheck source=scripts/lib/model-gates.sh
 source "$ROOT/scripts/lib/model-gates.sh"
 
@@ -193,7 +195,7 @@ ab_check() {
     n="$(grep -c '[^[:space:]]' "$ROOT/evals/$s/holdout/cases.jsonl" 2>/dev/null)" || true
     jq -n --arg s "$s" --argjson n "${n:-null}" '{($s): $n}'
   done | jq -sc add)" || return 1
-  mg_ab_text "$event" "$evidence" "$counts" "$(jq .quality_gate.holdout_cases_per_set "$P")" "$(spend_line "$spend")$note" > "$D/text.md" || return 1
+  mg_ab_text "$event" "$evidence" "$counts" "$(jq .quality_gate.holdout_cases_per_set "$P")" "$(spend_line "$spend")$note" | redact_secrets > "$D/text.md" || return 1
   post_event "$event" "$D/text.md" || return 1
   say "- \`$MODEL\` (#$ISSUE): A/B $(jq -r .result <<<"$result"). ${url:-No run was found.}"
 }
