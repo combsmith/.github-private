@@ -21,13 +21,50 @@
 # Private-key blocks go first (redact_private_key_blocks), on the raw text, so a
 # token rule never touches a header or footer: a token rule whose class holds
 # '-' (sk-, ya29., Bearer, AIza) run on into a header ate its dashes and let the
-# key body through (#2953). The token rules then run on the lines that are left,
-# in their old order.
+# key body through (#2953). A block still open at the end of the input leaves
+# one marker line in its place (#2963), so a caller that needs to know the text
+# was cut short appends an end line and checks that it is still the last line.
+# The token rules then run on the lines that are left, in their old order.
+#
+# The sk- rule has no word boundary, so it also catches a key run on from an
+# escape or another token: `\nsk-`, `\tsk-`, `%0Ask-`, `KEY=sk-`. A whole
+# kebab-case word is kept out of it (#2964), decided on the whole token: a
+# run of the key rule's bytes ([A-Za-z0-9_-]) that
+#   - starts the line or follows a byte other than those, `\` or a backtick
+#     (so `\nsk-...` and `` `nsk-... `` are not words);
+#   - is all lowercase ASCII letters in two or more hyphen-separated parts
+#     (no digit, no capital, no `_`, no doubled or end hyphen);
+#   - does not itself start with `sk-`.
+# Any other token gets the sk- rule unchanged. The word is judged on the
+# line as it came, before any token rule runs: the GitHub token and PAT rules
+# run before the sk- rule (as they always have) and can leave a lowercase
+# kebab-looking prefix, as `tokensk-<letters>ghp_...` would. Such a word has
+# no `_`, capital or digit, so those two rules never change it or the bytes
+# either side of it. It takes one pass per line (linear, no loop): the first
+# three lines put a newline (a byte sed never has in a line) before each such
+# word: after a separator, at the start of the line (on its own: `(^|...)` in
+# one pattern is quadratic under GNU sed in a UTF-8 locale), and right after a
+# word already marked, whose separator the first line used up; the sk- line
+# then skips a marked word whole or turns a key into a newline; the next two
+# lines drop the marks and turn each newline left into the key marker. A
+# replacement writes the newline as a backslash and a real newline (POSIX).
 redact_secrets() {
-  redact_private_key_blocks | sed -E \
+  local lo='abcdefghijklmnopqrstuvwxyz'
+  local word="(([abcdefghijklmnopqrtuvwxyz][$lo]*|s|s[abcdefghijlmnopqrstuvwxyz][$lo]*|sk[$lo]+)(-[$lo]+)+)"
+  local before="[^-A-Za-z0-9_\\\`]" after="([^-A-Za-z0-9_]|\$)"
+  redact_private_key_blocks --marker-at-end | sed -E \
+    -e "s/($before)$word$after/\\1\\
+\\2\\5/g" \
+    -e "s/^$word$after/\\
+\\1\\4/" \
+    -e "s/(\\n[$lo-]+$before)$word$after/\\1\\
+\\2\\5/g" \
     -e 's/(gh[opsu]|ghr)_[A-Za-z0-9_]{20,}/***REDACTED-GH-TOKEN***/g' \
     -e 's/github_pat_[A-Za-z0-9_]{20,}/***REDACTED-GH-PAT***/g' \
-    -e 's/sk-(ant-)?[A-Za-z0-9_-]{20,}/***REDACTED-API-KEY***/g' \
+    -e "s/(\\n[$lo][$lo-]*)|sk-(ant-)?[A-Za-z0-9_-]{20,}/\\1\\
+/g" \
+    -e "s/\\n([$lo][$lo-]*)\\n/\\1/g" \
+    -e 's/\n/***REDACTED-API-KEY***/g' \
     -e 's/AKIA[A-Z0-9]{16}/***REDACTED-AWS-KEY***/g' \
     -e 's/AIza[A-Za-z0-9_-]{35}/***REDACTED-GOOGLE-KEY***/g' \
     -e 's|ya29\.[A-Za-z0-9_-]+|***REDACTED-GOOGLE-OAUTH***|g' \
@@ -72,12 +109,16 @@ redact_secrets() {
 # 'O', newline is only ever that mark). Each run of
 # such lines prints one marker where it ends: before the next kept line, or at
 # the end of the input if every block is closed by then. A block still open at
-# the end prints none, as GNU sed's c\ did. The hold space holds a newline
+# the end prints none, as GNU sed's c\ did (with --marker-at-end, which
+# redact_secrets passes, it prints one, #2963). The hold space holds a newline
 # while a run is going on, nothing otherwise. A replacement writes the newline as a
 # backslash and a real newline (POSIX); `\n` in a pattern is POSIX. No
 # substitution matches the empty string at the end of a line: BSD sed aborts on
 # one when the line holds a NUL byte in a UTF-8 locale.
 redact_private_key_blocks() {
+  # --marker-at-end: a block still open at the end prints the marker too.
+  local open_end='/\nO\n/d'
+  [[ "${1:-}" == --marker-at-end ]] && open_end='$!d'
   sed -E \
     -e '/-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/s/-( ?)END /-\1\
 END /g' \
@@ -99,7 +140,7 @@ O/' -e '}' \
 ***REDACTED-PRIVATE-KEY***' -e 's/^\n$//' -e 'x' -e 'b' -e '}' \
     -e '$!{' -e 'x' -e 's/^$/\
 /' -e 'x' -e 'd' -e '}' \
-    -e '/\nO\n/d' \
+    -e "$open_end" \
     -e 'c\
 ***REDACTED-PRIVATE-KEY***'
 }
@@ -183,13 +224,16 @@ redact_for_markdown() {
     if (( rc != 0 || hdr > 1 || open_cut > 1 )); then
       rc=1
     elif (( hdr == 0 || open_cut == 0 || n2_open != n1_open || n2 < n1 )); then
-      printf '%s\n' '***REDACTED-PRIVATE-KEY***'
+      printf '%s\n' '***REDACTED-PRIVATE-KEY***' || rc=1
     else
-      # Into a file first, so a failed stage prints nothing.
+      # Into a file first, so a failed stage prints nothing. The `&& ... ||`
+      # keeps a caller's errexit from leaving here before the check and the
+      # cleanup; PIPESTATUS is still the pipeline's on either branch.
+      local st
       redact_strip_html_comments < "$d/tokens" | redact_secrets \
         | sed -E -e 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' \
-          -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out"
-      local st=("${PIPESTATUS[@]}")
+          -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out" \
+        && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
       if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
         cat "$d/out" || rc=1
       else
@@ -200,7 +244,7 @@ redact_for_markdown() {
     rc=1
   fi
   rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/n1-open" "$d/n2-open" "$d/out" \
-    "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks"
+    "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks" || rc=1
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }

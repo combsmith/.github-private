@@ -39,6 +39,8 @@ case "$1" in
       *"/issues/"*"/labels"*)   printf '%s\n' "$all" >> "$LABELS"; echo '[]' ;;
       *"/pulls/"*"/commits"*)   cat "$FIX/commits.json" ;;
       *"/pulls/"*"/reviews"*)   cat "$FIX/reviews.json" ;;
+      # Write-permission lookup (#2967): the --jq output for a maintainer.
+      *"/collaborators/"*"/permission"*) printf 'write' ;;
       *) echo '[]' ;;
     esac
     ;;

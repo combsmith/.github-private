@@ -9,24 +9,26 @@
 # This library bounds the work item (the PR), not each worker script:
 #   compute_pr_automation_cycles <events_json>
 #     Counts agent-authored activity (commits + comments + reviews/acks) that
-#     happened AFTER the most recent HUMAN interaction. A human action resets
-#     the count to zero; a machine action (bot comment, bot commit, machine
-#     approval) never does — so the runaway can't re-arm its own budget.
+#     happened AFTER the most recent maintainer interaction. A maintainer's
+#     action resets the count to zero; a machine action (bot comment, bot commit,
+#     machine approval) never does — so the runaway can't re-arm its own budget —
+#     and nor does an outside account's (#2591, see "Who may reset" below).
 #   pr_budget_exhausted <events_json>
 #     Exit 0 when the count has reached MAX_PR_AUTOMATION_CYCLES (default 50).
 #   gather_pr_automation_events <pr> <repo>   -> normalized {when, login, association}[] JSON
 #   enforce_pr_budget <pr> <repo>
 #     The orchestration entrypoint scripts call before doing automated writes:
 #     on exhaustion it escalates ONCE (deduped marker + needs-human-review label
-#     + auto-merge disabled) and returns 0 so the caller stops. Returns 1 when
-#     there is still budget to proceed.
+#     + auto-merge disabled) and returns 0 so the caller stops. It also returns 0,
+#     without escalating, when the events cannot be read (fail closed, #2967).
+#     Returns 1 when there is still budget to proceed.
 #
-# Events are {when, login, association} objects. `when` is an ISO-8601 timestamp (strings
+# Events are {when, login, association, write_access} objects. `when` is an ISO-8601 timestamp (strings
 # compare correctly); items with null/empty `when` are ignored. A login is a
 # bot when it ends in `[bot]` or is listed in AUTOMATION_BOT_LOGINS; an empty /
 # unattributed login is treated as a machine (conservative — it must not reset).
 #
-# Login alone misreads two kinds of event, so gather_pr_automation_events flags
+# Login alone misreads three kinds of event, so gather_pr_automation_events flags
 # them (#2224) and compute_pr_automation_cycles honours the flags:
 #   mechanical: true    On a PR authored by dependabot[bot], an event by a login
 #                       in PR_BUDGET_MECHANICAL_LOGINS — Dependabot's own commit,
@@ -40,9 +42,61 @@
 #                       the personas and auto-rebase post as the owner account,
 #                       so their login reads as a human. Such an event is an
 #                       agent event whatever its login: it counts, and it never
-#                       resets.
-# Still read as human, because nothing in the event tells them apart: a commit,
-# an unmarked comment, or a review-thread reply an agent makes under a human login.
+#                       resets. So is a commit whose message has a line starting
+#                       `Dev-Lead-Stamp:` (git-identity.sh): the commits the
+#                       dev-lead harness makes under the owner's login (#2967).
+#                       Commits the engine makes with its own `git commit` carry
+#                       no stamp and still read as the owner's (known limit).
+#   future_dated: true  An event dated after the gather (or whose date does not
+#                       parse). A commit's date is set by its author. Its `when`
+#                       is capped at the gather's time; it counts like any other
+#                       event and never resets (#2967).
+#
+# Who may reset (#2591, #2967). On a public PR any GitHub account can comment or
+# review, so a login that is not a bot is not enough. A maintainer, here, is an
+# account with write, maintain or admin permission on the repository. Only a
+# non-bot, unmarked, not future-dated event resets the count, and only when
+#   1. its `association` is OWNER, MEMBER or COLLABORATOR (case-insensitive,
+#      checked per event), and
+#   2. it carries `write_access: true`, which gather_pr_automation_events sets
+#      after reading `repos/{repo}/collaborators/{login}/permission` (legacy
+#      `permission` field `admin` or `write`; maintain reads as `write`, triage
+#      as `read`). GitHub reports COLLABORATOR for a read or triage collaborator
+#      and MEMBER for any org member, so the association alone does not prove
+#      write access.
+# Any other non-bot, unmarked event neither counts nor resets, and that includes
+# one whose association is missing, null or not a value GitHub defines, and one
+# whose permission lookup failed or was not made. The association list is fixed
+# in `can_reset` below, not read from the environment, because it is a trust
+# boundary. gather_pr_automation_events sets `association` from:
+#   comments, reviews   REST `author_association` of each event.
+#   commits             COLLABORATOR when the PR's head branch is in the base
+#                       repository, because a push there needs write access;
+#                       nothing otherwise. A commit's login comes from the
+#                       commit's e-mail address, so on a fork's branch it proves
+#                       nothing, and a maintainer's push to a fork PR does not
+#                       reset. Nor does any commit when the PR lookup fails.
+# GitHub reports `author_association` as the reading credential sees it: a
+# private organisation member reads as CONTRIBUTOR or NONE to a credential that
+# cannot see the membership, and so cannot reset (fail closed). The fleet reads
+# with an org member's PAT (GH_PAT_DON_PETRY, DON_PETRY_BOT_GH_PAT), which sees
+# private members as MEMBER; the workflow token (`github.token`), a last-resort
+# fallback in some workflows, may not, and may not be able to read the
+# permission endpoint either. Either way the maintainer does not reset and the
+# `[budget]` lines say so.
+# Write-permission lookups (one API call each) are made only for logins that
+# pass every other test, one login at a time, latest event first, and stop at
+# the first login with write access: that login's latest event is then the
+# reset point. At most _PR_BUDGET_MAX_PERMISSION_LOOKUPS are made per gather;
+# a login past the limit, or that is not a valid GitHub login, is not looked up
+# and cannot reset. So up to five read-level members or collaborators acting
+# after a maintainer can keep the maintainer's event from being checked (a
+# refused reset, never a granted one). The login test accepts alphanumerics and
+# single inner hyphens, at most 39 characters; a legacy login with doubled or
+# trailing hyphens, or an enterprise-managed `_shortcode` login, cannot reset.
+# A lookup that fails (rate limit, server error, a token that cannot read the
+# endpoint) refuses that login's reset; it does not fail the gather, so a PR at
+# the cap can then be escalated even though a maintainer acted last.
 
 # Space-separated bot logins beyond any `*[bot]` GitHub App identity. Includes
 # the agent identity (donpetry-bot) and repair-pr-approvals, whose machine
@@ -105,12 +159,19 @@ _PR_BUDGET_JQ_DEFS='
       or ($login | endswith("[bot]"))
       or (($bots | index($login)) != null);
   def agent_marked($re): (. // "" | tostring | gsub("`[^`]*`"; "") | test($re));
+  def assoc_ok:
+    (.association | if type == "string" then ascii_upcase else "" end)
+    | IN("OWNER", "MEMBER", "COLLABORATOR");
+  def can_reset: assoc_ok and (.write_access == true) and (.future_dated != true);
 '
 
 # compute_pr_automation_cycles <events_json>
-#   Prints the number of automated events newer than the latest human event.
+#   Prints the number of automated events newer than the latest maintainer event.
 #   An event is automated when its login is a bot or it is `agent_marked`; every
 #   other event is human. `mechanical` events are left out altogether (#2224).
+#   The reset point is the latest human event that passes `can_reset` (#2591,
+#   #2967): a maintainer's. A human event that does not pass neither counts nor
+#   resets.
 compute_pr_automation_cycles() {
   local events_json="${1:-[]}"
   local bots_json count
@@ -118,7 +179,7 @@ compute_pr_automation_cycles() {
     | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
   count=$(jq -r --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
     map(select(.when != null and .when != "" and .mechanical != true))
-    | ([.[] | select(((.login | is_bot($bots)) | not) and (.agent_marked != true)) | .when]
+    | ([.[] | select(((.login | is_bot($bots)) | not) and (.agent_marked != true) and can_reset) | .when]
         | max // "") as $last_human
     | [.[] | select(((.login | is_bot($bots)) or (.agent_marked == true)) and (.when > $last_human))]
     | length
@@ -330,7 +391,7 @@ pr_resume_suppressed() {
     fi
   fi
   if pr_budget_exhausted "$events_json"; then
-    echo "  [suppress] PR #${pr} in ${repo} exhausted its per-PR automation budget (MAX_PR_AUTOMATION_CYCLES=${MAX_PR_AUTOMATION_CYCLES}) since the last human interaction — not resuming (#926/#860)" >&2
+    echo "  [suppress] PR #${pr} in ${repo} exhausted its per-PR automation budget (MAX_PR_AUTOMATION_CYCLES=${MAX_PR_AUTOMATION_CYCLES}) since the last maintainer interaction — not resuming (#926/#860)" >&2
     return 0
   fi
 
@@ -357,15 +418,16 @@ pr_budget_exhausted() {
 #   review. A commit gets "COLLABORATOR" only when the PR's head branch is in the
 #   base repository, because a push there needs write access; otherwise, or when
 #   the PR lookup fails, it gets none. A commit's login comes from its e-mail
-#   address, so on a fork's branch it proves nothing. Counting does not read
-#   `association` yet.
+#   address, so on a fork's branch it proves nothing. Only an event whose
+#   association passes `can_reset` may reset the count (see the header).
 #   Exits 1 (failure) when any GitHub API call fails so callers can distinguish
 #   an unavailable result from a genuinely empty event list — critical for the
 #   fail-closed budget gate in pr_resume_suppressed. Each gh call is captured
 #   separately from jq so gh failures are not masked by jq succeeding on
 #   empty/partial input. The PR lookup is the exception: without it no event is
 #   flagged `mechanical`, which is the count as it was before #2224, and no
-#   commit gets an association, so its failure is not an error.
+#   commit gets an association, so no commit may reset (#2591); its failure is
+#   not an error.
 gather_pr_automation_events() {
   local pr="$1" repo="$2"
   local comments commits reviews api_error=0 _raw
@@ -379,7 +441,12 @@ gather_pr_automation_events() {
     api_error=1; comments='[]'
   fi
   if _raw=$(gh api --paginate "repos/${repo}/pulls/${pr}/commits?per_page=100" 2>/dev/null); then
-    commits=$(jq -s '[.[][] | {when: (.commit?.author?.date // .commit?.committer?.date), login: (.author?.login // .commit?.author?.name // "")}]' \
+    commits=$(jq -s "$_PR_BUDGET_JQ_DEFS"'
+      [.[][] |
+        (.author?.login // "") as $login |
+        {when: (.commit?.author?.date // .commit?.committer?.date), login: $login}
+        + (if (.commit?.message // "" | tostring | test("(^|\n)Dev-Lead-Stamp:"))
+           then {agent_marked: true} else {} end)]' \
       <<< "$_raw" 2>/dev/null) || commits='[]'
   else
     api_error=1; commits='[]'
@@ -409,32 +476,142 @@ gather_pr_automation_events() {
   if [[ "$same_repo" == "true" ]] \
       && tagged=$(jq -c 'map(. + {association: "COLLABORATOR"})' <<<"${commits:-[]}" 2>/dev/null); then
     commits="$tagged"
+  else
+    # A `Dev-Lead-Stamp:` line is free text in the commit message, so a fork's
+    # contributor could write one to charge the budget. The harness pushes to
+    # the base repository's branch, so outside it the stamp is not provenance.
+    commits=$(jq -c 'map(del(.agent_marked))' <<<"${commits:-[]}" 2>/dev/null) || commits='[]'
   fi
   # Merged on stdin: three --argjson values would put a long PR's whole history
   # on jq's command line.
   events=$(printf '%s\n%s\n%s\n' "${comments:-[]}" "${commits:-[]}" "${reviews:-[]}" \
     | jq -c -s 'add // []' 2>/dev/null) || events='[]'
   events=$(pr_budget_flag_mechanical "$events" "$pr_author")
+  local dates_ok=true
+  events=$(_pr_budget_cap_future "$events") || dates_ok=false
+  events=$(_pr_budget_verify_write "$pr" "$repo" "$events" "$dates_ok")
   _pr_budget_log_flags "$pr" "$repo" "$events"
   printf '%s\n' "$events"
 }
 
-# _pr_budget_log_flags <pr> <repo> <events_json>
-#   One stderr line per kind of flagged event, so a run log shows why a count is
-#   not what the logins alone suggest. Silent when nothing is flagged.
-_pr_budget_log_flags() {
-  local pr="$1" repo="$2" events_json="${3:-[]}" bots_json n_mech n_marked
+# _pr_budget_cap_future <events_json>
+#   Print the events with every `when` later than now (UTC), or that does not
+#   parse as an ISO-8601 UTC time, set to now and flagged `future_dated: true`
+#   (#2967). A commit's date is its author's to set, so without the cap a commit
+#   dated in the future would stay the latest event and pin the reset point;
+#   capping alone would not do, because each gather's "now" is later, so a
+#   flagged event never resets (can_reset). Null or empty `when` is left alone
+#   (ignored downstream). On a jq failure the events are printed unchanged and
+#   it exits 1; the write-access step is then told so and marks nothing, so no
+#   event may reset.
+_pr_budget_cap_future() {
+  local events_json="${1:-[]}" now out
+  now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  if out=$(jq -c --arg now "$now" '
+      ($now | fromdateiso8601) as $n
+      | map(if (.when == null or .when == "") then .
+            else ((.when | if type == "string" then (try fromdateiso8601 catch null) else null end) as $t
+                  | if $t == null or $t > $n then . + {when: $now, future_dated: true} else . end)
+            end)
+    ' <<<"$events_json" 2>/dev/null); then
+    printf '%s\n' "$out"
+  else
+    printf '%s\n' "$events_json"
+    return 1
+  fi
+}
+
+# Write-permission lookups per gather (see the header). Not read from the
+# environment: it bounds API calls, and a lower number only refuses resets.
+_PR_BUDGET_MAX_PERMISSION_LOOKUPS=5
+
+# _pr_budget_verify_write <pr> <repo> <events_json> [dates_ok]
+#   Print the events with `write_access: true` added to every event of the one
+#   login, if any, that is found to have write access (see the header, #2967).
+#   Candidates are the logins of events that pass every other reset test; they
+#   are tried latest event first. A failed lookup, a permission below write, a
+#   login that is not a valid GitHub login, or the lookup limit marks nothing
+#   for that login (fail closed) and is logged. Unless [dates_ok] is `true` (the
+#   default), the dates were not checked and nothing is marked. Never fails the
+#   gather.
+_pr_budget_verify_write() {
+  local pr="$1" repo="$2" events_json="${3:-[]}" dates_ok="${4:-true}" bots_json candidates login perm out n=0
+  if [ "$dates_ok" != true ]; then
+    echo "  [budget] PR #${pr} in ${repo}: event dates could not be checked; no event may reset the budget (#2967)" >&2
+    printf '%s\n' "$events_json"
+    return 0
+  fi
   bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS}" \
     | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
-  read -r n_mech n_marked < <(jq -r --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
+  candidates=$(jq -r --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
+    [.[] | select(.when != null and .when != "" and .mechanical != true
+                  and .future_dated != true and .agent_marked != true
+                  and ((.login | is_bot($bots)) | not) and assoc_ok)]
+    | group_by(.login) | map({login: .[0].login, last: (map(.when) | max)})
+    | sort_by(.last) | reverse | .[].login | tostring
+  ' <<<"$events_json" 2>/dev/null) || candidates=''
+  while IFS= read -r login; do
+    [ -n "$login" ] || continue
+    if [ "$n" -ge "$_PR_BUDGET_MAX_PERMISSION_LOOKUPS" ]; then
+      echo "  [budget] PR #${pr} in ${repo}: write-permission lookup limit (${_PR_BUDGET_MAX_PERMISSION_LOOKUPS}) reached; older maintainer events cannot reset the budget (#2967)" >&2
+      break
+    fi
+    # A GitHub login: alphanumerics and single hyphens, no leading or trailing
+    # hyphen, at most 39 characters. Anything else (a commit author's free-text
+    # name, say) is never put in an API path.
+    if [ "${#login}" -gt 39 ] || ! [[ "$login" =~ ^[A-Za-z0-9]+(-[A-Za-z0-9]+)*$ ]]; then
+      echo "  [budget] PR #${pr} in ${repo}: event login is not a GitHub login; it cannot reset the budget (#2967)" >&2
+      continue
+    fi
+    n=$((n + 1))
+    if ! perm=$(gh api "repos/${repo}/collaborators/${login}/permission" --jq '.permission // ""' 2>/dev/null </dev/null); then
+      echo "  [budget] PR #${pr} in ${repo}: write-permission lookup for ${login} failed; their events cannot reset the budget (#2967)" >&2
+      continue
+    fi
+    case "$perm" in
+      admin|write)
+        if out=$(jq -c --arg l "$login" 'map(if .login == $l then . + {write_access: true} else . end)' \
+            <<<"$events_json" 2>/dev/null); then
+          printf '%s\n' "$out"
+          return 0
+        fi
+        break ;;
+      *)
+        echo "  [budget] PR #${pr} in ${repo}: ${login} has no write access (permission: ${perm:-none}); their events cannot reset the budget (#2967)" >&2 ;;
+    esac
+  done <<<"$candidates"
+  printf '%s\n' "$events_json"
+}
+
+# _pr_budget_log_flags <pr> <repo> <events_json>
+#   One stderr line per kind of flagged event, so a run log shows why a count is
+#   not what the logins alone suggest. Silent when nothing is flagged. The
+#   third line counts the human events whose association `can_reset` turns away
+#   (#2591); the fourth, the future-dated ones (#2967). Write-access refusals
+#   are logged by _pr_budget_verify_write.
+_pr_budget_log_flags() {
+  local pr="$1" repo="$2" events_json="${3:-[]}" bots_json n_mech n_marked n_outside n_future
+  bots_json=$(printf '%s' "${AUTOMATION_BOT_LOGINS}" \
+    | jq -R 'split(" ") | map(select(. != ""))' 2>/dev/null) || bots_json='[]'
+  read -r n_mech n_marked n_outside n_future < <(jq -r --argjson bots "$bots_json" "$_PR_BUDGET_JQ_DEFS"'
     [ ([.[] | select(.mechanical == true)] | length),
-      ([.[] | select(.agent_marked == true and ((.login | is_bot($bots)) | not))] | length) ]
+      ([.[] | select(.agent_marked == true and ((.login | is_bot($bots)) | not))] | length),
+      ([.[] | select(.when != null and .when != "" and .mechanical != true
+                     and .agent_marked != true and ((.login | is_bot($bots)) | not)
+                     and (assoc_ok | not))] | length),
+      ([.[] | select(.future_dated == true)] | length) ]
     | @tsv' <<<"$events_json" 2>/dev/null) || true
   if [ "${n_mech:-0}" -gt 0 ] 2>/dev/null; then
     echo "  [budget] PR #${pr} in ${repo}: ${n_mech} Dependabot-pipeline event(s) left out of the automation budget (#2224)" >&2
   fi
   if [ "${n_marked:-0}" -gt 0 ] 2>/dev/null; then
     echo "  [budget] PR #${pr} in ${repo}: ${n_marked} marker-carrying agent event(s) under a human login counted as automated (#2224)" >&2
+  fi
+  if [ "${n_outside:-0}" -gt 0 ] 2>/dev/null; then
+    echo "  [budget] PR #${pr} in ${repo}: ${n_outside} event(s) by an account that is not an owner, member or collaborator (or whose association is unknown) neither count nor reset the budget (#2591)" >&2
+  fi
+  if [ "${n_future:-0}" -gt 0 ] 2>/dev/null; then
+    echo "  [budget] PR #${pr} in ${repo}: ${n_future} event(s) dated after this gather (or with an unreadable date) capped at now; they cannot reset the budget (#2967)" >&2
   fi
   return 0
 }
@@ -453,8 +630,11 @@ pr_automation_already_escalated() {
 
 # pr_automation_escalate <pr> <repo>
 #   Post one deduped escalation, add needs-human-review, disable auto-merge.
-#   Re-engagement is human-gated: only a human removing the label / acting on
-#   the PR resets the budget (see compute_pr_automation_cycles).
+#   Re-engagement is maintainer-gated: only an unmarked comment or review from an
+#   owner, member or collaborator with write access, or an unstamped push to a
+#   same-repo head branch under such a login, resets the budget (see "Who may
+#   reset" in the header). Removing the label alone does not: label events are
+#   not gathered, and the resume gate reads the budget as well as the label.
 pr_automation_escalate() {
   local pr="$1" repo="$2"
   if [[ "${DEV_LEAD_DRY_RUN:-false}" = "true" ]] || [[ "${DRY_RUN:-false}" = "true" ]]; then
@@ -479,9 +659,9 @@ pr_automation_escalate() {
   body="${PR_AUTOMATION_EXHAUSTION_MARKER}
 ## Automated activity budget exhausted — human attention needed
 
-This PR has reached **${MAX_PR_AUTOMATION_CYCLES}** automated actions (agent commits + review cycles + acks) since the last human interaction, without converging. To prevent a runaway loop (see #926 / the #860 post-mortem), all automated commits, reviews, and acknowledgements on this PR are now **paused**, auto-merge is disabled, and \`needs-human-review\` is applied.
+This PR has reached **${MAX_PR_AUTOMATION_CYCLES}** automated actions (agent commits + review cycles + acks) since the last maintainer action, without converging. To prevent a runaway loop (see #926 / the #860 post-mortem), all automated commits, reviews, and acknowledgements on this PR are now **paused**, auto-merge is disabled, and \`needs-human-review\` is applied.
 
-**Re-engaging is human-gated.** A human reviewing, commenting, or pushing to this PR resets the budget; a machine action will not. Removing \`needs-human-review\` after a human has looked is the clean way to resume.${HOLD_LABEL_NOTE}"
+**Re-engaging is human-gated.** A maintainer (an owner, member or collaborator with write access to this repository) reviewing or commenting on this PR, or pushing to its branch when that branch is in this repository, resets the budget. A comment or review carrying an agent marker, a commit carrying a \`Dev-Lead-Stamp\` trailer, a commit dated in the future, a push to a fork's branch, a machine action, or activity from any other account does not, and nor does activity from a read or triage collaborator. Removing \`needs-human-review\` alone does not reset the budget; once a maintainer has acted, removing it resumes automation.${HOLD_LABEL_NOTE}"
   if gh pr comment "$pr" --repo "$repo" --body "$body"; then
     PR_AUTOMATION_NEWLY_ESCALATED=true
   else
@@ -493,7 +673,11 @@ This PR has reached **${MAX_PR_AUTOMATION_CYCLES}** automated actions (agent com
 
 # enforce_pr_budget <pr> <repo>
 #   Returns 0 (exhausted — caller must STOP all automated writes) after
-#   escalating once, or 1 (budget remains — proceed).
+#   escalating once, or 1 (budget remains — proceed). Also returns 0 when the
+#   events cannot be read, with PR_AUTOMATION_BUDGET_UNREADABLE=true and no
+#   escalation (fail closed, #2967): an unread budget is not budget remaining,
+#   and a GitHub API error is not a reason to post an exhaustion comment. Before
+#   #2967 this case read as zero events and proceeded.
 enforce_pr_budget() {
   local pr="$1" repo="$2"
   [[ -n "$pr" ]] && [[ -n "$repo" ]] || return 1
@@ -503,9 +687,16 @@ enforce_pr_budget() {
   # fresh escalation from a hold on an already-exhausted budget.
   # shellcheck disable=SC2034  # read by callers (review-one-pr.sh)
   PR_AUTOMATION_NEWLY_ESCALATED=false
-  events=$(gather_pr_automation_events "$pr" "$repo")
+  # shellcheck disable=SC2034  # read by callers (review-one-pr.sh)
+  PR_AUTOMATION_BUDGET_UNREADABLE=false
+  if ! events=$(gather_pr_automation_events "$pr" "$repo"); then
+    # shellcheck disable=SC2034  # read by callers (review-one-pr.sh)
+    PR_AUTOMATION_BUDGET_UNREADABLE=true
+    echo "::warning::PR #${pr} budget events unavailable (GitHub API error) — halting automation without escalating; the next run re-checks (#2967)"
+    return 0
+  fi
   if pr_budget_exhausted "$events"; then
-    echo "::warning::PR #${pr} reached MAX_PR_AUTOMATION_CYCLES=${MAX_PR_AUTOMATION_CYCLES} automated actions since the last human interaction — halting automation"
+    echo "::warning::PR #${pr} reached MAX_PR_AUTOMATION_CYCLES=${MAX_PR_AUTOMATION_CYCLES} automated actions since the last maintainer interaction — halting automation"
     pr_automation_escalate "$pr" "$repo"
     return 0
   fi

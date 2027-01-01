@@ -6,6 +6,8 @@
 #
 # Run with: bats tests/test_review_one_pr_escalation_exit.bats
 
+bats_require_minimum_version 1.5.0   # `run !` below
+
 setup() {
   REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/.." && pwd)"
   export REVIEW_SCRIPT="$REPO_ROOT/scripts/review-one-pr.sh"
@@ -86,4 +88,28 @@ GHEOF
   [ "$status" -eq 100 ]
   ! grep -q 'needs-human-review' "$GH_LOG" || false
   ! grep -q 'pr comment' "$GH_LOG"
+}
+
+@test "#2967: unreadable budget events stop the run with exit 100 and no escalation" {
+  # Under the cycle cap, the per-PR budget gate runs. Its comment read fails, so
+  # enforce_pr_budget stops the run without escalating (fail closed): the
+  # verdict says unreadable, and nothing is posted or labelled.
+  export DRY_RUN="false" MAX_REVIEW_CYCLES=99
+  local real_gh="$TEST_DIR/bin/gh.real"
+  mv "$TEST_DIR/bin/gh" "$real_gh"
+  cat > "$TEST_DIR/bin/gh" <<GHEOF
+#!/bin/bash
+case "\$*" in
+  *"--paginate repos/combsmith/.github-private/issues/1703/comments"*) printf '%s\n' "\$*" >> "\$GH_LOG"; exit 1 ;;
+esac
+exec "$real_gh" "\$@"
+GHEOF
+  chmod +x "$TEST_DIR/bin/gh"
+  run bash "$REVIEW_SCRIPT" "$PR_URL"
+  echo "status=$status" >&2; echo "$output" >&2
+  [ "$status" -eq 100 ]
+  [[ "$output" == *"automation-budget-unreadable"* ]]
+  [[ "$output" != *"automation-budget-exhausted"* ]]
+  run ! grep -q 'pr comment' "$GH_LOG"
+  run ! grep -q 'needs-human-review' "$GH_LOG"
 }

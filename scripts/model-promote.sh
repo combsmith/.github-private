@@ -459,6 +459,20 @@ read_baseline() {
     || { error "#$ISSUE has no baseline on record"; return 1; }
 }
 
+# start_sweeps — sets SWEEPS_FROM, the time the sweeps for `next` count from. A lifted pause
+# starts the count again, at the first run after it: when it was lifted is not on record, and the
+# sweeps during the pause must not count (#3194). Only while a `next` lacks the change:
+# otherwise nothing depends on the count.
+start_sweeps() {
+  local start
+  start="$(mo_sweep_start < "$D/events.json")" || return 1
+  SWEEPS_FROM="$(jq -r .from <<<"$start")"
+  [[ "$(jq -r .resume <<<"$start")" = true ]] || return 0
+  jq -e 'any(.[]; .on == [])' "$D/agents.json" >/dev/null || return 0
+  record_event '{"step": "resumed"}' "**Resumed.** The pause was lifted. The \`next\` channels get $(jq .rings.max_sweeps_to_next "$P") further sweeps of the Release Manager, from now on, to take the merged change." || return 1
+  SWEEPS_FROM="$NOW"
+}
+
 # watch_rings — a merged promotion: record each move, judge it, and finish.
 watch_rings() {
   local merged sha at since state item new=false rc
@@ -469,7 +483,8 @@ watch_rings() {
     return
   fi
   read_rings && channel_state "$sha" || return 1
-  SWEEPS="$(sweeps_since "$at")" || { error "could not read the sweeps of the Release Manager"; return 1; }
+  start_sweeps || return 1
+  SWEEPS="$(sweeps_since "$SWEEPS_FROM")" || { error "could not read the sweeps of the Release Manager"; return 1; }
   state="$(watch_state)" || return 1
   while IFS= read -r item; do
     new=true

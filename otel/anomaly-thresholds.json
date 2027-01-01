@@ -47,6 +47,10 @@
       "min_cost_usd": 5,
       "trigger_min_no_edit_share": 0.8
     },
+    "terminated": {
+      "min_runs": 3,
+      "within_days": 7
+    },
     "cachettl": {
       "consecutive_runs": 2,
       "min_sessions": 20,

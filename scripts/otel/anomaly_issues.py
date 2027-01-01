@@ -41,6 +41,7 @@ Exit status: 0 on success; 2 on bad input or a bad config.
 
 import argparse
 import copy
+import csv
 import datetime
 import json
 import os
@@ -67,6 +68,7 @@ CHANGEPOINT, MAD, LOOP, CPO, NOSUCCESS = "changepoint", "mad", "loop", "cpo", "n
 CHURN = "churn"
 CACHETTL = "cachettl"
 LAPTOP = "laptop"
+TERMINATED = "terminated"
 DETECTIONS = [
     (CHANGEPOINT, "Change point", "#2885"),
     (MAD, "Median/MAD outlier", "#2884"),
@@ -76,6 +78,7 @@ DETECTIONS = [
     (CHURN, "Work-item churn", "#3037"),
     (CACHETTL, "Prompt-cache TTL", "#3040"),
     (LAPTOP, "Laptop sessions", "#3043"),
+    (TERMINATED, "Terminated runs", "#3151"),
 ]
 DET_NAME = {k: n for k, n, _ in DETECTIONS}
 DET_ISSUE = {k: i for k, _, i in DETECTIONS}
@@ -102,6 +105,8 @@ def nosuccess_key(repo, kind, num):
     return f"{NOSUCCESS}:{key_part(repo)}:{'pr' if kind == 'pr' else 'issue'}-{key_part(num)}"
 # cost-per-outcome.sql's window, in days: its figures are 30-day sums.
 CPO_WINDOW_DAYS = 30
+# The run-features terminations that cut a session short (scripts/lib/dev-lead-outcome.sh).
+CUT_SHORT = ("timeout", "killed", "job_timeout")
 # Rows listed per evidence table before "and N more".
 MAX_ROWS = 10
 # Runs whose trigger is looked up (#3103): the newest of one work item's, and of
@@ -214,6 +219,11 @@ def load_config(path=CONFIG):
         "min_cost_usd": _num(ch.get("min_cost_usd"), "churn.min_cost_usd"),
         "trigger_min_no_edit_share": _num(ch.get("trigger_min_no_edit_share"), "churn.trigger_min_no_edit_share"),
     }
+    te = sect(TERMINATED)
+    out[TERMINATED] = {
+        "min_runs": _num(te.get("min_runs"), "terminated.min_runs", 1, True),
+        "within_days": _num(te.get("within_days"), "terminated.within_days", 1, True),
+    }
     ct = sect(CACHETTL)
     ttls = ct.get("configured_ttl")
     if not isinstance(ttls, dict) or "default" not in ttls or not all(v in pc.TTLS for v in ttls.values()):
@@ -303,7 +313,11 @@ class Ctx:
         if not os.path.exists(path):
             die(f"{path}: no windowed run features (run the window command first)")
         self.runs = {}
-        for row in ar.read_csv(path):
+        rows = ar.read_csv(path)
+        # The header, kept apart from the rows: window filtering may leave none.
+        with open(path, newline="", encoding="utf-8") as f:
+            self.columns = set(next(csv.reader(f), []))
+        for row in rows:
             if ar.in_window(row, start, end):
                 self.runs[ar.run_key(row)] = row
         # detection -> run keys it flagged on a key worth at least the detection's impact floor,
@@ -987,6 +1001,50 @@ def det_churn(settled, cfg):
     return out
 
 
+def det_terminated(ctx, cfg):
+    """Runs whose last engine stage was cut short, per persona and tier (#3151). Read
+    from the outcome record's termination, never from the conclusion: a stage timeout
+    that was escalated concludes success. ctx.flagged is not set, as for churn: a wave
+    of these is the thing to report, not a sign of a noisy detection."""
+    c = cfg[TERMINATED]
+    groups = {}
+    for k, r in ctx.runs.items():
+        if ar.clean(r.get("termination")) in CUT_SHORT:
+            groups.setdefault((ctx.persona(k), ar.clean(r.get("stage_tier")) or "unknown"), []).append(k)
+    out = []
+    for (persona, tier), ks in sorted(groups.items()):
+        span = densest([(day_of(ctx.runs[k]), k) for k in ks], c["within_days"], lambda x: len(x) >= c["min_runs"])
+        if not span:
+            continue
+
+        def cost_of(keys):
+            return sum(fnum(ctx.runs[k].get("cost_usd")) or 0 for k in keys)
+        numbers = ["| How it ended | Runs | Cost | Stage budgets (s) | Longest stage (s) |", "|---|---|---|---|---|"]
+        for how in CUT_SHORT:
+            mine = [k for k in span if ar.clean(ctx.runs[k].get("termination")) == how]
+            if not mine:
+                continue
+            budgets = sorted({b for b in (fnum(ctx.runs[k].get("stage_budget_sec")) for k in mine) if b is not None})
+            longest = max((fnum(ctx.runs[k].get("stage_elapsed_sec")) or 0 for k in mine), default=0)
+            numbers.append(f"| {how} | {len(mine)} | {usd(cost_of(mine))} | "
+                           f"{', '.join(f'{b:.0f}' for b in budgets) or 'unknown'} | {longest:.0f} |")
+        success = sum(ar.clean(ctx.runs[k].get("conclusion")) == "success" for k in span)
+        numbers += ["", f"{success} of the {len(span)} runs concluded `success`: a stage timeout is escalated "
+                    "gracefully, so the job status does not show it. `timeout`: the stage ran out of its budget. "
+                    "`killed`: it was ended by a signal, a cancelled run included. `job_timeout`: the job reached "
+                    "its `timeout-minutes` first."]
+        hyp = (f"{persona}'s {tier} stage is being cut short before it finishes, so its spend buys little. For "
+               "timeouts, read what the runs were doing at the end: a task too large for one run, a slow or hanging "
+               "command, or a loop. For killed runs, look for cancellations or an out-of-memory runner. Raise the "
+               "budget only if the runs were still making progress.")
+        out.append(candidate(
+            ctx, TERMINATED, f"{TERMINATED}:{key_part(persona)}:{key_part(tier)}",
+            f"{persona} {tier} stage cut short in {len(span)} runs", cost_of(span) * 7 / c["within_days"],
+            f"{len(span)} runs ended by a timeout or a signal within {c['within_days']} days "
+            f"(at least {c['min_runs']})", numbers, span, persona, hyp))
+    return out
+
+
 def det_cachettl(ctx, cfg):
     """A persona whose recommended prompt-cache TTL is not the configured one (#3040).
     The key, cachettl:<persona>:<recommended TTL>, names the recommendation, so a streak
@@ -1100,6 +1158,10 @@ def detect(d, start, end, week, cfg, public, today=None):
         cands += det_nosuccess(ctx, cfg, rows)
     ran[CHURN] = True  # needs only the run features, which Ctx requires
     cands += det_churn(ctx, cfg)
+    # Without the column (an older result file) nothing was judged.
+    ran[TERMINATED] = "termination" in ctx.columns
+    if ran[TERMINATED]:
+        cands += det_terminated(ctx, cfg)
     ran[CACHETTL] = ctx.ok("prompt-cache.csv")
     if ran[CACHETTL]:
         cands += det_cachettl(ctx, cfg)

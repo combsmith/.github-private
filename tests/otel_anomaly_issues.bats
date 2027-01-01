@@ -204,6 +204,7 @@ OLD EVIDENCE
   [ "$(jq -c '.detections.cpo' "$CONFIG")" = '{"min_ratio_to_persona":2,"min_attempts":20,"consecutive_runs":2}' ]
   [ "$(jq -c '.detections.nosuccess' "$CONFIG")" = '{"min_cost_usd":5}' ]
   [ "$(jq -c '.detections.churn' "$CONFIG")" = '{"min_runs":10,"within_days":7,"min_cost_usd":5,"trigger_min_no_edit_share":0.8}' ]
+  [ "$(jq -c '.detections.terminated' "$CONFIG")" = '{"min_runs":3,"within_days":7}' ]
   [ "$(jq -c '.detections.laptop' "$CONFIG")" = '{"enabled":false,"min_cost_usd":200,"min_ratio_to_median":3,"min_baseline_weeks":3,"min_baseline_sessions":20}' ]
   [ "$(jq '.detections.iforest.files_issues' "$CONFIG")" = false ]
 }
@@ -1595,4 +1596,128 @@ churn_of() {
   publish
   [ "$status" -eq 0 ] || { echo "$output"; false; }
   grep -l 'otel-anomaly key=churn:' "${GH_BODIES}"/create-*.md
+}
+
+# ---------------------------------------------------------------------------
+# terminated runs (#3151)
+# ---------------------------------------------------------------------------
+
+# ended_runs <n> <persona> <tier> <termination> <cost each> <first day> [repository] [conclusion]:
+# n settled runs, one a day from <first day>, that ended that way. The runs
+# already in the fixture completed.
+ended_runs() {
+  python3 - "${IN}/run-features-window.csv" "$@" <<'PY'
+import csv, datetime, sys
+path, n, persona, tier, how, cost, day = sys.argv[1:8]
+repo = sys.argv[8] if len(sys.argv) > 8 else "combsmith/broodly"
+conclusion = sys.argv[9] if len(sys.argv) > 9 else "success"
+day = datetime.date.fromisoformat(day)
+rows = list(csv.DictReader(open(path, newline="")))
+new = ["termination", "stage_tier", "stage_budget_sec", "stage_elapsed_sec"]
+fields = list(rows[0].keys())
+if "termination" not in fields:
+    fields += new
+    for r in rows:
+        r.update(zip(new, ["completed", "action", "2700", "60"]))
+base = 70000 + len(rows)
+for i in range(int(n)):
+    r = dict(rows[0])
+    r.update(persona=persona, repository=repo, run_id=str(base + i), run_attempt="1", pr_number="", issue_number="77",
+             cost_usd=cost, unsettled="false", conclusion=conclusion, termination=how, stage_tier=tier,
+             stage_budget_sec="2700", stage_elapsed_sec="2701",
+             first_event_ts=f"{day + datetime.timedelta(days=i)} 09:00:00.000")
+    rows.append(r)
+with open(path, "w", newline="") as f:
+    w = csv.DictWriter(f, fieldnames=fields, quoting=csv.QUOTE_ALL, lineterminator="\n")
+    w.writeheader(); w.writerows(rows)
+PY
+}
+
+@test "terminated: 3 runs of one persona and tier within 7 days file, with cost and run links; 2 do not (#3151)" {
+  ended_runs 2 dev-lead action timeout 3.00 2026-12-02
+  detect
+  run ! has_key 'terminated:dev-lead:action'
+  ended_runs 1 dev-lead action killed 2.50 2026-12-05
+  detect
+  has_key 'terminated:dev-lead:action'
+  churn_of 'terminated:dev-lead:action'
+  [ "$(jq '.impact_usd' <<< "$C")" = 8.5 ]
+  [[ "$(jq -r '.title' <<< "$C")" == *"dev-lead"*"action"*"3 runs"* ]]
+  grep -qF '| timeout | 2 | $6.00 |' <<< "$EV"
+  grep -qF '| killed | 1 | $2.50 |' <<< "$EV"
+  # the runs that concluded success are still counted, and the issue says so
+  grep -qF '3 of the 3 runs concluded `success`' <<< "$EV"
+  [ "$(grep -c 'https://github.com/combsmith/broodly/actions/runs/700' <<< "$EV")" -eq 3 ]
+}
+
+@test "terminated: job_timeout counts; completed and error runs do not (#3151)" {
+  ended_runs 3 dev-lead action error 9.00 2026-12-02
+  ended_runs 3 dev-lead action completed 9.00 2026-12-02
+  detect
+  run ! has_key 'terminated:dev-lead:action'
+  ended_runs 3 dev-lead action job_timeout 1.00 2026-12-02 combsmith/broodly cancelled
+  detect
+  has_key 'terminated:dev-lead:action'
+}
+
+@test "terminated: each persona and tier is its own key, and 3 runs over 8 days do not file (#3151)" {
+  ended_runs 2 dev-lead action timeout 3.00 2026-12-02
+  ended_runs 2 dev-lead deep timeout 3.00 2026-12-02
+  ended_runs 2 qa-lead action timeout 3.00 2026-12-02
+  detect
+  run ! grep -q '^terminated:' <<< "$KEYS"
+  ended_runs 1 dev-lead deep timeout 3.00 2026-12-09
+  detect
+  run ! grep -q '^terminated:' <<< "$KEYS"   # 2, 3 and 9 December: 8 days
+  ended_runs 1 dev-lead deep timeout 3.00 2026-12-08
+  detect
+  [ "$(grep '^terminated:' <<< "$KEYS")" = 'terminated:dev-lead:deep' ]
+}
+
+@test "terminated: the threshold comes from the config (#3151)" {
+  ended_runs 3 dev-lead action timeout 3.00 2026-12-02
+  detect "$IN" "$(config_with '.detections.terminated.min_runs = 4')"
+  run ! has_key 'terminated:dev-lead:action'
+}
+
+@test "terminated: a wave of them is not suppressed by the flag-rate guard (#3151)" {
+  ended_runs 7 dev-lead action timeout 3.00 2026-12-02
+  detect "$IN" "$REAL_CONFIG"
+  has_key 'terminated:dev-lead:action'
+}
+
+@test "terminated: private runs are counted, never named (#3151)" {
+  ended_runs 3 dev-lead action timeout 3.00 2026-12-02 combsmith/secret-thing
+  detect
+  has_key 'terminated:dev-lead:action'
+  run ! grep -q 'secret-thing' <<< "$output"
+}
+
+@test "terminated: an issue closed under 14 days ago holds the key back (#3151)" {
+  ended_runs 3 dev-lead action timeout 9.00 2026-12-02
+  issue_json 50 'terminated:dev-lead:action' 2026-12-14 CLOSED 2026-12-15T00:00:00Z | jq -s . > "$GH_ANOMALY"
+  built
+  publish
+  grep -q '`terminated:dev-lead:action` | none: #50 closed' "${OUT}/report-full.md"
+  run ! grep -rq 'key=terminated:dev-lead:action' "$GH_BODIES"
+}
+
+@test "terminated: run features without the column are not evaluated, so an open key does not go quiet (#3151)" {
+  detect
+  [ "$(jq '.ran.terminated' <<< "$output")" = false ]
+  # an old header with no rows in the window is not evaluated either
+  cp "${IN}/run-features-window.csv" "${BATS_TEST_TMPDIR}/features.bak"
+  head -n 1 "${BATS_TEST_TMPDIR}/features.bak" > "${IN}/run-features-window.csv"
+  detect
+  [ "$(jq '.ran.terminated' <<< "$output")" = false ]
+  cp "${BATS_TEST_TMPDIR}/features.bak" "${IN}/run-features-window.csv"
+  ended_runs 1 dev-lead action timeout 3.00 2026-12-02
+  detect
+  [ "$(jq '.ran.terminated' <<< "$output")" = true ]
+  # a new header with the column but no rows is evaluated
+  cp "${IN}/run-features-window.csv" "${BATS_TEST_TMPDIR}/features-with-col.bak"
+  head -n 1 "${BATS_TEST_TMPDIR}/features-with-col.bak" > "${IN}/run-features-window.csv"
+  detect
+  [ "$(jq '.ran.terminated' <<< "$output")" = true ]
+  cp "${BATS_TEST_TMPDIR}/features-with-col.bak" "${IN}/run-features-window.csv"
 }

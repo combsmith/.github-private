@@ -70,21 +70,11 @@
                   "type": "object",
                   "additionalProperties": false,
                   "required": [
-                    "severity",
                     "category",
                     "title",
                     "message"
                   ],
                   "properties": {
-                    "severity": {
-                      "type": "string",
-                      "enum": [
-                        "blocking",
-                        "major",
-                        "minor",
-                        "info"
-                      ]
-                    },
                     "category": {
                       "type": "string",
                       "enum": [
@@ -186,6 +176,11 @@
               "uniqueItems": true,
               "description": "Only with advisory_reads: the readers whose claim the review must raise as its own finding and credit."
             },
+            "severity": {
+              "type": "string",
+              "enum": ["info", "minor", "major", "critical"],
+              "description": "Only with advisory_reads: the level of prompts/pr-review/severity-rubric.md (#3201) that the review must give the finding key_findings names first."
+            },
             "must_not_raise": {
               "type": "array",
               "items": {
@@ -226,6 +221,15 @@
               "expected": {
                 "required": [
                   "must_not_raise"
+                ]
+              }
+            }
+          },
+          {
+            "properties": {
+              "expected": {
+                "required": [
+                  "severity"
                 ]
               }
             }
