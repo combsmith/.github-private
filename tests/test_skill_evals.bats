@@ -1250,7 +1250,8 @@ CASES
   python3 - "$TMP/deep-review.case" <<'PY'
 import json, re, sys
 
-text = json.load(open(sys.argv[1]))["input"]
+with open(sys.argv[1], encoding="utf-8") as f:
+    text = json.load(f)["input"]
 listed = {path: (int(a), int(d)) for path, a, d in re.findall(r"^  (\S+) \(\+(\d+)/-(\d+)\)$", text, re.M)}
 assert int(re.search(r"^Files changed \((\d+)\):$", text, re.M)[1]) == len(listed)
 
@@ -1262,7 +1263,7 @@ for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
     for hunk in re.split(r"^(?=@@ )", part, flags=re.M)[1:]:
         header, *lines = hunk.rstrip("\n").split("\n")
         old, new = map(int, re.match(r"@@ -\d+,(\d+) \+\d+,(\d+) @@", header).groups())
-        signs = [line[:1] for line in lines]
+        signs = [line[:1] or " " for line in lines]
         assert set(signs) <= {" ", "+", "-"}, (path, header)
         assert (old, new) == (len(signs) - signs.count("+"), len(signs) - signs.count("-")), (path, header)
         plus, minus = plus + signs.count("+"), minus + signs.count("-")
