@@ -138,7 +138,7 @@ O/' -e '}' \
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output.
 redact_for_markdown() {
-  local d rc=0 n1 n2 hdr open_cut kh
+  local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh
   d="$(mktemp -d)" || return 1
   if cat > "$d/in" \
     && redact_private_key_blocks < "$d/in" > "$d/blocks" \
@@ -148,8 +148,12 @@ redact_for_markdown() {
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/stripped" || hdr=$?
     # grep exits 1 on no match; only an error (2) fails. No pipeline, so the
     # error is seen with or without pipefail.
+    LC_ALL=C grep -ao -- '<!--' "$d/blocks" > "$d/n1-open" || (( $? == 1 )) || rc=1
+    LC_ALL=C grep -ao -- '<!--' "$d/tokens" > "$d/n2-open" || (( $? == 1 )) || rc=1
     LC_ALL=C grep -ao -- '-->' "$d/blocks" > "$d/n1" || (( $? == 1 )) || rc=1
     LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
+    n1_open="$(wc -l < "$d/n1-open")" || rc=1
+    n2_open="$(wc -l < "$d/n2-open")" || rc=1
     n1="$(wc -l < "$d/n1")" || rc=1
     n2="$(wc -l < "$d/n2")" || rc=1
     # When the input held a key header, the key-block pass dropped lines. If
@@ -178,7 +182,7 @@ redact_for_markdown() {
     fi
     if (( rc != 0 || hdr > 1 || open_cut > 1 )); then
       rc=1
-    elif (( hdr == 0 || open_cut == 0 || n2 < n1 )); then
+    elif (( hdr == 0 || open_cut == 0 || n2_open != n1_open || n2 < n1 )); then
       printf '%s\n' '***REDACTED-PRIVATE-KEY***'
     else
       # Into a file first, so a failed stage prints nothing.
@@ -195,7 +199,7 @@ redact_for_markdown() {
   else
     rc=1
   fi
-  rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out" \
+  rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/n1-open" "$d/n2-open" "$d/out" \
     "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks"
   rmdir "$d" 2>/dev/null || true
   return "$rc"
