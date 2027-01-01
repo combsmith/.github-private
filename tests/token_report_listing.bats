@@ -27,7 +27,13 @@ case "${2:-}" in
   repos/*/actions/artifacts*--paginate*|repos/*/actions/artifacts) echo "the whole listing in one call" >&2; exit 1 ;;
   repos/*/actions/artifacts\?*)
     page="${2##*page=}"
-    [ ! -e "$FIX/page-$page.fails" ] || { cat "$FIX/stderr" >&2; exit 1; }
+    # page-<n>.fails holds the exit codes of its next calls, one per line; empty: always 1
+    f="$FIX/page-$page.fails"
+    if [ -e "$f" ]; then
+      rc="$(head -n 1 "$f")"
+      if [ -n "$rc" ]; then sed -i 1d "$f"; [ -s "$f" ] || rm "$f"; fi
+      cat "$FIX/stderr" >&2; exit "${rc:-1}"
+    fi
     cat "$FIX/page-$page.json" ;;
   *) exit 1 ;;
 esac
@@ -155,4 +161,36 @@ _collect() {
   COLLECT_ATTEMPTS=3 _collect
   [ "$(cat "$COLLECT_STATS_FILE")" = "1 0 0 0 0" ]
   [ "$(grep -c 'actions/runs/7' "$FIX/gh.log")" -eq 1 ]
+}
+
+@test "a page that fails once is read again, and both pages count once" {
+  _page 1 100 1000 1 "$NEW"
+  _page 2 1 2000 1 "$NEW"
+  echo 1 > "$FIX/page-2.fails"
+  COLLECT_ATTEMPTS=3 _collect
+  [ "$(cat "$COLLECT_STATS_FILE")" = "2 0 0 0 0" ]
+  [ "$(grep -c 'per_page=100&page=1$' "$FIX/gh.log")" -eq 1 ]
+}
+
+@test "a listing that failed every try is read again at the end" {
+  _page 1 1 1000 1 "$NEW"
+  printf '1\n1\n1\n' > "$FIX/page-1.fails"
+  COLLECT_ATTEMPTS=3 _collect
+  [[ "$output" == *"listing 1 repositories that failed once more"* ]]
+  [ "$(cat "$COLLECT_STATS_FILE")" = "1 0 0 0 0" ]
+}
+
+@test "a listing that fails both times still makes the collection incomplete" {
+  _page 1 1 1000 1 "$NEW"
+  : > "$FIX/page-1.fails"
+  COLLECT_ATTEMPTS=3 _collect
+  [ "$(cat "$COLLECT_STATS_FILE")" = "0 1 0 0 0" ]
+  [ "$(grep -c 'per_page=100&page=1$' "$FIX/gh.log")" -eq 6 ]
+}
+
+@test "a page that takes too long is named as timed out" {
+  echo 124 > "$FIX/page-1.fails"
+  _collect
+  [[ "$output" == *"(page 1: timed out)"* ]]
+  [ "$(cat "$COLLECT_STATS_FILE")" = "0 1 0 0 0" ]
 }

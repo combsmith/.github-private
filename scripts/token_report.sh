@@ -42,7 +42,7 @@
 #                      only these instead of discovering every repository (#2127).
 #   COLLECT_ATTEMPTS — tries per listing page, download and run look-up (default 1),
 #                      with COLLECT_RETRY_DELAY seconds between them (default 5). Above 1,
-#                      what still failed is read once more at the end of the collection,
+#                      what still failed is listed or read once more at the end of that step,
 #                      after 12 times that delay.
 #   COLLECT_CONCURRENCY — max concurrent artifact listings/downloads (default 8). The
 #                      bulk of collection wall-clock is serial network I/O, so bounded
@@ -933,10 +933,25 @@ collect_org_jsonl() {
   # Pass 1 — list artifacts across all repos in parallel (one worker per repo).
   # pipefail in the worker so a failed `gh | jq` listing surfaces as the WARN path
   # rather than being masked by jq's success on empty input.
-  printf '%s\n' "$repos_raw" \
-    | xargs -P "$COLLECT_CONCURRENCY" -I {} \
-        bash -c 'set -o pipefail; _list_repo_artifacts "$1"' _ {} \
-    || true
+  # A caller that needs everything gets a second listing of the ones that failed.
+  local todo="$repos_raw" round entry failed _r
+  for round in 1 2; do
+    printf '%s\n' "$todo" \
+      | xargs -P "$COLLECT_CONCURRENCY" -I {} \
+          bash -c 'set -o pipefail; _list_repo_artifacts "$1"' _ {} \
+      || true
+    [[ "$round" -eq 1 && "${COLLECT_ATTEMPTS:-1}" -gt 1 ]] || break
+    failed=""
+    while IFS= read -r entry; do
+      _r="${entry%%:*}"
+      [[ ! -e "$COLLECT_FAILED_DIR/list.${_r//\//_}" ]] || failed+="$entry"$'\n'
+    done <<< "$todo"
+    [[ -n "$failed" ]] || break
+    todo="${failed%$'\n'}"
+    echo "NOTE: listing $(awk 'END { print NR }' <<< "$todo") repositories that failed once more" >&2
+    sleep "$(( COLLECT_RETRY_DELAY * 12 ))"
+    rm -f "$COLLECT_FAILED_DIR"/list.*
+  done
 
   # Pass 2 — download + extract each "<repo> <id> <origin> <run_id>" entry in
   # parallel. Only whole four-field lines go to xargs, which reads them four words
@@ -946,7 +961,7 @@ collect_org_jsonl() {
   # Downloads also fail in bursts, longer than the tries of one artifact take. So a
   # caller that needs everything gets a second read of what failed, and only of that.
   # A loop and not a function: the RETURN trap above would fire for it under functrace.
-  local lookups="$workdir/lookup-list" again="$workdir/worklist-again" list _r id _o run
+  local lookups="$workdir/lookup-list" again="$workdir/worklist-again" list id _o run
   for list in "$worklist" "$again"; do
     if [[ "$list" == "$again" ]]; then
       [[ "${COLLECT_ATTEMPTS:-1}" -gt 1 ]] || break
