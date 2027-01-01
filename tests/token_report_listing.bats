@@ -148,3 +148,11 @@ _collect() {
   _collect
   [[ "$output" == *"(HTTP 403, rate limit)"* ]]
 }
+
+@test "a run that was already looked up is not asked about again for the second read" {
+  BRANCH=topic _page 1 1 1000 1 "$NEW"
+  echo 3 > "$FIX/fails-1000"
+  COLLECT_ATTEMPTS=3 _collect
+  [ "$(cat "$COLLECT_STATS_FILE")" = "1 0 0 0 0" ]
+  [ "$(grep -c 'actions/runs/7' "$FIX/gh.log")" -eq 1 ]
+}

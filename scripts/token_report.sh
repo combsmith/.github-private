@@ -693,8 +693,10 @@ _list_repo_artifacts() {
   err="${COLLECT_LIST_DIR%/*}/list-err.${repo//\//_}"
   while :; do
     rc=0 why=""
-    body="$(_gh_timeout api "repos/${repo}/actions/artifacts?per_page=100&page=${page}" 2>"$err")" || rc=$?
-    if [[ "$rc" -ne 0 ]]; then why="$(_gh_fail_reason "$rc" "$err")"
+    [[ "$page" -gt 1000 ]] \
+      || body="$(_gh_timeout api "repos/${repo}/actions/artifacts?per_page=100&page=${page}" 2>"$err")" || rc=$?
+    if [[ "$page" -gt 1000 ]]; then why="it does not end"; try="${COLLECT_ATTEMPTS:-1}"
+    elif [[ "$rc" -ne 0 ]]; then why="$(_gh_fail_reason "$rc" "$err")"
     elif ! lines="$(jq -r --arg cutoff "$CUTOFF" --arg def "$default_branch" \
     '.artifacts[] | select(.name | startswith("token-usage-")) | select(.expired == false) | select(.created_at >= $cutoff)
      | (.workflow_run // {}) as $w
@@ -708,8 +710,7 @@ _list_repo_artifacts() {
           else "branch" end),
          (if ($w.id | type) == "number" then ($w.id | tostring) else "-" end) ]
      | join(" ")' <<< "$body" 2>/dev/null)" \
-      || ! jq -e '(.artifacts | type) == "array"' <<< "$body" >/dev/null 2>&1; then why="not a listing"
-    elif [[ "$page" -ge 1000 ]]; then why="it does not end"; try="${COLLECT_ATTEMPTS:-1}"; fi
+      || ! jq -e '(.artifacts | type) == "array"' <<< "$body" >/dev/null 2>&1; then why="not a listing"; fi
     if [[ -n "$why" ]]; then
       if [[ "$((try++))" -lt "${COLLECT_ATTEMPTS:-1}" ]]; then sleep "${COLLECT_RETRY_DELAY:-5}"; continue; fi
       echo "WARN: could not fetch artifacts for ${repo} (page ${page}: ${why}) — skipping (check actions:read permission or timed out)" >&2
@@ -962,8 +963,11 @@ collect_org_jsonl() {
     fi
     [[ -s "$list" ]] || break
     # First the run look-ups the `branch` entries need, one per run: a re-run
-    # attempt uploads another artifact under the same run id.
-    awk '$3 == "branch" { print $1, $4 }' "$list" | sort -u > "$lookups" || true
+    # attempt uploads another artifact under the same run id. The second read keeps
+    # the answers it has.
+    awk '$3 == "branch" { print $1, $4 }' "$list" | sort -u | while read -r _r run; do
+      [[ -s "$COLLECT_LOOKUP_DIR/${_r//\//_}.$run" ]] || printf '%s %s\n' "$_r" "$run"
+    done > "$lookups" || true
     if [[ -s "$lookups" ]]; then
       xargs -P "$COLLECT_CONCURRENCY" -n 2 bash -c '_lookup_run "$1" "$2"' _ < "$lookups" \
         || true
