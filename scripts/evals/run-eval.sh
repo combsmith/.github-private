@@ -261,8 +261,8 @@ REVIEW_RULES='- **This run.** The pull request is in one file, which takes the p
 # run_review <prompt_file> — the live PR review, without its host: the sandbox's rules and
 # read-only tools, and the case in a file. It has no shell to expand a variable with, so
 # the prompt is rendered as for a sandboxed review, which names the paths. It runs beside
-# the files of its case and nothing else, and may not read this checkout, since it holds the
-# expected answers. It runs without the GitHub credentials (as run_persona).
+# the files of its case and may read nothing else: this checkout and the scoring files hold
+# the expected answers. It runs without the GitHub credentials (as run_persona).
 # With EVAL_REVIEW_MODEL it runs on that model alone. That is no tier of engine.sh, which
 # would add the tier's fallback models and effort; else it is the deep tier.
 run_review() (
@@ -278,16 +278,18 @@ run_review() (
   export PR_CONTEXT_DIFF_FILE="$PR_CONTEXT_METADATA_FILE" PR_CONTEXT_EXTRAS_FILE="$PR_CONTEXT_METADATA_FILE"
   model_sandbox_render_prompt "$1" "$work_rendered" "$REVIEW_RULES" || exit 1
   cd "$case_dir" || exit 1
-  # A rule for Read holds for Grep and Glob too; an absolute path starts with "//".
+  # A rule for Read holds for Grep and Glob too, which must not be allowed by name then;
+  # an absolute path starts with "//". The checkout is denied as well, whatever allows it.
+  local case_files="Read(/$case_dir/**)"
   _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS" --disallowed-tools "Read(/$REPO_ROOT/**)")
   if [[ -z "${EVAL_REVIEW_MODEL:-}" ]]; then
-    run_agentic "$work_rendered" "$ENGINE_DEEP_MODEL" deep "$MODEL_SANDBOX_TOOLS" skip-mcp
+    run_agentic "$work_rendered" "$ENGINE_DEEP_MODEL" deep "$case_files" skip-mcp
     exit
   fi
   [[ -z "${EVAL_REVIEW_EFFORT:-}" ]] || _ENGINE_TOOL_ARGS+=(--effort "$EVAL_REVIEW_EFFORT")
   # Else a refusal without token logging would be scored as an answer.
   export CLAUDE_DETECT_REFUSAL=1
-  run_agentic "$work_rendered" "$EVAL_REVIEW_MODEL" review "$MODEL_SANDBOX_TOOLS" skip-mcp
+  run_agentic "$work_rendered" "$EVAL_REVIEW_MODEL" review "$case_files" skip-mcp
 )
 
 # run_case <prompt_file> — the skill prompt with the case's $input inlined under the

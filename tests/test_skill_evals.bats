@@ -1185,7 +1185,7 @@ SH
   grep -A1 -x -- --model "$SEEN/plain.args" | grep -q haiku
   grep -A1 -x -- --model "$SEEN/claims.args" | grep -q opus
   grep -A1 -x -- --tools "$SEEN/claims.args" | grep -qx 'Read,Grep,Glob'
-  grep -A1 -x -- --allowed-tools "$SEEN/claims.args" | grep -qx 'Read,Grep,Glob'
+  [ "$(grep -A1 -x -- --allowed-tools "$SEEN/claims.args" | tail -1)" = "Read(/$(cat "$SEEN/claims.pwd")/**)" ]
   # No shell to expand the variable with, so the path is in the prompt, as in a sandboxed review.
   grep -qE '^- `\$ADVISORY_READS_FILE`: /.+' "$SEEN/claims.prompt"
   # It runs beside the claims alone: this checkout holds the expected answers.
@@ -1360,9 +1360,10 @@ _run_review_tier() {
     grep -qE "^- \`\\\$PR_CONTEXT_${name}_FILE\`: /.+/pull-request.md$" "$SEEN/plain.prompt"
   done
   diff <(printf 'MARKER_APPROVE\nCASE_CONTEXT\n') "$SEEN/plain.pr"
-  # Beside its own files only: this checkout holds the expected answers.
+  # Its own files only: this checkout and the scoring files hold the expected answers.
   [ "$(cat "$SEEN/plain.ls")" = pull-request.md ]
   [[ "$(cat "$SEEN/plain.pwd")" != "$ROOT"* ]]
+  [ "$(grep -A1 -x -- --allowed-tools "$SEEN/plain.args" | tail -1)" = "Read(/$(cat "$SEEN/plain.pwd")/**)" ]
   grep -A1 -x -- --disallowed-tools "$SEEN/plain.args" | grep -qxF "Read(/$ROOT/**)"
   run grep -c gh-secret "$SEEN/plain.env"
   [ "$output" = 0 ]
@@ -1381,6 +1382,7 @@ _run_review_tier() {
   _setup_review_tier
   _run_review_tier EVAL_REVIEW_MODEL=model-under-test >"$TMP/report.json"
   grep -A1 -x -- --model "$SEEN/plain.args" | grep -qx model-under-test
+  [ "$(grep -A1 -x -- --allowed-tools "$SEEN/plain.args" | tail -1)" = "Read(/$(cat "$SEEN/plain.pwd")/**)" ]
   run ! grep -qx -- --effort "$SEEN/plain.args"
   run ! grep -qx -- --fallback-model "$SEEN/plain.args"
   [ "$(jq -r '.engine_model + " " + .engine_model_observed' "$TMP/report.json")" = "model-under-test model-under-test" ]
