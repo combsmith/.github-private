@@ -91,10 +91,10 @@ LONGEST_TEXT = 500          # of an effect or a condition, as the instruction sa
 TITLE = re.compile("[^\x00-\x1f\x7f-\x9f\xad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2069\ufeff\ufff9-\ufffb"
                    "\U000e0000-\U000e007f]+")
 # What `handover.cleaned` removes: Cc (not tab, line feed, carriage return), Cf and Cs, and the marks of no width.
-VANISHING = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2"
-                       "\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb\ud800-\udfff"
-                       "\u034f\ufe00-\ufe0f\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3"
-                       "\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f\U000e0100-\U000e01ef]*")
+VANISHING = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\xad\u0600-\u0605\u061c\u06dd\u070f\u0890\u0891\u08e2"
+                       r"\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb"
+                       r"\u034f\ufe00-\ufe0f\U000110bd\U000110cd\U00013430-\U0001343f\U0001bca0-\U0001bca3"
+                       r"\U0001d173-\U0001d17a\U000e0001\U000e0020-\U000e007f\U000e0100-\U000e01ef]*")
 LONE_HALF = re.compile("[\ud800-\udfff]")   # checked apart: one class holding it reads as an overlap with U+FFFD
 # An answer in one fence, which a model asked for JSON alone still writes: the object inside is the answer.
 FENCED = re.compile(r"```(?:json)?[ \t]*\r?\n(.*)\r?\n[ \t]*```", re.S)
@@ -422,7 +422,7 @@ def _once(pairs: list) -> dict:
 
 def _vanishes(text: str) -> bool:
     """Whether `handover.cleaned` would leave nothing of a text: each of its characters is one it removes."""
-    return VANISHING.fullmatch(text) is not None
+    return VANISHING.fullmatch(LONE_HALF.sub("", text)) is not None
 
 
 def _finding(said) -> tuple:
