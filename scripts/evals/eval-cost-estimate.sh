@@ -51,8 +51,8 @@ if [[ -f "$scorer_config" ]]; then
   declared_tier="$(jq -r '.engine // "triage"' "$scorer_config")"
 fi
 case "$declared_tier" in
-  triage|persona) ;;
-  *) die "unknown engine tier '$declared_tier' for '$skill' (expected: triage, persona)" ;;
+  triage|persona|review) ;;
+  *) die "unknown engine tier '$declared_tier' for '$skill' (expected: triage, persona, review)" ;;
 esac
 
 # Held-out case count (non-blank JSONL lines).
@@ -70,7 +70,7 @@ source "$REPO_ROOT/scripts/lib/model-pricing.sh"
 
 triage_model="$ENGINE_TRIAGE_MODEL"
 case "$declared_tier" in
-  persona) tier_model="$ENGINE_DEEP_MODEL" ;;
+  persona|review) tier_model="$ENGINE_DEEP_MODEL" ;;
   triage)  tier_model="$ENGINE_TRIAGE_MODEL" ;;
 esac
 

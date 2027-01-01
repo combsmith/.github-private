@@ -68,14 +68,33 @@ hands it over with the review's own function (`advisory_reads_with`): the shared
 after the prompt, and the path in `ADVISORY_READS_FILE`. `expected` may then name
 `adopted_from` (readers to credit), `must_not_raise` (claims to leave out) and `severity`
 (#3201: the level the first of `key_findings` must get by
-`prompts/pr-review/severity-rubric.md`). The claims hold no severity, since the review model gets none. `deep-review` is
-scored on a tier without tools, which cannot open a file, so there these cases run on
-the live reviewer's model with read-only tools, and the report's `engine_model_observed`
-says `mixed:`. `model-ab.sh` leaves them out.
+`prompts/pr-review/severity-rubric.md`). The claims hold no severity, since the review model gets none. `model-ab.sh`
+leaves these cases out.
 
 `example-skill/` is a template: copy its `dev/` and `holdout/` layout — and, when
 a new skill's decision shape differs from the root, its `case.schema.json` — when
 adding a new skill's eval set.
+
+**A plain deep-review case shows the change.** Its `input` has the title, the body, the list
+of files with their line counts, the whole diff, and the state of CI and of the review
+threads, as the cases `deep-*` do. Do not describe a diff, and do not state the
+conclusion ("no security anti-patterns"): a careful reviewer cannot check either, and then
+the case measures how a model handles missing evidence (#2132). A case that should be
+approved must have no real defect, so run its code. A test in `tests/test_skill_evals.bats`
+checks the line counts.
+
+## The engine that scores a set
+
+`engine` in `evals/<skill>/scorer.json` says how a case is run:
+
+| `engine` | For | How |
+|----------|-----|-----|
+| `triage` (default) | `triage` | `run_triage`: one answer, no tools |
+| `persona` | the persona advisories | `run_persona`: the persona's model, with Bash |
+| `review` | `deep-review` | `run_review`: the live review's model, effort, sandbox rules and read-only tools. The case is in the file that the prompt's steps lead to |
+
+A set must run with what its prompt tells the model to use. `EVAL_ATTEMPTS=3` lets the
+majority of attempts decide each case; a model A/B accepts `AB_ATTEMPTS` values of 1, 3, or 5 (default 3).
 
 ## Scorer mode and judge conventions (#1651 AC #5/#6)
 
