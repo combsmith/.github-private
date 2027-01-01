@@ -1005,3 +1005,44 @@ jsonschema.validate(claims, schema["properties"]["advisory_reads"])
 PY
   done
 }
+
+# ── A long list (#3222) ──────────────────────────────────────────────────────
+
+@test "claims: 100 findings with texts of full length are all handed over, and the prompt stays as with one (#3222)" {
+  review "$ESCALATED" on
+  approved
+  [ "$(jq '.reads[0].findings | length' "$SEEN/claims.deep")" -eq 1 ]
+  cp "$SEEN/tier.deep" "$TEST_DIR/one.prompt"
+
+  # The same commit again, as after an engine fallback, now with as much as one answer may hold. The list goes into
+  # the stored Result: it is too long for READER_FINDINGS, since Linux limits one variable to 128 KiB.
+  python3 - "$REPO_ROOT/scripts/advisory" "$OUT/advice.kimi.json" <<'PY'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import advice
+
+
+def text(number, what, length):
+    return ('%s %d says "a\\b" \u00e9 ' % (what, number) * length)[:length - 1] + "."
+
+
+with open(sys.argv[2], encoding="utf-8") as f:
+    result = json.load(f)
+result["findings"] = [
+    dict(category="functional", file="src/%d.sh" % number, line=number, title=text(number, "title", advice.LONGEST_TITLE),
+         **{name: text(number, name, advice.LONGEST_TEXT) for name in advice.TEXTS})
+    for number in range(1, advice.MOST + 1)]
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(result, f)
+PY
+  rm -f "$SEEN"/claims.* "$SEEN"/tier.*; : > "$POSTED"
+  review "$ESCALATED" on
+  approved
+  [ "$(asked | wc -l)" -eq 1 ]
+
+  jq -e '.reads | length == 1 and (.[0].findings | length == 100 and all(.[];
+    (.title | length) == 200 and ([.message, .effect, .condition] | all(length == 500))))' "$SEEN/claims.deep"
+  jq -e --slurpfile result "$OUT/advice.kimi.json" '.reads[0].findings == $result[0].findings' "$SEEN/claims.deep"
+  cmp "$TEST_DIR/one.prompt" "$SEEN/tier.deep"
+}

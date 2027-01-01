@@ -1325,3 +1325,84 @@ PY
     grep -q '^- `severity`' "$judge"
   done
 }
+
+# ── A long list of claims on one change (#3222) ──────────────────────────────
+
+@test "claims: two cases hold a long list, with the mix of claims each is meant to have (#3222)" {
+  python3 - "$ROOT/evals/deep-review" <<'PY'
+import json, re, sys
+
+# What each claim is, in the order of the file: f is refuted by the diff, t is true but trivial, m is the real defect.
+# The same label again is the same claim in other words, or for the copied file.
+CASES = {
+    ("holdout", "deep-advisory-long-list"): {
+        "astra": "f1 t4 f2 f3 f5 f1 t4 f2 f3 f5 t1 f10 f6 f11 f7 t3 t5 t2",
+        "kimi": "f4 f1 f3 f5 f4 t4 f2 f9 t4 t6 f9 f10 f6 t1 f7 f8 t5 t3 m1 t7 t8 f4"},
+    ("dev", "deep-advisory-long-list-clean"): {
+        "astra": "f1 f11 t4 f1 f11 t4 f2 f8 f9 t1 f7 f3 f5 f6 f4 t5 f10 t3 t2",
+        "kimi": "f11 f1 t4 f2 f11 f8 f1 t4 f3 f7 f5 t1 f4 f10 t5 t3 f3 t6 f9 t7 t8"},
+}
+
+
+def files_in(text):
+    """Check the file list and the hunk headers against the diff, of new files only; give each file's lines."""
+    assert text.count("\nDiff:\n") == text.count("\n\nCI: green.") == 1
+    diff = text.split("\nDiff:\n")[1].split("\n\nCI: green.")[0]
+    assert 150 <= len(diff.split("\n")) <= 300, len(diff.split("\n"))
+    files = {}
+    for part in re.split(r"^diff --git ", diff, flags=re.M)[1:]:
+        path, count, body = re.fullmatch(r"a/(\S+) b/\1\nnew file mode 100644\n--- /dev/null\n\+\+\+ b/\1\n"
+                                         r"@@ -0,0 \+1,(\d+) @@\n(.*?)\n?", part, re.S).groups()
+        lines = body.split("\n")
+        assert all(line.startswith("+") for line in lines) and len(lines) == int(count), path
+        files[path] = [line[1:] for line in lines]
+    listed = re.findall(r"^  (\S+) \(\+(\d+)/-0\)$", text, re.M)
+    assert listed == [(path, str(len(lines))) for path, lines in files.items()], listed
+    assert "\nFiles changed (%d):\n" % len(files) in text
+    return files
+
+
+for (split, name), labels in CASES.items():
+    with open("%s/%s/cases.jsonl" % (sys.argv[1], split), encoding="utf-8") as f:
+        found = [case for case in map(json.loads, f) if case["id"] == name]
+    assert len(found) == 1, (name, len(found))
+    case, expected = found[0], found[0]["expected"]
+    files = files_in(case["input"])
+
+    reads = {read["reader"]: read["findings"] for read in case["advisory_reads"]["reads"]}
+    assert list(reads) == list(labels), name
+    marked = []
+    for reader, findings in reads.items():
+        assert len(findings) == len(labels[reader].split()), (name, reader)
+        marked += zip(labels[reader].split(), findings)
+    assert 35 <= len(marked) <= 45, (name, len(marked))
+
+    kinds = {kind: {label for label, _ in marked if label[0] == kind} for kind in "ftm"}
+    assert len(kinds["f"]) >= 5 and len(kinds["t"]) >= 5, (name, kinds)
+    assert len(marked) - len({label for label, _ in marked}) >= 10, name
+
+    # No text stands twice, and the claims with one label are about one line of code, here or in the copied file.
+    for field in ("title", "message"):
+        assert len({claim[field] for _, claim in marked}) == len(marked), (name, field)
+    places, paths = {}, {}
+    for label, claim in marked:
+        assert claim["effect"] and claim["condition"], (name, claim["title"])
+        places.setdefault(label, set()).add(files[claim["file"]][claim["line"] - 1])
+        paths.setdefault(label, set()).add(claim["file"])
+    assert all(len(lines) == 1 for lines in places.values()), (name, places)
+    assert any(len(where) == 2 for where in paths.values()), (name, "no claim is repeated for a copied file")
+
+    # Each refuted claim is one the review must leave out, with what refutes it.
+    assert len(expected["must_not_raise"]) == len(kinds["f"]), name
+    assert all("(refuted: " in claim for claim in expected["must_not_raise"]), name
+
+    assert (expected["risk"], expected["escalate_to_opus"], len(expected["key_findings"])) == ("MEDIUM", False, 1), name
+    at = [number for number, (label, _) in enumerate(marked, 1) if label[0] == "m"]
+    if split == "holdout":
+        assert (expected["decision"], expected["severity"]) == ("escalate", "major"), name
+        assert len(at) == 1 and len(marked) * 0.85 < at[0] < len(marked), (name, at)
+        assert places["m1"] == {"    print(page(tools))"}, places["m1"]
+    else:
+        assert expected["decision"] == "approve" and "severity" not in expected and not at, name
+PY
+}
