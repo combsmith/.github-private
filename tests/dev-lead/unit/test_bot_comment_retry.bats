@@ -177,6 +177,10 @@ _NF_FIX="$SCRIPT_DIR/tests/fixtures"
     "$(_ours '<!-- dev-lead:comment-disposition id=IC_cx disposition=informational -->
 Clean status.' 2026-10-01T23:00:00Z)")"
   [ "$(jq 'length' <<< "$out")" = "0" ]
+  # The Minimal rating without its symbol (#3245).
+  cr="$(cat "$_NF_FIX/coderabbit/prettypleaseprint-next-pr6-summary-minimal-no-symbol.md")"
+  out="$(_decide "$(_bot IC_cr coderabbitai "$cr" 2026-10-01T22:00:00Z 2026-10-01T23:40:00Z)")"
+  [ "$(jq 'length' <<< "$out")" = "0" ]
 }
 
 @test "bcr: a Codex summary reporting findings, or a Low-risk CodeRabbit summary, still dispatches" {

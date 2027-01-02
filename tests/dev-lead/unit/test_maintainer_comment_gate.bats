@@ -1211,6 +1211,8 @@ _CODEX_NF_BODY="$(cat "$_FIX/codex/pr2467-review-summary-no-findings.md")"
 _CR_2467_BODY="$(cat "$_FIX/coderabbit/pr2467-summary-minimal-ratelimited.md")"
 _CR_2456_BODY="$(cat "$_FIX/coderabbit/pr2456-summary-minimal.md")"
 _CR_2494_BODY="$(cat "$_FIX/coderabbit/pr2494-summary-empty-retained-concerns.md")"
+# The rating without its symbol, as CodeRabbit writes it since 2027-01-01 (#3245).
+_CR_BARE_BODY="$(cat "$_FIX/coderabbit/prettypleaseprint-next-pr6-summary-minimal-no-symbol.md")"
 _SONAR_2467_BODY="$(cat "$_FIX/sonarqubecloud/pr2467-quality-gate-passed.md")"
 _CR_ARCH_FINDING=$'\n<!-- architecture_review_start -->\n### Security Architecture Review\n\n**Security architecture risk:** _🟡 Moderate_ · up to `11929`\n\n**Retained concerns**\n- **Medium · security · inferred:** the lookup trusts an unvalidated name.\n<!-- architecture_review_end -->\n'
 
@@ -1594,11 +1596,47 @@ SHIM
   [ "$status" -eq 0 ]
 }
 
-@test "CodeRabbit: a Low, Moderate or High merge risk still needs a disposition" {
-  local bot='{"login":"coderabbitai","__typename":"Bot"}' level
-  for level in '🔵 Low' '🟡 Moderate' '🔴 High'; do
-    _expect_nf_open "$bot" "$(_sub "$_CR_2467_BODY" '\*\*⚪ Minimal\*\* · up to' "**$level** · up to")"
+@test "CodeRabbit(#3245): a Minimal rating without the symbol needs no disposition" {
+  [[ "$_CR_BARE_BODY" == *'**Merge Risk:** **Minimal** · up to'* ]]
+  _expect_clear coderabbitai Bot "$_CR_BARE_BODY"
+  _expect_clear 'coderabbitai[bot]' Bot "$_CR_BARE_BODY"
+  # Edited after its only disposition, still minimized RESOLVED.
+  _run_check "$(_edit_json coderabbitai "$_CR_BARE_BODY" true "2026-10-01T20:35:00Z" "$(_disp 2026-10-01T19:23:54Z informational)" \
+    | jq -c '.comments[0].author.__typename = "Bot"')"
+  [ "$status" -eq 0 ]
+}
+
+@test "CodeRabbit: any merge risk but Minimal still needs a disposition, with or without the symbol" {
+  local bot='{"login":"coderabbitai","__typename":"Bot"}' level body
+  for level in '🔵 Low' '🟡 Moderate' '🔴 High' '🔴 Critical' '⚪ Unknown' '⚪ Low' \
+               Low Moderate High Critical Unknown ''; do
+    body="$(_sub "$_CR_2467_BODY" '\*\*⚪ Minimal\*\* · up to' "**$level** · up to")"
+    [[ "$body" == *"**Merge Risk:** **$level** · up to"* ]]
+    _expect_nf_open "$bot" "$body"
+    body="$(_sub "$_CR_BARE_BODY" '\*\*Minimal\*\* · up to' "**$level** · up to")"
+    [[ "$body" == *"**Merge Risk:** **$level** · up to"* ]]
+    _expect_nf_open "$bot" "$body"
   done
+}
+
+@test "CodeRabbit(#3245): only the two known Minimal spellings clear" {
+  local bot='{"login":"coderabbitai","__typename":"Bot"}' level body
+  for level in '🔴 Minimal' '⚪Minimal' '⚪  Minimal' '⚪ ⚪ Minimal' ' Minimal' 'Minimal ' minimal \
+               'Not Minimal' 'Minimal to High' 'Minimal** **High'; do
+    body="$(_sub "$_CR_BARE_BODY" '\*\*Minimal\*\* · up to' "**$level** · up to")"
+    [[ "$body" == *"**Merge Risk:** **$level** · up to"* ]]
+    _expect_nf_open "$bot" "$body"
+  done
+}
+
+@test "CodeRabbit(#3245): the other conditions still hold for a Minimal rating without the symbol" {
+  local bot='{"login":"coderabbitai","__typename":"Bot"}'
+  _expect_nf_open "$bot" "$(_sub "$_CR_BARE_BODY" 'pre-merge-checks-passed\.svg' 'pre-merge-checks-failed.svg')"
+  _expect_nf_open "$bot" "$(_sub "$_CR_BARE_BODY" '"kind":"reviewed"' '"kind":"target_branch_merge_carry_forward"')"
+  _expect_nf_open "$bot" "$_CR_BARE_BODY"$'\n<!-- final_review_risk_label\n**Merge Risk:** **High** · up to `11929`\n-->'
+  _expect_nf_open "$bot" "$(_sub "$_CR_BARE_BODY" '<!-- walkthrough_end -->' "<!-- walkthrough_end -->$_CR_ARCH_FINDING")"
+  _expect_nf_open "$bot" "$_CR_BARE_BODY"$'\n\nActionable comments posted: 1'
+  _expect_nf_open '{"login":"coderabbitai","__typename":"User"}' "$_CR_BARE_BODY"
 }
 
 @test "CodeRabbit: a failed, warning or inconclusive pre-merge check still needs a disposition" {

@@ -77,7 +77,10 @@ We will narrow #1813's "every PR issue comment" scope to every PR issue comment
    suggested in [#2998](https://github.com/combsmith/.github-private/issues/2998)).
    Unreadable threads, or an open thread with no readable author, still block.
    CodeRabbit: exactly one
-   `final_review_risk_label` field reading Merge Risk `⚪ Minimal`, exactly one
+   `final_review_risk_label` field reading Merge Risk `⚪ Minimal` or `Minimal`
+   (CodeRabbit dropped the symbol,
+   [#3245](https://github.com/combsmith/.github-private/issues/3245); no other
+   rating clears in either form), exactly one
    `final_review_risk_coverage` JSON with kind `reviewed`, and only `passed`
    pre-merge check badges. The author must be that GitHub App (`Bot`). The match
    is on the structured state, never on prose, so it holds however often the bot

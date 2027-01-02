@@ -223,8 +223,9 @@ readonly _MAINTAINER_GATE_CI_ANALYST_JQ_DEFS='
 #   coderabbit_no_finding — the body opens with CodeRabbit's summary marker (after
 #                    its optional `coderabbit-ai-generated:v1` marker) and
 #                    carries exactly one `final_review_risk_label` field reading
-#                    Merge Risk "⚪ Minimal" (a "🔵 Low" rating comes with
-#                    follow-ups, so it is not cleared), exactly one
+#                    Merge Risk "⚪ Minimal" or "Minimal" (CodeRabbit dropped
+#                    the symbol, #3245; a "Low" rating comes with follow-ups,
+#                    so it is not cleared in either form), exactly one
 #                    `final_review_risk_coverage` JSON with kind "reviewed", and
 #                    pre-merge check badges that are all "passed" (at least one).
 #   no_finding_summary   — ALL of: a GitHub App author (author.__typename "Bot",
@@ -267,7 +268,7 @@ readonly _MAINTAINER_GATE_NO_FINDING_JQ_DEFS='
     ((.body // "") | tostring) as $b
     | ($b | test("\\A(?:<!-- coderabbit-ai-generated:v1 -->\\s*)?<!-- This is an auto-generated comment: summarize by coderabbit\\.ai -->"))
       and ([$b | scan("final_review_risk_label")] | length) == 1
-      and ($b | test("<!-- final_review_risk_label\\r?\\n\\*\\*Merge Risk:\\*\\* \\*\\*⚪ Minimal\\*\\* · up to `[0-9a-f]{5,40}`\\r?\\n-->"))
+      and ($b | test("<!-- final_review_risk_label\\r?\\n\\*\\*Merge Risk:\\*\\* \\*\\*(?:⚪ )?Minimal\\*\\* · up to `[0-9a-f]{5,40}`\\r?\\n-->"))
       and ([$b | scan("final_review_risk_coverage")] | length) == 1
       and ($b | nf_json("<!-- final_review_risk_coverage:(?<j>\\{[^\\n]*\\}) -->")
            | (type == "object") and .kind == "reviewed"
