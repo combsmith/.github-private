@@ -176,12 +176,15 @@ O/' -e '}' \
 #     a comment split, or text one hid, would show. Seen as fewer `<!--` or
 #     `-->` in the key-block output than in the input, when the input held a
 #     key header.
+# The output is also never weaker than main's order (the strip, then one
+# redact_secrets): a token-class word it leaves on a line that main's order
+# masks there makes the whole text one marker (see the check at the end).
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output, and a failed write of the output returns 1. Every failing step is
 # checked, so a caller's errexit cannot stop the function before its cleanup.
 redact_for_markdown() {
-  local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh
+  local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh weaker
   d="$(mktemp -d)" || return 1
   if cat > "$d/in" \
     && redact_private_key_blocks < "$d/in" > "$d/blocks" \
@@ -238,7 +241,43 @@ redact_for_markdown() {
           -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out" \
         && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
       if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
-        cat "$d/out" || rc=1
+        # Never weaker than main's order (strip, then one redact_secrets): the
+        # full pass before the strip can mask a token whose text, once the
+        # comment is gone, a later rule needed as context (`ta<!--x-->sk-...-
+        # bearer VALUE`: main keeps the kebab word and masks VALUE after
+        # `bearer`; the full pass masks the sk- key and VALUE shows). So main's
+        # order runs too, and every token-class word left on a line of the
+        # output must be a word left on the same line of main's output;
+        # otherwise the whole text becomes one marker. Both outputs have the
+        # same lines: the passes before the strip change no newline and no
+        # comment delimiter (checked above). NUL bytes are mapped first, as
+        # not every awk reads them.
+        redact_strip_html_comments < "$d/blocks" | redact_secrets > "$d/main" \
+          && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
+        if (( st[0] == 0 && st[1] == 0 )) \
+          && LC_ALL=C tr '\000' '\001' < "$d/main" > "$d/main-c" \
+          && LC_ALL=C tr '\000' '\001' < "$d/out" > "$d/out-c"; then
+          weaker=0
+          LC_ALL=C awk '
+            {
+              gsub(/[Bb]earer \*\*\*REDACTED\*\*\*/, " ")
+              gsub(/\*\*\*REDACTED[A-Z-]*\*\*\*/, " ")
+              gsub(/[^-A-Za-z0-9._]+/, " ")
+              n = split($0, w, " ")
+            }
+            FNR == NR { for (i = 1; i <= n; i++) seen[FNR, w[i]] = 1; nm = FNR; next }
+            { for (i = 1; i <= n; i++) if (!((FNR, w[i]) in seen)) exit 1; no = FNR }
+            END { if (no != nm) exit 1 }' "$d/main-c" "$d/out-c" || weaker=$?
+          if (( weaker == 0 )); then
+            cat "$d/out" || rc=1
+          elif (( weaker == 1 )); then
+            printf '%s\n' '***REDACTED-PRIVATE-KEY***' || rc=1
+          else
+            rc=1
+          fi
+        else
+          rc=1
+        fi
       else
         rc=1
       fi
@@ -247,7 +286,7 @@ redact_for_markdown() {
     rc=1
   fi
   rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/n1-open" "$d/n2-open" "$d/out" \
-    "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks" || rc=1
+    "$d/main" "$d/main-c" "$d/out-c" "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks" || rc=1
   rmdir "$d" 2>/dev/null || true
   return "$rc"
 }

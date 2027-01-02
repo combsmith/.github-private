@@ -526,3 +526,55 @@ after" ]
   [[ "$out" == *"Bearer ***REDACTED***"* ]]
 }
 
+# Escalation on #3200 (IC_kwDOR9SdIs8AAAAB7iZ71A): the full pass before the
+# strip took `sk-...-bearer` as a key, so the Bearer rule no longer saw its
+# introducer once the comment was gone, and the value showed; main's order
+# (strip, then one redact_secrets) keeps the kebab word and masks the value.
+# The same when the strip glues a GitHub token to `sk`: main's GitHub rule
+# takes the `sk`, so its sk- rule never starts. Whatever a comment split,
+# glued or hid, no value main's order masks shows.
+@test "redact_for_markdown: never weaker than strip then redact_secrets (kebab word, comment split, earlier rule)" {
+  local v='FAKEVALUEabcdefghij0123456789' inp out ref
+  for inp in \
+    "ta<!--x-->sk-list-manager-for-everything-bearer $v end" \
+    "ta<!--x-->sk-list-manager-for-everything-bea<!--y-->rer $v end" \
+    "x ta<!---->sk-list-manager-for-everything-bearer $v end" \
+    "ghr_FAKEFAKEFAKEFAKEFAKE1<!--x-->sk-FAKEFAKEFAKEFAKEFAKE-bearer $v end" \
+    "ghr_FAKEFAKEFAKEFAKE<!--x-->FAKEsk-FAKEFAKEFAKEFAKEFAKE-bearer $v end" \
+    "github_pat_FAKEFAKEFAKEFAKE<!--x-->FAKEsk-FAKEFAKEFAKEFAKEFAKE-bearer $v end" \
+    "ri<!--
+-->sk-fake-words-here-for-a-test-bearer $v end"; do
+    ref="$(printf '%s\n' "$inp" | redact_private_key_blocks | redact_strip_html_comments | redact_secrets)"
+    [[ "$ref" != *"$v"* ]] || { echo "case no longer masked by main's order: $inp"; return 1; }
+    out="$(printf '%s\n' "$inp" | redact_for_markdown)" || { echo "rc $? on: $inp"; return 1; }
+    [[ "$out" != *FAKEVALUE* ]] || { echo "$inp -> $out"; return 1; }
+  done
+  # The guard does not touch text main's order leaves the same.
+  out="$(printf '%s\n' 'task-list <!-- c --> done, sk-FAKEFAKEFAKEFAKEFAKEFAKE1 x' | redact_for_markdown)"
+  [ "$out" = "task-list  done, ***REDACTED-API-KEY*** x" ]
+}
+
+@test "redact_for_markdown: a failed main-order pass or compare fails closed with no output" {
+  local inp='ta<!--x-->sk-list-manager-for-everything-bearer FAKEVALUEabcdefghij0123456789 end'
+  # The third strip call is the main-order pass's. The second runs in a
+  # pipeline (a subshell), so count in a file.
+  : > "$BATS_TEST_TMPDIR/strip-calls"
+  eval "real_$(declare -f redact_strip_html_comments)"
+  redact_strip_html_comments() {
+    echo x >> "$BATS_TEST_TMPDIR/strip-calls"
+    if (( $(command wc -l < "$BATS_TEST_TMPDIR/strip-calls") > 2 )); then cat > /dev/null; printf 'PARTIAL\n'; return 1; fi
+    real_redact_strip_html_comments
+  }
+  run redact_for_markdown <<<"plain text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  # The compare itself (the only awk with a `seen` table).
+  awk() { case "$*" in *seen*) cat > /dev/null 2>&1; return 2 ;; esac; command awk "$@"; }
+  for x in "plain text" "$inp"; do
+    run redact_for_markdown <<<"$x"
+    [ "$status" -ne 0 ]
+    [ -z "$output" ]
+  done
+}
+
