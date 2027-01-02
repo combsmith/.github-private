@@ -77,3 +77,8 @@ d57ab9b77d8f186c8d222589d78004243bbd280d:tests/test_redact.bats:private-key:86
 # low-entropy placeholders in a later commit, but gitleaks scans every PR commit.
 # Test data, not a credential.
 c81811b9252629d87758fec577b19b68c51fb3c4:tests/advisory/test_advise.py:generic-api-key:27
+# commit cbfe29b (#3240 advisory last reads): a test cleared the two advisory key
+# variables on one line (both set to the empty string), which generic-api-key reads
+# as a secret. Reworded to `unset` in a later commit, but gitleaks scans every PR
+# commit. No value at all, not a credential.
+cbfe29b0ad197cc29dba78325c722a02afce1add:tests/test_advisory_last_reads.bats:generic-api-key:400

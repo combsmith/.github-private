@@ -397,7 +397,8 @@ lists() { grep -c 'name=advisory-read-' "$GH_LOG" || true; }
 
 @test "unreadable: with no key nothing is looked up" {
   file a.sh 1 100 | now
-  ADVISORY_AZURE_KEY="" ADVISORY_BEDROCK_KEY="" reads
+  unset ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY
+  reads
   [ "$(lists)" -eq 0 ]
   [[ "$output" != *"could not be read"* ]]
 }
