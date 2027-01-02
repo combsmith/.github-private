@@ -578,3 +578,15 @@ after" ]
   done
 }
 
+@test "an SSH2 PUBLIC KEY footer inside an SSH2 private-key block does not close it" {
+  local f pub="---- END SSH2 PUBLIC KEY ----"
+  for f in redact_secrets redact_private_key_blocks redact_for_markdown; do
+    out="$(printf '%s\n' before "$S2B" FAKEKEYBODY1 "$pub" FAKEKEYBODY2 "$S2E" after | "$f")"
+    [ "$out" = "before
+$M
+after" ] || { echo "$f: $out"; return 1; }
+    out="$(printf '%s\n' before "$S2B" FAKEKEYBODY1 "$pub" FAKEKEYBODY2 | "$f")"
+    no_key_material "$out" || { echo "$f: $out"; return 1; }
+  done
+}
+

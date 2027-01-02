@@ -88,7 +88,9 @@ redact_secrets() {
 # Three kinds, each tracked on its own, so a footer of one kind never closes
 # another kind's block: PEM (-----BEGIN ... PRIVATE KEY-----), PGP
 # (... PRIVATE KEY BLOCK-----) and SSH2 / RFC 4716 (---- BEGIN SSH2 ... ----,
-# any SSH2 block). A footer closes its block only when
+# any SSH2 block). An SSH2 block whose header holds PRIVATE is also tracked
+# on its own, so only an SSH2 footer holding PRIVATE closes it: a PUBLIC KEY
+# footer inside it keeps it open. A footer closes its block only when
 #   - it is on a later line than the header, and that line holds no header
 #     and no text a token rule matches (on such a line a newline is put
 #     before every `END ` that follows a '-' or '- ', so no footer on it
@@ -135,6 +137,10 @@ O/' -e '}' \
     -e '/-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/{' \
     -e 's/^/\
 /' -e '/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*-{4,}[^-]*$/!s/^/\
+O/' -e '}' \
+    -e '/-{4,} ?BEGIN SSH2 [A-Z ]*PRIVATE[A-Z ]*-{4,}/,/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*PRIVATE[A-Z ]*-{4,}[^-]*$/{' \
+    -e 's/^/\
+/' -e '/(^|[^A-Za-z0-9._-])-{4,} ?END SSH2 [A-Z ]*PRIVATE[A-Z ]*-{4,}[^-]*$/!s/^/\
 O/' -e '}' \
     -e '/^\n/!{' -e 's/\nEND /END /g' -e 'x' -e '/^\n$/i\
 ***REDACTED-PRIVATE-KEY***' -e 's/^\n$//' -e 'x' -e 'b' -e '}' \
