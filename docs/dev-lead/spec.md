@@ -284,7 +284,7 @@ on:
 |---|---|---|
 | `dispatch` | All events except `check_run` + `repository_dispatch` from ci-relay | Classify intent, run handler; publish a handoff only when its intent and PR are this run's own, otherwise fail (#3059) |
 | `test-suite` | `dispatch` handed off a guarded pass (fix-reviews, fix-bot-comment, review-changes, human-pr) | Run the repo's test suite on the pass's result with no secrets, `permissions: {}` and no checkout; output the verdict, command and test names (#2143) |
-| `push` | `always()` after `test-suite`, when `dispatch` handed off | Push when the verdict permits (green, preexisting, unattributed, unbaselined, timeout, not-run), then run push verification, claim retraction, thread resolution and the terminal comment; refusal (no verdict or regression) retracts outstanding claims (#2143) |
+| `push` | `always()` after `test-suite`, when `dispatch` handed off | Push when the verdict permits (green, preexisting, unattributed, unbaselined, timeout, not-run), then run push verification, claim retraction, thread resolution and the terminal comment; refusal (no verdict or regression) retracts outstanding claims (#2143). A push refused only because the PR head gained commits during the pass exits `0` with the notice `push-refused:head-moved` and queues a pass on the new head, so the canary gate does not count it as a failure; a rewritten branch, an unreadable head, a failed retraction or a retry that cannot be queued still fails (#3234) |
 | `ci-relay` | `check_run` completed, failure, not `dev-lead / *` | Resolve PR, emit `repository_dispatch` |
 
 **Concurrency:**
@@ -476,7 +476,7 @@ accurate token for any new hold rather than reusing a convenient one (issue #156
 | `no-changes` | Ran cleanly; nothing needed changing. | yes | no |
 | `failed` | Handler failed for a non-hold reason. | yes | no |
 | `rate-limited` | **Genuine provider quota / rate-limit hold** — all AI engines returned a rate-limit signal (engine exit 2). `reason=rate-limit`. Carries the provider `reset=` when parseable. | no (hold) | yes |
-| `blocked` | **Non-quota hold** — the engine ran fine but the PR still has hard blockers (failing/cancelled checks or `CHANGES_REQUESTED` reviews). `reason=blocked`. Carries a fixed +30-minute `reset=` backoff. | no (hold) | yes |
+| `blocked` | **Non-quota hold** — the engine ran fine but the PR still has hard blockers (failing/cancelled checks or `CHANGES_REQUESTED` reviews). `reason=blocked`. Also posted on the **new** head when a push was refused because the PR head moved (`reason=head-moved`, #3234). Carries a fixed +30-minute `reset=` backoff. | no (hold) | yes |
 | `queue-unreadable` | **Merge-queue hold** — the pass was skipped at start because the PR's merge-queue state could not be read after the bounded retry (dev-lead never works on a PR that may be queued; `scripts/lib/merge-queue-state.sh`). `reason=queue-unreadable`. Carries a +15-minute `reset=` backoff (`MQ_UNREADABLE_BACKOFF_MIN`). Posted only for `fix-reviews`, `review-changes` and `rebase`. | no (hold) | yes, bounded: the sweep re-dispatches only when its own read says the PR is not queued (queued: handled; unreadable: next tick, no new marker), and holds after `QUEUE_UNREADABLE_MAX_RETRIES` (3) markers at one head |
 
 - **`rate-limited` is emitted only for genuine quota** (issue #1568). A non-quota hold uses
