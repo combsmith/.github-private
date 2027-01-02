@@ -4166,6 +4166,12 @@ commit_and_push() {
         pnc_last="$pnc_remote"
         continue
       fi
+      # The last refusal has no retry left, but a branch that only gained commits since
+      # the head this push was checked against is still a moved head (#3234).
+      if [[ "${DEV_LEAD_PHASE:-}" = "push" ]] && [[ "$pnc_try" -ge 3 ]] && [[ "$pnc_rc" -eq 0 ]] \
+        && pnc_now=$(cl_remote_head) && head_only_moved "$pnc_remote" "$pnc_now" "$(git rev-parse HEAD)"; then
+        finish_head_moved "$intent" "$pnc_now"
+      fi
       echo "::error::git push failed — check remote access and branch permissions" >&2
       retract_unlanded_claims "$intent" failed || true
       exit 1
@@ -4225,6 +4231,21 @@ finish_head_moved() {
   if ! retract_unlanded_claims "$intent" failed; then
     echo "::error::push phase: the head moved, but this pass's claim replies could not all be checked and retracted — failing the run (#3234)" >&2
     exit 1
+  fi
+  # Retraction makes several API calls; the branch may have advanced again meanwhile.
+  # Queue the retry on the head that is live now, and only if it still only gained commits.
+  local cur_head="" cur_rc=0
+  cur_head=$(cl_remote_head) || cur_rc=$?
+  if [[ "$cur_rc" -ne 0 || -z "$cur_head" ]]; then
+    echo "::error::push phase: the head moved, but the remote head could not be re-read after retraction — failing the run (#3234)" >&2
+    exit 1
+  fi
+  if [[ "$cur_head" != "$new_head" ]]; then
+    if ! git merge-base --is-ancestor "$new_head" "$cur_head" 2>/dev/null; then
+      echo "::error::push phase: the branch was rewritten during claim retraction (${new_head} -> ${cur_head}) — failing the run (#3234)" >&2
+      exit 1
+    fi
+    new_head="$cur_head"
   fi
   if ! queue_head_moved_retry "$intent" "$new_head"; then
     echo "::error::push phase: the head moved, but could not queue a pass on the new head ${new_head} — failing the run (#3234)" >&2
