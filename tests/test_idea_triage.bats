@@ -308,7 +308,9 @@ _key_header_body() {
 
 @test "upsert-queue: an SSH2 (RFC 4716) private-key header also fails and makes no gh call" {
   _upsert_mock_gh
-  printf '# Idea Promotion Queue\n\nRipe: #562\n---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----\nFAKEKEYBODY1\nRipe: #600\n' >"$BODY"
+  # The header from pieces: a literal one would cut a redacted diff of this file.
+  printf '# Idea Promotion Queue\n\nRipe: #562\n%s\nFAKEKEYBODY1\nRipe: #600\n' \
+    "---- BEGIN SSH2 ENCRYPTED PRIV""ATE KEY ----" >"$BODY"
   REPO="acme/widgets" QUEUE_BODY_PATH="$BODY" GH_TOKEN=x \
     run bash "$TRIAGE_DIR/upsert-queue.sh"
   [ "$status" -ne 0 ]

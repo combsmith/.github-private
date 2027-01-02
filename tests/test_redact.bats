@@ -17,6 +17,10 @@ setup() {
   B="${D}BEGIN RSA PRIVATE KEY${D}"
   E="${D}END RSA PRIVATE KEY${D}"
   M='***REDACTED-PRIVATE-KEY***'
+  # SSH2 (RFC 4716) lines, from pieces too: a literal header in this file would
+  # cut a redacted diff of it there.
+  S2B="---- BEGIN SSH2 ENCRYPTED PRIV""ATE KEY ----"
+  S2E="---- END SSH2 ENCRYPTED PRIV""ATE KEY ----"
 }
 
 # no_key_material <text> — fails if any fake key line or header survived.
@@ -95,10 +99,10 @@ after" ]
   local f
   for f in redact_secrets redact_private_key_blocks redact_for_markdown; do
     out="$(printf '%s\n' "Example: ${D}BEGIN EC PRIVATE KEY${D}MHcCAQEE${D}END EC PRIVATE KEY${D}" \
-      '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODYSSH2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' | "$f")"
+      "$S2B" FAKEKEYBODYSSH2 "$S2E" | "$f")"
     [ -z "$out" ] || [[ "$f" == redact_secrets && "$out" == "$M" ]]
     out="$(printf '%s\n' "Example: ${D}BEGIN EC PRIVATE KEY${D}MHcCAQEE${D}END EC PRIVATE KEY${D}" \
-      '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODYSSH2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' "$E" after | "$f")"
+      "$S2B" FAKEKEYBODYSSH2 "$S2E" "$E" after | "$f")"
     [ "$out" = "$M
 after" ]
   done
@@ -106,20 +110,26 @@ after" ]
 
 @test "an SSH2 (RFC 4716) block is redacted: whole block, header lines, no footer" {
   for f in redact_secrets redact_private_key_blocks redact_for_markdown; do
-    out="$(printf '%s\n' before '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' 'Comment: "fake \' 'key"' \
-      FAKEKEYBODY1 FAKEKEYBODY2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' after | "$f")"
+    out="$(printf '%s\n' before "$S2B" 'Comment: "fake \' 'key"' \
+      FAKEKEYBODY1 FAKEKEYBODY2 "$S2E" after | "$f")"
     [ "$out" = "before
 $M
 after" ]
-    out="$(printf '%s\n' before '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODY1 | "$f")"
-    [ "$out" = "before" ] || [[ "$f" == redact_secrets && "$out" == "before
-$M" ]]
+    out="$(printf '%s\n' before "$S2B" FAKEKEYBODY1 | "$f")"
+    # redact_secrets prints the marker for a block open at the end (#2963);
+    # the other two print none (aw.sh rejects the empty result).
+    if [ "$f" = redact_secrets ]; then
+      [ "$out" = "before
+$M" ] || { echo "$f: $out"; return 1; }
+    else
+      [ "$out" = "before" ] || { echo "$f: $out"; return 1; }
+    fi
   done
 }
 
 @test "a footer of another kind does not close a block" {
   PE="${D}END PGP PRIVATE KEY BLOCK${D}"
-  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$PE" FAKEKEYBODY2 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' FAKEKEYBODY3 "$E" after | redact_secrets)"
+  out="$(printf '%s\n' "$B" FAKEKEYBODY1 "$PE" FAKEKEYBODY2 "$S2E" FAKEKEYBODY3 "$E" after | redact_secrets)"
   [ "$out" = "$M
 after" ]
 }
@@ -309,8 +319,13 @@ after" ]
 }
 
 @test "redact_for_markdown: keeps NUL-separated tokens apart and fails on a failed stage" {
-  out="$(printf 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE\0bearer FAKEBEARERFAKEBEARERFAKE3\n' | redact_for_markdown | tr -d '\0')"
-  [[ "$out" != *FAKEBEARER* ]]
+  # The whole output, NUL included, so text lost after the NUL fails too.
+  # (Under the suite's awk, gawk or mawk; BSD awk ends a line at a NUL, so
+  # there the text after it is dropped, which redacts more, not less.)
+  printf 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE\0bearer FAKEBEARERFAKEBEARERFAKE3\nnext\n' | redact_for_markdown \
+    > "$BATS_TEST_TMPDIR/nul.out"
+  printf '***REDACTED-GH-TOKEN***\0Bearer ***REDACTED***\nnext\n' > "$BATS_TEST_TMPDIR/nul.want"
+  cmp "$BATS_TEST_TMPDIR/nul.out" "$BATS_TEST_TMPDIR/nul.want" || { od -c "$BATS_TEST_TMPDIR/nul.out"; return 1; }
   redact_strip_html_comments() { return 1; }
   run redact_for_markdown <<<"text"
   [ "$status" -ne 0 ]
@@ -342,8 +357,8 @@ after" ]
         | LC_ALL="$loc" PATH="$dir:$PATH" redact_secrets | tr -d '\0')"
       [ "$out" = "$M
 after ***REDACTED-GH-TOKEN*** $E" ] || { echo "$path $loc: $out"; return 1; }
-      out="$(printf '%s\n' "$B" '---- BEGIN SSH2 ENCRYPTED PRIVATE KEY ----' "${D}BEGIN PGP PRIVATE KEY BLOCK${D}" \
-        FAKEKEYBODY1 '---- END SSH2 ENCRYPTED PRIVATE KEY ----' "${D}END PGP PRIVATE KEY BLOCK${D}" "$E" after \
+      out="$(printf '%s\n' "$B" "$S2B" "${D}BEGIN PGP PRIVATE KEY BLOCK${D}" \
+        FAKEKEYBODY1 "$S2E" "${D}END PGP PRIVATE KEY BLOCK${D}" "$E" after \
         | LC_ALL="$loc" PATH="$dir:$PATH" redact_private_key_blocks)"
       [ "$out" = "$M
 after" ] || { echo "$path $loc: $out"; return 1; }
@@ -510,3 +525,4 @@ after" ]
   [[ "$out" != *FAKEFIRST* ]]
   [[ "$out" == *"Bearer ***REDACTED***"* ]]
 }
+
