@@ -30,6 +30,11 @@ setup_suite() {
   # acted on it. A test that needs a phase, a handoff directory or a workflow
   # command file sets its own.
   unset DEV_LEAD_HANDOFF_DIR DEV_LEAD_PHASE GITHUB_OUTPUT GITHUB_ENV
+
+  # Nor to that run's outcome record (#3209): fixture fallbacks, holds and verdicts
+  # were reported as the run's own. A test that needs one of these sets its own.
+  unset ENGINE_FALLBACK_LOG_FILE ENGINE_INVOCATION_LOG_FILE ENGINE_STAGE_LOG_FILE \
+    ENGINE_RATE_LIMIT_SOURCE_FILE HOLD_LABEL_APPLIED_FILE CLAIM_CORRECTION_OUTCOME_FILE
   git_identity_guard_install suite
 
   # Every test file gets the merge-queue read shim (mq_gh_shim.bash): a gh stub
