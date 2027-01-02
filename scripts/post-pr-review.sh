@@ -56,6 +56,9 @@ source "$POST_PR_SCRIPT_DIR/lib/adjudicate.sh"
 # on a public PR, so they are scrubbed of credential-shaped text before posting.
 # shellcheck source=lib/redact.sh
 source "$POST_PR_SCRIPT_DIR/lib/redact.sh"
+# The findings list of the human-escalation comment (#3224); it needs redact.sh.
+# shellcheck source=lib/escalation-findings.sh
+source "$POST_PR_SCRIPT_DIR/lib/escalation-findings.sh"
 
 # The account this run acts as and the secret holding its PAT — named in the
 # #1874 loud-failure diagnostic so a stranded approval points straight at the
@@ -349,27 +352,35 @@ upsert_escalation_comment() {
   fi
   rm -f "$comments_file"
 
+  # The body goes by file, never as an argument: a long comment can exceed the
+  # per-argument limit (128 KiB on Linux) while under GitHub's 65,536 characters.
+  local body_file
+  body_file=$(mktemp)
+  printf '%s' "$body" >"$body_file"
+
+  local rc=0
   if [[ -n "${existing_id:-}" ]]; then
     echo "  updating human-escalation comment $existing_id in place"
-    if ! jq -n --arg b "$body" '{body: $b}' \
+    if ! jq -Rs '{body: .}' "$body_file" \
          | gh api -X PATCH "repos/$owner_repo/issues/comments/$existing_id" --input - >/dev/null 2>&1; then
       # The in-place update failed — fall back to posting a fresh agent comment
       # so the escalation still leaves a visible artifact rather than only a
       # ::warning:: and a bare label (#1754 AC2).
       echo "::warning::escalation: failed to update human-escalation comment $existing_id on $pr_url — posting a fresh escalation note instead"
-      if ! gh pr comment "$pr_url" --body "$body" >/dev/null 2>&1; then
+      if ! gh pr comment "$pr_url" --body-file "$body_file" >/dev/null 2>&1; then
         echo "::warning::escalation: also failed to post a fresh human-escalation comment on $pr_url — the PR carries only the label"
-        return 1
+        rc=1
       fi
     fi
   else
     echo "  posting human-escalation comment"
-    if ! gh pr comment "$pr_url" --body "$body" >/dev/null 2>&1; then
+    if ! gh pr comment "$pr_url" --body-file "$body_file" >/dev/null 2>&1; then
       echo "::warning::escalation: failed to post human-escalation comment on $pr_url — the PR carries only the label"
-      return 1
+      rc=1
     fi
   fi
-  return 0
+  rm -f "$body_file"
+  return "$rc"
 }
 
 # mark_prior_agent_items_obsolete <pr_url>
@@ -1221,9 +1232,11 @@ $BODY_WITHOUT_OLD_MARKER"
     fi
 
     # AC2 (#1754): leave a visible artifact, not just a label. Upsert a single
-    # marker-keyed comment stating the escalation, the cycle it happened at, and
-    # why. Updated in place on re-escalation so it never becomes sweep noise.
-    ESC_SUMMARY=$(jq -r '.summary // ""' "$VERDICT_JSON" | redact_secrets)
+    # marker-keyed comment stating the escalation, the cycle it happened at, why,
+    # and what the findings are (#3224). Updated in place on re-escalation so it
+    # never becomes sweep noise.
+    escalation_findings "$VERDICT_JSON"
+    ESC_SUMMARY=$(escalation_summary "$VERDICT_JSON")
     # Stamp a fresh reset timestamp on every (re-)escalation. The comment is
     # PATCHed in place, so its createdAt is frozen at the FIRST escalation; a
     # later in-place re-escalation would otherwise keep the original reset time
@@ -1240,9 +1253,12 @@ $BODY_WITHOUT_OLD_MARKER"
       ESC_ADJ_SECTION=$'\n\n'"$ADJ_NOTE"
     fi
     if [[ "$BODY_WITHHELD" = "true" ]]; then
-      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR."
+      ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR${ESCALATION_FINDINGS:+$([[ "$ESCALATION_WITHHELD" == "true" ]] || echo ": the list above may be incomplete")}."
     fi
-    ESC_BODY=$(cat <<ESC_END
+    # esc_compose <findings section> — the comment, with that section in the findings' place.
+    esc_compose() {
+      local findings="$1"
+      ESC_BODY=$(cat <<ESC_END
 $ESCALATION_COMMENT_MARKER
 <!-- pr-review-agent human-escalation reset=$ESC_RESET_TS -->
 ## Automated review — escalated to human
@@ -1251,11 +1267,26 @@ The automated review cascade escalated this PR to a human reviewer at review cyc
 
 Why: the cascade could neither approve the PR nor auto-request fixes, so it requested human review via CODEOWNERS and set the \`needs-human-review\` label. A human should review the PR, or remove the \`needs-human-review\` label to re-engage the automated cascade.${ESC_SUMMARY:+
 
-**Reviewer summary:** $ESC_SUMMARY}$ESC_ADJ_SECTION
+**Reviewer summary:** $ESC_SUMMARY}${findings:+
+
+$findings}$ESC_ADJ_SECTION
 
 _This note is updated in place on re-escalation; it is not re-posted._
 ESC_END
-)
+      )
+    }
+    esc_compose "$ESCALATION_FINDINGS"
+    # One final limit on the whole comment (GitHub's is 65536 characters): over 65000, the findings
+    # list is left out and one line says so. The markers and the last line stay (#3224).
+    # Counted in characters through jq, so the shell's locale (LC_ALL=C counts bytes) cannot change it.
+    ESC_BODY_CHARS=$(printf '%s' "$ESC_BODY" | jq -Rrs 'length')
+    if [[ "$ESC_BODY_CHARS" -gt "${ESCALATION_COMMENT_MAX_CHARS:-65000}" ]]; then
+      # The summary's credit line names the findings the list does not credit; with no list, it names all.
+      # shellcheck disable=SC2034  # read by escalation_summary, sourced
+      ESCALATION_LISTED="[]"
+      ESC_SUMMARY=$(escalation_summary "$VERDICT_JSON")
+      esc_compose "### Findings"$'\n\n'"_The findings list is left out of this comment: the comment would be too long for GitHub. A human must read the findings from the reviewer's verdict in the run._"
+    fi
     ESC_ARTIFACT_OK=true
     upsert_escalation_comment "$PR_URL" "$ESC_BODY" || ESC_ARTIFACT_OK=false
 

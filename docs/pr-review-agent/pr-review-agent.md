@@ -173,7 +173,8 @@ and **Copilot**.
      pushes fixes → next cron tick detects new SHA → cascade re-reviews →
      approve when clean. This creates an autonomous fix loop.
    - **If escalated + no delegation (or max cycles reached):** labels
-     `needs-human-review` and re-requests don-petry as reviewer.
+     `needs-human-review` and re-requests don-petry as reviewer. The escalation
+     comment lists the verdict's findings, the most serious first, at most 20 (#3224).
    - **Cycle guard:** before running the cascade, `scripts/review-one-pr.sh`
      counts *non-converging* review cycles on the PR: non-approval review
      markers posted since the most recent reset event (the latest approval
