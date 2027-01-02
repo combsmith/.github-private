@@ -70,7 +70,9 @@ _ESCALATION_FINDINGS_JQ='
 # first-raised record. One per record, ended by \u001e. Only those that could hold a private-key
 # header: the letters alone are compared, raw or with HTML comments removed, so neither can hide one.
 # Each is checked twice, with its comments kept and removed, and again with its character references
-# decoded (#3236): a comment shows `&#86;` as the letter V.
+# decoded (#3236): a comment shows `&#86;` as the letter V. A header that only the decoded copy shows
+# gives the record \u001d, footer or not: the posted text is the raw one, where redact_secrets does
+# not know that header, so the key body would stay.
 # The text is checked cleaned and on one line, as a finding is posted: redact_secrets works line by
 # line, so a header split over two lines would otherwise pass while the summary keeps its key body.
 # shellcheck disable=SC2016  # jq program text
@@ -92,21 +94,30 @@ _ESCALATION_KEY_TEXTS_JQ='
     [if .dec then .dec | tonumber
      else reduce (.hex | ascii_downcase | explode[]) as $c (0; . * 16 + $c - (if $c > 96 then 87 else 48 end))
      end] | implode);
+  def headers: [scan("-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----")] | length;
+  # adds_header: decoding shows a header that the same cleaning of the undecoded text does not.
+  def adds_header: [.form | forms | headers] as $before | [.decoded | forms | headers] as $after
+    | any(range($before | length); $after[.] > $before[.]);
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
   | (select(could_hold_header) | forms),
     # The cleaned forms are decoded, since the cleaning can join a split reference, and cleaned
     # again, since a reference can be a line break or a control character. Only a text with an & that
     # a # follows, or could once cleaned, is decoded: the cleaning of a long text is slow.
-    (select(test("&[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[#<]")) | ([forms] | unique[] as $form | $form | decode | select(. != $form and could_hold_header))
-     | unique[] | forms)
+    (select(test("&[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[#<]"))
+     | [([forms] | unique[]) as $form | $form | decode | select(. != $form and could_hold_header)
+        | {$form, decoded: .}] as $pairs
+     | (if any($pairs[]; adds_header) then "\u001d" else empty end),
+       ([$pairs[].decoded] | unique[] | forms))
   | . + "\u001e"'
 
 # _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
-#   with no footer. 2 when the verdict could not be read.
+#   with no footer, or one that is written with character references. 2 when the verdict could not be
+#   read.
 _escalation_key_withheld() {
   local texts text
   texts="$(jq -j "$_ESCALATION_KEY_TEXTS_JQ" "$1" 2>/dev/null)" || return 2
   while IFS= read -r -d $'\x1e' text; do
+    [[ "$text" != $'\x1d' ]] || return 0
     _escalation_redact "$text" || return 0
   done <<<"$texts"
   return 1
@@ -116,15 +127,18 @@ _escalation_key_withheld() {
 #   ESCALATION_FINDINGS  the section, or empty when the verdict has no findings;
 #   ESCALATION_LISTED    the indices in .findings of those it lists, as a JSON array;
 #   ESCALATION_WITHHELD  true when no finding text is posted.
-#   When the body, the summary or any finding holds a private-key header with no footer, no finding
-#   text is posted, only a line that says so. When the findings cannot be read, a line says that.
+#   When the body, the summary or any finding holds a private-key header with no footer, or one that
+#   is written with character references, no finding text is posted, only a line that says so. When
+#   the findings cannot be read, a line says that; when the verdict's texts cannot be checked for a
+#   header, escalation_summary posts no summary either.
 escalation_findings() {
   local index level place reader message where list="" listed="" total=0 shown=0 out rc=0
-  ESCALATION_FINDINGS="" ESCALATION_LISTED="[]" ESCALATION_WITHHELD=false ESCALATION_KEY_WITHHELD=false
+  ESCALATION_FINDINGS="" ESCALATION_LISTED="[]" ESCALATION_WITHHELD=false ESCALATION_KEY_WITHHELD=false ESCALATION_UNCHECKED=false
   _escalation_key_withheld "$1" || rc=$?
   if [[ "$rc" -eq 0 ]]; then
     ESCALATION_WITHHELD=true ESCALATION_KEY_WITHHELD=true
   elif [[ "$rc" -ne 1 ]]; then
+    ESCALATION_UNCHECKED=true
     _escalation_unreadable
     return 0
   fi
@@ -162,7 +176,7 @@ escalation_findings() {
 
 _escalation_withheld() {
   ESCALATION_WITHHELD=true ESCALATION_KEY_WITHHELD=true ESCALATION_LISTED="[]"
-  ESCALATION_FINDINGS="### Findings"$'\n\n'"_The findings are withheld from this comment: the review quoted a private-key header with no footer, so no finding text is posted here. A human must read them from the reviewer's verdict in the run._"
+  ESCALATION_FINDINGS="### Findings"$'\n\n'"_The findings are withheld from this comment: the review quoted a private-key header with no footer or written with character references, so no finding text is posted here. A human must read them from the reviewer's verdict in the run._"
 }
 
 _escalation_unreadable() {
@@ -194,10 +208,14 @@ _escalation_fence_closer() {
 #   fence it leaves open is closed, so the list after it is not shown as code.
 escalation_summary() {
   local line text closer
+  if [[ "${ESCALATION_UNCHECKED:-false}" == "true" ]]; then
+    printf '%s' "_The summary is withheld from this comment: the verdict could not be checked for a private-key header. A human must read it from the reviewer's verdict in the run._"
+    return 0
+  fi
   # A header split over lines escapes the line-based redaction, so when the verdict quotes one the
   # summary is not posted either.
   if [[ "${ESCALATION_KEY_WITHHELD:-false}" == "true" ]]; then
-    printf '%s' "_The summary is withheld from this comment: the review quoted a private-key header with no footer. A human must read it from the reviewer's verdict in the run._"
+    printf '%s' "_The summary is withheld from this comment: the review quoted a private-key header with no footer or written with character references. A human must read it from the reviewer's verdict in the run._"
     return 0
   fi
   text="$(jq -r '(.summary // "" | tostring) as $s | ((.first_raised.line? | strings) // "") as $l

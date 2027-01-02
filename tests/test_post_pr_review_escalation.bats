@@ -1467,3 +1467,48 @@ assert_header_withholds() {
   grep -qxF -- '- **major**: PRI&#86;ATE KEY, &#x56; &#300; &#x3b1; &#xZZ; &#; &amp;#86;' "$COMMENT_OUT"
   grep -qF 'Reviewer summary:** the letter &#86;' "$COMMENT_OUT"
 }
+
+# An encoded header with a footer: redact_secrets takes the decoded copy's block cleanly, but does
+# not know the header in the text that is posted.
+# assert_encoded_block_withholds <jq path>: such a block in that part of the verdict.
+assert_encoded_block_withholds() {
+  local ref='&#86;' end="-----END RSA PRIVATE"" KEY-----"
+  local hdr="${FOOTERLESS_HDR/V/"$ref"}"
+  [[ "$hdr" == *"$ref"* ]]
+  escalate_with '[{"severity":"major","message":"FINDINGTEXT"},{"severity":"minor","message":"m"}]' \
+    "$1 = \"x $hdr KEYBODY $end y\""
+  ! grep -q -e 'KEYBODY' -e 'FINDINGTEXT' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+  grep -q 'summary is withheld from this comment' "$COMMENT_OUT"
+}
+
+@test "#3236: an encoded key header with a footer in the body withholds the findings and the summary" {
+  assert_encoded_block_withholds .body
+}
+
+@test "#3236: an encoded key header with a footer in the summary withholds the findings and the summary" {
+  assert_encoded_block_withholds .summary
+}
+
+@test "#3236: an encoded key header with a footer in a finding withholds the findings and the summary" {
+  assert_encoded_block_withholds '.findings[1].message'
+}
+
+@test "#3236: a plain key block beside a character reference is redacted, not withheld" {
+  local end="-----END RSA PRIVATE"" KEY-----"
+  escalate_with '[{"severity":"major","message":"FINDINGTEXT"}]' \
+    ".summary = \"the letter &#86; $FOOTERLESS_HDR KEYBODY $end\""
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'FINDINGTEXT' "$COMMENT_OUT"
+  grep -q 'REDACTED-PRIVATE-KEY' "$COMMENT_OUT"
+}
+
+@test "#3236: texts that cannot be checked for a key header withhold the summary too" {
+  printf '%s' '{"decision":"escalate","summary":"KEYBODY","findings":[{"message":"m"}]}' > "$TEST_DIR/v.json"
+  run bash -c 'cd "$1"; source scripts/lib/redact.sh; source scripts/lib/escalation-findings.sh
+    jq() { case "$*" in *could_hold_header*) return 5 ;; *) command jq "$@" ;; esac; }
+    escalation_findings "$2" 2>/dev/null; escalation_summary "$2"' _ "$BATS_TEST_DIRNAME/.." "$TEST_DIR/v.json"
+  [ "$status" -eq 0 ]
+  [[ "$output" != *KEYBODY* ]]
+  [[ "$output" == *"summary is withheld from this comment"* ]]
+}
