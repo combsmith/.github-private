@@ -760,3 +760,28 @@ jobs:
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
+
+      - name: Name the advisory reads of a single PR
+        # Empty unless the job's reads are of exactly one PR (#3240).
+        id: advisory-memory
+        if: always()
+        continue-on-error: true
+        env:
+          ADVISORY_READS_DIR: ${{ runner.temp }}/advisory-reads
+        run: |
+          source scripts/lib/advisory-reads.sh
+          echo "name=$(advisory_reads_memory_name)" >> "$GITHUB_OUTPUT"
+
+      - name: Upload advisory reads under the PR's name
+        # The next review of the PR finds by this name what each reader has read of it
+        # (scripts/advisory/last_reads.py). The artifact above stays as it is: the day's
+        # ceiling and the report add that one up.
+        if: always() && steps.advisory-memory.outputs.name != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.advisory-memory.outputs.name }}
+          path: ${{ runner.temp }}/advisory-reads
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 30

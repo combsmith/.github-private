@@ -606,6 +606,24 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   reader's credit, the most serious first, at most 20, then how many were left out. The texts are redacted, cut
   to a length and mention nobody. The line "First raised by an advisory reader" then names only the findings
   that the list does not credit.
+- **A reader reads a PR once (#3240).** It reads again only when a third or more of the PR's code has changed
+  since the last head it read: `read_again_share` in `config/advisory-readers.json`. pr-review's own models review
+  every head. Each reader is decided by itself, so Astra still reads a PR that took the single path first; Kimi and
+  its fallback count as one reader. A `completed` or a partial Result is a read, and one with no answer is not.
+- **How the change is measured.** The PR's diff at the last head read (`compare/{base}...{head}`) is set against its
+  diff now, so a rebase or a merge of the base is no change. The share is the added and removed lines that only one of
+  the two has, over the lines of the larger. Tests, docs and Markdown are left out, prompts and agent
+  profiles in Markdown too; a PR with nothing else is measured by all its files. Small pushes add up, because the
+  base is the last head *read*.
+- **Where it is remembered.** A job whose reads are of exactly one PR uploads them a second time, as
+  `advisory-read-<owner>-<repo>-<number>` (30 days). `scripts/advisory/last_reads.py` reads those, newest first. If the
+  list, an artifact or the old diff cannot be read (GitHub gives none of over 300 files), the reader is asked, and the
+  ceilings bound that.
+- **What a read not made again leaves.** A Result with the reason `already_read` and the head that was read,
+  `head_read`, at no cost, and a log line with the share (`changed=4.2%`). The posted line says "Read before", and
+  the report has a section of that name.
+- **What that misses.** A new approach that changes less than a third of the code is not read again. Two jobs for one PR at
+  the same time may both read it. A mention that forces a review does not force a read.
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 90 minutes, which all PRs in the job share.

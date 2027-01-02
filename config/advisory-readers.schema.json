@@ -3,7 +3,7 @@
   "title": "Advisory reader configuration",
   "description": "The models of other families that read a PR for pr-review, with their limits and prices (config/advisory-readers.json, #3086, epic #3083). They are not engines: config/ai-engines.json and its two-model rule do not apply to them. scripts/validate-advisory-readers.py checks this schema and the rules it cannot express: every host is one scripts/advisory/transport.py knows; a Bedrock reader takes chat; a fallback is on another host family than the reader it stands in for, which is no fallback itself, and is asked on all its paths; the readers' worst cases fit ceiling_usd_per_review.",
   "type": "object",
-  "required": ["version", "ceiling_usd_per_review", "ceiling_usd_per_day", "readers"],
+  "required": ["version", "ceiling_usd_per_review", "ceiling_usd_per_day", "read_again_share", "readers"],
   "additionalProperties": false,
   "properties": {
     "$schema": { "type": "string" },
@@ -20,6 +20,12 @@
       "description": "The most all reviews may spend on readers in a UTC day, in USD.",
       "type": "number",
       "minimum": 0
+    },
+    "read_again_share": {
+      "description": "A reader reads a PR again when this share of its code, or more, has changed since the last head it read: the added and removed lines in only one of the two diffs, over the lines of the larger diff. A full rewrite is 2.",
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 2
     },
     "readers": {
       "description": "The readers, keyed by the name their Results carry.",

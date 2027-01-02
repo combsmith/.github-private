@@ -643,3 +643,22 @@ mark_result() {
   [ "$status" -eq 0 ]
   ! grep -qE -- '(-X|--method|-f|-F|--input|comment|create)( |$)' "$FIX/gh.log" || false
 }
+
+@test "a reader that read the PR before is under 'Read before', and not failed or missing (#3240)" {
+  local d
+  d="$(review_dir 1 7 "$SHA_A")"
+  result "$d" kimi incomplete already_read 0 0 null
+  jq --arg head "$SHA_B" '.head_read = $head' "$d/advice.kimi.json" > "$d/new" && mv "$d/new" "$d/advice.kimi.json"
+  result "$d" astra completed null 1 200 1
+  cost "$d" deep true '{"astra": {"family": "azure", "asks": 1, "cost_usd": 1}, "kimi": {"family": "bedrock", "asks": 0, "cost_usd": 0}}'
+  seal 1
+  list_artifact 1 "${TODAY}T00:00:01Z"
+  report
+  [ "$status" -eq 0 ]
+  has '| `kimi` | 0 | 0 | – | – | – | – | 0 | – | – |'
+  has '### Read before'
+  has '| `kimi` | 1 |'
+  hasnt already_read
+  hasnt 'could not be read'
+  has "| $TODAY | \$1.00 | \$0.00 | \$1.00 | 0 | 1 | 0 |"
+}

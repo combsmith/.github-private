@@ -33,6 +33,8 @@ _ADVISORY_READS_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ADVISORY_READS_TIMEOUT_SEC="${ADVISORY_READS_TIMEOUT_SEC:-1560}"
 # The same for day_spend.py, whose requests share 180 s (WHOLE there).
 ADVISORY_DAY_TIMEOUT_SEC="${ADVISORY_DAY_TIMEOUT_SEC:-210}"
+# The same for last_reads.py, whose requests share 45 s (WHOLE there). It is taken out of day_spend.py's.
+ADVISORY_MEMORY_TIMEOUT_SEC="${ADVISORY_MEMORY_TIMEOUT_SEC:-55}"
 # Kept free beside the reads' limit and the review model's (#3147): day_spend.py's limit, the
 # seconds each `timeout` waits before it kills (10, 10 and engine.sh's 30), and 40 to post.
 _ADVISORY_TIME_MARGIN_SEC=300
@@ -87,7 +89,7 @@ _advisory_time_allows() {
 #   ignores its status.
 advisory_reads_run() (
   local url="$1" sha="$2" base_ref="$3" triage="$4" diff="$5"
-  local repo out work ref path=deep effort=elsewhere day=unreadable rc=0
+  local repo out work ref path=deep effort=elsewhere day=unreadable rc=0 began left
 
   advisory_reads_enabled || exit 0
   if [[ -z "${ADVISORY_READS_DIR:-}" ]]; then
@@ -137,23 +139,43 @@ advisory_reads_run() (
   fi
 
   echo "    [advisory] mode=$PR_REVIEW_ADVISORY_READS path=$path effort=$effort"
-  # What is left of the day's ceiling (#3090), before the keys are exported. With no key
-  # nobody is asked, so the fleet's API budget is not spent on it.
+  # Who has read this PR and need not again (#3240), then what is left of the day's ceiling
+  # (#3090), before the keys are exported. With no key nobody is asked, so the fleet's API
+  # budget is not spent on it; nor on the day's spend where every reader has read the PR.
+  echo '{"readers": {}}' > "$work/known"
   if [[ -n "${ADVISORY_AZURE_KEY:-}${ADVISORY_BEDROCK_KEY:-}" ]]; then
-    day="$(timeout --kill-after=10 "$ADVISORY_DAY_TIMEOUT_SEC" \
+    began="$SECONDS"
+    timeout --kill-after=5 "$ADVISORY_MEMORY_TIMEOUT_SEC" \
+      python3 "$_ADVISORY_READS_LIB_DIR/../advisory/last_reads.py" --repo="${GITHUB_REPOSITORY:-}" \
+      --pr="$repo/${url##*/}" --base="$base_ref" --head="$sha" --diff="$diff" --path="$path" \
+      --reads="$ADVISORY_READS_DIR" > "$work/known" </dev/null || echo '{"readers": {}}' > "$work/known"
+  fi
+  if [[ -n "${began:-}" ]] && ! jq -e '.every == true' "$work/known" >/dev/null 2>&1; then
+    left=$((ADVISORY_DAY_TIMEOUT_SEC - (SECONDS - began)))
+    day="$(timeout --kill-after=10 "$((left > 1 ? left : 1))" \
       python3 "$_ADVISORY_READS_LIB_DIR/../advisory/day_spend.py" --repo="${GITHUB_REPOSITORY:-}" \
       --reads="$ADVISORY_READS_DIR" --ceiling="${PR_REVIEW_ADVISORY_DAY_USD:-}" </dev/null)" || day=unreadable
   fi
   export ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY # this subshell's children only
   timeout --kill-after=10 "$ADVISORY_READS_TIMEOUT_SEC" \
     python3 "$_ADVISORY_READS_LIB_DIR/../advisory/advise.py" --path "$path" --effort "$effort" \
-    --rules "$work/rules" --diff "$diff" --out "$out" --day-left="$day" </dev/null || rc=$?
+    --rules "$work/rules" --diff "$diff" --out "$out" --already-read "$work/known" \
+    --day-left="$day" </dev/null || rc=$?
   export -n ADVISORY_AZURE_KEY ADVISORY_BEDROCK_KEY
   if [[ "$rc" -ne 0 ]]; then
     echo "::warning::[advisory] advise.py exited $rc — the review goes on without the reads"
   fi
   _advisory_reads_record "$out" "$url"
 )
+
+# advisory_reads_memory_name — the name of the PR's own artifact (#3240), by which
+# last_reads.py finds what was read of it. Empty unless the job's Results are of exactly one PR.
+advisory_reads_memory_name() {
+  local prs
+  prs="$(cd "${ADVISORY_READS_DIR:-/nonexistent}" 2>/dev/null && find . -mindepth 3 -maxdepth 3 -type d)" || return 0
+  [[ "$prs" =~ ^\./([A-Za-z0-9._-]+)/([A-Za-z0-9._-]+)/([0-9]+)$ ]] || return 0
+  printf 'advisory-read-%s-%s-%s\n' "${BASH_REMATCH[@]:1:3}"
+}
 
 # _advisory_reads_record <results_dir> <context> — one token record for each read that
 # was asked. A count the vendor did not give is 0 here and null in the Result, and
