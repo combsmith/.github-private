@@ -619,7 +619,7 @@ after" ] || { echo "$f: $out"; return 1; }
     [ -z "$(find "$tmp" -mindepth 1)" ] || { echo "$sig: left $(find "$tmp" -mindepth 1)"; return 1; }
     grep -q CALLER-EXIT "$log" || { echo "$sig: $(cat "$log")"; return 1; }
     [ "$sig" = TERM ] || grep -q CALLER-INT "$log" || { echo "$sig: $(cat "$log")"; return 1; }
-    ! grep -q NOT-REACHED "$log" || { echo "$sig: $(cat "$log")"; return 1; }
+    if grep -q NOT-REACHED "$log"; then echo "$sig: $(cat "$log")"; return 1; fi
   done
   # A normal call leaves the caller's traps as they were (in a child shell:
   # bats has its own EXIT trap).
