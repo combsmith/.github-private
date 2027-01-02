@@ -7545,6 +7545,14 @@ _test_job() {
   [ ! -s "$T2013_PATCH" ]
 }
 
+# _assert_head_moved <marker_intent> <new_head> — the #3234 outcome: the run ends 0 and
+# says why, and a retry marker for <marker_intent> is on the PR's new head.
+_assert_head_moved() {
+  [ "$status" -eq 0 ] || { echo "$output"; return 1; }
+  [[ "$output" == *"::notice::push-refused:head-moved"* ]] || { echo "$output"; return 1; }
+  grep -qE "PR_COMMENT: .*<!-- dev-lead-fix-reviews pr=54 sha=$2 intent=$1 status=blocked reason=head-moved reset=[0-9T:-]+Z" <<<"$output"
+}
+
 @test "#2143: the remote head moved during the test job — the push job pushes nothing and retracts the claim" {
   _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
   _run_2143 work fix-reviews
@@ -7658,7 +7666,7 @@ _auto_rebase_2799() {
   _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer; git checkout -q main; echo two > two.txt; git add -A; git commit -q -m 'a second PR merged'; git push -q origin main; git checkout -q pr; git merge -q --no-ff -m 'Merge main again' main"
 
   _run_2143 push fix-reviews
-  [ "$status" -ne 0 ]
+  _assert_head_moved fix-reviews "$T2799_REMOTE"
   [ ! -s "$T2013_PUSH" ]
   [[ "$output" == *"is not a clean merge of main"* ]]
 }
@@ -7676,7 +7684,7 @@ RACE
 
   _run_2143 push fix-reviews
   [ -f "$T2799_RACE.ran" ]
-  [ "$status" -ne 0 ]
+  _assert_head_moved fix-reviews "$(git -C "$BATS_TEST_TMPDIR/mover" rev-parse pr)"
   [ ! -s "$T2013_PUSH" ]
   [[ "$output" == *"after ${T2799_REMOTE} was checked"* ]]
   grep -q "dev-lead:retracted" "$T2013_PATCH"
@@ -7752,7 +7760,7 @@ RACE
 
   _run_2143 push fix-reviews
   echo "$output"
-  [ "$status" -ne 0 ]
+  _assert_head_moved fix-reviews "$(git -C "$BATS_TEST_TMPDIR/race-mover" rev-parse pr)"
   [[ "$output" == *"touch files this pass also changed: fix.txt"* ]]
   [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)" = "$(git -C "$BATS_TEST_TMPDIR/race-mover" rev-parse pr)" ]
   grep -q "dev-lead:retracted" "$T2013_PATCH"
@@ -7840,7 +7848,7 @@ RACE
   _auto_rebase_2799 fix.txt
 
   _run_2143 push fix-reviews
-  [ "$status" -ne 0 ]
+  _assert_head_moved fix-reviews "$T2799_REMOTE"
   [ ! -s "$T2013_PUSH" ]
   [[ "$output" == *"files this pass also changed: fix.txt"* ]]
   grep -q "pulls/comments/777" "$T2013_PATCH"
@@ -7854,7 +7862,7 @@ RACE
   _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
 
   _run_2143 push fix-reviews
-  [ "$status" -ne 0 ]
+  _assert_head_moved fix-reviews "$T2799_REMOTE"
   [ ! -s "$T2013_PUSH" ]
   [[ "$output" == *"is not a clean merge of main"* ]]
 }
@@ -7867,9 +7875,111 @@ RACE
   _auto_rebase_2799 other.txt "echo sneaky > sneaky.txt; git add -A; git commit -q --amend --no-edit"
 
   _run_2143 push fix-reviews
-  [ "$status" -ne 0 ]
+  _assert_head_moved fix-reviews "$T2799_REMOTE"
   [ ! -s "$T2013_PUSH" ]
   [[ "$output" == *"is not a clean merge of main"* ]]
+}
+
+# ── #3234: a push refused only because the head moved is not a failed run ───────
+# The canary gate counts a `failure` conclusion against the release, so the guard doing
+# its job blocked promotions. Every other refusal must still fail.
+
+# _pass_3234 [intent] — a tested pass, green, ready for the push phase.
+_pass_3234() {
+  unset T2143_UPSTREAM
+  T2013_PR_SETUP="echo pr > pr.txt" \
+    _setup_2143 "printf 'fixed\n' > fix.txt; : > new_test_marker; git add -A; git -c user.email=t@t -c user.name=T commit -q -m 'fix(reviews): x'"
+  _run_2143 work "${1:-fix-reviews}"
+  [ "$status" -eq 0 ]
+  _test_job
+}
+
+@test "#3234: the head moved — exit 0, the refusal message is unchanged, nothing is pushed, the claim is retracted" {
+  _pass_3234
+  _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
+
+  _run_2143 push fix-reviews
+  _assert_head_moved fix-reviews "$T2799_REMOTE"
+  [[ "$output" == *"::error::push phase: the remote head (${T2799_REMOTE}) is not the pre-pass head ${T2013_BASE} — the tested tree would be rebased, so nothing is pushed: commit ${T2799_REMOTE} on the branch is not a clean merge of main (#2143/#2799)"* ]]
+  [ ! -s "$T2013_PUSH" ]
+  [ "$(git --git-dir="$BATS_TEST_TMPDIR/origin.git" rev-parse refs/heads/pr)" = "$T2799_REMOTE" ]
+  grep -q "dev-lead:retracted" "$T2013_PATCH"
+  [ ! -s "$T2013_MUT" ]
+}
+
+@test "#3234: review-changes queues itself; fix-bot-comment queues a fix-reviews pass the retry scan can run" {
+  local pair
+  for pair in review-changes:review-changes fix-bot-comment:fix-reviews; do
+    _pass_3234 "${pair%%:*}"
+    _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
+    _run_2143 push "${pair%%:*}"
+    _assert_head_moved "${pair#*:}" "$T2799_REMOTE"
+    [ ! -s "$T2013_PUSH" ]
+  done
+}
+
+@test "#3234: the remote head cannot be read — the run still fails" {
+  _pass_3234
+  # The branch is gone from origin; only the local tracking ref is left.
+  /usr/bin/git -C "$T2013_DIR" push -q origin "$T2013_BASE:refs/heads/pr"
+  git --git-dir="$BATS_TEST_TMPDIR/origin.git" update-ref -d refs/heads/pr
+  export T2143_UPSTREAM=origin/pr
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"the remote head could not be read"* ]]
+  [[ "$output" != *"push-refused:head-moved"* ]]
+}
+
+@test "#3234: the branch was rewritten during the pass — the run still fails" {
+  _pass_3234
+  _auto_rebase_2799 other.txt "git checkout -q -B pr origin/main; echo redo > redo.txt; git add -A; git commit -q -m redo; git push -q -f origin pr"
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [ ! -s "$T2013_PUSH" ]
+  [[ "$output" == *"is not the pre-pass head"* ]]
+  [[ "$output" != *"push-refused:head-moved"* ]]
+}
+
+@test "#3234: the remote rejects the push and the head did not move — the run still fails" {
+  _pass_3234
+  /usr/bin/git -C "$T2013_DIR" push -q origin "$T2013_BASE:refs/heads/pr"
+  export T2143_UPSTREAM=origin/pr
+
+  T2013_PUSH_RC=1 _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"git push failed"* ]]
+  [[ "$output" != *"push-refused:head-moved"* ]]
+}
+
+# _fail_gh_3234 <glob> — the gh stub refuses calls whose arguments match <glob>.
+_fail_gh_3234() {
+  mv "$STUB_BIN_DIR/gh" "$STUB_BIN_DIR/gh-inner"
+  printf '#!/usr/bin/env bash\ncase "$*" in %s) exit 1 ;; esac\nexec "%s" "$@"\n' "$1" "$STUB_BIN_DIR/gh-inner" > "$STUB_BIN_DIR/gh"
+  chmod +x "$STUB_BIN_DIR/gh"
+}
+
+@test "#3234: the head moved but no retry could be queued — the run fails" {
+  _pass_3234
+  _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
+  _fail_gh_3234 '*"pr comment"*head-moved*'
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not queue a pass"* ]]
+}
+
+@test "#3234: the head moved but a false claim could not be retracted — the run fails" {
+  _pass_3234
+  _auto_rebase_2799 other.txt "echo steer > steer.txt; git add -A; git commit -q -m steer"
+  _fail_gh_3234 '*PATCH*pulls/comments/777*'
+
+  _run_2143 push fix-reviews
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"could not retract"* ]]
+  [[ "$output" != *"::notice::push-refused:head-moved"* ]]
 }
 
 # #2502: on #2488 the push job retracted the dispatch job's `fixed` reply as

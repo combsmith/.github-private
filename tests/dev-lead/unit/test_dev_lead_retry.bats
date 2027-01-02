@@ -1207,6 +1207,13 @@ _qu_marker() { printf '<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=%s statu
   [ "$(grep -c 'DISPATCH intent=review-changes' <<<"$output")" -eq 1 ]
 }
 
+@test "retry(#3234): a head-moved hold on the new head is dispatched once its backoff has passed" {
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=blocked reason=head-moved reset=2020-01-01T00:00:00Z read_at=2020-01-01T00:00:00Z -->"]'
+  [[ "$output" == *"DISPATCH intent=fix-reviews"* ]]
+  _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=blocked reason=head-moved reset=2099-01-01T00:00:00Z read_at=2020-01-01T00:00:00Z -->"]'
+  [[ "$output" != *"DISPATCH"* ]]
+}
+
 @test "retry(queue-unreadable): other holds do not wait on the queue read" {
   mq_pr_is_queued() { echo "QUEUE-READ" >&2; return 2; }
   _scan_with_markers '["<!-- dev-lead-fix-reviews pr=2000 sha=abc intent=fix-reviews status=blocked reason=blocked reset=2020-01-01T00:00:00Z -->"]'

@@ -4112,6 +4112,9 @@ commit_and_push() {
     # rejects it. The same check on the new head decides whether to try again, so a
     # tested pass is not lost to a merge that landed seconds too early.
     local pnc_try pnc_remote pnc_rc pnc_now pnc_pushed pnc_from="${RESOLUTION_BASE_SHA:-}"
+    # The last remote head this pass knew of, to tell a branch that only gained
+    # commits from one that was rewritten (#3234).
+    local pnc_last="$pnc_from"
     for pnc_try in 1 2 3; do
       if [[ "${DEV_LEAD_PHASE:-}" = "push" ]]; then
         pnc_remote="" pnc_rc=0
@@ -4129,6 +4132,10 @@ commit_and_push() {
             echo "::notice::push phase: the remote head moved to ${pnc_remote}, but only because ${boa_why} — rebasing the tested pass onto it and pushing (#2799)"
           else
             echo "::error::push phase: the remote head (${pnc_remote:-unreadable}) is not the pre-pass head ${RESOLUTION_BASE_SHA:-<unknown>} — the tested tree would be rebased, so nothing is pushed: ${boa_why} (#2143/#2799)" >&2
+            # A moved head is the guard working, not a defect in the release (#3234).
+            if [[ "$pnc_rc" -eq 0 ]] && head_only_moved "$pnc_last" "$pnc_remote" "$(git rev-parse HEAD)"; then
+              finish_head_moved "$intent" "$pnc_remote"
+            fi
             retract_unlanded_claims "$intent" failed || true
             exit 1
           fi
@@ -4156,6 +4163,7 @@ commit_and_push() {
         echo "::notice::push phase: the remote head moved to ${pnc_now} while the pass was being pushed — checking it again (attempt $((pnc_try + 1)) of 3)"
         # The next check starts from the head the pass now sits on.
         if git merge-base --is-ancestor "$pnc_remote" HEAD 2>/dev/null; then pnc_from="$pnc_remote"; fi
+        pnc_last="$pnc_remote"
         continue
       fi
       echo "::error::git push failed — check remote access and branch permissions" >&2
@@ -4171,6 +4179,64 @@ commit_and_push() {
     }
   fi
   return 0
+}
+
+# head_only_moved <last_head> <remote_head> <result> — true when the remote branch is
+# intact and only gained commits since <last_head>, and this pass's <result> is not on
+# it (#3234). A rewound or force-pushed branch, a result that did land, and anything
+# git cannot answer are all false, so the run fails as before.
+head_only_moved() {
+  local last="${1:-}" remote="${2:-}" result="${3:-}" landed=0
+  [[ -n "$last" && -n "$remote" && -n "$result" && "$last" != "$remote" ]] || return 1
+  git merge-base --is-ancestor "$last" "$remote" 2>/dev/null || return 1
+  git merge-base --is-ancestor "$result" "$remote" 2>/dev/null || landed=$?
+  # 1 is "not an ancestor"; any other status is an error.
+  [[ "$landed" -eq 1 ]]
+}
+
+# queue_head_moved_retry <intent> <new_head> — post the hold marker that makes
+# dev-lead-retry.sh run a pass on <new_head> (#3234). The new push does not always
+# start one: dev-lead-intent.sh skips a synchronize from our own account or a bot.
+# Returns non-zero when the marker could not be posted.
+queue_head_moved_retry() {
+  local intent="$1" new_head="$2" reset read_part=""
+  # The retry scan has no fix-bot-comment intent; a fix-reviews pass covers the PR's
+  # comments too (the same hand-over as a failed deferral, #2045).
+  case "$intent" in
+    fix-bot-comment) intent="fix-reviews" ;;
+    human-pr)        intent="review-changes" ;;
+  esac
+  # The `blocked` backoff: time for a pass the push did start to finish first.
+  reset=$(date -u -d '+30 minutes' +%Y-%m-%dT%H:%M:%SZ) || return 1
+  [[ -n "${PASS_STARTED_AT:-}" ]] && read_part=" read_at=${PASS_STARTED_AT}"
+  gh pr comment "$PR_NUMBER" --repo "$REPO" --body "${REVIEWS_MARKER_PREFIX}${PR_NUMBER} sha=${new_head} intent=${intent} status=blocked reason=head-moved reset=${reset}${read_part} -->
+## Dev-Lead — the branch moved during the pass (intent: ${intent})
+**PR:** #${PR_NUMBER}
+New commits reached this branch while dev-lead was working, so its result was not pushed. The retry cron will run a pass on \`${new_head:0:8}\`. Next attempt after: \`${reset}\`"
+}
+
+# finish_head_moved <intent> <new_head> — end a pass whose push was refused only
+# because the head moved (#3234). Exits 0: the canary gate (_cumulative_health in
+# combsmith/.github scripts/canary-rollout.sh) counts every `failure` conclusion
+# against the release. Still exits 1 when a claim reply could not be retracted or the
+# new head's pass could not be queued, since either would otherwise go unseen.
+finish_head_moved() {
+  local intent="$1" new_head="$2" line
+  if ! retract_unlanded_claims "$intent" failed; then
+    echo "::error::push phase: the head moved, but this pass's claim replies could not all be checked and retracted — failing the run (#3234)" >&2
+    exit 1
+  fi
+  if ! queue_head_moved_retry "$intent" "$new_head"; then
+    echo "::error::push phase: the head moved, but could not queue a pass on the new head ${new_head} — failing the run (#3234)" >&2
+    exit 1
+  fi
+  cc_note_verdict "$intent" "blocked"  # the marker's own status (#3114)
+  line="push-refused:head-moved — PR #${PR_NUMBER} moved to ${new_head} during the ${intent} pass; nothing was pushed and a pass on the new head is queued (#3234)"
+  echo "::notice::${line}"
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    printf '%s\n' "$line" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+  fi
+  exit 0
 }
 
 # verify_push_landed — "the push landed" is a verdict on SHAs, not an assumption
