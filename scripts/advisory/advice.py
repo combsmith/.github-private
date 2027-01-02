@@ -65,7 +65,8 @@ GROUPS = ((WRITTEN, 4), (SOURCE, 1), (TESTS, 2), (DOCS, 3))
 # Every reason a Result may give. A read is `failed` by the first and `incomplete` by any other.
 FAILED = ("unparsed", "not_the_model", "no_key", "no_credit", "transport")
 # The reasons a caller may give with no answer in hand.
-UNASKED = ("no_key", "no_credit", "too_large", "budget", "budget_unreadable", "not_called", "timed_out", "rate_limited", "transport")
+UNASKED = ("no_key", "no_credit", "too_large", "budget", "budget_unreadable", "not_called", "already_read",
+           "timed_out", "rate_limited", "transport")
 REASONS = tuple(dict.fromkeys(FAILED + UNASKED + ("cut_short", "refused")))
 # The hosts' error codes that have a reason of their own.
 FAULTS = {"content_filter": "refused", "context_length_exceeded": "too_large", "insufficient_quota": "no_credit",

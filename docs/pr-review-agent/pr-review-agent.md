@@ -209,7 +209,8 @@ and **Copilot**.
 ## Advisory reads
 
 Between triage and the review model, models of two other families can read the PR:
-Kimi on every review, Astra only on the deep path. They only suggest. The review model
+Kimi on either path, Astra only on the deep path. Each reads a PR once, and again only after a
+large change. They only suggest. The review model
 checks each claim against the code and sets the severity of what it confirms. If a read
 fails or is skipped, for example because the job has too little time left, the review goes
 on without it.

@@ -2,7 +2,7 @@
 """Ask the advisory readers about one PR, within a time and a cost limit (#3088, epic #3083, ADR-0026).
 
   advise.py --path single|deep --effort critical|elsewhere --rules FILE --diff FILE --out DIR
-            [--day-left USD|unreadable] [--config FILE]
+            [--day-left USD|unreadable] [--already-read FILE] [--config FILE]
 
 Follows combsmith/software-factory, `harness/advise.py`, at commit edc4a4ad2ba203468f2a7d2d6407e542a8b6852b, without its
 Controller hand-off, digests, Google lane and "reach" part. The records the comments below number are software-factory's.
@@ -37,6 +37,10 @@ waited for. An ask that has ended counts what it cost.
 
 Skipped, before anything is sent: `no_key`; `too_large`, a diff that no split can fit; `budget`, a worst case over what
 the readers before it in the config left of `ceiling_usd_per_review`; `not_called`, a fallback that was not needed.
+
+Read before (#3240). --already-read is what scripts/advisory/last_reads.py printed: the readers that have read this PR, with
+too little changed since. Such a reader is not asked, and nor is its fallback. Its Result says `already_read`, and `head_read`
+is the head it read. A file that cannot be read names nobody.
 
 The day (#3090). --day-left is what scripts/advisory/day_spend.py found left of the day's ceiling. Where the worst case
 of all the readers to be asked is more than that, none is asked and every Result says `budget`; where it is no amount,
@@ -125,6 +129,7 @@ class Read:
         self.key = env.get(KEYS.get(self.family, "")) or ""
         self.first = reader.get("fallback_of")      # the reader this one stands in for
         self.skip = None                            # why it is not asked, once known
+        self.before = None                          # the read that makes another needless: {head, changed}
         self.worst = Decimal(0)                     # the most one ask may cost, in USD
         self.held = Decimal(0)                      # what is kept for its ask in flight, or for its first one
         self.parts, self.left_out = [], {}          # what it is asked about, and the paths no part can show
@@ -151,6 +156,8 @@ class Read:
 
     def joined(self, reason: str, changed: set, seconds: float) -> dict:
         """The one Result of all its parts. `reason` is why one that has not ended has none."""
+        if self.before:
+            return dict(self.unasked("already_read"), head_read=self.before["head"])
         for part in self.parts:
             part.result = part.result or self.unasked(reason, part.asks)
         results = [part.result for part in self.parts] or [self.unasked(self.skip or reason)]
@@ -233,8 +240,14 @@ def choose(reads: dict, change: Change, ceiling: Decimal) -> None:
     left = ceiling
     seen = set()
     for read in reads.values():
+        first = reads.get(read.first, read)
         try:
-            read.skip = refusal(read, change, reads.get(read.first, read), left)
+            if read.before:
+                read.skip = "already_read"
+            elif first.before:      # its fallback is not needed, with a key or without one (#3240)
+                read.skip = "not_called"
+            else:
+                read.skip = refusal(read, change, first, left)
         except Exception:       # an entry that cannot be read is that reader's loss alone
             read.skip = "transport"
         if read.skip is None and read.first is not None and (read.first not in reads or (read.first in seen and reads[read.first].skip)):
@@ -264,8 +277,19 @@ def stop_for_the_day(reads: dict, said: str | None) -> Decimal | None:
         reason = "budget_unreadable"
     if reason is not None:
         for read in reads.values():
-            read.skip = reason
+            if not (read.before or (read.first in reads and reads[read.first].before)):     # those need no read
+                read.skip = reason
     return limit
+
+
+def read_before(said: str | None) -> dict:
+    """`{name: {head, changed}}` of the readers --already-read names."""
+    try:
+        readers = json.loads(pathlib.Path(said).read_text(encoding="utf-8"))["readers"] if said else {}
+        return {name: {"head": str(read["head"]), "changed": float(read["changed"])} for name, read in readers.items()}
+    except Exception:       # then they are asked
+        log("advise: --already-read could not be read; it names no reader")
+        return {}
 
 
 # ── One reader ───────────────────────────────────────────────────────────────
@@ -494,6 +518,8 @@ def line_of(read: Read) -> str:
     usage = result["usage"]
     words = ["advise: " + read.name, "status=" + result["status"], "reason=" + (result["reason"] or "none"),
              "findings=%d" % len(result["findings"]), "off_change=%d" % result["off_change"], "asks=%d" % read.asks]
+    if read.before:
+        words += ["head=" + read.before["head"], "changed=%.1f%%" % (read.before["changed"] * 100)]
     if result.get("fault"):
         words.insert(3, "fault=" + result["fault"])
     parts = result.get("parts", {"count": 0, "read": 0, "not_read": []})
@@ -547,6 +573,9 @@ def job(args, env: dict, live, clock, sleep) -> None:
     until, ends = clock() + WHOLE, time.monotonic() + WHOLE + GRACE
     config = json.loads(pathlib.Path(args.config).read_text(encoding="utf-8"))
     reads = {name: Read(name, reader, env) for name, reader in config["readers"].items() if args.path in reader["paths"]}
+    for name, before in read_before(args.already_read).items():
+        if name in reads:
+            reads[name].before = before
     change = Change(args.rules, args.diff)
     if change.text is None:
         log("advise: the diff, the rules or the instruction could not be read; no reader is asked")
@@ -592,6 +621,7 @@ def main(argv: list, env: dict, live=transport.Live, clock=time.monotonic, sleep
     ap.add_argument("--diff", required=True, help="the PR's unified diff")
     ap.add_argument("--out", required=True, help="the directory the Results and cost.json are written into")
     ap.add_argument("--day-left", help="the USD left of the day's ceiling, or `unreadable`; left out, no ceiling")
+    ap.add_argument("--already-read", help="what last_reads.py printed; left out, every reader is asked")
     ap.add_argument("--config", default=CONFIG)
     args = ap.parse_args(argv)
     try:

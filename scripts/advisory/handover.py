@@ -90,10 +90,21 @@ def object_in(path: pathlib.Path) -> dict | None:
 def results_in(folder: pathlib.Path) -> dict:
     """`{name: Result}` in the config's order. A reader the review was to ask that left no Result is None."""
     names = json.loads(CONFIG.read_text(encoding="utf-8"))["readers"]
+
+    def needless(name: str) -> bool:
+        """Whether it is the fallback of a reader that read the PR before: the two are one reader (#3240)."""
+        return bool(found[name]) and found[name].get("reason") == "not_called" \
+            and head_read(found.get(names[name].get("fallback_of"))) is not None
     costs = (object_in(folder / "cost.json") or {}).get("readers")
     found = {name: object_in(folder / ("advice.%s.json" % name)) for name in names}
     return {name: result for name, result in found.items()
-            if result is not None or (isinstance(costs, dict) and name in costs)}
+            if (result is not None or (isinstance(costs, dict) and name in costs)) and not needless(name)}
+
+
+def head_read(result: dict | None) -> str | None:
+    """The head a reader not asked again read before (#3240), or None for any other Result."""
+    head = result.get("head_read") if result is not None and result.get("reason") == "already_read" else None
+    return head if isinstance(head, str) and re.fullmatch("[0-9a-f]{40}", head) else None
 
 
 def partial(result: dict | None) -> dict | None:
@@ -122,10 +133,11 @@ def given(results: dict) -> dict:
 
 
 def line_of(results: dict, readers: dict) -> str:
-    """The one line that says who read the change, who read a part of it, and why each other reader did not."""
+    """The one line that says who read the change, who read a part of it or read it before, and why each other reader did
+    not."""
     if not results:
         return "_Advisory reads: none was made for this change._"
-    whole_reads, in_part, missed = [], [], []
+    whole_reads, in_part, before, missed = [], [], [], []
     for name, result in results.items():
         parts = partial(result)
         if parts:
@@ -134,12 +146,19 @@ def line_of(results: dict, readers: dict) -> str:
                            % (name, parts["read"], count, "" if count == 1 else "s", files, "" if files == 1 else "s"))
         elif name in readers:
             whole_reads.append(name)
+        elif head_read(result):
+            before.append("%s (at `%s`)" % (name, head_read(result)[:10]))
         else:
             reason = "no_result" if result is None else result.get("reason")
             missed.append("%s (%s)" % (name, reason if reason in advice.REASONS + ("no_result",) else "unknown"))
     said = "%s read %sthis change." % (", ".join(whole_reads) or "no reader", "all of " if in_part and not whole_reads else "")
-    return "_Advisory reads: %s%s%s_" % (said, " Read in part: %s." % ", ".join(in_part) if in_part else "",
-                                         " Not read: %s." % ", ".join(missed) if missed else "")
+    told = ["Read in part: %s." % ", ".join(in_part)] if in_part else []
+    if before:
+        told.append("Read before, and not again since too little has changed: %s." % ", ".join(before))
+    if missed:
+        told.append("Not read: %s." % ", ".join(missed))
+    # "no reader read this change" would be untrue where one read it before.
+    return "_Advisory reads: %s_" % " ".join(([said] if whole_reads or in_part or not before else []) + told)
 
 
 # ── The verdict ──────────────────────────────────────────────────────────────

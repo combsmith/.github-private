@@ -22,6 +22,8 @@
 #     were read (#3175). It is not `Completed`: it is `partial` under "Not completed", and
 #     "Partial reads" gives the parts read, the parts there were, and the reasons. A Result
 #     from before #3175 has no parts, and is never partial.
+#   - A reader that read the PR at an earlier head, with too little changed since, is not asked
+#     again (#3240). That is no failed or missing read: it is under "Read before" alone.
 #   - A cost is the one in cost.json. Where the vendor gave none that is the worst case,
 #     and "At worst case" counts such reads. Averages are over the reads asked.
 #   - "Badly formed answers" gives each reader's faults (why an answer was `unparsed`) and how
@@ -197,7 +199,8 @@ SUMMARY_JQ='
            reasons: ([$asked[] | if .partial then "partial" else .reason | strings end] | tally),
            partial: ($partial | length), parts_read: ([$partial[].partial.read] | add),
            parts: ([$partial[].partial.count] | add), partial_reasons: ([$partial[].reason] | tally),
-           unasked: ([.[] | select(.asked | not) | .reason // "none"] | tally),
+           unasked: ([.[] | select(.asked | not) | .reason // "none" | select(. != "already_read")] | tally),
+           before: (map(select(.reason == "already_read")) | length),
            average_cost: ($costs | mean), highest_cost: ($costs | max), worst: ($asked | map(select(.worst)) | length),
            average_time: ($times | mean), longest_time: ($times | max),
            faults: ([.[].fault | strings] | tally),
@@ -265,7 +268,7 @@ _rows() { jq -r --arg sep "$SEP" "$1 | map(. // \"\" | tostring) | join(\$sep)" 
 render_advisory_report() {
   local summary="$1" rows="$2" days="$3" read_count="$4" unread="$5"
   local ignored bad bad_in unpaid name asked done_ reasons unasked avg high worst avg_s long_s
-  local day azure bedrock single deep unknown found faults malformed partial parts_read parts url sha place title condition mark
+  local day azure bedrock single deep unknown found faults malformed partial parts_read parts before url sha place title condition mark
   IFS="$SEP" read -r ignored bad bad_in unpaid < <(
     _rows '[.ignored, .bad.files, (.bad.artifacts | map(tostring) | join(", ")), .unpaid]' "$summary")
 
@@ -305,6 +308,14 @@ render_advisory_report() {
     if [[ "$partial" -eq 0 ]]; then parts_read='–'; else parts_read="$parts_read of $parts"; fi
     printf '| `%s` | %s | %s | %s |\n' "$name" "$partial" "$parts_read" "$reasons"
   done < <(_rows '.readers[] | [.reader, .partial, .parts_read, .parts, .partial_reasons]' "$summary")
+
+  if [[ "$(jq '[.readers[].before] | add' "$summary")" -gt 0 ]]; then
+    printf '\n### Read before\n\nA reader reads a PR once, and again only after a large change. In these reviews it was not asked, at no cost.\n\n'
+    printf '| Reader | Reviews |\n|---|---:|\n'
+    while IFS="$SEP" read -r name before; do
+      printf '| `%s` | %s |\n' "$name" "$before"
+    done < <(_rows '.readers[] | select(.before > 0) | [.reader, .before]' "$summary")
+  fi
 
   printf '\n### Findings by reader\n\n| Reader | Findings |\n|---|---:|\n'
   while IFS="$SEP" read -r name found; do

@@ -3,6 +3,7 @@
   "version": 1,
   "ceiling_usd_per_review": 10,
   "ceiling_usd_per_day": 50,
+  "read_again_share": 0.333,
   "readers": {
     "astra": {
       "host": "combsmith-pr-review.services.ai.azure.com",
