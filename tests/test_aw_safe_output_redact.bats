@@ -63,6 +63,27 @@ FAKEKEYBODY" '{labels:["bug"], comment:$c}' >"$RESULT"
   [ ! -s "$POSTED" ]
 }
 
+# Escalation on #3200: with a `<!--` or `-->` in it, a footerless key header
+# comes back as one marker (the whole text, fail closed) rather than as nothing;
+# that is the whole comment gone as well.
+@test "a comment that redacts to one key marker is rejected before any label is applied" {
+  local hdr="-----BEGIN RSA PRIVATE"" KEY-----" c
+  for c in "${hdr}
+FAKEKEYBODY <!-- note -->
+more" "note <!-- x --> ${hdr}
+FAKEKEYBODY"; do
+    : > "$GH_CALLS"; : > "$POSTED"
+    jq -n --arg c "$c" '{labels:["bug"], comment:$c}' >"$RESULT"
+    cd "$ROOT"
+    ISSUE_NUMBER=7 GITHUB_REPOSITORY=example/repo run bash scripts/aw.sh safe-output apply issue-triage "$RESULT"
+    echo "$output" >&2; cat "$GH_CALLS" >&2
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"redaction removed the whole comment"* ]]
+    [ ! -s "$GH_CALLS" ]
+    [ ! -s "$POSTED" ]
+  done
+}
+
 @test "#2953 review: a whitespace-only comment is not blamed on redaction; labels apply, nothing is posted" {
   jq -n '{labels:["bug"], comment:"  \n\t "}' >"$RESULT"
   cd "$ROOT"

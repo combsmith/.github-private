@@ -278,8 +278,9 @@ leaks() {
 }
 
 # assert_old_or_marker FILE: under every sed, the new output is the old
-# rule's byte for byte, or the old rule's plus one marker line (a header with
-# no footer after it), and no piece of a key line that the old rule or the
+# rule's, or the old rule's with lines dropped and marker lines added (a
+# header with no footer after it, or a block on one line, fails closed), and
+# no piece of a key line that the old rule or the
 # rule before #2953 removed is kept.
 assert_old_or_marker() {
   local f="$1" dir old="$BATS_TEST_TMPDIR/out.old" new="$BATS_TEST_TMPDIR/out.new" found
@@ -294,9 +295,59 @@ assert_old_or_marker() {
     found="$(leaks "$BATS_TEST_TMPDIR/pieces" "$pre" "$new")"
     [ -z "$found" ] || { echo "LEAK (vs the rule before #2953) from $f under $dir: $found"; return 1; }
     cmp -s "$old" "$new" && continue
-    printf '%s\n' "$MARK" >> "$old"
-    cmp -s "$old" "$new" || { echo "differs from the old rule under $dir:"; od -c "$new" | head -20; return 1; }
+    # Fail closed (owner ruling after #2953): a block on one line no longer
+    # closes itself, so the new rule may drop lines the old one kept, and
+    # print a marker where the old one did. It never adds any other line, and
+    # it drops a line only in place of a marker or after one.
+    old_with_markers "$old" "$new" ||
+      { echo "not the old output with lines turned into or dropped after a marker, under $dir:"
+        diff -a "$old" "$new" | head -20; return 1; }
   done
+}
+
+# old_with_markers OLD NEW: NEW is OLD, line for line, except that a run of
+# OLD's lines may be replaced by one marker line, and lines may be dropped
+# right after a marker line. Any other added, changed or dropped line fails.
+# NUL bytes are mapped first, so a binary file is compared as text too.
+old_with_markers() {
+  LC_ALL=C awk -v mark="$MARK" '
+    FILENAME == ARGV[1] { o[++no] = $0; next }
+    { n[++nn] = $0 }
+    END {
+      i = 1
+      for (j = 1; j <= nn; j++) {
+        if (i <= no && o[i] == n[j]) { i++; continue }
+        if (j > 1 && n[j - 1] == mark) {
+          while (i <= no && o[i] != n[j]) i++
+          if (i <= no) { i++; continue }
+        }
+        if (n[j] == mark) continue
+        exit 1
+      }
+      if (i <= no && !(nn > 0 && n[nn] == mark)) exit 1
+    }' <(LC_ALL=C tr '\000' '\001' < "$1") <(LC_ALL=C tr '\000' '\001' < "$2")
+}
+
+@test "old_with_markers: fails on a dropped, changed or added line, a NUL file too" {
+  local o="$BATS_TEST_TMPDIR/o" n="$BATS_TEST_TMPDIR/n"
+  # `! cmd` never fails a bats test, so a rejection is checked this way.
+  rej() { if old_with_markers "$o" "$n"; then echo "accepted: $(cat -v "$n")"; return 1; fi; }
+  printf '%s\n' a b c > "$o"
+  printf '%s\n' a b c > "$n"; old_with_markers "$o" "$n"
+  printf '%s\n' a "$MARK" > "$n"; old_with_markers "$o" "$n"
+  printf '%s\n' a "$MARK" c > "$n"; old_with_markers "$o" "$n"
+  printf '%s\n' "$MARK" c > "$n"; old_with_markers "$o" "$n"
+  printf '%s\n' a c > "$n"; rej
+  printf '%s\n' a b > "$n"; rej
+  printf '%s\n' a b X c > "$n"; rej
+  printf '%s\n' a B c > "$n"; rej
+  : > "$o"
+  printf '%s\n' "$MARK" > "$n"; old_with_markers "$o" "$n"
+  printf '%s\n' a > "$n"; rej
+  printf 'a\0x\nb\nc\n' > "$o"
+  printf 'a\0x\nb\nc\n' > "$n"; old_with_markers "$o" "$n"
+  printf 'a\0y\nb\nc\n' > "$n"; rej
+  printf 'a\0x\nc\n' > "$n"; rej
 }
 
 @test "#2963: no footer: the marker is printed and the rest of the input still goes" {
@@ -439,7 +490,9 @@ assert_old_or_marker() {
   local dir out w='task-list-manager-for-everything'
   for dir in "${SED_DIRS[@]}"; do
     out="$(printf '%s\n' "$w ${HDR}K1${FTR} $w" | new_under "$dir")"
-    [ "$out" = "$w $MARK $w" ] || { echo "one line under $dir: $out"; return 1; }
+    # A block on one line drops its line and, with no footer line after it,
+    # the rest (fail closed, owner ruling after #2953).
+    [ "$out" = "$MARK" ] || { echo "one line under $dir: $out"; return 1; }
     out="$(printf '%s\n' "$w	$HDR" K1 "$FTR" "$w" | new_under "$dir")"
     [ "$out" = "$(printf '%s\n%s' "$MARK" "$w")" ] || { echo "range under $dir: $out"; return 1; }
   done

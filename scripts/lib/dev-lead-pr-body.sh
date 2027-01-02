@@ -278,9 +278,9 @@ _dlpb_redact() {
   printf '%s\n' "${1:-}" | redact_secrets
 }
 
-# _dlpb_redact_markdown <text> — key blocks only, strip HTML comments, then the
-# full redaction, in that order (#2953), so a token a comment split is whole
-# when the token rules see it. Fails closed like _dlpb_redact.
+# _dlpb_redact_markdown <text> — <text> through redact_for_markdown (#2953),
+# which redacts before and after stripping HTML comments, so a token a comment
+# split is caught too. Fails closed like _dlpb_redact.
 _dlpb_redact_markdown() {
   declare -F redact_for_markdown >/dev/null 2>&1 || return 1
   printf '%s\n' "${1:-}" | redact_for_markdown

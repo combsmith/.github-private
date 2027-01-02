@@ -578,16 +578,25 @@ PYEOF
   # and no footer redacts to nothing, and is rejected rather than half-applied.
   local redacted_file
   redacted_file="$(mktemp)"
-  # Key blocks, strip HTML comments, full redaction (#2953): GitHub hides a comment
-  # on render, so a token split by one reads whole. Markers the script adds
-  # later are appended after this.
-  if ! { redact_private_key_blocks < "$comment_file" | redact_strip_html_comments | redact_secrets; } > "$redacted_file"; then
+  # redact_for_markdown (#2953): GitHub hides a comment on render, so a token
+  # split by one reads whole. Markers the script adds later are appended after
+  # this.
+  if ! redact_for_markdown < "$comment_file" > "$redacted_file"; then
     rm -f "$comment_file" "$redacted_file"
     echo "safe-output apply: rejected — the comment could not be redacted; nothing written" >&2
     exit 1
   fi
   mv "$redacted_file" "$comment_file"
   if [[ -s "$comment_file" ]] && ! grep -q '[^[:space:]]' "$comment_file"; then
+    : > "$comment_file"
+  fi
+  # A lone key marker is the whole comment gone too: redact_for_markdown prints
+  # one in place of the whole text when it fails closed (a footerless key
+  # header with a `<!--` or `-->`, a header a comment splits), and for a
+  # comment that is only a key block.
+  local rest
+  rest="$(tr -d '[:space:]' < "$comment_file")"
+  if [[ "$rest" == '***REDACTED-PRIVATE-KEY***' ]]; then
     : > "$comment_file"
   fi
   if [[ ! -s "$comment_file" ]] && AW_RESULT_JSON="$result_json" python3 -c '
@@ -597,7 +606,7 @@ c = r.get("comment")
 # Only a comment that had text is "removed by redaction"; a blank one posts nothing.
 sys.exit(0 if (not r.get("skip") and isinstance(c, str) and c.strip()) else 1)'; then
     rm -f "$comment_file"
-    echo "safe-output apply: rejected — redaction removed the whole comment (a private-key header with no footer?); nothing written" >&2
+    echo "safe-output apply: rejected — redaction removed the whole comment (a private key, or a key header with no footer?); nothing written" >&2
     exit 1
   fi
 
