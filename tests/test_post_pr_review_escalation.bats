@@ -1308,6 +1308,15 @@ KEY}"
   grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
 }
 
+@test "#3224: a key header split by a newline inside a word withholds the finding texts" {
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s -----BEGIN RSA PRIV\nATE KEY-----\nKEYBODY")'
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s -----BEGIN RSA PRIV\n\u200bATE KEY-----\nKEYBODY")'
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
 @test "#3224: the summary is cleaned like a finding: comments, hidden characters, open fence" {
   local a="${FAKE_TOKEN:0:12}" b="${FAKE_TOKEN:12}"
   local f="$TEST_DIR/verdict.json"

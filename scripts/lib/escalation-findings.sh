@@ -74,9 +74,12 @@ _ESCALATION_KEY_TEXTS_JQ='
   def strip: gsub("<!--.*?-->"; ""; "s");
   def letters: ascii_upcase | gsub("[^A-Z]"; "") | contains("PRIVATEKEY");
   def clean: gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ") | gsub("[\\p{Cc}\\p{Cf}]"; "");
+  # joined: hidden characters (a newline is one) go before the whitespace is collapsed, so a header
+  # split as PRIV, newline, ATE reads PRIVATE.
+  def joined: gsub("[\\p{Cc}\\p{Cf}]"; "") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ");
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
   | select(letters or (strip | letters))
-  | (clean, (strip | clean)) | . + "\u001e"'
+  | (clean, joined, (strip | clean), (strip | joined)) | . + "\u001e"'
 
 # _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
 #   with no footer. 2 when the verdict could not be read.
