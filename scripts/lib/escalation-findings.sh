@@ -54,12 +54,15 @@ _ESCALATION_FINDINGS_JQ='
          place: ([.file | text | flat | gsub("`"; "")][0] // ""),
          line: ((.line // "") | tostring | if test("\\A[0-9][0-9, -]{0,30}\\z") then ":" + . else "" end),
          reader: ((.adopted_from // "") | if type == "string" and test("\\A[a-z0-9][a-z0-9_-]{0,39}\\z") then . else "" end),
-         message: ([.message, .description, .title | if type == "number" then tostring else . end | text][0]
+         message: ([.message, .description, .title | if type == "number" then tostring else . end | text
+                    | flat
+                    # The credit is the script'"'"'s own, from adopted_from.
+                    | gsub(" *(_\\(first raised by the advisory reader [^()]*\\)_|\\{\\{first-raised-by:[^{}]*\\}\\})"; "")
+                    | sub("^ +"; "") | sub(" +$"; "") | select(length > 0)][0]
+                   # The fallback applies after the cleaning, so a message that only hid characters
+                   # or held the credit still gives a finding.
                    // "_no message in the verdict\((.category // "") | tostring
-                       | if test("\\A[A-Za-z0-9_-]{1,40}\\z") then " (category: \(.))" else "" end)_"
-                   | flat
-                   # The credit is the script'"'"'s own, from adopted_from.
-                   | gsub(" *(_\\(first raised by the advisory reader [^()]*\\)_|\\{\\{first-raised-by:[^{}]*\\}\\})"; ""))})
+                       | if test("\\A[A-Za-z0-9_-]{1,40}\\z") then " (category: \(.))" else "" end)_")})
   | sort_by(.level | rank)
   | .[] | .index, .level, (if .place == "" then "" else .place + .line end), .reader, .message'
 
@@ -200,6 +203,6 @@ escalation_summary() {
       + (if $left == [] then "only findings that the list below credits"
          else ($left[:$most] | join(", "))
            + (if ($left | length) > $most then ", and \(($left | length) - $most) more" else "" end) end)
-      + "._"' "$1" 2>/dev/null | redact_for_markdown | escalation_neutralise_mentions)" || line=""
+      + "._"' "$1" 2>/dev/null | redact_for_markdown | escalation_neutralise_mentions | _escalation_cut "$ESCALATION_SUMMARY_CHARS")" || line=""
   [[ -z "$line" ]] || printf '\n\n%s' "$line"
 }

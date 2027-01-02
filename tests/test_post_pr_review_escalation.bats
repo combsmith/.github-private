@@ -1394,3 +1394,31 @@ KEY}"
   grep -qxF -- '- **major** `a.sh:7`: new finding' "$TEST_DIR/body"
   ! grep -q 'old finding' "$TEST_DIR/body" || false
 }
+
+@test "#3224: a finding whose message is empty after cleaning is kept, with the no-message line" {
+  escalate_with '[{"severity":"major","message":"\u200b"},{"severity":"minor","message":"   ","category":"logic"},{"severity":"low","message":"_(first raised by the advisory reader astra)_"}]'
+  grep -q '^- \*\*major\*\*: _no message in the verdict_$' "$COMMENT_OUT"
+  grep -q '^- \*\*minor\*\*: _no message in the verdict (category: logic)_$' "$COMMENT_OUT"
+  grep -q '^- \*\*low\*\*: _no message in the verdict_$' "$COMMENT_OUT"
+}
+
+@test "#3224: a multibyte comment over 128 KiB but under the limit is posted whole by file, in any locale" {
+  local m
+  m="$(head -c 1500 /dev/zero | tr '\0' 'y' | sed 's/y/😀/g')"
+  export LC_ALL=C
+  escalate_with "$(jq -n --arg m "$m" '[range(0;20) | {severity:"major", message:$m}]')" ".summary = (\"needs a human \" + (\"😀\" * 4000))"
+  [ "$(wc -c < "$COMMENT_OUT")" -gt 131072 ]
+  [ "$(grep -c '^- \*\*major\*\*' "$COMMENT_OUT")" -eq 20 ]
+  ! grep -q 'The findings list is left out of this comment' "$COMMENT_OUT" || false
+}
+
+@test "#3224: when the size limit drops the list, the credit line names every first-raised finding" {
+  export ESCALATION_COMMENT_MAX_CHARS=3000
+  local long
+  long="$(head -c 1400 /dev/zero | tr '\0' 'y')"
+  escalate_with "[{\"severity\":\"major\",\"message\":\"$long\",\"adopted_from\":\"astra\"},{\"severity\":\"minor\",\"message\":\"$long\"},{\"severity\":\"low\",\"message\":\"$long\"}]" \
+    '.summary = "needs a human\n\nfirst line" | .first_raised = {line:"first line", findings:[{index:0, text:"credited finding"}]}'
+  grep -q 'The findings list is left out of this comment' "$COMMENT_OUT"
+  grep -q 'First raised by an advisory reader: credited finding' "$COMMENT_OUT"
+  ! grep -q 'only findings that the list below credits' "$COMMENT_OUT" || false
+}

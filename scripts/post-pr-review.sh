@@ -1277,7 +1277,13 @@ ESC_END
     ESC_BODY=$(esc_compose "$ESCALATION_FINDINGS")
     # One final limit on the whole comment (GitHub's is 65536 characters): over 65000, the findings
     # list is left out and one line says so. The markers and the last line stay (#3224).
-    if [[ "${#ESC_BODY}" -gt "${ESCALATION_COMMENT_MAX_CHARS:-65000}" ]]; then
+    # Counted in characters through jq, so the shell's locale (LC_ALL=C counts bytes) cannot change it.
+    ESC_BODY_CHARS=$(printf '%s' "$ESC_BODY" | jq -Rrs 'length')
+    if [[ "$ESC_BODY_CHARS" -gt "${ESCALATION_COMMENT_MAX_CHARS:-65000}" ]]; then
+      # The summary's credit line names the findings the list does not credit; with no list, it names all.
+      # shellcheck disable=SC2034  # read by escalation_summary, sourced
+      ESCALATION_LISTED="[]"
+      ESC_SUMMARY=$(escalation_summary "$VERDICT_JSON")
       ESC_BODY=$(esc_compose "### Findings"$'\n\n'"_The findings list is left out of this comment: the comment would be too long for GitHub. A human must read the findings from the reviewer's verdict in the run._")
     fi
     ESC_ARTIFACT_OK=true
