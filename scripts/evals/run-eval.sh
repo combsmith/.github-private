@@ -31,7 +31,7 @@ set -euo pipefail
 #   { "mode": "deterministic" | "llm-judge",
 #     "judge_prompt": "<path relative to EVALS_DIR>",   # required for llm-judge
 #     "pass_threshold": <number in [0,1]>,              # llm-judge only (default 0.7)
-#     "engine": "triage" | "persona" }                  # scoring tier (default triage)
+#     "engine": "triage" | "persona" | "review" }       # scoring tier (default triage)
 # Absent file => deterministic mode + triage tier (keeps existing skills unchanged).
 #
 # Engine parity tier (#1686): a persona advisory must be scored on the SAME model
@@ -40,6 +40,11 @@ set -euo pipefail
 #   triage  (default) -> run_triage  : Haiku-tier, NO tools — today's behaviour.
 #   persona           -> run_persona : Opus-tier, Bash-only tool posture, matching
 #                                      persona-runner-reusable.yml (--allowedTools Bash).
+#   review            -> run_review  : the live PR review (deep-review): its model at its
+#                                      effort, its sandbox rules and its read-only tools.
+#                                      The case is in the files the live review reads. Without
+#                                      them a careful model answers that it cannot review the
+#                                      change, and the score measures that instead (#2132).
 # Absent declaration keeps run_triage, so existing skills are never silently
 # upgraded into a costlier model. The report records `engine_tier`/`engine_model`
 # (the DECLARED parity target) plus `engine_model_observed` (the model the engine
@@ -58,12 +63,21 @@ set -euo pipefail
 # gives its review model in the mode `on` (#3093). advisory_reads_with, the review's own
 # function, hands it over: the shared block after the skill prompt, before the case's
 # context, and the path in ADVISORY_READS_FILE. run_triage has no tools and cannot open
-# a file, so on that tier such a case runs through run_claims_review instead: the live
-# reviewer's model, with the review sandbox's read-only tools.
+# a file, so on that tier such a case runs through run_review instead.
+#
+# Attempts (#2132): one model call can go either way on the same case. With EVAL_ATTEMPTS=N
+# a case is tried until more than half of N attempts agree, and that result is the case's:
+# `attempts` then lists each one as true (passed), false (failed) or null (a call failed, so
+# it says nothing). With too many failed calls for a majority, the case is an infra failure.
 #
 # Env overrides:
+#   EVAL_ATTEMPTS     1 (default), 3 or 5: the most attempts per case. model-ab.sh sets 3.
+#   EVAL_REVIEW_MODEL / EVAL_REVIEW_EFFORT
+#                     the one model, and its effort (empty = the CLI default), that the
+#                     `review` tier runs on. model-ab.sh sets them for each arm. Unset: the
+#                     live review's model chain at its effort.
 #   EVAL_ADVISORY_CASES  `skip` leaves out the cases with `advisory_reads`, counted in the
-#                     report as `skipped`. model-ab.sh sets it: it compares other models.
+#                     report as `skipped`. model-ab.sh sets it.
 #   EVAL_ENGINE_CMD   skill-under-test command, invoked as `<cmd> <prompt_file>`
 #                     (default: the declared tier's run_* function; wins when set)
 #   EVAL_JUDGE_CMD    llm-judge command, invoked as `<cmd> <prompt_file>` (default: run_triage)
@@ -174,8 +188,13 @@ if [[ -f "$scorer_config" ]]; then
   ENGINE_TIER="$(jq -r '.engine // "triage"' "$scorer_config")"
 fi
 case "$ENGINE_TIER" in
-  triage|persona) ;;
-  *) die "unknown engine tier '$ENGINE_TIER' for skill '$skill' (expected: triage, persona)" ;;
+  triage|persona|review) ;;
+  *) die "unknown engine tier '$ENGINE_TIER' for skill '$skill' (expected: triage, persona, review)" ;;
+esac
+EVAL_ATTEMPTS="${EVAL_ATTEMPTS:-1}"
+case "$EVAL_ATTEMPTS" in
+  1|3|5) ;;
+  *) die "invalid EVAL_ATTEMPTS '$EVAL_ATTEMPTS' (expected 1, 3 or 5, so that a majority exists)" ;;
 esac
 case "$SCORER_MODE" in
   deterministic) ;;
@@ -209,6 +228,7 @@ source "$REPO_ROOT/scripts/engine.sh" >&2
 case "$ENGINE_TIER" in
   triage)  _tier_default_cmd="run_triage";  ENGINE_MODEL="$ENGINE_TRIAGE_MODEL" ;;
   persona) _tier_default_cmd="run_persona"; ENGINE_MODEL="$ENGINE_DEEP_MODEL" ;;
+  review)  _tier_default_cmd="run_review";  ENGINE_MODEL="${EVAL_REVIEW_MODEL:-$ENGINE_DEEP_MODEL}" ;;
 esac
 EVAL_ENGINE_CMD="${EVAL_ENGINE_CMD:-$_tier_default_cmd}"
 
@@ -226,25 +246,50 @@ work_judge="$(mktemp)"
 model_used_file="$(mktemp)"
 observed_models="$(mktemp)"
 work_rendered="$(mktemp)"
-claims_dir="$(mktemp -d)"
-trap 'rm -rf "$results" "$work_prompt" "$work_judge" "$model_used_file" "$observed_models" "$work_rendered" "$claims_dir"' EXIT
+case_dir="$(mktemp -d)"
+attempts_file="$(mktemp)"
+trap 'rm -rf "$results" "$work_prompt" "$work_judge" "$model_used_file" "$observed_models" "$work_rendered" "$case_dir" "$attempts_file"' EXIT
 
-# run_claims_review <prompt_file> — a case with claims on the tier without tools (see
-# "Advisory claims" above). It has no shell to expand a variable with, so the prompt is
-# rendered as for a sandboxed review, which names the path. It runs beside the claims
-# file and nothing else, since this checkout holds the expected answers, and without the
-# GitHub credentials (as run_persona).
-run_claims_review() (
-  if [[ "$REVIEW_ENGINE" != "claude" ]]; then
-    echo "::error::run_claims_review requires REVIEW_ENGINE=claude (read-only Claude tool posture); got '$REVIEW_ENGINE'" >&2
+# What a scored review is told on top of the live sandbox rules: where its context is.
+REVIEW_RULES='- **This run.** The pull request is in one file, which takes the place of the metadata,
+  diff and extras files, and the same text is under "Pre-fetched PR context" at the end.
+  It is all there is to know about the pull request, the triage result included: its
+  repository is not here, and a file that a step names but "Runtime values" does not was
+  not given. That says nothing about the change, so it is no finding and no reason to
+  escalate. Decide on what you have been given, as the instructions say.'
+
+# run_review <prompt_file> — the live PR review, without its host: the sandbox's rules and
+# read-only tools, and the case in a file. It has no shell to expand a variable with, so
+# the prompt is rendered as for a sandboxed review, which names the paths. It runs beside
+# the files of its case and may read nothing else: this checkout and the scoring files hold
+# the expected answers. It runs without the GitHub credentials (as run_persona).
+# With EVAL_REVIEW_MODEL it runs on that model alone. That is no tier of engine.sh, which
+# would add the tier's fallback models and effort; else it is the deep tier.
+run_review() (
+  # Copilot and Gemini cannot limit their tools here (engine.sh runs Gemini with
+  # --approval-mode auto_edit and ignores the tool arguments), so neither can run this.
+  if [[ "$REVIEW_ENGINE" != claude ]]; then
+    echo "::error::run_review requires REVIEW_ENGINE=claude (read-only tools are not enforced for '$REVIEW_ENGINE')" >&2
     exit 1
   fi
   unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN GITHUB_API_TOKEN GH_HOST OUTPUT_FILE
-  model_sandbox_render_prompt "$1" "$work_rendered" || exit 1
-  cd "$claims_dir" || exit 1
-  # shellcheck disable=SC2034 # read by _run_agentic_direct
-  _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS")
-  run_agentic "$work_rendered" "$ENGINE_DEEP_MODEL" deep "$MODEL_SANDBOX_TOOLS" skip-mcp
+  printf '%s\n' "$input" >"$case_dir/pull-request.md" || exit 1
+  export PR_CONTEXT_METADATA_FILE="$case_dir/pull-request.md"
+  export PR_CONTEXT_DIFF_FILE="$PR_CONTEXT_METADATA_FILE" PR_CONTEXT_EXTRAS_FILE="$PR_CONTEXT_METADATA_FILE"
+  model_sandbox_render_prompt "$1" "$work_rendered" "$REVIEW_RULES" || exit 1
+  cd "$case_dir" || exit 1
+  # A rule for Read holds for Grep and Glob too, which must not be allowed by name then;
+  # an absolute path starts with "//". The checkout is denied as well, whatever allows it.
+  local case_files="Read(/$case_dir/**)"
+  _ENGINE_TOOL_ARGS=(--tools "$MODEL_SANDBOX_TOOLS" --disallowed-tools "Read(/$REPO_ROOT/**)")
+  if [[ -z "${EVAL_REVIEW_MODEL:-}" ]]; then
+    run_agentic "$work_rendered" "$ENGINE_DEEP_MODEL" deep "$case_files" skip-mcp
+    exit
+  fi
+  [[ -z "${EVAL_REVIEW_EFFORT:-}" ]] || _ENGINE_TOOL_ARGS+=(--effort "$EVAL_REVIEW_EFFORT")
+  # Else a refusal without token logging would be scored as an answer.
+  export CLAUDE_DETECT_REFUSAL=1
+  run_agentic "$work_rendered" "$EVAL_REVIEW_MODEL" review "$case_files" skip-mcp
 )
 
 # run_case <prompt_file> — the skill prompt with the case's $input inlined under the
@@ -258,9 +303,50 @@ run_case() {
   if [[ -n "$_ADVISORY_READS_CLAIMS" ]]; then
     # A review goes on without a hand-over that failed. A case about it must not be scored.
     [[ -n "${ADVISORY_READS_FILE:-}" ]] || return 1
-    [[ "$cmd" != run_triage ]] || cmd=run_claims_review
+    [[ "$cmd" != run_triage ]] || cmd=run_review
   fi
   "$cmd" "$work_prompt"
+}
+
+# score_case — one attempt at the current case ($cid, $input, $expected and its claims).
+# Dispatches on the per-skill scorer mode — never on the skill name.
+#
+# The engine's stdout is the model's decision; its diagnostics flow to our stderr. Its
+# exit status (eng_rc) is kept: a NON-ZERO exit means the call failed for infra reasons
+# (e.g. every model in the fallback chain throttled) — the only signal that distinguishes
+# a throttle from a model that answered wrong (#920).
+# ENGINE_MODEL_USED_FILE lets the engine report the model that actually served this
+# attempt back across the command-substitution boundary (an exported var can't cross
+# `$(...)`, a file can). Truncated per attempt so a fallback on one never bleeds into the
+# next; a stub override that ignores it leaves the file empty, so the observed model stays
+# unknown rather than being mislabeled with a real name.
+score_case() {
+  local raw="" eng_rc=0
+  : >"$model_used_file"
+  raw="$(ENGINE_MODEL_USED_FILE="$model_used_file" advisory_reads_with claims run_case "$prompt_file_base")" || eng_rc=$?
+  if [[ -s "$model_used_file" ]]; then
+    head -n1 "$model_used_file" >>"$observed_models"
+  fi
+  case "$SCORER_MODE" in
+    deterministic) score_deterministic "$expected" "$raw" "$cid" "$eng_rc" ;;
+    llm-judge)     score_llm_judge     "$expected" "$raw" "$cid" "$eng_rc" ;;
+  esac
+}
+
+# decide_case — the case's result from the attempts so far (one JSON line each, on
+# $attempts_file), or nothing while it is still open. The result is the first attempt of
+# the side with the majority; with no majority possible, the first failed call, which is
+# no pass whatever it printed.
+decide_case() {
+  jq -sc --argjson max "$EVAL_ATTEMPTS" '
+    def side: if (.engine_rc // 0) != 0 then null else .pass end;
+    . as $all | ($max / 2 | floor + 1) as $need
+    | ([true, false, null] | map(. as $s | [$all[] | select(side == $s)])) as [$passed, $missed, $broken]
+    | (if ($passed | length) >= $need then $passed[0]
+       elif ($missed | length) >= $need then $missed[0]
+       elif ($broken | length) > $max - $need or ($all | length) >= $max then $broken[0] + {pass: false, score: 0}
+       else empty end)
+      + (if $max == 1 then {} else {attempts: ($all | map(side))} end)' "$attempts_file"
 }
 
 # extract_json <raw> — strip markdown code-fence lines so a fenced (```json … ```)
@@ -350,8 +436,11 @@ score_llm_judge() {
   # engine records via eng_rc. Discarding it (the old `|| judge_raw=""`) would let
   # missing judge evidence masquerade as a scored 0 — two unavailable-judge arms
   # then compare as 0>=0 and the A/B falsely ACCEPTS the candidate (#1952, codex P1).
+  # An engine call that failed left no answer to grade, so the judge is not asked.
   judge_raw=""
-  judge_raw="$("$EVAL_JUDGE_CMD" "$work_judge")" || judge_rc=$?
+  if [[ "$eng_rc" -eq 0 ]]; then
+    judge_raw="$("$EVAL_JUDGE_CMD" "$work_judge")" || judge_rc=$?
+  fi
 
   # Strip markdown code blocks if the model wrapped its JSON response in them,
   # then accept only a single JSON object with a numeric score. A number outside
@@ -401,8 +490,9 @@ while IFS= read -r line; do
     continue
   fi
   _ADVISORY_READS_CLAIMS=""
+  rm -f "$case_dir"/*.json "$case_dir"/*.md  # nothing of the case before this one
   if [[ -n "$claims" ]]; then
-    _ADVISORY_READS_CLAIMS="$claims_dir/advisory-claims.json"
+    _ADVISORY_READS_CLAIMS="$case_dir/advisory-claims.json"
     jq . <<<"$claims" >"$_ADVISORY_READS_CLAIMS"
   fi
 
@@ -410,29 +500,13 @@ while IFS= read -r line; do
   input="$(jq -r '.input' <<<"$line")"
   expected="$(jq -c '.expected' <<<"$line")"
 
-  # Invoke the skill through the engine command (default run_triage). Capture
-  # stdout (the model decision); engine diagnostics flow to our stderr. Preserve
-  # the engine's exit status (eng_rc): a NON-ZERO exit means the call failed for
-  # infra reasons (e.g. every model in the fallback chain throttled) — the only
-  # signal that distinguishes a throttle from a model that answered wrong (#920).
-  # ENGINE_MODEL_USED_FILE lets the engine report the model that actually served
-  # this case back across the command-substitution boundary (an exported var can't
-  # cross `$(...)`, a file can). Truncate per case so a fallback on one case never
-  # bleeds into the next; a stub override that ignores it leaves the file empty, so
-  # the observed model stays unknown rather than being mislabeled with a real name.
-  raw=""; eng_rc=0
-  : >"$model_used_file"
-  raw="$(ENGINE_MODEL_USED_FILE="$model_used_file" advisory_reads_with claims run_case "$prompt_file_base")" || eng_rc=$?
-  if [[ -s "$model_used_file" ]]; then
-    head -n1 "$model_used_file" >>"$observed_models"
-  fi
-
-  # Dispatch on the per-skill scorer mode — never on the skill name. eng_rc is
-  # threaded through so each case result records whether the engine actually ran.
-  case "$SCORER_MODE" in
-    deterministic) score_deterministic "$expected" "$raw" "$cid" "$eng_rc" >>"$results" ;;
-    llm-judge)     score_llm_judge     "$expected" "$raw" "$cid" "$eng_rc" >>"$results" ;;
-  esac
+  : >"$attempts_file"
+  decided=""
+  while [[ -z "$decided" ]]; do
+    score_case >>"$attempts_file"
+    decided="$(decide_case)"
+  done
+  printf '%s\n' "$decided" >>"$results"
 done <"$cases_file"
 
 # Every case skipped leaves nothing scored: an un-scored run, not a pass (exit 2), so

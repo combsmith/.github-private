@@ -491,7 +491,7 @@ case "$*" in
   "variable list"*) for f in "$T"/vars/*; do [ ! -e "$f" ] || jq -n --arg n "${f##*/}" --rawfile v "$f" '{name: $n, value: $v}'; done | jq -s . ;;
   "variable set"*)  printf '%s' "$(arg --body "$@")" > "$T/vars/$3" ;;
   "variable delete"*) rm "$T/vars/$3" ;;
-  *"/actions/artifacts --paginate"*) if [ -e "$T/art-list.json" ]; then cat "$T/art-list.json"; else echo '{"artifacts":[]}'; fi ;;
+  *"/actions/artifacts?per_page="*) if [ -e "$T/art-list.json" ]; then cat "$T/art-list.json"; else echo '{"artifacts":[]}'; fi ;;
   *"/actions/artifacts/"*"/zip"*)
     # one line in zip-fails is one download that fails
     if [ -s "$T/zip-fails" ]; then tail -n +2 "$T/zip-fails" > "$T/z"; mv "$T/z" "$T/zip-fails"; exit 1; fi

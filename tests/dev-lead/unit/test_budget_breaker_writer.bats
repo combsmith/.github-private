@@ -31,6 +31,7 @@ SCRIPT="$REPO_ROOT/scripts/budget_breaker.sh"
 WRITER_LIB="$REPO_ROOT/scripts/lib/budget-breaker-writer.sh"
 DECISION_LIB="$REPO_ROOT/scripts/lib/budget-breaker.sh"
 MARKERS_LIB="$REPO_ROOT/scripts/lib/rate-limit-markers.sh"
+REPOS_LIB="$REPO_ROOT/scripts/lib/fleet-repos.sh"
 WORKFLOW="$REPO_ROOT/.github/workflows/budget-breaker.yml"
 POLLER_WORKFLOW="$REPO_ROOT/.github/workflows/budget-poller.yml"
 POLLER="$REPO_ROOT/scripts/budget_poller.sh"
@@ -304,7 +305,7 @@ case "${rest[0]:-} ${rest[1]:-}" in
   "repo list")
     [ -z "${MOCK_REPOS_FAIL:-}" ] || fail 500 "cannot list repositories"
     need read
-    jq -r "$jqf" "$D/repos.json" ;;
+    jq -r "${jqf:-.}" "$D/repos.json" ;;  # no --jq: raw JSON, as gh prints it
   "label create")
     need notify
     exit 0 ;;
@@ -510,7 +511,8 @@ POST AGENTS_PAUSED=true visibility=all" ]
 
   # Credential separation: the scan with the read credential, every variable
   # call with the write credential, the notice with the workflow token.
-  [ "$(calls_by read | grep -c 'issues/comments')" = "2" ]
+  # One comment listing per repository: app, lib and the adopted fork.
+  [ "$(calls_by read | grep -c 'issues/comments')" = "3" ]
   [ "$(calls_by read | grep -c 'actions/variables')" = "0" ]
   [ "$(calls_by write | grep -vc 'actions/variables')" = "0" ]
   [ "$(calls_by notify | grep -c 'actions/variables')" = "0" ]
@@ -1120,14 +1122,14 @@ FAILED DELETE AGENTS_PAUSE_SOURCE" ]
   no_writes
 }
 
-@test "the organisation is scanned with the read credential only, forks excluded" {
+@test "the organisation is scanned with the read credential only, an adopted fork included" {
   seed_quota
   run bash "$SCRIPT"
   [ "$status" -eq 0 ]
   [ "$(calls_by read | grep -c 'repo list acme')" = "1" ]
   [ "$(calls_by read | grep -c 'repos/acme/app/issues/comments')" = "1" ]
   [ "$(calls_by read | grep -c 'repos/acme/lib/issues/comments')" = "1" ]
-  [ "$(grep -c 'acme/fork' "$MOCK_DIR/calls.log")" = "0" ]
+  [ "$(calls_by read | grep -c 'repos/acme/fork/issues/comments')" = "1" ]
   [ "$(grep -E 'repo list|issues/comments' "$MOCK_DIR/calls.log" | grep -vcE $'^read\t')" = "0" ]
 }
 
@@ -1351,7 +1353,7 @@ listed_workflows() {
 @test "static: the script and its libraries read the event's name and nothing else of the event" {
   # The payload file and the triggering run's ref, SHA and branch are never read.
   local f
-  for f in "$SCRIPT" "$WRITER_LIB" "$DECISION_LIB" "$MARKERS_LIB"; do
+  for f in "$SCRIPT" "$WRITER_LIB" "$DECISION_LIB" "$MARKERS_LIB" "$REPOS_LIB"; do
     run grep -nE 'GITHUB_EVENT_PATH|GITHUB_(HEAD_REF|BASE_REF|REF|REF_NAME|SHA)([^_A-Za-z]|$)|workflow_run\.|head_(sha|branch)' "$f"
     [ "$status" -eq 1 ] || { echo "$f reads the event or a ref: $output"; false; }
   done

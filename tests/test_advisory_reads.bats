@@ -239,6 +239,90 @@ prompts() { (cd "$SEEN" && ls | grep '^prompt'); }
   [ "$(jq -s 'map(select(.tier == "advisory")) | length' "$TOKEN_LOG_FILE")" -eq 2 ]
 }
 
+# ── A head that moves (#3225) ────────────────────────────────────────────────
+
+# head_checks_answer <sha or "fail">...: what each freshness check in turn reads as the live head; the last
+# answer repeats. Only that check asks for headRefOid alone and without --jq. Each one is noted in ADVISE_LOG,
+# so the log shows where it ran.
+head_checks_answer() {
+  export PREFETCH_CONTEXT_ENABLED=true HEADS="$TEST_DIR/heads"
+  printf '%s\n' "$@" > "$HEADS"
+  [ -e "$TEST_DIR/bin/gh.rest" ] || mv "$TEST_DIR/bin/gh" "$TEST_DIR/bin/gh.rest"
+  cat > "$TEST_DIR/bin/gh" <<'STUB'
+#!/bin/bash
+if [ "$*" = "pr view $PR_URL --json headRefOid" ]; then
+  printf '%s\n' "$*" >> "$GH_LOG"
+  echo head-check >> "$ADVISE_LOG"
+  sha="$(head -n 1 "$HEADS")"
+  if [ "$(wc -l < "$HEADS")" -gt 1 ]; then tail -n +2 "$HEADS" > "$HEADS.tmp" && mv "$HEADS.tmp" "$HEADS"; fi
+  [ "$sha" != fail ] || exit 1
+  printf '{"headRefOid":"%s"}' "$sha"
+  exit 0
+fi
+exec "$(dirname "$0")/gh.rest" "$@"
+STUB
+  chmod +x "$TEST_DIR/bin/gh"
+}
+
+MOVED=1111111111111111111111111111111111111111
+
+# skipped_as_moved: nothing was posted, and the verdict is the one the check after the reads has always given.
+skipped_as_moved() {
+  [ "$status" -eq 100 ]
+  [ ! -s "$POSTED" ]
+  [ "$(grep '^{"pr":' <<< "$output" | jq -c '[.sha, .decision, .reason]')" = "[\"$FIXED_SHA\",\"skip\",\"head-moved-stale-context\"]" ]
+}
+
+@test "head: one that moved before the reads asks no reader, and the run is skipped (#3225)" {
+  for mode in shadow on; do
+    : > "$ADVISE_LOG"
+    head_checks_answer "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check')" ]
+    [ ! -e "$ADVISORY_READS_DIR" ]
+  done
+}
+
+@test "head: one that moved during the reads is skipped after them (#3225)" {
+  for mode in shadow on; do
+    : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+    head_checks_answer "$FIXED_SHA" "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nadvise single elsewhere\nhead-check')" ]
+  done
+}
+
+@test "head: one that the first check cannot read stops nothing, and the second check still counts (#3225)" {
+  head_checks_answer fail "$FIXED_SHA"
+  review "$CLEARED" shadow
+  approved
+  [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nadvise single elsewhere\nhead-check\nreview')" ]
+
+  : > "$POSTED"; : > "$ADVISE_LOG"; rm -rf "$ADVISORY_READS_DIR"
+  head_checks_answer fail "$MOVED"
+  review "$CLEARED" shadow
+  skipped_as_moved
+  [ "$(asked)" = "advise single elsewhere" ]
+}
+
+@test "head: with the reads off it is checked once, as before (#3225)" {
+  for mode in "" off; do
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    head_checks_answer "$FIXED_SHA"
+    review "$CLEARED" "$mode"
+    approved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check\nreview')" ]
+
+    : > "$POSTED"; : > "$ADVISE_LOG"
+    head_checks_answer "$MOVED"
+    review "$CLEARED" "$mode"
+    skipped_as_moved
+    [ "$(cat "$ADVISE_LOG")" = "$(printf 'triage\nhead-check')" ]
+  done
+}
+
 # ── What the readers get ─────────────────────────────────────────────────────
 
 @test "reads: the full diff, the base branch's AGENTS.md and both keys" {
@@ -1004,4 +1088,45 @@ schema, claims = (json.load(open(path)) for path in sys.argv[1:])
 jsonschema.validate(claims, schema["properties"]["advisory_reads"])
 PY
   done
+}
+
+# ── A long list (#3222) ──────────────────────────────────────────────────────
+
+@test "claims: 100 findings with texts of full length are all handed over, and the prompt stays as with one (#3222)" {
+  review "$ESCALATED" on
+  approved
+  [ "$(jq '.reads[0].findings | length' "$SEEN/claims.deep")" -eq 1 ]
+  cp "$SEEN/tier.deep" "$TEST_DIR/one.prompt"
+
+  # The same commit again, as after an engine fallback, now with as much as one answer may hold. The list goes into
+  # the stored Result: it is too long for READER_FINDINGS, since Linux limits one variable to 128 KiB.
+  python3 - "$REPO_ROOT/scripts/advisory" "$OUT/advice.kimi.json" <<'PY'
+import json, sys
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1])
+import advice
+
+
+def text(number, what, length):
+    return ('%s %d says "a\\b" \u00e9 ' % (what, number) * length)[:length - 1] + "."
+
+
+with open(sys.argv[2], encoding="utf-8") as f:
+    result = json.load(f)
+result["findings"] = [
+    dict(category="functional", file="src/%d.sh" % number, line=number, title=text(number, "title", advice.LONGEST_TITLE),
+         **{name: text(number, name, advice.LONGEST_TEXT) for name in advice.TEXTS})
+    for number in range(1, advice.MOST + 1)]
+with open(sys.argv[2], "w", encoding="utf-8") as f:
+    json.dump(result, f)
+PY
+  rm -f "$SEEN"/claims.* "$SEEN"/tier.*; : > "$POSTED"
+  review "$ESCALATED" on
+  approved
+  [ "$(asked | wc -l)" -eq 1 ]
+
+  jq -e '.reads | length == 1 and (.[0].findings | length == 100 and all(.[];
+    (.title | length) == 200 and ([.message, .effect, .condition] | all(length == 500))))' "$SEEN/claims.deep"
+  jq -e --slurpfile result "$OUT/advice.kimi.json" '.reads[0].findings == $result[0].findings' "$SEEN/claims.deep"
+  cmp "$TEST_DIR/one.prompt" "$SEEN/tier.deep"
 }

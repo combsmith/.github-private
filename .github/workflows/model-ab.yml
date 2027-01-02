@@ -99,29 +99,16 @@ jobs:
     # (neutral, not red) and `fleet-paused` below reports why.
     if: vars.AGENTS_PAUSED != 'true'
     runs-on: ubuntu-latest
-    # Budget (AC #5): the default matrix is 2 models x {triage (5 cases, 1 call) +
-    # deep-review (5 cases, generator + judge = 2 calls)} = 30 sequential model
-    # calls, all driven through run_triage and so each bounded by TRIAGE_TIMEOUT_SEC
-    # — hard-bounded: engine.sh runs every CLI call under `timeout --kill-after`, so a
-    # call that ignores SIGTERM is SIGKILLed after ENGINE_KILL_AFTER and can never
-    # outlive its budget (the probes likewise, by PROBE_TIMEOUT_SECS with --kill-after).
-    # The dispatcher re-runs the
-    # WHOLE matrix on an all-infra attempt, up to `runs` (clamped 1..3), so the
-    # worst-case wall time is runs x 30 calls, NOT 30 — the retry multiplier must fit
-    # the job timeout too (#1952, cubic P1). At the stock 300s/call the matrix alone
-    # is 150 min and runs=3 is 450 min, which exceeds GitHub's 360-min job ceiling, so
-    # a tighter per-call budget is pinned for THIS job via TRIAGE_TIMEOUT_SEC below:
-    # 180s is still several times a triage/judge call's typical latency, and a call
-    # killed at 180s classes INFRA (re-run, never a false regression) — so the tighter
-    # bound costs at worst an inconclusive run, never a wrong verdict. Worst case
-    # MUST count the per-call kill grace (the earlier 280-min figure omitted it, which
-    # CodeRabbit flagged): a SIGTERM-ignoring call runs TRIAGE_TIMEOUT_SEC +
-    # ENGINE_KILL_AFTER (180s + 30s) before `timeout` SIGKILLs it, so the retried
-    # matrix is 3 x 30 x 210s = 315 min; the seven preflight calls at
-    # PROBE_TIMEOUT_SECS + PROBE_KILL_AFTER (150s + 30s) run once = 21 min; plus a few
-    # min of checkout/install/validate setup ~= 340 min. timeout-minutes is pinned at 345 so the job
-    # can always return its verdict on the clamped-max runs=3 retry path, while still
-    # staying under GitHub's 360-min job ceiling (#1952 CodeRabbit).
+    # Budget (AC #5). The default matrix is 2 models x {triage: 5 cases, 1 call;
+    # deep-review: 5 cases, a review and a judge}, and each case takes 2 or 3 attempts
+    # (#2132), so up to 2 x 15 x (180 + 240 + 180) s = 300 min when every call answers
+    # just in time. Typical calls take well under a minute. A call is killed
+    # ENGINE_KILL_AFTER (30s) after its limit, and two killed calls end a case, so one
+    # per case adds 2 x 10 x 30 s = 10 min. A killed call is INFRA: it costs at worst a run
+    # without a verdict, never a wrong one. Before it come the seven preflight calls at
+    # PROBE_TIMEOUT_SECS + PROBE_KILL_AFTER (21 min) and a few min of setup. `runs`
+    # starts the whole matrix again only while MODEL_AB_TIME_SEC leaves time for it.
+    # GitHub ends a job at 360 min whatever is set here (#1952).
     timeout-minutes: 345
     permissions:
       contents: read  # actions/checkout only — this workflow writes nothing
@@ -147,11 +134,19 @@ jobs:
       SETS: ${{ inputs.sets }}
       RUNS: ${{ inputs.runs }}
       PERSONA_FLAG: ${{ inputs.toolless_persona_sets && '--toolless-persona-sets' || '' }}
-      # Per-call budget for the A/B matrix (every arm runs through run_triage). Pinned
-      # tighter than engine.sh's 300s stock so runs x 30 calls fits timeout-minutes
-      # above even on the clamped-max runs=3 retry path (#1952, cubic P1). A call that
-      # overruns this classes INFRA (re-run), never a false regression.
+      # Per-call limits for the A/B matrix, tighter than engine.sh's own so that it fits
+      # timeout-minutes above (#1952, cubic P1): DEEP_TIMEOUT_SEC for a deep-review
+      # answer, TRIAGE_TIMEOUT_SEC for the other sets and the judge. Calls that overrun
+      # them mark a set INFRA only if the timeout could have changed its verdict (see model-ab.sh).
       TRIAGE_TIMEOUT_SEC: "180"
+      DEEP_TIMEOUT_SEC: "240"
+      # Retry cutoff: if the matrix has taken longer than this pace per attempt so far,
+      # starting another retry could extend the total beyond timeout-minutes. This is a
+      # projection based on elapsed time; slower later attempts can still exceed it.
+      MODEL_AB_TIME_SEC: "18900"
+      # Worst-case duration of one whole matrix (310 min, see timeout-minutes above):
+      # a retry must fit it in full, since an all-infra attempt can be much shorter.
+      MODEL_AB_MATRIX_MAX_SEC: "18600"
       # Every arm (both models, both sets) logs per-call token records to this
       # single JSONL, giving #1899 cost figures for both models on IDENTICAL inputs
       # (AC #3). engine.sh honors TOKEN_LOG_FILE; unset would be a silent no-op.
@@ -334,6 +329,7 @@ jobs:
               echo "- **Verdict:** \`$verdict\` (candidate must MATCH OR BEAT incumbent on every set; bar is \`>=\`, not a strict improvement gate)"
               echo "- **Judge model (held fixed):** \`$judge\`"
               jq -r '"- **Effort:** candidate `\(.candidate_effort // "CLI default")`, incumbent `\(.incumbent_effort // "CLI default")`"' model-ab-evidence.json
+              jq -r '"- **Attempts per case:** the majority of up to \(.attempts_per_case // 1), the same for both arms"' model-ab-evidence.json
               echo "- **Attempts:** run budget \`$RUNS\` (clamped 1..3); only infra-classed attempts are retried, a scored arm is never re-run"
               echo ""
               echo "| set | candidate score | incumbent score | non-regression | outcome |"
@@ -357,7 +353,7 @@ jobs:
             fi
             echo "### Caveats"
             echo "- **EVAL SAFEGUARD:** frozen held-out sets, judge held fixed (\`AB_JUDGE_MODEL\`), skill markdown at its incumbent file. No prompt/corpus override is accepted by this workflow."
-            echo -n "- **Effort is per dispatch:** \`model-ab.sh\` drives the deep-review generator through \`run_triage\`, so it does **not** apply the deep tier's \`--effort high\` pin that #1898 added to \`run_agentic\`. "
+            echo -n "- **Effort is per dispatch:** \`model-ab.sh\` runs the deep-review set at the effort given here, so it does **not** apply the deep tier's \`--effort high\` pin that #1898 added to \`run_agentic\`. "
             echo "The A/B covers the deep, audit and single tiers' effort only when both effort inputs were \`high\`; the effort finding above is a separate direct probe."
             if [[ -n "$PERSONA_FLAG" ]]; then
               echo "- **Persona sets ran without tools:** the scores compare the two models, not the live persona."

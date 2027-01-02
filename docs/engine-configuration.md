@@ -550,6 +550,12 @@ not engines: `AI_ENGINES` and the model lists do not affect them.
 
 As with shadow triage, a called workflow reads the **caller's** variables and secrets.
 
+- **Turning them off.** `gh variable set PR_REVIEW_ADVISORY_READS --body off --repo combsmith/.github-private`,
+  or `--body shadow` to keep recording (and paying for) the reads. It counts for runs that start
+  afterwards; a run already going keeps the value it started with, for every PR it reviews. Reviews go on
+  without the reads. `gh variable set PR_REVIEW_ADVISORY_DAY_USD --body 0 --repo combsmith/.github-private`
+  stops the spending too, for runs that start afterwards: no reader is asked, and the reads are recorded as
+  not made (`budget`). Delete that variable to get the config's ceiling back.
 - **Keys.** `ADVISORY_AZURE_KEY` and `ADVISORY_BEDROCK_KEY`. A reader without its key is not asked.
 - **Which readers, and how hard.** The path is the one triage chose. The effort is `critical` when
   triage says risk `HIGH` or type `security`, otherwise `elsewhere`.
@@ -598,6 +604,9 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 90 minutes, which all PRs in the job share.
+- **Not for a head that has moved (#3225).** The PR's head is checked just before the reads and again after
+  them. If it has moved, the run ends with the verdict `skip` and the reason `head-moved-stale-context`; before
+  the reads, that means no reader is asked. A head that cannot be read stops nothing.
 - **Skipped when time is short.** No reader is asked unless the job has time left for the reads'
   limit (`ADVISORY_READS_TIMEOUT_SEC`, 1560 s), the review model's limit (`DEEP_TIMEOUT_SEC`, 2400 s
   on both paths) and a margin of 300 s. A job deadline that is missing or not a whole number skips

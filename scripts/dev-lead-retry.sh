@@ -169,6 +169,9 @@ source "$SCRIPT_DIR/lib/budget-poller.sh"
 # QA Lead advisory pull (#2487, ADR-0016): qa_advisory_decisions and its markers.
 # shellcheck source=lib/qa-advisory-retry.sh
 source "$SCRIPT_DIR/lib/qa-advisory-retry.sh"
+# The repositories the fleet serves (ADR-0027): fleet_repos.
+# shellcheck source=lib/fleet-repos.sh
+source "$SCRIPT_DIR/lib/fleet-repos.sh"
 # Marker comments' visible line, and which ones are spent (#2200).
 # shellcheck source=lib/retry-marker-comments.sh
 source "$SCRIPT_DIR/lib/retry-marker-comments.sh"
@@ -2592,35 +2595,25 @@ scan_repo_issues() {
   echo "  dispatched ${total_dispatched} issue retries from ${repo}"
 }
 
-# list_repos_for_org <org>: list all non-fork repos in the org, leaving out GHSA
-# temporary private forks. GitHub creates those for security advisories without
-# the fork flag or a parent; they have issues and Actions disabled, so no
-# dev-lead work can live in or be dispatched to them. No single field marks
-# one, so a repo is left out only when ALL of these hold: it is private, its
-# issues are disabled, and its name is another repo in the listing plus
-# `-ghsa-` and a GHSA id (e.g. TalkTerm-ghsa-pc5f-cw67-7cmm next to TalkTerm).
-# Hard-errors (non-zero exit) when the list is empty and not in DRY_RUN, since
-# an empty result most likely means a token permission issue rather than a
-# legitimately empty org — silently scanning 0 repos would hide misconfig.
+# list_repos_for_org <org>: the repositories to scan, as a JSON array of names.
+# The list is lib/fleet-repos.sh's: an adopted fork is in it (ADR-0027).
+# A listing that fails is an error (return 1). So is an empty one outside
+# DRY_RUN: it most likely means a token permission issue rather than a
+# legitimately empty org, and silently scanning 0 repos would hide misconfig.
 list_repos_for_org() {
-  local org="$1"
-  local result
-  result=$(gh repo list "$org" --limit 1000 --json nameWithOwner,isFork,isPrivate,hasIssuesEnabled \
-    --jq '"-ghsa(-[23456789cfghjmpqrvwx]{4}){3}$" as $ghsa
-          | [.[].nameWithOwner] as $names
-          | [ .[] | select(.isFork == false)
-              | select((.isPrivate == true and .hasIssuesEnabled == false
-                        and (.nameWithOwner | test($ghsa))
-                        and ((.nameWithOwner | sub($ghsa; "")) as $p | any($names[]; . == $p))) | not)
-              | .nameWithOwner ]' 2>/dev/null || echo "[]")
-  if [[ "$result" = "[]" ]] || [[ -z "$result" ]]; then
+  local org="$1" listed
+  if ! listed=$(fleet_repos "$org"); then
+    echo "::error::Aborting: cannot list the repositories of '${org}' — check GH_TOKEN has repo read scope" >&2
+    return 1
+  fi
+  if [[ -z "$listed" ]]; then
     echo "::warning::No repos found for org '${org}' — check GH_TOKEN has repo read scope" >&2
     if [[ "${DRY_RUN:-false}" != "true" ]]; then
       echo "::error::Aborting: scanning 0 repos would silently miss all rate-limited PRs" >&2
-      exit 1
+      return 1
     fi
   fi
-  echo "$result"
+  jq -Rsc 'split("\n") | map(select(length > 0))' <<< "$listed"
 }
 
 # main: orchestrates the retry scan across all configured repos and dispatches retries.
@@ -2628,21 +2621,17 @@ main() {
   echo "[retry] dev-lead-retry starting at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "[retry] dry_run=${DRY_RUN} dispatch_delay=${DISPATCH_DELAY_SEC}s"
 
-  local all_repos=()
+  local all_repos=() org listed repo
 
-  # Collect repos from TARGET_ORG
-  while IFS= read -r repo; do
-    all_repos+=("$repo")
-  done < <(list_repos_for_org "$TARGET_ORG" | jq -r '.[]')
-
-  # Collect repos from DELEGATION_ORGS
-  if [[ -n "$DELEGATION_ORGS" ]]; then
-    for org in $DELEGATION_ORGS; do
-      while IFS= read -r repo; do
-        all_repos+=("$repo")
-      done < <(list_repos_for_org "$org" | jq -r '.[]')
-    done
-  fi
+  # Collect repos from TARGET_ORG, then DELEGATION_ORGS. The list is read into a
+  # variable first: inside `< <(...)` its failure would be lost, and the sweep
+  # would end green having scanned nothing.
+  for org in "$TARGET_ORG" $DELEGATION_ORGS; do
+    listed=$(list_repos_for_org "$org") || exit 1
+    while IFS= read -r repo; do
+      all_repos+=("$repo")
+    done < <(jq -r '.[]' <<< "$listed")
+  done
 
   local repo_count="${#all_repos[@]}"
   echo "[retry] scanning ${repo_count} repo(s) across org(s)"

@@ -502,7 +502,7 @@ case "$*" in
   *"/canary-rings.json"*) cat "$T/rings.json" ;;
   *"/workflows/canary-rollout.yml/runs"*) jq -c '{workflow_runs: .}' "$T/sweeps.json" ;;
   "api orgs/o/repos"*) echo o/r:main ;;
-  *"/actions/artifacts --paginate"*) echo '{"artifacts":[{"id":3,"name":"token-usage-5","expired":false,"created_at":"2099-01-08T00:00:00Z","workflow_run":{"id":5,"repository_id":1,"head_repository_id":1,"head_branch":"main"}}]}' ;;
+  *"/actions/artifacts?per_page="*) echo '{"artifacts":[{"id":3,"name":"token-usage-5","expired":false,"created_at":"2099-01-08T00:00:00Z","workflow_run":{"id":5,"repository_id":1,"head_repository_id":1,"head_branch":"main"}}]}' ;;
   *"/actions/artifacts/"*"/zip"*)
     [ ! -e "$T/zip-fails" ] || exit 1
     python3 -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1], "w").write(sys.argv[2], "s.jsonl")' "$T/calls.zip" "$T/calls.jsonl"; cat "$T/calls.zip" ;;

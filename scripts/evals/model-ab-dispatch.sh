@@ -10,7 +10,7 @@ set -euo pipefail
 #     [--validate-only]
 #
 # --toolless-persona-sets accepts sets whose scorer.json says `engine: persona`, which
-# are refused otherwise (#2127). model-ab.sh runs every set through run_triage with the
+# are refused otherwise (#2127). model-ab.sh runs such a set through run_triage with the
 # arm's model pinned, so both arms are compared fairly, but neither has the Bash tool
 # the live persona has. The result compares two models; it does not score the persona.
 #
@@ -54,6 +54,10 @@ set -euo pipefail
 #                 Set TOKEN_LOG_FILE / AB_JUDGE_MODEL etc. in the environment; they
 #                 pass through to model-ab.sh untouched.
 #   EVALS_DIR     held-out cases root (default: <repo>/evals); --evals-dir wins.
+#   MODEL_AB_TIME_SEC  a retry is not started when, at the pace so far, it would end
+#                 later than this many seconds after the start (default: no limit).
+#   MODEL_AB_MATRIX_MAX_SEC  worst-case seconds one whole matrix can take; a retry is
+#                 also not started unless that much fits before MODEL_AB_TIME_SEC.
 #
 # Exit codes (model-ab.sh's, propagated):
 #   0  accept — candidate did not regress on any set
@@ -119,8 +123,8 @@ mad_validate_sets() {
 
 # mad_incompatible_set <evals_dir> <set> [allow_persona: true|false] — return 1 (and
 # print the set) unless the set can be faithfully A/B'd by model-ab.sh. model-ab.sh pins ONLY the triage model
-# chain (CLAUDE_TRIAGE_MODEL_CHAIN) and drives every arm through run_triage, so ONLY
-# a triage-tier set is comparable: a `engine: persona` set is scored on the DEEP
+# chain (CLAUDE_TRIAGE_MODEL_CHAIN) and the model of a `review` set (EVAL_REVIEW_MODEL), so
+# ONLY those two tiers are comparable: a `engine: persona` set is scored on the DEEP
 # model chain the arm pin does NOT vary — both arms would run the same default model
 # and the "non-regression" verdict would be meaningless (#1952). An absent scorer.json
 # / absent engine defaults to the triage tier (matching run-eval.sh's `.engine //
@@ -128,7 +132,7 @@ mad_validate_sets() {
 # a malformed/unreadable scorer.json (jq fails) or an unknown engine value ("foo")
 # is neither triage nor persona, so run-eval.sh would reject it (exit 2) only AFTER
 # both paid probe calls have run — so fail validation now unless the parsed engine
-# is EXACTLY "triage" (#1952, codex P2). Note the `.engine // "triage"` default only
+# is EXACTLY "triage" or "review" (#1952, codex P2). Note the `.engine // "triage"` default only
 # fires on absent/null; a jq PARSE failure prints nothing, which we capture as the
 # empty string below so it is rejected rather than silently degraded to triage.
 # With allow_persona=true (--toolless-persona-sets) `persona` passes too: model-ab.sh
@@ -141,7 +145,7 @@ mad_incompatible_set() {
     engine=""
   fi
   [[ "$engine" = "persona" && "$allow_persona" = true ]] && return 0
-  if [[ "$engine" != "triage" ]]; then
+  if [[ "$engine" != "triage" && "$engine" != "review" ]]; then
     printf '%s\n' "$set"
     return 1
   fi
@@ -348,7 +352,11 @@ main() {
   local s incompat
   for s in "${sets[@]}"; do
     if ! incompat="$(mad_incompatible_set "$evals_dir" "$s" "$allow_persona")"; then
-      die "incompatible set '$incompat' — its scorer.json must declare a triage-tier engine (model-ab.sh pins only the triage model chain; a persona, unknown, or malformed/unreadable engine cannot be faithfully A/B'd per arm — triage-engine sets only)"
+      die "incompatible set '$incompat' — its scorer.json must declare a triage or review engine (model-ab.sh pins only those; a persona, unknown, or malformed/unreadable engine cannot be faithfully A/B'd per arm)"
+    fi
+    # run-eval.sh would refuse it too, but only after the paid probe.
+    if [[ "$provider" != claude && "$(jq -r '.engine // ""' "$evals_dir/$s/scorer.json" 2>/dev/null)" = review ]]; then
+      die "set '$s' takes only Claude models: a review needs read-only tools, and engine.sh cannot hold $provider to them"
     fi
   done
 
@@ -441,6 +449,16 @@ main() {
     local scored_sets
     scored_sets="$(jq '[.sets[]? | select(.outcome != "infra" or .candidate_scored == true or .incumbent_scored == true)] | length' <<<"$out" 2>/dev/null || echo 0)"
     if [ "${scored_sets:-0}" -gt 0 ]; then
+      break
+    fi
+    # The all-infra attempt can be far shorter than the next scored one, so the pace
+    # alone is no bound: reserve the worst-case matrix (MODEL_AB_MATRIX_MAX_SEC) too.
+    local projected=$((SECONDS * (attempt + 1) / attempt))
+    if [[ $((SECONDS + ${MODEL_AB_MATRIX_MAX_SEC:-0})) -gt "$projected" ]]; then
+      projected=$((SECONDS + ${MODEL_AB_MATRIX_MAX_SEC:-0}))
+    fi
+    if [[ -n "${MODEL_AB_TIME_SEC:-}" ]] && [[ "$projected" -gt "$MODEL_AB_TIME_SEC" ]]; then
+      echo "::warning::model-ab-dispatch: attempt $attempt classed all-infra (exit 2) — no time for another one" >&2
       break
     fi
     if [ "$attempt" -lt "$runs" ]; then

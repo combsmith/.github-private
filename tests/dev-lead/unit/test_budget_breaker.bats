@@ -14,6 +14,7 @@
 REPO_ROOT="$(cd "$(dirname "$BATS_TEST_FILENAME")/../../.." && pwd)"
 LIB="$REPO_ROOT/scripts/lib/budget-breaker.sh"
 MARKERS_LIB="$REPO_ROOT/scripts/lib/rate-limit-markers.sh"
+REPOS_LIB="$REPO_ROOT/scripts/lib/fleet-repos.sh"
 RETRY="$REPO_ROOT/scripts/dev-lead-retry.sh"
 FIX_CI="$REPO_ROOT/scripts/dev-lead-fix-ci.sh"
 FIX_REVIEWS="$REPO_ROOT/scripts/dev-lead-fix-reviews.sh"
@@ -651,7 +652,7 @@ api_comment() {
       issue_url: ("https://api.github.com/repos/acme/app/issues/" + $i)}'
 }
 
-@test "bb_collect: lists the org's non-fork repos and reads each repo's comments once, for the window" {
+@test "bb_collect: lists the org's repos, an adopted fork included, and reads each repo's comments once, for the window" {
   install_gh_recorder
   post_fix_ci 42 "$(ts 3600)";                          local ci;  ci=$(jq -r '.' "$BB_TEST_POSTED");  : > "$BB_TEST_POSTED"
   post_fix_reviews 54 fix-reviews rate-limit "";        local rv;  rv=$(jq -r '.' "$BB_TEST_POSTED");  : > "$BB_TEST_POSTED"
@@ -662,20 +663,20 @@ api_comment() {
     > "$BB_TEST_FLEET/repos.acme.json"
   arr "$(api_comment 42 -120 "$ci")" "$(api_comment 54 -300 "$rv")" "$(api_comment 9 -60 "just a comment")" \
     > "$BB_TEST_FLEET/acme_app.json"
+  arr "$(api_comment 7 -60 '<!-- dev-lead-issue 7 status=rate-limited attempt=1 reason=rate-limited run=1 -->')" \
+    > "$BB_TEST_FLEET/acme_forked.json"
   arr "$(api_comment 100 -900 "$is")" > "$BB_TEST_FLEET/acme_web.json"
 
   run --separate-stderr bb_collect acme
   [ "$status" -eq 0 ]
   [ -z "$stderr" ]
   [ "$(jq -c 'map([.repo, .item, .kind])' <<< "$output")" = \
-    '[["acme/app",42,"dev-lead-fix-ci"],["acme/app",54,"dev-lead-fix-reviews"],["acme/web",100,"dev-lead-issue"]]' ]
-  expect "collected evidence" trip "$(ts 3600)" 3 "$output"
+    '[["acme/app",42,"dev-lead-fix-ci"],["acme/app",54,"dev-lead-fix-reviews"],["acme/forked",7,"dev-lead-issue"],["acme/web",100,"dev-lead-issue"]]' ]
+  expect "collected evidence" trip "$(ts 3600)" 4 "$output"
 
-  # One listing call per org, one comments call per non-fork repo, the fork skipped.
+  # One listing call per org, one comments call per repo.
   [ "$(grep -c '^repo list acme ' "$BB_TEST_CALLS")" -eq 1 ]
-  [ "$(grep -c '^api ' "$BB_TEST_CALLS")" -eq 2 ]
-  run grep -c 'acme/forked' "$BB_TEST_CALLS"
-  [ "$output" = "0" ]
+  [ "$(grep -c '^api ' "$BB_TEST_CALLS")" -eq 3 ]
   # The server-side window is now minus BUDGET_BREAKER_WINDOW_MIN.
   grep -qF "repos/acme/app/issues/comments?since=$(ts -1800)&per_page=100" "$BB_TEST_CALLS"
   # Reads only: nothing in any call can write.
@@ -772,18 +773,20 @@ static_violations() {
 
 @test "static: the library holds no Actions-variable write, no write call and no secret name" {
   local f
-  for f in "$LIB" "$MARKERS_LIB"; do
+  for f in "$LIB" "$MARKERS_LIB" "$REPOS_LIB"; do
     [ -f "$f" ]
     run static_violations "$f"
     [ "$status" -eq 0 ]
     [ -z "$output" ] || { echo "$f:"; echo "$output"; false; }
   done
-  # The library does call gh, so the gh rule above is not vacuous.
-  [ "$(grep -cE '^[^#]*gh (repo list|api --paginate)' "$LIB")" -eq 2 ]
-  # It sources exactly one other file, the marker definitions checked above.
-  [ "$(grep -cE '^[[:space:]]*(source|\.)[[:space:]]' "$LIB")" -eq 1 ]
+  # The libraries do call gh, once each, so the gh rule above is not vacuous.
+  [ "$(grep -cE '^[^#]*gh (repo list|api --paginate)' "$LIB")" -eq 1 ]
+  [ "$(grep -cE '^[^#]*gh (repo list|api --paginate)' "$REPOS_LIB")" -eq 1 ]
+  # It sources exactly two other files, both checked above, and they source none.
+  [ "$(grep -cE '^[[:space:]]*(source|\.)[[:space:]]' "$LIB")" -eq 2 ]
   grep -qE '^source .*/rate-limit-markers\.sh"$' "$LIB"
-  run grep -nE '^[[:space:]]*(source|\.)[[:space:]]' "$MARKERS_LIB"
+  grep -qE '^source .*/fleet-repos\.sh"$' "$LIB"
+  run grep -nE '^[[:space:]]*(source|\.)[[:space:]]' "$MARKERS_LIB" "$REPOS_LIB"
   [ "$status" -eq 1 ]
 }
 
