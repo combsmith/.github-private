@@ -77,3 +77,9 @@ d57ab9b77d8f186c8d222589d78004243bbd280d:tests/test_redact.bats:private-key:86
 # low-entropy placeholders in a later commit, but gitleaks scans every PR commit.
 # Test data, not a credential.
 c81811b9252629d87758fec577b19b68c51fb3c4:tests/advisory/test_advise.py:generic-api-key:27
+# commit fada902a (#3236 pr-review escalation): test_post_pr_review_escalation.bats
+# defines FAKE_TOKEN=ghp_FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE1234 to test that
+# redact_secrets properly scrubs GitHub tokens from review verdicts. The comment
+# right above the assignment clearly marks it as a fake token for testing.
+# Not a real credential.
+fada902a314ee6cdb29c977522e4a1642dd0bb8e:tests/test_post_pr_review_escalation.bats:github-pat:805
