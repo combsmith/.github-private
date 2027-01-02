@@ -119,7 +119,7 @@
       "copilot": ["openai/o4-mini"]
     },
     "action": {
-      "claude": ["claude-sonnet-5-6", "claude-sonnet-5"],
+      "claude": ["claude-sonnet-5-5", "claude-sonnet-5"],
       "gemini": ["gemini-3.8-flash", "gemini-3.1-pro-preview"],
       "copilot": ["openai/o4-mini"]
     },
@@ -129,7 +129,7 @@
       "copilot": ["openai/o4-mini"]
     },
     "duck": {
-      "claude": ["claude-sonnet-5-6"]
+      "claude": ["claude-sonnet-5-5"]
     },
     "fable": {
       "claude": ["claude-fable-5-2"]
