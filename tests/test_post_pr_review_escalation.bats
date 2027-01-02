@@ -1314,6 +1314,15 @@ KEY}"
   grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
 }
 
+@test "#3224: a key header split by a line or paragraph separator in the summary withholds the finding texts" {
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s -----BEGIN RSA PRIV\u2028ATE KEY-----\nKEYBODY")'
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s -----BEGIN RSA PRIV\u2029ATE KEY-----\nKEYBODY")'
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
 @test "#3224: a comment over the final limit leaves the findings list out, keeps the markers and last line" {
   export ESCALATION_COMMENT_MAX_CHARS=3000
   local long

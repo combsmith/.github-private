@@ -76,7 +76,9 @@ _ESCALATION_KEY_TEXTS_JQ='
   def clean: gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ") | gsub("[\\p{Cc}\\p{Cf}]"; "");
   # joined: hidden characters (a newline is one) go before the whitespace is collapsed, so a header
   # split as PRIV, newline, ATE reads PRIVATE.
-  def joined: gsub("[\\p{Cc}\\p{Cf}]"; "") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ");
+  # Zl and Zp (U+2028, U+2029) are dropped here too: the summary keeps them, so a header split by one
+  # must read whole in at least one checked form.
+  def joined: gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; "") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ");
   # shown: the cleaning of the summary as escalation_summary posts it, line breaks kept.
   def shown: gsub("[\\p{Cf}\\x00-\\x08\\x0b-\\x1f\\x7f]"; "");
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
