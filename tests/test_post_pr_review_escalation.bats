@@ -1308,6 +1308,24 @@ KEY}"
   grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
 }
 
+@test "#3224: a key header split by a carriage return in the summary withholds the finding texts" {
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s -----BEGIN RSA PRIV\rATE KEY-----\nKEYBODY")'
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
+@test "#3224: a comment over the final limit leaves the findings list out, keeps the markers and last line" {
+  export ESCALATION_COMMENT_MAX_CHARS=3000
+  local long
+  long="$(head -c 1400 /dev/zero | tr '\0' 'y')"
+  escalate_with "[{\"severity\":\"major\",\"message\":\"$long\"},{\"severity\":\"minor\",\"message\":\"$long\"},{\"severity\":\"low\",\"message\":\"$long\"}]"
+  ! grep -q 'yyyyyyyyyy' "$COMMENT_OUT" || false
+  grep -q 'The findings list is left out of this comment' "$COMMENT_OUT"
+  grep -qF '<!-- pr-review-agent human-escalation v1 -->' "$COMMENT_OUT"
+  grep -q 'reset=' "$COMMENT_OUT"
+  grep -qF '_This note is updated in place on re-escalation; it is not re-posted._' "$COMMENT_OUT"
+}
+
 @test "#3224: a key header split by a newline inside a word withholds the finding texts" {
   escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s -----BEGIN RSA PRIV\nATE KEY-----\nKEYBODY")'
   ! grep -q 'KEYBODY' "$COMMENT_OUT" || false

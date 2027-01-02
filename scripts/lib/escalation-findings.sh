@@ -77,9 +77,11 @@ _ESCALATION_KEY_TEXTS_JQ='
   # joined: hidden characters (a newline is one) go before the whitespace is collapsed, so a header
   # split as PRIV, newline, ATE reads PRIVATE.
   def joined: gsub("[\\p{Cc}\\p{Cf}]"; "") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ");
+  # shown: the cleaning of the summary as escalation_summary posts it, line breaks kept.
+  def shown: gsub("[\\p{Cf}\\x00-\\x08\\x0b-\\x1f\\x7f]"; "");
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
   | select(letters or (strip | letters))
-  | (clean, joined, (strip | clean), (strip | joined)) | . + "\u001e"'
+  | (clean, joined, shown, (strip | clean), (strip | joined), (strip | shown)) | . + "\u001e"'
 
 # _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
 #   with no footer. 2 when the verdict could not be read.

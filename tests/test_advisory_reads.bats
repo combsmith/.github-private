@@ -65,7 +65,10 @@ case "$1 $2" in
     # The hold is read back after it is set.
     case "$*" in *--add-label*) jq '.labels = [{name: "needs-human-review"}]' "$SNAPSHOT" > "$SNAPSHOT.new" && mv "$SNAPSHOT.new" "$SNAPSHOT" ;; esac
     exit 0 ;;
-  "pr comment") printf '%s\n' "$*" >> "$POSTED"; exit 0 ;;
+  "pr comment")
+    printf '%s\n' "$*" >> "$POSTED"
+    prev=""; for a in "$@"; do [ "$prev" = "--body-file" ] && { cat "$a" >> "$POSTED"; printf '\n' >> "$POSTED"; }; prev="$a"; done
+    exit 0 ;;
   "pr view")
     jqf=""; prev=""
     for a in "$@"; do [ "$prev" = "--jq" ] && jqf="$a"; prev="$a"; done

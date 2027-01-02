@@ -1255,7 +1255,10 @@ $BODY_WITHOUT_OLD_MARKER"
     if [[ "$BODY_WITHHELD" = "true" ]]; then
       ESC_ADJ_SECTION="$ESC_ADJ_SECTION"$'\n\n'"**Findings withheld:** the review quoted a private-key header with no footer, so its text after the header was removed before posting and no fix-request was sent (#2830). A human must read the findings from the reviewer's verdict in the run, not from this PR${ESCALATION_FINDINGS:+$([[ "$ESCALATION_WITHHELD" == "true" ]] || echo ": the list above may be incomplete")}."
     fi
-    ESC_BODY=$(cat <<ESC_END
+    # esc_compose <findings section> — the comment, with that section in the findings' place.
+    esc_compose() {
+      local findings="$1"
+      cat <<ESC_END
 $ESCALATION_COMMENT_MARKER
 <!-- pr-review-agent human-escalation reset=$ESC_RESET_TS -->
 ## Automated review — escalated to human
@@ -1264,13 +1267,19 @@ The automated review cascade escalated this PR to a human reviewer at review cyc
 
 Why: the cascade could neither approve the PR nor auto-request fixes, so it requested human review via CODEOWNERS and set the \`needs-human-review\` label. A human should review the PR, or remove the \`needs-human-review\` label to re-engage the automated cascade.${ESC_SUMMARY:+
 
-**Reviewer summary:** $ESC_SUMMARY}${ESCALATION_FINDINGS:+
+**Reviewer summary:** $ESC_SUMMARY}${findings:+
 
-$ESCALATION_FINDINGS}$ESC_ADJ_SECTION
+$findings}$ESC_ADJ_SECTION
 
 _This note is updated in place on re-escalation; it is not re-posted._
 ESC_END
-)
+    }
+    ESC_BODY=$(esc_compose "$ESCALATION_FINDINGS")
+    # One final limit on the whole comment (GitHub's is 65536 characters): over 65000, the findings
+    # list is left out and one line says so. The markers and the last line stay (#3224).
+    if [[ "${#ESC_BODY}" -gt "${ESCALATION_COMMENT_MAX_CHARS:-65000}" ]]; then
+      ESC_BODY=$(esc_compose "### Findings"$'\n\n'"_The findings list is left out of this comment: the comment would be too long for GitHub. A human must read the findings from the reviewer's verdict in the run._")
+    fi
     ESC_ARTIFACT_OK=true
     upsert_escalation_comment "$PR_URL" "$ESC_BODY" || ESC_ARTIFACT_OK=false
 
