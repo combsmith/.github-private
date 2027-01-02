@@ -590,3 +590,41 @@ after" ] || { echo "$f: $out"; return 1; }
   done
 }
 
+# A run cancelled mid-way (the input still being read) leaves no temp file with
+# the unredacted input, and the caller's own traps still run.
+@test "redact_for_markdown: INT or TERM removes the temp files; the caller's traps are kept" {
+  command -v perl >/dev/null || skip "perl runs the caller in its own process group"
+  local sig pid i tmp="$BATS_TEST_TMPDIR/rfm" fifo="$BATS_TEST_TMPDIR/fifo" log="$BATS_TEST_TMPDIR/log"
+  for sig in INT TERM; do
+    mkdir -p "$tmp"; rm -f "$fifo" "$log"; mkfifo "$fifo"
+    perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; setpgrp(0, 0); exec @ARGV' bash -c '
+      source "$1"; R=$3 L=$4
+      mktemp() { command mktemp -d "$R/rfm.XXXXXX"; }
+      # To the log by name: a trap can run while the call has stdout on /dev/null.
+      trap "echo CALLER-EXIT >> \"\$L\"" EXIT
+      trap "echo CALLER-INT >> \"\$L\"; exit 9" INT
+      redact_for_markdown < "$2" > /dev/null
+      echo NOT-REACHED >> "$L"' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh" "$fifo" "$tmp" "$log" > /dev/null 2>&1 &
+    pid=$!
+    exec 7> "$fifo"  # not fd 3: bats writes its report there
+    printf '%s\n' 'input ghp_FAKEFAKEFAKEFAKEFAKEFAKE' >&7
+    for i in $(seq 100); do [ -n "$(find "$tmp" -type f)" ] && break; sleep 0.1; done
+    [ -n "$(find "$tmp" -type f)" ] || { echo "$sig: no temp file seen"; return 1; }
+    kill -"$sig" -- -"$pid"
+    exec 7>&-
+    wait "$pid" || true
+    # A caller killed by TERM does not wait for the function's subshell.
+    for i in $(seq 100); do [ -z "$(find "$tmp" -mindepth 1)" ] && break; sleep 0.1; done
+    [ -z "$(find "$tmp" -mindepth 1)" ] || { echo "$sig: left $(find "$tmp" -mindepth 1)"; return 1; }
+    grep -q CALLER-EXIT "$log" || { echo "$sig: $(cat "$log")"; return 1; }
+    [ "$sig" = TERM ] || grep -q CALLER-INT "$log" || { echo "$sig: $(cat "$log")"; return 1; }
+    ! grep -q NOT-REACHED "$log" || { echo "$sig: $(cat "$log")"; return 1; }
+  done
+  # A normal call leaves the caller's traps as they were (in a child shell:
+  # bats has its own EXIT trap).
+  run bash -c 'source "$1"; trap "echo mine" EXIT INT TERM; b="$(trap -p)"
+    out="$(printf "%s\n" x | redact_for_markdown)"
+    [ "$out" = x ] && [ "$(trap -p)" = "$b" ] && echo SAME' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  [ "$output" = "SAME
+mine" ]
+}

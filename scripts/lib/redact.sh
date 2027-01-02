@@ -189,9 +189,15 @@ O/' -e '}' \
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output, and a failed write of the output returns 1. Every failing step is
 # checked, so a caller's errexit cannot stop the function before its cleanup.
-redact_for_markdown() {
-  local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh weaker
+# The body runs in a subshell, so its traps never replace a caller's: on EXIT,
+# INT or TERM they remove the temp files (they hold the unredacted input), and
+# a signal is then raised again, so the caller sees the run killed by it.
+redact_for_markdown() (
+  local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh weaker f
   d="$(mktemp -d)" || return 1
+  trap '_redact_rm_temp "$d" 2>/dev/null' EXIT
+  trap '_redact_rm_temp "$d" 2>/dev/null; trap - INT; kill -INT "${BASHPID:-}" 2>/dev/null; exit 130' INT
+  trap '_redact_rm_temp "$d" 2>/dev/null; trap - TERM; kill -TERM "${BASHPID:-}" 2>/dev/null; exit 143' TERM
   if cat > "$d/in" \
     && redact_private_key_blocks < "$d/in" > "$d/blocks" \
     && redact_strip_html_comments < "$d/blocks" > "$d/stripped" \
@@ -217,7 +223,7 @@ redact_for_markdown() {
     open_cut=1 kh=0
     LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----|-{4,} ?BEGIN SSH2 [A-Z ]*-{4,}' "$d/in" || kh=$?
     if (( kh == 0 )); then
-      local f oi ob ci cb
+      local oi ob ci cb
       for f in in blocks; do
         LC_ALL=C grep -ao -- '<!--' "$d/$f" > "$d/o-$f" || (( $? == 1 )) || rc=1
         LC_ALL=C grep -ao -- '-->' "$d/$f" > "$d/c-$f" || (( $? == 1 )) || rc=1
@@ -291,10 +297,22 @@ redact_for_markdown() {
   else
     rc=1
   fi
-  rm -f "$d/in" "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/n1-open" "$d/n2-open" "$d/out" \
-    "$d/main" "$d/main-c" "$d/out-c" "$d/o-in" "$d/o-blocks" "$d/c-in" "$d/c-blocks" || rc=1
-  rmdir "$d" 2>/dev/null || true
+  _redact_rm_temp "$d" || rc=1
+  trap - EXIT INT TERM
   return "$rc"
+)
+
+# _redact_rm_temp DIR: remove redact_for_markdown's temp files and DIR. Returns
+# 1 if a file could not be removed (not for DIR itself). A fixed list, so the
+# caller's IFS and glob options do not matter.
+_redact_rm_temp() {
+  local f rst=0
+  for f in in blocks stripped tokens n1 n2 n1-open n2-open out main main-c out-c \
+    o-in o-blocks c-in c-blocks; do
+    rm -f -- "$1/$f" || rst=1
+  done
+  rmdir -- "$1" 2>/dev/null
+  return "$rst"
 }
 
 # redact_strip_html_comments: remove every HTML comment from stdin → stdout in
