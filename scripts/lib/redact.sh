@@ -151,21 +151,81 @@ redact_private_key_blocks() {
 }
 
 # redact_for_markdown: the order for text GitHub renders as markdown (#2953):
-# private-key blocks only, then strip HTML comments, then the full
-# redact_secrets. A key header hidden in a comment is still caught, and a token
-# a comment split is whole when the token rules see it (a first full pass would
-# redact only its first part and leave the rest after the mark).
+# private-key blocks only, then the full redact_secrets, then strip HTML
+# comments, then redact_secrets again, then drop any token-class run glued to a
+# marker, on either side (a comment can split a token so the full pass masks
+# only its suffix, leaving the first part just before the marker). The first
+# pass catches every whole key header.
+#
+# The full pass before the strip keeps this at least as strict as
+# redact_secrets on the key-block output: the strip only removes text, and the
+# steps after it only redact. Without it, a comment between two tokens glued
+# them once removed, and the first token's rule ran on into the second token's
+# keyword (`bearer`, `_ya29`) and left its value. A token a comment split is
+# caught by the second pass when its first part is below its rule's length,
+# and by the last step when the first part was already redacted and its rest
+# now follows the marker.
+#
+# Two inputs fail closed (the whole text becomes one marker), since that order
+# would miss them:
+#   - a key header that only forms when a comment is removed (a comment inside
+#     the header or its dashes): the full pass could eat its dashes before the
+#     strip joined it. Seen as a header left in the key-block output with
+#     comments stripped.
+#   - a token run on into a comment's closing `-->`: the full pass eats its
+#     dashes, the comment then covers other text, and a token it split is not
+#     joined. Seen as fewer `-->` after the full pass than before it.
+# Temp files, not variables, carry the text, so NUL bytes are not dropped
+# (dropping them could glue two tokens). Any failed stage returns 1 with no
+# output, and a failed write of the output returns 1. Every failing step is
+# checked, so a caller's errexit cannot stop the function before its cleanup.
 redact_for_markdown() {
-  redact_private_key_blocks | redact_strip_html_comments | redact_secrets
+  local d rc=0 n1 n2 hdr
+  d="$(mktemp -d)" || return 1
+  if redact_private_key_blocks > "$d/blocks" \
+    && redact_strip_html_comments < "$d/blocks" > "$d/stripped" \
+    && redact_secrets < "$d/blocks" > "$d/tokens"; then
+    hdr=0
+    LC_ALL=C grep -aEq -- '-----BEGIN [A-Z ]*PRIVATE KEY( BLOCK)?-----' "$d/stripped" || hdr=$?
+    # grep exits 1 on no match; only an error (2) fails. No pipeline, so the
+    # error is seen with or without pipefail.
+    LC_ALL=C grep -ao -- '-->' "$d/blocks" > "$d/n1" || (( $? == 1 )) || rc=1
+    LC_ALL=C grep -ao -- '-->' "$d/tokens" > "$d/n2" || (( $? == 1 )) || rc=1
+    n1="$(wc -l < "$d/n1")" || rc=1
+    n2="$(wc -l < "$d/n2")" || rc=1
+    if (( rc != 0 || hdr > 1 )); then
+      rc=1
+    elif (( hdr == 0 || n2 < n1 )); then
+      printf '%s\n' '***REDACTED-PRIVATE-KEY***' || rc=1
+    else
+      # Into a file first, so a failed stage prints nothing. The `&& ... ||`
+      # keeps a caller's errexit from leaving here before the check and the
+      # cleanup; PIPESTATUS is still the pipeline's on either branch.
+      local st
+      redact_strip_html_comments < "$d/tokens" | redact_secrets \
+        | sed -E -e 's/(\*\*\*REDACTED[A-Z-]*\*\*\*)[A-Za-z0-9._-]+/\1/g' \
+          -e 's/[A-Za-z0-9._-]+(\*\*\*REDACTED[A-Z-]*\*\*\*)/\1/g' > "$d/out" \
+        && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
+      if (( st[0] == 0 && st[1] == 0 && st[2] == 0 )); then
+        cat "$d/out" || rc=1
+      else
+        rc=1
+      fi
+    fi
+  else
+    rc=1
+  fi
+  rm -f "$d/blocks" "$d/stripped" "$d/tokens" "$d/n1" "$d/n2" "$d/out" || rc=1
+  rmdir "$d" 2>/dev/null || true
+  return "$rc"
 }
 
 # redact_strip_html_comments: remove every HTML comment from stdin → stdout in
 # one linear pass (from `<!--` to the first `-->` after it, across lines), then
 # escape each remaining `<!` as `&lt;!` (#2953). GitHub hides a comment when it
-# renders, so a token split by one reads whole to a person. Callers run
-# redact_secrets, then this, then redact_secrets again: the first pass sees a
-# key header that a comment would otherwise hide, the second a token the
-# comment had split. An unterminated `<!--` stays as visible, escaped text.
+# renders, so a token split by one reads whole to a person. Callers use it
+# through redact_for_markdown, which redacts before and after it. An
+# unterminated `<!--` stays as visible, escaped text.
 redact_strip_html_comments() {
   awk '
     { s = s (NR > 1 ? "\n" : "") $0 }

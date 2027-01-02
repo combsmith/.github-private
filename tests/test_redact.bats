@@ -172,12 +172,152 @@ $M" ]
 
 @test "redact_for_markdown: a token split by a comment leaves no part behind, long and short first part (#2953)" {
   out="$(printf '%s\n' "x ghp_FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL1234 y" | redact_for_markdown)"
-  [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
+  [[ "$out" != *TAILTAIL* ]]
+  [[ "$out" != *ghp_FAKE* ]]
   out="$(printf '%s\n' "x ghp_FAKE<!-- x -->TAILTAILTAILTAILTAIL1234 y" | redact_for_markdown)"
-  [[ "$out" != *TAILTAIL* ]] && [[ "$out" != *ghp_FAKE* ]]
+  [[ "$out" != *TAILTAIL* ]]
+  [[ "$out" != *ghp_FAKE* ]]
+}
+
+@test "redact_for_markdown: a split token whose suffix is itself a token leaves no prefix behind" {
+  out="$(printf '%s\n' "x ghp_FAKEFIRST<!-- s -->ghp_FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
+  [[ "$out" != *FAKEFIRST* ]]
+  [[ "$out" != *FAKESECOND* ]]
+  out="$(printf '%s\n' "x sk-FAKEFIRST<!-- s -->sk-FAKESECONDFAKESECONDFAKESECOND" | redact_for_markdown)"
+  [[ "$out" != *FAKEFIRST* ]]
+  [[ "$out" != *FAKESECOND* ]]
+  # The review's case: a first part at its rule's length is gone too.
+  out="$(printf '%s\n' "x ghp_PREFIX123456789012<!-- -->ghp_FAKEFAKEFAKEFAKEFAKEFAKE y" | redact_for_markdown)"
+  [ "$out" = "x ***REDACTED-GH-TOKEN*** y" ]
 }
 
 @test "redact_for_markdown: a key header hidden in a comment is still redacted (#2953)" {
   out="$(printf '%s\n' "a <!-- ${B}" FAKEKEYBODY1 "-->" after | redact_for_markdown)"
   no_key_material "$out"
+}
+
+# Never less than redact_secrets: a comment can sit between two tokens, and
+# removing it glues them, so the first token's rule ran on into the second
+# token's keyword (`bearer`, `_ya29`) and left the second token's value
+# unredacted. redact_secrets on the same text redacts both.
+@test "redact_for_markdown: two tokens a comment separates are both redacted, as redact_secrets does" {
+  in="ghp_FAKEFAKEFAKE<!-- x -->FAKEFAKEbearer FAKEBEARERFAKEBEARERFAKE1"
+  [[ "$(printf '%s\n' "$in" | redact_secrets)" != *FAKEBEARER* ]]
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *FAKEBEARER* ]]
+  in="sk-FAKEFAKEFAKE<!---->FAKEFAKE_ya29.FAKEOAUTHFAKEOAUTHFAKE"
+  [[ "$(printf '%s\n' "$in" | redact_secrets)" != *FAKEOAUTH* ]]
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *FAKEOAUTH* ]]
+  in="sk-ant-FAKEFAKEFAKEFAKEFAKEFAKE<!-- c -->bearer FAKEBEARERFAKEBEARERFAKE2"
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *FAKEBEARER* ]]
+}
+
+@test "redact_for_markdown: text glued to a redaction marker after a comment goes with it" {
+  out="$(printf '%s\n' "x sk-FAKEFAKEFAKEFAKEFAKEFAKE<!-- x -->TAILTAILTAIL1234 y" | redact_for_markdown)"
+  [ "$out" = "x ***REDACTED-API-KEY*** y" ]
+}
+
+# A comment inside a key header (or its dashes) forms the header only once it is
+# removed; the token pass before the strip could eat its dashes, so this fails
+# closed to one marker. Cases from the security read of this fix.
+@test "redact_for_markdown: a key header a comment splits never lets the body through" {
+  for pre in "x ya29." "sk-FAKEFAKEFAKEFAKEFAKEFAKE" "Bearer fakefakefakefakefake" "AIzaFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKEFA"; do
+    for hdr in "${D}BEGIN RSA <!-- -->PRIVATE KEY${D}" "--<!-- -->---BEGIN RSA PRIVATE KEY${D}" "${D}BEGIN<!-- --> RSA PRIVATE KEY${D}"; do
+      out="$(printf '%s\n' "${pre}${hdr}" FAKEKEYBODY1 "$E" after | redact_for_markdown)"
+      no_key_material "$out"
+      [[ "$out" != *FAKEFAKE* && "$out" != *fakefake* ]]
+    done
+  done
+}
+
+@test "redact_for_markdown: keeps NUL-separated tokens apart and fails on a failed stage" {
+  out="$(printf 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE\0bearer FAKEBEARERFAKEBEARERFAKE3\n' | redact_for_markdown | tr -d '\0')"
+  [[ "$out" != *FAKEBEARER* ]]
+  redact_strip_html_comments() { return 1; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
+
+@test "redact_for_markdown: a token run on into a comment's close fails closed, with and without pipefail" {
+  in="ghp_FAKE<!-- sk-FAKEFAKEFAKEFAKEFAKEFAKE-->TAILTAILTAILTAILTAIL22 end"
+  out="$(printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *TAILTAIL* && "$out" != *ghp_FAKE* ]]
+  out="$(set -o pipefail; printf '%s\n' "$in" | redact_for_markdown)"
+  [[ "$out" != *TAILTAIL* && "$out" != *ghp_FAKE* ]]
+  # Plain text with no comment at all is kept, under pipefail too.
+  out="$(set -o pipefail; printf '%s\n' "plain text" | redact_for_markdown)"
+  [ "$out" = "plain text" ]
+}
+
+# A grep error (exit 2 or more) on either `-->` count fails the run with no
+# output, whatever the caller's pipefail; callers such as dev-lead-pr-body.sh
+# source this without it. No match (exit 1) is a count of 0.
+@test "redact_for_markdown: a grep error on a delimiter count fails closed, with and without pipefail" {
+  in="ghp_FAKE<!-- sk-FAKEFAKEFAKEFAKEFAKEFAKE-->TAILTAILTAILTAILTAIL22 end"
+  for f in blocks tokens; do
+    for po in +o -o; do
+      out="$(set "$po" pipefail
+        FAIL_ON="$f"
+        grep() { case " $* " in *" -- --> "*"/$FAIL_ON "*) return 2 ;; esac; command grep "$@"; }
+        printf '%s\n' "$in" | redact_for_markdown)" && rc=0 || rc=$?
+      [ "$rc" -ne 0 ]
+      [ -z "$out" ]
+    done
+  done
+  out="$(set +o pipefail; printf '%s\n' "plain text" | redact_for_markdown)"
+  [ "$out" = "plain text" ]
+}
+
+@test "redact_for_markdown: a failed last stage returns 1 with no output" {
+  # The second strip call is the last stage's; it writes part of its text first.
+  n=0
+  redact_strip_html_comments() { n=$((n + 1)); if (( n > 1 )); then cat > /dev/null; printf 'PARTIAL\n'; return 1; fi; cat; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  # The glue-drop sed at the end of that stage.
+  # Each mock reads its input first: one that exits without reading gives the
+  # stage before it a broken pipe, and where SIGPIPE is ignored (GitHub Actions)
+  # that stage writes an error that `run` captures.
+  sed() { case "$*" in *'REDACTED[A-Z-]'*) cat > /dev/null; printf 'PARTIAL\n'; return 1 ;; esac; command sed "$@"; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  source "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  unset -f sed
+  # The redact_secrets in the middle of that stage (its second call).
+  eval "real_$(declare -f redact_secrets)"
+  m=0
+  redact_secrets() { m=$((m + 1)); if (( m > 1 )); then cat > /dev/null; printf 'PARTIAL\n'; return 1; fi; real_redact_secrets; }
+  run redact_for_markdown <<<"text"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+}
+
+# Stdout is opened read-only, so every write to it fails. A closed stdout is not
+# used: a file the function opens can take fd 1, and then writes succeed.
+@test "redact_for_markdown: a failed write returns 1, on the marker path and the text path" {
+  run bash -c 'source "$1"; printf "%s\n" "x ${2}BEGIN RSA <!-- -->PRIVATE KEY${2}" | redact_for_markdown 1</dev/null' _ \
+    "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh" "$D"
+  [ "$status" -ne 0 ]
+  run bash -c 'source "$1"; printf "%s\n" "plain text" | redact_for_markdown 1</dev/null' _ \
+    "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  [ "$status" -ne 0 ]
+}
+
+@test "redact_for_markdown: under a caller's errexit a failed last stage still cleans up, with no output" {
+  tmp="$BATS_TEST_TMPDIR/rfm"
+  mkdir -p "$tmp"
+  run env TMPDIR="$tmp" bash -c 'set -euo pipefail; source "$1"
+    n=0
+    redact_strip_html_comments() { n=$((n + 1)); if (( n > 1 )); then cat > /dev/null; return 7; fi; cat; }
+    printf "%s\n" "text" | redact_for_markdown
+    echo NOT-REACHED' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
+  [ "$status" -ne 0 ]
+  [ -z "$output" ]
+  [ -z "$(ls -A "$tmp")" ]
 }
