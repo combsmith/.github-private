@@ -550,6 +550,13 @@ after" ]
     out="$(printf '%s\n' "$inp" | redact_for_markdown)" || { echo "rc $? on: $inp"; return 1; }
     [[ "$out" != *FAKEVALUE* ]] || { echo "$inp -> $out"; return 1; }
   done
+  # A value main's order masks once and shows once: it may show once, not twice
+  # (a caller that cuts the text could keep the copy main masked).
+  inp="task-list-manager-for-everything-bearer $v x y $v"
+  ref="$(printf '%s\n' "$inp" | redact_private_key_blocks | redact_strip_html_comments | redact_secrets)"
+  [ "$ref" = "task-list-manager-for-everything-Bearer ***REDACTED*** x y $v" ]
+  out="$(printf '%s\n' "ta<!---->sk-list-manager-for-everything-bearer $v x y $v" | redact_for_markdown)"
+  [ "$(grep -o FAKEVALUE <<<"$out" | wc -l | tr -d ' ')" -le 1 ] || { echo "$out"; return 1; }
   # The guard does not touch text main's order leaves the same.
   out="$(printf '%s\n' 'task-list <!-- c --> done, sk-FAKEFAKEFAKEFAKEFAKEFAKE1 x' | redact_for_markdown)"
   [ "$out" = "task-list  done, ***REDACTED-API-KEY*** x" ]

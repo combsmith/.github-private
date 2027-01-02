@@ -183,8 +183,8 @@ O/' -e '}' \
 #     `-->` in the key-block output than in the input, when the input held a
 #     key header.
 # The output is also never weaker than main's order (the strip, then one
-# redact_secrets): a token-class word it leaves on a line that main's order
-# masks there makes the whole text one marker (see the check at the end).
+# redact_secrets): a token-class word it leaves on a line more often than
+# main's order does there makes the whole text one marker (see the check).
 # Temp files, not variables, carry the text, so NUL bytes are not dropped
 # (dropping them could glue two tokens). Any failed stage returns 1 with no
 # output, and a failed write of the output returns 1. Every failing step is
@@ -263,8 +263,9 @@ redact_for_markdown() (
         # bearer VALUE`: main keeps the kebab word and masks VALUE after
         # `bearer`; the full pass masks the sk- key and VALUE shows). So main's
         # order runs too, and every token-class word left on a line of the
-        # output must be a word left on the same line of main's output;
-        # otherwise the whole text becomes one marker. Both outputs have the
+        # output must be a word left on the same line of main's output, as
+        # many times over (a value main masks once and shows once must not
+        # show twice); otherwise the whole text becomes one marker. Both outputs have the
         # same lines: the passes before the strip change no newline and no
         # comment delimiter (checked above). NUL bytes are mapped first, as
         # not every awk reads them.
@@ -281,8 +282,8 @@ redact_for_markdown() (
               gsub(/[^-A-Za-z0-9._]+/, " ")
               n = split($0, w, " ")
             }
-            FNR == NR { for (i = 1; i <= n; i++) seen[FNR, w[i]] = 1; nm = FNR; next }
-            { for (i = 1; i <= n; i++) if (!((FNR, w[i]) in seen)) exit 1; no = FNR }
+            FNR == NR { for (i = 1; i <= n; i++) seen[FNR, w[i]]++; nm = FNR; next }
+            { for (i = 1; i <= n; i++) if (--seen[FNR, w[i]] < 0) exit 1; no = FNR }
             END { if (no != nm) exit 1 }' "$d/main-c" "$d/out-c" || weaker=$?
           if (( weaker == 0 )); then
             cat "$d/out" || rc=1
