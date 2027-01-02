@@ -623,7 +623,8 @@ As with shadow triage, a called workflow reads the **caller's** variables and se
   `head_read`, at no cost, and a log line with the share (`changed=4.2%`). The posted line says "Read before", and
   the report has a section of that name.
 - **What that misses.** A new approach that changes less than a third of the code is not read again. Two jobs for one PR at
-  the same time may both read it. A mention that forces a review does not force a read.
+  the same time may both read it. A mention that forces a review does not force a read. Code that only moved or
+  changed order counts as no change. A PR moved to another base with the same head is not read again.
 - **Once per head commit in a run.** An engine fallback reviews the PR again but does not ask again.
 - **It delays the review.** The review model waits for the reads, for at most about 30 minutes a PR.
   That time comes out of the `review` job's 90 minutes, which all PRs in the job share.

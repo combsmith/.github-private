@@ -240,8 +240,14 @@ def choose(reads: dict, change: Change, ceiling: Decimal) -> None:
     left = ceiling
     seen = set()
     for read in reads.values():
+        first = reads.get(read.first, read)
         try:
-            read.skip = "already_read" if read.before else refusal(read, change, reads.get(read.first, read), left)
+            if read.before:
+                read.skip = "already_read"
+            elif first.before:      # its fallback is not needed, with a key or without one (#3240)
+                read.skip = "not_called"
+            else:
+                read.skip = refusal(read, change, first, left)
         except Exception:       # an entry that cannot be read is that reader's loss alone
             read.skip = "transport"
         if read.skip is None and read.first is not None and (read.first not in reads or (read.first in seen and reads[read.first].skip)):

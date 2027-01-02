@@ -77,8 +77,8 @@ def changed(old: str, new: str) -> float:
     was, now = lines_of(old), lines_of(new)
     kind = 0 if now[0] else 1
     before, after = was[kind], now[kind]
-    larger = max(before.total(), after.total())
-    return ((before - after).total() + (after - before).total()) / larger if larger else 0.0
+    larger = max(sum(before.values()), sum(after.values()))
+    return (sum((before - after).values()) + sum((after - before).values())) / larger if larger else 0.0
 
 
 # ── What was read ────────────────────────────────────────────────────────────

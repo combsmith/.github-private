@@ -293,6 +293,16 @@ lists() { grep -c 'name=advisory-read-' "$GH_LOG" || true; }
   [ "$(jq -r .reason "$OUT/advice.kimiazure.json")" = not_called ]
 }
 
+@test "reader: the fallback of a reader that has read is not called, even with no key of its own" {
+  unset ADVISORY_AZURE_KEY
+  file a.sh 1 100 | tee "$API/compare/$OLD" | now
+  artifact 1 2026-12-30T10:00:00Z "$OLD" "kimi=$(result completed)"
+  reads
+  nobody
+  already kimi "$OLD"
+  [ "$(jq -r .reason "$OUT/advice.kimiazure.json")" = not_called ]
+}
+
 # ── What counts as code ──────────────────────────────────────────────────────
 
 @test "code: tests, docs and Markdown are left out" {
