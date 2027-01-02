@@ -590,6 +590,14 @@ PYEOF
   if [[ -s "$comment_file" ]] && ! grep -q '[^[:space:]]' "$comment_file"; then
     : > "$comment_file"
   fi
+  # A lone key marker is the whole comment gone too: redact_for_markdown prints
+  # one in place of the whole text when it fails closed (a footerless key
+  # header with a `<!--` or `-->`, a header a comment splits).
+  local rest
+  rest="$(tr -d '[:space:]' < "$comment_file")"
+  if [[ "$rest" == '***REDACTED-PRIVATE-KEY***' ]]; then
+    : > "$comment_file"
+  fi
   if [[ ! -s "$comment_file" ]] && AW_RESULT_JSON="$result_json" python3 -c '
 import json, os, sys
 r = json.loads(os.environ["AW_RESULT_JSON"])
