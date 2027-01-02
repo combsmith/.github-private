@@ -172,9 +172,10 @@ minimized with classifier `RESOLVED`. In practice:
   threads still block. The retry sweep (both the stale-disposition and the bot-comment scan) also leaves a table that says `running` alone
   for up to 30 minutes (`CODEX_RUNNING_MAX_SEC`), because Codex edits it again when the
   review ends. The gate still blocks meanwhile. CodeRabbit:
-  one `final_review_risk_label` reading Merge Risk `⚪ Minimal` (a `🔵 Low` rating
-  comes with follow-ups and still blocks), one `final_review_risk_coverage` JSON with
-  kind `reviewed`, and only `passed` pre-merge check badges. The author must be the
+  one `final_review_risk_label` reading Merge Risk `⚪ Minimal`, or `Minimal` without
+  the symbol as CodeRabbit now writes it (#3245), one `final_review_risk_coverage` JSON with
+  kind `reviewed`, and only `passed` pre-merge check badges. Every other rating still blocks, with or
+  without a symbol (`Low` comes with follow-ups). The author must be the
   GitHub App (`Bot`), and a finding-bearing section still blocks. Any other state —
   failed, in progress, findings, unparseable, a second state block — still blocks.
 - **A maintainer clears it without dev-lead (#1910/#1918).** When dev-lead is
