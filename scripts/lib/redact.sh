@@ -191,13 +191,17 @@ O/' -e '}' \
 # checked, so a caller's errexit cannot stop the function before its cleanup.
 # The body runs in a subshell, so its traps never replace a caller's: on EXIT,
 # INT or TERM they remove the temp files (they hold the unredacted input), and
-# a signal is then raised again, so the caller sees the run killed by it.
+# a signal is then raised again, so the caller sees the run killed by it. A
+# signal the caller ignores is left ignored.
 redact_for_markdown() (
   local d rc=0 n1 n2 n1_open n2_open hdr open_cut kh weaker f
   d="$(mktemp -d)" || return 1
   trap '_redact_rm_temp "$d" 2>/dev/null' EXIT
-  trap '_redact_rm_temp "$d" 2>/dev/null; trap - INT; kill -INT "${BASHPID:-}" 2>/dev/null; exit 130' INT
-  trap '_redact_rm_temp "$d" 2>/dev/null; trap - TERM; kill -TERM "${BASHPID:-}" 2>/dev/null; exit 143' TERM
+  # A signal the caller ignores stays ignored (`trap -p` shows it as '').
+  [[ "$(trap -p INT)" == "trap -- '' SIGINT" ]] \
+    || trap '_redact_rm_temp "$d" 2>/dev/null; trap - INT; kill -INT "${BASHPID:-}" 2>/dev/null; exit 130' INT
+  [[ "$(trap -p TERM)" == "trap -- '' SIGTERM" ]] \
+    || trap '_redact_rm_temp "$d" 2>/dev/null; trap - TERM; kill -TERM "${BASHPID:-}" 2>/dev/null; exit 143' TERM
   if cat > "$d/in" \
     && redact_private_key_blocks < "$d/in" > "$d/blocks" \
     && redact_strip_html_comments < "$d/blocks" > "$d/stripped" \

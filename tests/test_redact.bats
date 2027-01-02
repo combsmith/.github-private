@@ -320,8 +320,9 @@ after" ]
 
 @test "redact_for_markdown: keeps NUL-separated tokens apart and fails on a failed stage" {
   # The whole output, NUL included, so text lost after the NUL fails too.
-  # (Under the suite's awk, gawk or mawk; BSD awk ends a line at a NUL, so
-  # there the text after it is dropped, which redacts more, not less.)
+  # (Under the suite's awk, gawk or mawk. BSD awk ends a line at a NUL, so
+  # there the text after it is dropped, and a `-->` after it is lost, which
+  # shows that comment's text escaped, its tokens still masked.)
   printf 'ghp_FAKEFAKEFAKEFAKEFAKEFAKE\0bearer FAKEBEARERFAKEBEARERFAKE3\nnext\n' | redact_for_markdown \
     > "$BATS_TEST_TMPDIR/nul.out"
   printf '***REDACTED-GH-TOKEN***\0Bearer ***REDACTED***\nnext\n' > "$BATS_TEST_TMPDIR/nul.want"
@@ -627,4 +628,45 @@ after" ] || { echo "$f: $out"; return 1; }
     [ "$out" = x ] && [ "$(trap -p)" = "$b" ] && echo SAME' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh"
   [ "$output" = "SAME
 mine" ]
+}
+
+# The same with the signal sent to the function's subshell only, and with a
+# caller that ignores the signal (security read of the #3200 fixes).
+@test "redact_for_markdown: a signal to the function alone cleans up; a signal the caller ignores stays ignored" {
+  command -v pgrep >/dev/null || skip "pgrep finds the function's subshell"
+  command -v perl >/dev/null || skip "perl starts the caller with INT not ignored"
+  local sig ign pid sub i tmp="$BATS_TEST_TMPDIR/rfm" fifo="$BATS_TEST_TMPDIR/fifo" log="$BATS_TEST_TMPDIR/log"
+  for ign in no yes; do
+    for sig in INT TERM; do
+      mkdir -p "$tmp"; rm -f "$fifo" "$log"; mkfifo "$fifo"
+      # perl: a job started with & has INT ignored, so it is reset first.
+      perl -e '$SIG{INT} = "DEFAULT"; $SIG{TERM} = "DEFAULT"; exec @ARGV' bash -c '
+        source "$1"; R=$3 L=$4
+        mktemp() { command mktemp -d "$R/rfm.XXXXXX"; }
+        [ "$5" = yes ] && trap "" "$6"
+        out="$(redact_for_markdown < "$2")"; st=$?
+        echo "status=$st out=$out" >> "$L"' _ "$BATS_TEST_DIRNAME/../scripts/lib/redact.sh" "$fifo" "$tmp" "$log" "$ign" "$sig" \
+        > /dev/null 2>&1 &
+      pid=$!
+      exec 7> "$fifo"  # not fd 3: bats writes its report there
+      printf '%s\n' 'input ghp_FAKEFAKEFAKEFAKEFAKEFAKE' >&7
+      for i in $(seq 100); do [ -n "$(find "$tmp" -type f)" ] && break; sleep 0.1; done
+      [ -n "$(find "$tmp" -type f)" ] || { echo "$ign $sig: no temp file seen"; return 1; }
+      # The caller's child is the command substitution; its child is the function's subshell.
+      sub="$(pgrep -P "$(pgrep -P "$pid" | head -1)" | head -1)"
+      [ -n "$sub" ] || { echo "$ign $sig: no subshell found"; return 1; }
+      kill -"$sig" "$sub"
+      sleep 0.3
+      exec 7>&-
+      wait "$pid" || true
+      for i in $(seq 100); do [ -z "$(find "$tmp" -mindepth 1)" ] && break; sleep 0.1; done
+      [ -z "$(find "$tmp" -mindepth 1)" ] || { echo "$ign $sig: left $(find "$tmp" -mindepth 1)"; return 1; }
+      if [ "$ign" = yes ]; then
+        [ "$(cat "$log")" = "status=0 out=input ***REDACTED-GH-TOKEN***" ] || { echo "$ign $sig: $(cat "$log")"; return 1; }
+      else
+        want=130; [ "$sig" = TERM ] && want=143
+        [ "$(cat "$log")" = "status=$want out=" ] || { echo "$ign $sig: $(cat "$log")"; return 1; }
+      fi
+    done
+  done
 }

@@ -592,7 +592,8 @@ PYEOF
   fi
   # A lone key marker is the whole comment gone too: redact_for_markdown prints
   # one in place of the whole text when it fails closed (a footerless key
-  # header with a `<!--` or `-->`, a header a comment splits).
+  # header with a `<!--` or `-->`, a header a comment splits), and for a
+  # comment that is only a key block.
   local rest
   rest="$(tr -d '[:space:]' < "$comment_file")"
   if [[ "$rest" == '***REDACTED-PRIVATE-KEY***' ]]; then
@@ -605,7 +606,7 @@ c = r.get("comment")
 # Only a comment that had text is "removed by redaction"; a blank one posts nothing.
 sys.exit(0 if (not r.get("skip") and isinstance(c, str) and c.strip()) else 1)'; then
     rm -f "$comment_file"
-    echo "safe-output apply: rejected — redaction removed the whole comment (a private-key header with no footer?); nothing written" >&2
+    echo "safe-output apply: rejected — redaction removed the whole comment (a private key, or a key header with no footer?); nothing written" >&2
     exit 1
   fi
 
