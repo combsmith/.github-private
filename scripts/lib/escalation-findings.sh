@@ -97,7 +97,7 @@ _ESCALATION_KEY_TEXTS_JQ='
     # The cleaned forms are decoded, since the cleaning can join a split reference, and cleaned
     # again, since a reference can be a line break or a control character. Only a text with an & that
     # a # follows, or could once cleaned, is decoded: the cleaning of a long text is slow.
-    (select(test("&[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[#<]")) | [forms | . as $form | decode | select(. != $form and could_hold_header)]
+    (select(test("&[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[#<]")) | ([forms] | unique[] as $form | $form | decode | select(. != $form and could_hold_header))
      | unique[] | forms)
   | . + "\u001e"'
 
