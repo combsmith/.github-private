@@ -53,7 +53,7 @@ repo under #613), acting as the **`combsmith-release-manager[bot]`** GitHub App.
 `combsmith/.github`**, not in this repo. Each sweep (cron `33 */4 * * *`, every 4 hours;
 GitHub may delay scheduled runs) runs `promote-all` → `autocut` → `sync-issues`
 (promotion comes first so a new cut cannot restart the wait of a candidate that is ready to advance,
-`.github#1066`):
+combsmith/.github#1066):
 
 | Step | What it does | Armed by | Human control |
 |---|---|---|---|
