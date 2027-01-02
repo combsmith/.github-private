@@ -352,27 +352,35 @@ upsert_escalation_comment() {
   fi
   rm -f "$comments_file"
 
+  # The body goes by file, never as an argument: a long comment can exceed the
+  # per-argument limit (128 KiB on Linux) while under GitHub's 65,536 characters.
+  local body_file
+  body_file=$(mktemp)
+  printf '%s' "$body" >"$body_file"
+
+  local rc=0
   if [[ -n "${existing_id:-}" ]]; then
     echo "  updating human-escalation comment $existing_id in place"
-    if ! jq -n --arg b "$body" '{body: $b}' \
+    if ! jq -Rs '{body: .}' "$body_file" \
          | gh api -X PATCH "repos/$owner_repo/issues/comments/$existing_id" --input - >/dev/null 2>&1; then
       # The in-place update failed — fall back to posting a fresh agent comment
       # so the escalation still leaves a visible artifact rather than only a
       # ::warning:: and a bare label (#1754 AC2).
       echo "::warning::escalation: failed to update human-escalation comment $existing_id on $pr_url — posting a fresh escalation note instead"
-      if ! gh pr comment "$pr_url" --body "$body" >/dev/null 2>&1; then
+      if ! gh pr comment "$pr_url" --body-file "$body_file" >/dev/null 2>&1; then
         echo "::warning::escalation: also failed to post a fresh human-escalation comment on $pr_url — the PR carries only the label"
-        return 1
+        rc=1
       fi
     fi
   else
     echo "  posting human-escalation comment"
-    if ! gh pr comment "$pr_url" --body "$body" >/dev/null 2>&1; then
+    if ! gh pr comment "$pr_url" --body-file "$body_file" >/dev/null 2>&1; then
       echo "::warning::escalation: failed to post human-escalation comment on $pr_url — the PR carries only the label"
-      return 1
+      rc=1
     fi
   fi
-  return 0
+  rm -f "$body_file"
+  return "$rc"
 }
 
 # mark_prior_agent_items_obsolete <pr_url>

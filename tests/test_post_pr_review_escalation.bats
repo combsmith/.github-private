@@ -154,6 +154,7 @@ if [ "$sub1" = "pr" ] && [ "$sub2" = "comment" ]; then
   [ -n "${COMMENT_FAILS:-}" ] && exit 1
   prev=""; for a in "$@"; do
     [ "$prev" = "--body" ] && printf '%s' "$a" > "${COMMENT_OUT:-/dev/null}"
+    [ "$prev" = "--body-file" ] && cat "$a" > "${COMMENT_OUT:-/dev/null}"
     prev="$a"
   done
   exit 0
@@ -1253,6 +1254,33 @@ LIST
   escalate_with '[{"severity":"major","message":"KEYBODY"}]' ".summary = \"s $FOOTERLESS_HDR\""
   ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
   grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
+@test "#3224: a key header hidden in an HTML comment withholds the finding texts" {
+  local f
+  for f in .body .summary; do
+    escalate_with '[{"severity":"major","message":"KEYBODY"}]' "$f = \"x <!-- $FOOTERLESS_HDR -->\""
+    ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+    grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+  done
+  escalate_with "$(jq -n --arg h "$FOOTERLESS_HDR" '[{severity:"major", message:("<!-- " + $h + " --> KEYBODY")}]')"
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+}
+
+@test "#3224: a key header split by a zero-width space in the summary withholds the finding texts" {
+  escalate_with '[{"severity":"major","message":"KEYBODY"}]' '.summary = ("s " + ("-----BEGIN RSA PRIV" + "ATE" + "\u200b" + " KEY-----"))'
+  ! grep -q 'KEYBODY' "$COMMENT_OUT" || false
+  grep -q 'findings are withheld from this comment' "$COMMENT_OUT"
+}
+
+@test "#3224: a very long comment goes by file, not as an argument" {
+  local f="$TEST_DIR/verdict.json"
+  head -c 140000 /dev/zero | tr '\0' 'x' > "$TEST_DIR/big.txt"
+  jq -n --rawfile big "$TEST_DIR/big.txt" \
+    '{decision:"escalate", risk:"HIGH", summary:"needs a human", body:"- x", findings:[{severity:"major",message:$big}]}' > "$f"
+  run bash "$POST_SCRIPT" "$PR_URL" "$f" "false"
+  [ "$status" -eq 101 ]
+  [ -s "$COMMENT_OUT" ]
 }
 
 @test "#3224: a findings list the verdict cannot give is said so, not left out silently" {

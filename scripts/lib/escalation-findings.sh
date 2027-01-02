@@ -65,15 +65,18 @@ _ESCALATION_FINDINGS_JQ='
 
 # Every text of the verdict that a comment could quote: the body, the summary, the findings and the
 # first-raised record. One per record, ended by \u001e. Only those that could hold a private-key
-# header: the letters alone are compared, so hidden characters and HTML comments cannot hide one.
+# header: the letters alone are compared, raw or with HTML comments removed, so neither can hide one.
+# Each is checked twice, with its comments kept and removed.
 # The text is checked cleaned and on one line, as a finding is posted: redact_secrets works line by
 # line, so a header split over two lines would otherwise pass while the summary keeps its key body.
 # shellcheck disable=SC2016  # jq program text
 _ESCALATION_KEY_TEXTS_JQ='
+  def strip: gsub("<!--.*?-->"; ""; "s");
+  def letters: ascii_upcase | gsub("[^A-Z]"; "") | contains("PRIVATEKEY");
+  def clean: gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ") | gsub("[\\p{Cc}\\p{Cf}]"; "");
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
-  | select(gsub("<!--.*?-->"; ""; "s") | ascii_upcase | gsub("[^A-Z]"; "") | contains("PRIVATEKEY"))
-  | gsub("<!--.*?-->"; ""; "s") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ") | gsub("[\\p{Cc}\\p{Cf}]"; "")
-  | . + "\u001e"'
+  | select(letters or (strip | letters))
+  | (clean, (strip | clean)) | . + "\u001e"'
 
 # _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
 #   with no footer. 2 when the verdict could not be read.
