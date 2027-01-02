@@ -69,7 +69,8 @@ _ESCALATION_FINDINGS_JQ='
 # Every text of the verdict that a comment could quote: the body, the summary, the findings and the
 # first-raised record. One per record, ended by \u001e. Only those that could hold a private-key
 # header: the letters alone are compared, raw or with HTML comments removed, so neither can hide one.
-# Each is checked twice, with its comments kept and removed.
+# Each is checked twice, with its comments kept and removed, and again with its character references
+# decoded (#3236): a comment shows `&#86;` as the letter V.
 # The text is checked cleaned and on one line, as a finding is posted: redact_secrets works line by
 # line, so a header split over two lines would otherwise pass while the summary keeps its key body.
 # shellcheck disable=SC2016  # jq program text
@@ -84,9 +85,21 @@ _ESCALATION_KEY_TEXTS_JQ='
   def joined: gsub("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]"; "") | gsub("[\\s\\p{Zl}\\p{Zp}]+"; " ");
   # shown: the cleaning of the summary as escalation_summary posts it, line breaks kept.
   def shown: gsub("[\\p{Cf}\\x00-\\x08\\x0b-\\x1f\\x7f]"; "");
+  def forms: clean, joined, shown, (strip | clean), (strip | joined), (strip | shown);
+  def could_hold_header: letters or (strip | letters);
+  # decode: the character references of ASCII characters, each decoded once, as a browser does.
+  def decode: gsub("&#(?:0*(?<dec>1[01][0-9]|12[0-7]|[0-9]{1,2})|[xX]0*(?<hex>[0-7]?[0-9A-Fa-f]));";
+    [if .dec then .dec | tonumber
+     else reduce (.hex | ascii_downcase | explode[]) as $c (0; . * 16 + $c - (if $c > 96 then 87 else 48 end))
+     end] | implode);
   [.body?, .summary?, .findings?, .first_raised?] | .. | strings
-  | select(letters or (strip | letters))
-  | (clean, joined, shown, (strip | clean), (strip | joined), (strip | shown)) | . + "\u001e"'
+  | (select(could_hold_header) | forms),
+    # The cleaned forms are decoded, since the cleaning can join a split reference, and cleaned
+    # again, since a reference can be a line break or a control character. Only a text with an & that
+    # a # follows, or could once cleaned, is decoded: the cleaning of a long text is slow.
+    (select(test("&[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]*[#<]")) | [forms | . as $form | decode | select(. != $form and could_hold_header)]
+     | unique[] | forms)
+  | . + "\u001e"'
 
 # _escalation_key_withheld <verdict_file> — 0 when a text of the verdict quotes a private-key header
 #   with no footer. 2 when the verdict could not be read.
